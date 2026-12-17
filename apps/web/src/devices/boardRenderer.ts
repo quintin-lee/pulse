@@ -1,10 +1,10 @@
 import type { FramePayload } from "../backend/wasmBackend";
 import type { VirtualDevice } from "./types";
-
 export class BoardRenderer {
   private ctx: CanvasRenderingContext2D;
   private devices: VirtualDevice[] = [];
   private prevPins = new Uint8Array([0xFF, 0xFF, 0xFF, 0xFF]);
+  public onFramePayload?: (payload: FramePayload) => void;
 
   constructor(private canvas: HTMLCanvasElement, width = 560, height = 220) {
     const dpr = window.devicePixelRatio || 1;
@@ -42,5 +42,8 @@ export class BoardRenderer {
     for (const dev of this.devices) {
       dev.render(ctx);
     }
+
+    // 4. 向外部回调汇报本帧（供 App 层同步 PC 等状态）
+    this.onFramePayload?.({ snapshot, events, frameCycles });
   }
 }
