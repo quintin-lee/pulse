@@ -11,7 +11,11 @@ apps/web/
 ├── vite.config.ts
 └── src/
     ├── main.tsx          # Preact 渲染入口
-    ├── App.tsx           # 主应用：后端初始化、画布、控制按钮
+    ├── App.tsx           # 主应用：后端初始化、画布、控制按钮、固件/示例加载
+    ├── examples/
+    │   ├── firmware.ts   # 4 个内置示例固件（内嵌 Intel HEX 文本）
+    │   ├── src/          # 示例 C 源文件（sdcc 编译）
+    │   └── bin/          # 编译产物 .ihx（提交前由 C 源重新生成）
     ├── backend/
     │   ├── index.ts      # 后端工厂 (Wasm vs Tauri 自动选择)
     │   ├── protocol.ts   # 二进制协议 TS 类型 + 解码器
@@ -153,6 +157,7 @@ export interface VirtualDevice {
 3. 绑定后端回调：`onReady` / `onFrame` / `onBreakpoint` / `onError` / `onUartTx`。
 4. 渲染控制按钮栏（运行 / 暂停 / 单步 / 复位）和 PC / 断点状态栏。
 5. 处理画布指针交互（矩阵键盘点击）与滚轮缩放（逻辑分析仪）。
+6. 工具栏：内置示例固件下拉（自动切换推荐板卡）、本地 .hex/.ihx 文件选择、拖拽导入 .json/.hex/.ihx/.cdb。
 
 ## 6. 使用方法
 
@@ -181,8 +186,33 @@ Web 前端代码与 Tauri 桌面端 (`apps/desktop/src`) 完全共享。桌面�
 | 固定 404B 快照 + 8B 事件 | 前端可预分配缓冲区，每帧解码开销固定 |
 | `inFlight` 串行帧请求 | 避免积压过多未处理帧导致内存增长 |
 | 单帧 dt 上限 50ms | 切回标签页后避免瞬间爆发大量周期 |
+| 示例固件内嵌 `firmware.ts` 而非 `fetch()` | 无网络依赖，WASM/Tauri 双端行为一致；重新生成只需跑一次 sdcc 脚本 |
+| 示例 C 源保留在 `src/` 目录 | 便于用户本地修改后重新编译，`bin/*.ihx` 是编译产物不直接参与逻辑 |
 
-## 9. 相关文档
+## 9. 内置示例固件
+
+`apps/web/src/examples/firmware.ts` 内嵌 4 个 SDCC 编译的经典示例 Intel HEX，选择示例后自动加载推荐板卡并 `reset()` 后 `loadHex()`。
+
+| 示例 | 说明 | 推荐板卡 |
+|------|------|----------|
+| P1 流水灯 | P1 8 位 LED 依次点亮，P3.4/P3.5 相位信号供逻辑分析仪观察 | classic-stc89c52 |
+| 4 位数码管计数器 | Timer0 100ms 计数，Timer1 1ms 扫描 4 位数码管 | classic-stc89c52 |
+| LCD1602 文字 + 动态计数 | HD44780 8-bit，第一行固定文字，第二行 0-9999 循环计数 | classic-stc89c52 |
+| UART 回显 + 键盘扫描 | UART Mode 1 9600bps 回显 + P3 4×4 矩阵键盘，按键值通过串口发送 | classic-stc89c52 |
+
+重新生成 `.ihx` 并更新 `firmware.ts`：
+
+```bash
+cd apps/web/src/examples
+for f in src/*.c; do
+  name=$(basename "$f" .c)
+  sdcc -mmcs51 --model-small --out-fmt-ihx -o "bin/$name.$name" "$f"
+  mv "bin/$name.$name" "bin/$name.ihx"
+done
+# 更新 firmware.ts 中的内嵌 hex 数组（参考文件头注释）
+```
+
+## 10. 相关文档
 
 - [docs/wire.md](./wire.md) — 二进制帧协议详细布局
 - [docs/desktop.md](./desktop.md) — Tauri 桌面应用集成

@@ -3,6 +3,7 @@ import { createSimulatorBackend, type SimulatorBackend } from "./backend/index";
 import { loadBoardFromConfig, type LoadedBoard } from "./board/loader";
 import { BOARD_PRESETS } from "./board/presets";
 import { validateBoardConfig, type BoardConfig } from "./board/schema";
+import { EXAMPLE_FIRMWARE, type ExampleFirmware } from "./examples/firmware";
 
 const PRESET_IDS = Object.keys(BOARD_PRESETS);
 
@@ -14,6 +15,7 @@ export default function App() {
   const boardInitRef = useRef(false);
   const [backend, setBackend] = useState<SimulatorBackend | null>(null);
   const [presetId, setPresetId] = useState<string | null>(null);
+  const [exampleId, setExampleId] = useState<string>("");
   const [dragActive, setDragActive] = useState(false);
   const [status, setStatus] = useState("初始化…");
   const [pc, setPc] = useState(0);
@@ -86,9 +88,84 @@ export default function App() {
       e.preventDefault();
       setDragActive(false);
       const file = e.dataTransfer.files[0];
-      if (file) await importBoardFromFile(file);
+      if (!file) return;
+      const name = file.name.toLowerCase();
+      if (name.endsWith(".json")) {
+        await importBoardFromFile(file);
+        return;
+      }
+      if (name.endsWith(".hex") || name.endsWith(".ihx")) {
+        const sim = simRef.current;
+        if (!sim) return;
+        try {
+          const hexText = await file.text();
+          sim.loadHex(hexText);
+          setStatus(`已加载固件: ${file.name}`);
+        } catch (err) {
+          setStatus(`固件加载失败: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        return;
+      }
+      if (name.endsWith(".cdb")) {
+        const sim = simRef.current;
+        if (!sim || !sim.loadCdb) return;
+        try {
+          const cdbText = await file.text();
+          sim.loadCdb(cdbText);
+          setStatus(`已加载调试信息: ${file.name}`);
+        } catch (err) {
+          setStatus(`调试信息加载失败: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        return;
+      }
+      setStatus("不支持的文件类型：仅支持 .json / .hex / .ihx / .cdb");
     },
     [importBoardFromFile],
+  );
+
+  /** 加载示例固件 */
+  const loadExample = useCallback(
+    (id: string) => {
+      const sim = simRef.current;
+      if (!sim) return;
+      setExampleId(id);
+      const ex = EXAMPLE_FIRMWARE.find((e) => e.id === id);
+      if (!ex) return;
+      // 若推荐板卡与当前不同，先切换板卡
+      if (ex.recommendedBoard && ex.recommendedBoard !== presetId) {
+        loadBoard(ex.recommendedBoard);
+      }
+      sim.loadHex(ex.hexText);
+      sim.reset();
+      setStatus(`已加载示例: ${ex.name}`);
+    },
+    [loadBoard, presetId],
+  );
+
+  /** 加载本地 .hex/.ihx 文件 */
+  const importFirmwareFromFile = useCallback(
+    async (file: File) => {
+      const sim = simRef.current;
+      if (!sim) return;
+      try {
+        const hexText = await file.text();
+        sim.loadHex(hexText);
+        setStatus(`已加载固件: ${file.name}`);
+      } catch (err) {
+        setStatus(`固件加载失败: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [],
+  );
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const handleFileInput = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      if (file) importFirmwareFromFile(file);
+      e.target.value = "";
+    },
+    [importFirmwareFromFile],
   );
 
   const handleDragOver = useCallback((e: DragEvent) => {
@@ -174,11 +251,45 @@ export default function App() {
               marginBottom: 8,
             }}
           >
-            松手以导入 board.json
+            松手以导入 board.json / .hex / .ihx / .cdb
           </div>
         )}
 
         <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+          {/* 示例固件下拉 */}
+          <select
+            value={exampleId}
+            onChange={(e) => loadExample(e.target.value)}
+            disabled={!backend}
+            style={{ padding: "6px 10px", borderRadius: 6, border: "1px solid #334155", background: "#161b22", color: "#cbd5e1", width: 180 }}
+            title="内置经典示例固件"
+          >
+            <option value="">📦 示例固件…</option>
+            {EXAMPLE_FIRMWARE.map((ex) => (
+              <option key={ex.id} value={ex.id}>{ex.name}</option>
+            ))}
+          </select>
+
+          {/* 本地固件文件选择 */}
+          <button
+            onClick={() => fileInputRef.current?.click()}
+            disabled={!backend}
+            style={{ padding: "6px 12px", background: "#8b5cf6", border: "none", borderRadius: 6, color: "#fff", cursor: "pointer", fontSize: 13 }}
+            title="选择本地 .hex/.ihx 固件文件"
+          >
+            📂 加载固件
+          </button>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".hex,.ihx,.cdb"
+            style={{ display: "none" }}
+            onChange={handleFileInput}
+          />
+
+          <span style={{ color: "#334155", fontSize: 20 }}>│</span>
+
+          {/* 板卡下拉 */}
           <select
             value={presetId ?? ""}
             onChange={(e) => loadBoard(e.target.value)}
@@ -234,10 +345,13 @@ export default function App() {
       <div style={{ width: 300, padding: 16, borderLeft: "1px solid #334155", background: "#161b22", overflow: "auto" }}>
         <h2 style={{ fontSize: 16, marginTop: 0, color: "#38bdf8" }}>Pulse51 8051 仿真器</h2>
         <p style={{ fontSize: 13, color: "#94a3b8" }}>
-          左侧画板由 board.json 声明式配置驱动，切换板卡时自动重建外设与画布监听。支持拖拽自定义 board.json 导入。
+          左侧画板由 board.json 声明式配置驱动，切换板卡时自动重建外设与画布监听。支持拖拽导入 .json / .hex / .ihx / .cdb，或从工具栏选择内置示例固件。
         </p>
         <ul style={{ fontSize: 13, color: "#cbd5e1", lineHeight: "1.6" }}>
           <li><strong>支持外设类型：</strong> led-array、seven-seg-4、lcd1602、matrix-keypad、logic-analyzer</li>
+          <li><strong>内置示例固件：</strong> P1 流水灯、4 位数码管计数器、LCD1602 文字、UART 回显 + 键盘扫描</li>
+          <li><strong>本地固件：</strong> 拖拽 .hex/.ihx 文件到画布，或点击"加载固件"按钮选择</li>
+          <li><strong>调试信息：</strong> 拖拽 .cdb 文件加载 C 源码映射（Tauri 端由编译器生成）</li>
           <li><strong>引脚表示：</strong> 人类可读 "P1"、"P2.6"、"P2.0..3"，自动解析端口与位偏移</li>
           <li><strong>共享引脚提示：</strong> 多路复用仅给出温和警告，不阻断加载</li>
           <li><strong>板卡切换：</strong> 下拉框切换预设，或拖拽 .json 导入自定义板卡</li>
