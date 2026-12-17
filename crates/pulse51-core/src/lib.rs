@@ -211,6 +211,34 @@ fn test_opcode_table_full_coverage() {
     assert!(OPCODE_TABLE[0x90] == op_mov_dp_imm);
 }
 
+    /// 遍历全部 255 个有效 8051 操作码（仅 0xA5 保留），验证 disasm_at 对每个
+    /// 操作码字节都能给出非 "DB"（data-byte fallback）的合法助记符。
+    #[test]
+    fn test_disasm_full_opcode_coverage() {
+        use crate::disasm::disasm_at;
+        const RESERVED: &[u8] = &[0xA5];
+
+        // 将所有 ROM 字节填充为 0，仅在每个测试位置写入目标操作码字节
+        let mut rom = [0u8; 65536];
+        let mut undecoded: Vec<u8> = Vec::new();
+
+        for byte in 0u8..=0xFF {
+            if RESERVED.contains(&byte) { continue; }
+
+            // 把 byte 作为操作码放在 0x0000，operand 字节保持 0
+            rom[0] = byte;
+            let line = disasm_at(&rom, 0);
+            if line.mnemonic == "DB" {
+                undecoded.push(byte);
+            }
+        }
+
+        assert!(
+            undecoded.is_empty(),
+            "以下 8051 操作码在反汇编器中未解码（回退为 DB）: {undecoded:#04x?}"
+        );
+    }
+
     #[test]
     fn test_disasm_at_basic() {
         let mut rom = [0u8; 65536];
