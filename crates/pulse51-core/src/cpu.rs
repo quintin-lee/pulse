@@ -24,6 +24,8 @@ pub struct Mcu {
     pub ports: [PortState; 4],
     pub irq_active_mask: u8,
     pub irq_delay: bool,
+    /// 上一采样周期的 P3 引脚电平（read_pin 结果），用于 INT0/INT1 下降沿检测（P3.2/P3.3）。
+    pub prev_int_pins: u8,
     pub breakpoints: [u64; 1024],
     pub events: EventRingBuffer,
     pub uart: UartState,
@@ -44,6 +46,7 @@ impl Mcu {
             ports: [PortState::new(); 4],
             irq_active_mask: 0,
             irq_delay: false,
+            prev_int_pins: 0xFF, // P3 复位后默认高电平
             breakpoints: [0; 1024],
             events: EventRingBuffer::new(),
             uart: UartState::new(),
@@ -64,6 +67,7 @@ impl Mcu {
         self.ports = [PortState::new(); 4];
         self.irq_active_mask = 0;
         self.irq_delay = false;
+        self.prev_int_pins = 0xFF;
         self.events.clear();
         self.uart.reset();
     }
@@ -194,6 +198,7 @@ impl Mcu {
             self.events.push(offset, EventKind::PinChange, idx as u8, new_pin);
         }
         if port == 3 {
+            self.update_ext_interrupts();
             self.recalc_next_event_cycle();
         }
     }
@@ -211,6 +216,7 @@ impl Mcu {
         }
         if port == 3 {
             self.sync_timers();
+            self.update_ext_interrupts();
             self.recalc_next_event_cycle();
         }
     }

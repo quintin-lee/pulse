@@ -454,4 +454,130 @@ fn test_opcode_table_full_coverage() {
         // 验证 RETI 已执行且中断响应完成
         assert_eq!(mcu.irq_active_mask, 0, "RETI 后 irq_active_mask 应清零");
     }
+
+    /// INT0 下降沿触发：IT0=1 时仅 1->0 下降沿置位 TCON.IE0，低电平不重触发
+    #[test]
+    fn test_int0_falling_edge_trigger() {
+        use crate::memory::{TCON, IE};
+        use crate::timers::TCON_IT0;
+
+        let mut mcu = Mcu::new();
+        // ISR @ 0x0003：写 P1 = 0xA5，RETI
+        let isr = [0x75, 0x90, 0xA5, 0x32];
+        mcu.rom[0x0003..0x0003 + isr.len()].copy_from_slice(&isr);
+        // 主循环 @ 0x0030：SJMP $
+        mcu.rom[0x0030] = 0x80; mcu.rom[0x0031] = 0xFE;
+
+        // IT0 = 1 (下降沿触发), EX0 使能, EA 使能
+        mcu.write_sfr(TCON, TCON_IT0);
+        mcu.write_sfr(IE, 0x80 | 0x04 | 0x08); // EA + EX0 + ET0
+        // P3.2 初始为高电平 (0xFF & 0xFF = 1)
+        assert_eq!(mcu.read_sfr(TCON) & 0x02, 0, "高电平不应置位 IE0");
+
+        // 保持高电平若干周期 -> 不应触发
+        mcu.pc = 0x0030;
+        for _ in 0..10 {
+            mcu.step();
+        }
+        assert_eq!(mcu.ports[1].latch, 0xFF, "持续高电平不应触发 INT0");
+
+        // 外部拉低 P3.2 -> 下降沿，应触发 INT0 ISR
+        mcu.set_port_external_in(3, 0xFF & !0x04); // P3.2 = 0
+        // 运行足够多周期让 ISR 执行完（含 RETI 返回主循环）
+        for _ in 0..10 {
+            mcu.step();
+            // RETI 完成：irq_active_mask 清零 且 PC 离开 ISR 向量 0x03..=0x06
+            if mcu.irq_active_mask == 0 && !((0x03..=0x06).contains(&mcu.pc)) {
+                break;
+            }
+        }
+        assert_eq!(mcu.ports[1].latch, 0xA5, "下降沿应触发 INT0 ISR");
+
+        // ISR 返回后保持低电平 -> 下降沿模式不应再次触发
+        for _ in 0..10 {
+            mcu.step();
+        }
+        assert_eq!(mcu.read_sfr(TCON) & 0x02, 0, "下降沿模式持续低电平不应重触发");
+    }
+
+    /// INT0 低电平触发：IT0=0 时 P3.2 拉低即持续置位 IE0，拉高则清零
+    #[test]
+    fn test_int0_low_level_trigger() {
+        use crate::memory::{TCON, IE};
+
+        let mut mcu = Mcu::new();
+        // ISR @ 0x0003：写 P1 = 0xB6，RETI
+        let isr = [0x75, 0x90, 0xB6, 0x32];
+        mcu.rom[0x0003..0x0003 + isr.len()].copy_from_slice(&isr);
+        mcu.rom[0x0030] = 0x80; mcu.rom[0x0031] = 0xFE;
+
+        // IT0 = 0 (低电平触发), EX0 使能, EA 使能
+        mcu.write_sfr(TCON, 0x00);
+        mcu.write_sfr(IE, 0x80 | 0x04); // EA + EX0
+        mcu.pc = 0x0030;
+
+        // 外部拉低 P3.2 -> 立即触发
+        mcu.set_port_external_in(3, 0xFF & !0x04);
+        for _ in 0..5 {
+            mcu.step();
+        }
+        assert_eq!(mcu.ports[1].latch, 0xB6, "低电平触发应进入 ISR");
+        // 低电平保持 -> 标志持续置位，RETI 后再次触发
+        assert_ne!(mcu.read_sfr(TCON) & 0x02, 0, "低电平保持时 IE0 应维持置位");
+
+        // 拉高 P3.2 -> 标志清零
+        mcu.set_port_external_in(3, 0xFF);
+        mcu.update_ext_interrupts();
+        assert_eq!(mcu.read_sfr(TCON) & 0x02, 0, "拉高后 IE0 应清零");
+    }
+
+    /// 高优先级 INT0（下降沿）抢占低优先级 Timer0 ISR 并嵌套返回：
+    /// IT0=1 边沿触发（单次触发，无重入），Timer0 ISR 用 INC A 填充延长执行窗口，
+    /// 确保 P3.2 下降沿落在 Timer0 ISR 运行期间，验证嵌套中断与 RETI 返回。
+    #[test]
+    fn test_int0_edge_preempt_timer0_nested_return() {
+        use crate::memory::{TCON, IE, IP, TH0, TL0, TMOD};
+        use crate::timers::{TCON_IT0, TCON_TR0};
+
+        let mut mcu = Mcu::new();
+        // INT0 ISR @ 0x0003：写 P1 = 0xC7，RETI（高优先级，PX0=1）
+        mcu.rom[0x0003] = 0x75; mcu.rom[0x0004] = 0x90; mcu.rom[0x0005] = 0xC7; mcu.rom[0x0006] = 0x32;
+        // Timer0 ISR @ 0x000B：5x INC A 填充 + 写 P2 = 0xD8 + RETI（低优先级）
+        for i in 0..5 { mcu.rom[0x000B + i] = 0x04; }          // INC A x5 @0x0B..0x0F
+        mcu.rom[0x0010] = 0x75; mcu.rom[0x0011] = 0xA0; mcu.rom[0x0012] = 0xD8; // MOV P2,#0xD8
+        mcu.rom[0x0013] = 0x32;                                    // RETI
+        // 主循环 @ 0x0030
+        mcu.rom[0x0030] = 0x80; mcu.rom[0x0031] = 0xFE;
+
+        // 配置 Timer0 Mode1 即将溢出，TR0 启动；IT0=1（INT0 下降沿）
+        mcu.write_sfr(TMOD, 0x01);
+        mcu.write_sfr(TH0, 0xFF);
+        mcu.write_sfr(TL0, 0xFC); // 4 周期后溢出
+        mcu.write_sfr(TCON, TCON_IT0 | TCON_TR0);
+        // 优先级：PT0 = 0（低），PX0 = 1（高）-> INT0 可抢占 Timer0 ISR
+        mcu.write_sfr(IP, 0x04);
+        // 使能 EX0 + ET0 + EA
+        mcu.write_sfr(IE, 0x80 | 0x04 | 0x08);
+
+        mcu.pc = 0x0030;
+        // 进入 Timer0 ISR 并推进到其填充体中部（TR0 溢出 -> 进入 0x000B，执行 INC A 填充）
+        for _ in 0..7 {
+            mcu.step();
+        }
+        // 此时处于 Timer0 ISR 填充体中：P2 尚未写入，低优先级 ISR 活跃
+        assert_eq!(mcu.ports[2].latch, 0xFF, "抢占前 Timer0 ISR 仍在填充体中，P2 未写入");
+        assert_eq!(mcu.irq_active_mask, 0x01, "Timer0 低优先级 ISR 应处于活跃状态");
+
+        // 在 Timer0 ISR 运行期间外部拉低 P3.2 -> 高优先级 INT0 抢占（边沿模式单次触发）
+        mcu.set_port_external_in(3, 0xFF & !0x04);
+        // INT0 ISR 执行（写 P1）+ RETI，Timer0 ISR 续接剩余填充体与 RETI
+        for _ in 0..6 {
+            mcu.step();
+        }
+        // 抢占证据：P1 被 INT0 ISR 写入（发生在 Timer0 ISR 运行期间）
+        assert_eq!(mcu.ports[1].latch, 0xC7, "高优先级 INT0 应抢占低优先级 Timer0 ISR");
+        // 嵌套返回证据：Timer0 ISR 续接完成后写 P2，且全部 RETI 后活跃掩码清零
+        assert_eq!(mcu.ports[2].latch, 0xD8, "Timer0 ISR 应在被抢占后续接完成并写 P2");
+        assert_eq!(mcu.irq_active_mask, 0, "嵌套中断全部 RETI 后活跃掩码应清零");
+    }
 }

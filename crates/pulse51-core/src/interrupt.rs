@@ -1,13 +1,15 @@
 use crate::cpu::Mcu;
 use crate::memory::{IE, IP, SCON, SP, TCON};
-use crate::timers::{TCON_TF0, TCON_TF1};
+use crate::timers::{
+    TCON_IE0, TCON_IE1, TCON_IT0, TCON_IT1, TCON_TF0, TCON_TF1,
+};
 
 const IE_EA: u8 = 0x80;
-const TCON_IE1: u8 = 0x08;
-const TCON_IT1: u8 = 0x04;
-const TCON_IE0: u8 = 0x02;
-const TCON_IT0: u8 = 0x01;
 const SCON_RI_TI: u8 = 0x03;
+
+// P3 引脚位掩码：INT0 = P3.2 (bit 2 = 0x04)，INT1 = P3.3 (bit 3 = 0x08)
+const P3_INT0: u8 = 0x04;
+const P3_INT1: u8 = 0x08;
 
 const PRIO_LOW_MASK: u8 = 0x01;
 const PRIO_HIGH_MASK: u8 = 0x02;
@@ -68,8 +70,45 @@ impl Mcu {
         val
     }
 
-    /// 每条指令结束后调用：按两级优先级仲裁并响应中断
+    /// 根据 P3.2 (INT0) / P3.3 (INT1) 当前引脚电平与 TCON.ITx 触发模式，
+    /// 更新 TCON.IE0 / IE1 外部中断请求标志：
+    ///   - ITx == 1（下降沿触发）：检测到 1 -> 0 下降沿时置位 IEx（ISR 内硬件自动清零）。
+    ///   - ITx == 0（低电平触发）：IEx 实时镜像引脚电平（拉低置位，拉高清零，持续保持）。
+    /// 硬件行为，与 IE.EA / EXx 使能位无关，故在 check_interrupts 入口处始终执行。
+    #[inline(always)]
+    pub fn update_ext_interrupts(&mut self) {
+        let p3 = self.ports[3].read_pin();
+        let prev = self.prev_int_pins;
+        let tcon = self.sfr[(TCON - 0x80) as usize];
+
+        // INT0 (P3.2)
+        if (tcon & TCON_IT0) != 0 {
+            if (prev & P3_INT0) != 0 && (p3 & P3_INT0) == 0 {
+                self.sfr[(TCON - 0x80) as usize] |= TCON_IE0;
+            }
+        } else if (p3 & P3_INT0) == 0 {
+            self.sfr[(TCON - 0x80) as usize] |= TCON_IE0;
+        } else {
+            self.sfr[(TCON - 0x80) as usize] &= !TCON_IE0;
+        }
+
+        // INT1 (P3.3)
+        if (tcon & TCON_IT1) != 0 {
+            if (prev & P3_INT1) != 0 && (p3 & P3_INT1) == 0 {
+                self.sfr[(TCON - 0x80) as usize] |= TCON_IE1;
+            }
+        } else if (p3 & P3_INT1) == 0 {
+            self.sfr[(TCON - 0x80) as usize] |= TCON_IE1;
+        } else {
+            self.sfr[(TCON - 0x80) as usize] &= !TCON_IE1;
+        }
+
+        self.prev_int_pins = p3;
+    }
+
+    /// 每条指令结束后调用：先刷新外部中断请求标志，再按两级优先级仲裁并响应中断
     pub fn check_interrupts(&mut self) {
+        self.update_ext_interrupts();
         let ie = self.sfr[(IE - 0x80) as usize];
         if (ie & IE_EA) == 0 {
             return;

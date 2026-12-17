@@ -6,6 +6,10 @@ pub const TCON_TF1: u8 = 0x80;
 pub const TCON_TR1: u8 = 0x40;
 pub const TCON_TF0: u8 = 0x20;
 pub const TCON_TR0: u8 = 0x10;
+pub const TCON_IE1: u8 = 0x08; // INT1 外部中断请求标志
+pub const TCON_IT1: u8 = 0x04; // INT1 触发模式：1=下降沿，0=低电平
+pub const TCON_IE0: u8 = 0x02; // INT0 外部中断请求标志
+pub const TCON_IT0: u8 = 0x01; // INT0 触发模式：1=下降沿，0=低电平
 
 impl Mcu {
     /// 判断定时器 0 或 1 当前是否处于内部时钟计数状态
