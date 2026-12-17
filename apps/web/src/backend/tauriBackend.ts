@@ -97,6 +97,11 @@ export class TauriSimulatorBackend {
     void invoke("sim_set_port_in", { port, value });
   }
 
+  /** 设置指定端口的 4×4 矩阵键盘按键掩码（bit (r*4+c) == 1: 第 r 行第 c 列按下） */
+  public setPortKeypadMask(port: number, mask: number) {
+    void invoke("sim_set_port_keypad_mask", { port, mask });
+  }
+
   public sendUartText(text: string) {
     const bytes = Array.from(this.textEncoder.encode(text));
     void invoke("sim_uart_rx", { bytes });

@@ -45,6 +45,16 @@ impl WasmSimulator {
         }
     }
 
+    /// 设置指定端口的 4×4 矩阵键盘按键掩码（bit (r*4+c) == 1: 第 r 行第 c 列按下）
+    pub fn set_port_keypad_mask(&mut self, port: u8, mask: u16) {
+        if port < 4 {
+            self.mcu.ports[port as usize].set_keypad_mask(mask);
+            if port == 3 {
+                self.mcu.recalc_next_event_cycle();
+            }
+        }
+    }
+
     /// 宿主机串口终端批量注入字节到单片机 RX FIFO，返回成功入队字节数
     pub fn uart_rx_bytes(&mut self, bytes: &[u8]) -> usize {
         let mut accepted = 0;

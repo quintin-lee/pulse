@@ -55,6 +55,9 @@ self.onmessage = (e: MessageEvent<WorkerCommand>) => {
       case "setPortIn":
         sim.set_port_external_in(cmd.port, cmd.value);
         break;
+      case "setKeypadMask":
+        sim.set_port_keypad_mask(cmd.port, cmd.mask);
+        break;
       case "uartRx":
         sim.uart_rx_bytes(cmd.bytes);
         break;

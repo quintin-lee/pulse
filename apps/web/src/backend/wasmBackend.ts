@@ -124,6 +124,11 @@ export class WasmSimulatorBackend {
     this.send({ type: "setPortIn", port, value });
   }
 
+  /** 设置指定端口的 4×4 矩阵键盘按键掩码（bit (r*4+c) == 1: 第 r 行第 c 列按下） */
+  public setPortKeypadMask(port: number, mask: number) {
+    this.send({ type: "setKeypadMask", port, mask });
+  }
+
   /** 反汇编从 start_pc 开始的 count 条指令，返回 TSV 文本 */
   public disassemble(startPc: number, count: number): Promise<string> {
     return new Promise((resolve, reject) => {

@@ -30,6 +30,7 @@ export type WorkerCommand =
   | { type: "runFrame"; budget: number }
   | { type: "setBreakpoint"; addr: number; enabled: boolean }
   | { type: "setPortIn"; port: number; value: number }
+  | { type: "setKeypadMask"; port: number; mask: number }
   | { type: "uartRx"; bytes: Uint8Array }
   | { type: "disassemble"; start_pc: number; count: number };
 

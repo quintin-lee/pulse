@@ -34,6 +34,7 @@ pub const PSW_P: u8 = 0x01;
 pub struct PortState {
     pub latch: u8,
     pub external_in: u8,
+    pub keypad_mask: u16, // bit (r*4 + c) == 1: 第 r 行第 c 列按键按下 (r,c in 0..4)
 }
 
 impl PortState {
@@ -41,12 +42,44 @@ impl PortState {
         Self {
             latch: 0xFF,
             external_in: 0xFF,
+            keypad_mask: 0,
         }
     }
 
+    /// 瞬时引脚电平：准双向口线与短路计算。
+    /// 支持 4×4 矩阵键盘：低 4 位为行，高 4 位为列。
+    /// 两种扫描模式都能正确工作：
+    ///   - 行扫描：行拉低 -> 对应列被拉低
+    ///   - 列扫描（线翻转）：列拉低 -> 对应行被拉低
+    /// 无按键时（keypad_mask == 0）直接返回 latch & external_in，热路径零开销。
     #[inline(always)]
-    pub const fn read_pin(&self) -> u8 {
-        self.latch & self.external_in
+    pub fn read_pin(&self) -> u8 {
+        let mut pin = self.latch & self.external_in;
+        if self.keypad_mask == 0 {
+            return pin;
+        }
+        let mut r: u8 = 0;
+        while r < 4 {
+            let row_keys = ((self.keypad_mask >> (r * 4)) & 0x0F) as u8;
+            if row_keys != 0 {
+                let col_mask = (row_keys as u8) << 4;
+                // 行被拉低 -> 该行按下的对应列被拉低
+                if (pin & (1 << r)) == 0 {
+                    pin &= !col_mask;
+                }
+                // 列被拉低 -> 该列按下的对应行被拉低（线翻转/短路）
+                if (pin & col_mask) != col_mask {
+                    pin &= !(1 << r);
+                }
+            }
+            r += 1;
+        }
+        pin
+    }
+
+    #[inline(always)]
+    pub fn set_keypad_mask(&mut self, mask: u16) {
+        self.keypad_mask = mask;
     }
 }
 

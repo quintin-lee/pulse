@@ -168,6 +168,17 @@ fn sim_set_port_in(port: u8, value: u8, state: State<'_, SimState>) {
 }
 
 #[tauri::command]
+fn sim_set_port_keypad_mask(port: u8, mask: u16, state: State<'_, SimState>) {
+    if port < 4 {
+        let mut guard = state.inner.lock().unwrap();
+        guard.mcu.ports[port as usize].set_keypad_mask(mask);
+        if port == 3 {
+            guard.mcu.recalc_next_event_cycle();
+        }
+    }
+}
+
+#[tauri::command]
 fn sim_uart_rx(bytes: Vec<u8>, state: State<'_, SimState>) -> usize {
     let mut guard = state.inner.lock().unwrap();
     let mut accepted = 0;
@@ -198,6 +209,7 @@ pub fn run() {
             sim_reset,
             sim_set_breakpoint,
             sim_set_port_in,
+            sim_set_port_keypad_mask,
             sim_uart_rx,
             sim_disassemble,
         ])
