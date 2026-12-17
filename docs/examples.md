@@ -42,6 +42,21 @@ cargo run --example test_debug
 2. `irq_active_mask` — 中断响应时被置位，`RETI` 后被清除
 3. `P1.latch` 在 ISR 中变为 `0xAA`，验证中断服务程序正确执行
 
+## `examples/firmware/marquee_uart.hex` — 可直接加载的示例固件
+
+无需 sdcc 的手工汇编固件（生成脚本 `examples/firmware/gen_marquee_uart.py`），用于快速体验 Web / 桌面端：
+
+1. Timer1 Mode2、TH1=0xFD（11.0592MHz 下 9600bps），用 `MOVC A,@A+DPTR` 查表从串口发送 `Hello, Pulse51!\r\n`。
+2. P1 流水灯（`RL A`，低电平点亮），每步约 100k 机器周期（≈108ms）。
+3. `JNB P3.2` 读引脚：按住 P3.2（外部拉低）时流水灯暂停。
+
+使用：在 Web / 桌面端点 **打开固件** 选择该文件 → **运行**；在 CPU 面板点击 P3 的第 2 位模拟按键。
+核心库测试 `test_example_marquee_uart_firmware` 对其做端到端校验。修改汇编后重新生成：
+
+```bash
+python3 examples/firmware/gen_marquee_uart.py
+```
+
 ## 编写新示例
 
 新增示例时，请将其放在 `examples/` 目录下，并：

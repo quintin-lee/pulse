@@ -13,6 +13,6 @@ export const BOARD_PRESETS: Record<string, BoardConfig> = {
       { id: "la", type: "logic-analyzer", x: 16, y: 88, pins: { port: "P1" }, props: { width: 528, height: 184 } },
     ],
   },
-  "classic-stc89c52": classicStc89c52,
+  "classic-stc89c52": classicStc89c52 as BoardConfig,
   // 可继续在此注册更多预设，或通过拖拽导入 board.json 临时加载
 };

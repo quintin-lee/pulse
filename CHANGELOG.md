@@ -4,6 +4,24 @@
 
 ## [Unreleased]
 
+### 功能
+- **web/desktop**: 前端最小可用闭环——「打开固件」（`.hex`/`.ihx`）与拖拽加载、运行/暂停/单步/复位快捷键（F5/F10/F6）、仿真速度选择、周期与仿真时间状态栏
+- **web/desktop**: 侧栏 CPU 面板（寄存器/PSW/SFR/端口引脚与锁存器，点击端口位模拟外部拉低）、反汇编窗口（点击槽位切换断点）、串口终端
+- **web**: 统一 `SimulatorBackend` 接口（`loadHexText` Promise、`onHexLoaded`/`onRunStateChange`）
+- **desktop**: 新增 `sim_load_hex_text` / `sim_rom_bytes` / `sim_read_board_json` 命令；支持拖入 `.hex`（热重载）/ `.c`（sdcc 编译）/ `.json`（板卡）及路径输入
+- **examples**: 新增可直接加载的示例固件 `examples/firmware/marquee_uart.hex`（串口 Hello + 流水灯 + P3.2 按键暂停）及生成脚本
+
+### 重构
+- **desktop**: 删除 `apps/desktop/src` 的前端拷贝，桌面端 Vite 以 `apps/web` 为 root 构建，WASM 绑定别名到 `apps/desktop/wasm-stub`
+
+### 修复
+- **web**: `App.tsx` 的 `useEffect` 依赖 `[board, loadBoard]` 导致切换板卡时反复销毁重建 Worker、帧回调捕获过期板卡；改为后端只创建一次并用 ref 持有板卡
+- **web**: 外设构造函数 `{ 默认值, ...config }` 被显式 `undefined` 覆盖默认值（LED 不亮、逻辑分析仪窗口 NaN）
+- **web**: board.json 校验增加 mcu/canvas/devices 结构检查，未知外设类型给出提示
+- **desktop**: Tauri `invoke` 参数名改为 camelCase（`startPc`），此前 `start_pc` 会导致反汇编调用失败
+- **desktop**: 新增 `capabilities/default.json`（`core:default`），热重载事件监听与拖拽事件需要该权限
+- **build**: Vite 输出目录改为各自 `apps/<app>/dist`，与 `tauri.conf.json` 的 `frontendDist` 一致；添加 `apps/web/tsconfig.json`
+
 ### 修复
 - **core**: `JB`/`JNB`/`MOV C,bit`/`ANL C,bit`/`ORL C,bit` 对端口改为读引脚电平（此前读锁存器，导致按键/外部输入失效）；`CPL bit`/`JBC` 保持读锁存器
 - **core**: `RR A`/`RL A` 改为不经过 CY 的循环移位（此前误实现为带进位左移）

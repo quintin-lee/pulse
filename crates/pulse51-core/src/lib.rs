@@ -692,4 +692,39 @@ fn test_opcode_table_full_coverage() {
             assert_eq!(mcu.step(), *expect, "{name} 周期数错误");
         }
     }
+
+    /// 端到端：示例固件 examples/firmware/marquee_uart.hex
+    /// 串口输出 "Hello, Pulse51!\r\n"，P1 流水灯 RL A 移位，按住 P3.2 暂停。
+    #[test]
+    fn test_example_marquee_uart_firmware() {
+        use crate::events::EventKind;
+        let hex = include_str!("../../../examples/firmware/marquee_uart.hex");
+        let mut mcu = Mcu::new();
+        mcu.load_hex(hex).expect("示例固件 HEX 解析失败");
+
+        // 9600bps 下 17 字节约 17 * 960 = 16320 周期
+        let mut uart = Vec::new();
+        let mut p1 = Vec::new();
+        for _ in 0..40 {
+            mcu.run_cycles(10_000);
+            for ev in mcu.events.as_slice() {
+                match ev.kind {
+                    EventKind::UartTx => uart.push(ev.value),
+                    EventKind::PinChange if ev.port == 1 => p1.push(ev.value),
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(uart, b"Hello, Pulse51!\r\n");
+        // 400k 周期 / 每步约 100k 周期 → 至少看到 FE、FD、FB 依次点亮
+        assert!(p1.len() >= 3, "流水灯应至少移位 3 次，实际 {p1:02X?}");
+        assert_eq!(&p1[..3], &[0xFE, 0xFD, 0xFB]);
+
+        // 按住 P3.2：P1 不再变化
+        mcu.set_port_external_in(3, 0xFF & !0x04);
+        mcu.run_cycles(150_000); // 让当前延时走完
+        let held = mcu.ports[1].latch;
+        mcu.run_cycles(300_000);
+        assert_eq!(mcu.ports[1].latch, held, "按住 P3.2 时流水灯应暂停");
+    }
 }

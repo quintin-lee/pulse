@@ -1,15 +1,23 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { EventKind, decodeEvents, decodeSnapshot } from "./protocol";
-import type { FramePayload } from "./wasmBackend";
+import type { FramePayload, HexLoadedInfo, SimulatorBackend } from "./types";
 
 const SNAPSHOT_BYTES = 404;
 
-export class TauriSimulatorBackend {
+export interface CompileResult {
+  ihx_path: string;
+  cdb_loaded: boolean;
+  current_loc: { file: string; line: number } | null;
+}
+
+export class TauriSimulatorBackend implements SimulatorBackend {
+  public readonly kind = "tauri" as const;
   private running = false;
   private inFlight = false;
   private rafId = 0;
   private lastTs = 0;
+  private disposed = false;
   private unlistenReload?: UnlistenFn;
 
   public clockHz = 11_059_200;
@@ -18,21 +26,32 @@ export class TauriSimulatorBackend {
   private textEncoder = new TextEncoder();
   private textDecoder = new TextDecoder("utf-8", { fatal: false });
 
+  public onReady?: () => void;
   public onFrame?: (payload: FramePayload) => void;
   public onUartTx?: (text: string, rawBytes: Uint8Array) => void;
   public onBreakpoint?: (pc: number) => void;
-  public onHexReloaded?: (info: { path: string; bytes: number }) => void;
+  public onError?: (msg: string) => void;
+  public onHexLoaded?: (info: HexLoadedInfo) => void;
+  public onRunStateChange?: (running: boolean) => void;
 
   constructor() {
     listen<{ path: string; bytes: number }>("pulse51://hex-reloaded", (ev) => {
-      this.onHexReloaded?.(ev.payload);
+      this.onHexLoaded?.({ source: ev.payload.path, bytes: ev.payload.bytes, reloaded: true });
       // 热重载后若处于暂停状态，立即拉取一帧最新复位快照刷新 UI
-      if (!this.running) {
-        void this.pullFrame("sim_run_frame", { budget: 0 }, 0);
-      }
-    }).then((fn) => {
-      this.unlistenReload = fn;
-    });
+      if (!this.running) void this.pullFrame("sim_run_frame", { budget: 0 }, 0);
+    })
+      .then((fn) => {
+        if (this.disposed) fn();
+        else this.unlistenReload = fn;
+      })
+      .catch((e) => this.onError?.(`监听热重载事件失败: ${e}`));
+
+    // Tauri 后端无需异步初始化：下一个宏任务即就绪（保证调用方已挂好回调）
+    setTimeout(() => {
+      if (this.disposed) return;
+      this.onReady?.();
+      void this.pullFrame("sim_run_frame", { budget: 0 }, 0);
+    }, 0);
   }
 
   private handleBinaryFrame(buf: ArrayBuffer, frameCycles: number) {
@@ -57,36 +76,79 @@ export class TauriSimulatorBackend {
   }
 
   private async pullFrame(cmd: string, args: Record<string, unknown>, frameCycles: number) {
-    const buf = await invoke<ArrayBuffer>(cmd, args);
-    this.handleBinaryFrame(buf, frameCycles);
+    try {
+      const buf = await invoke<ArrayBuffer>(cmd, args);
+      this.handleBinaryFrame(buf, frameCycles);
+    } catch (e) {
+      this.onError?.(String(e));
+      throw e;
+    }
   }
 
-  /** 桌面端专属：加载本地 .hex 并自动监听编译器重新生成 */
-  public async loadHexFile(path: string, autoReload = true) {
+  private setRunning(v: boolean) {
+    if (this.running === v) return;
+    this.running = v;
+    this.onRunStateChange?.(v);
+  }
+
+  public isRunning() {
+    return this.running;
+  }
+
+  public async loadHexText(hex: string, source: string): Promise<number> {
     this.pause();
-    await this.pullFrame("sim_load_hex_file", { path, autoReload }, 0);
+    const buf = await invoke<ArrayBuffer>("sim_load_hex_text", { hex });
+    const bytes = await invoke<number>("sim_rom_bytes");
+    this.onHexLoaded?.({ source, bytes });
+    this.handleBinaryFrame(buf, 0);
+    return bytes;
+  }
+
+  /** 桌面端专属：按路径加载本地 .hex，可选监听编译器重新生成并热重载 */
+  public async loadHexFile(path: string, autoReload = true): Promise<void> {
+    this.pause();
+    const buf = await invoke<ArrayBuffer>("sim_load_hex_file", { path, autoReload });
+    const bytes = await invoke<number>("sim_rom_bytes");
+    this.onHexLoaded?.({ source: path, bytes });
+    this.handleBinaryFrame(buf, 0);
+  }
+
+  /** 桌面端专属：调用本地 sdcc 编译 C 文件并加载 .ihx + .cdb */
+  public async compileAndLoadC(cPath: string): Promise<CompileResult> {
+    this.pause();
+    const res = await invoke<CompileResult>("sim_compile_and_load_c", { cPath });
+    const bytes = await invoke<number>("sim_rom_bytes");
+    this.onHexLoaded?.({ source: res.ihx_path, bytes });
+    await this.pullFrame("sim_run_frame", { budget: 0 }, 0);
+    return res;
+  }
+
+  /** 桌面端专属：读取拖入的 board.json 文本 */
+  public readBoardJson(path: string): Promise<string> {
+    return invoke<string>("sim_read_board_json", { path });
   }
 
   public play() {
     if (this.running) return;
-    this.running = true;
+    this.setRunning(true);
     this.lastTs = performance.now();
-    this.loop(this.lastTs);
+    this.rafId = requestAnimationFrame(this.loop);
   }
 
   public pause() {
-    this.running = false;
+    this.setRunning(false);
     if (this.rafId) cancelAnimationFrame(this.rafId);
+    this.rafId = 0;
   }
 
   public step() {
     this.pause();
-    void this.pullFrame("sim_step", {}, 1);
+    void this.pullFrame("sim_step", {}, 1).catch(() => {});
   }
 
   public reset() {
     this.pause();
-    void this.pullFrame("sim_reset", {}, 0);
+    void this.pullFrame("sim_reset", {}, 0).catch(() => {});
   }
 
   public setBreakpoint(addr: number, enabled: boolean) {
@@ -107,16 +169,24 @@ export class TauriSimulatorBackend {
     void invoke("sim_uart_rx", { bytes });
   }
 
+  public disassemble(startPc: number, count: number): Promise<string> {
+    return invoke<string>("sim_disassemble", { startPc, count });
+  }
+
   private loop = (now: number) => {
     if (!this.running) return;
     const dtMs = Math.min(now - this.lastTs, 50);
     this.lastTs = now;
 
     if (!this.inFlight && dtMs > 0) {
-      const budget = Math.max(1, Math.floor((dtMs * (this.clockHz / 12) / 1000) * this.speedMultiplier));
+      const budget = Math.max(1, Math.floor(((dtMs * (this.clockHz / 12)) / 1000) * this.speedMultiplier));
       this.inFlight = true;
       invoke<ArrayBuffer>("sim_run_frame", { budget })
         .then((buf) => this.handleBinaryFrame(buf, budget))
+        .catch((e) => {
+          this.pause();
+          this.onError?.(String(e));
+        })
         .finally(() => {
           this.inFlight = false;
         });
@@ -125,12 +195,8 @@ export class TauriSimulatorBackend {
   };
 
   public dispose() {
+    this.disposed = true;
     this.pause();
     this.unlistenReload?.();
-  }
-
-  /** 桌面端专属：反汇编从 start_pc 开始的 count 条指令 */
-  public async disassemble(startPc: number, count: number): Promise<string> {
-    return invoke<string>("sim_disassemble", { start_pc: startPc, count });
   }
 }
