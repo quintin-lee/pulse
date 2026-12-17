@@ -11,6 +11,8 @@ export class TauriSimulatorBackend {
   private rafId = 0;
   private lastTs = 0;
   private unlistenReload?: UnlistenFn;
+  /** 上一帧 totalCycles（用于计算真实 deltaCycles，复位时重置为 0） */
+  private prevTotalCycles = 0n;
 
   public clockHz = 11_059_200;
   public speedMultiplier = 1.0;
@@ -18,27 +20,41 @@ export class TauriSimulatorBackend {
   private textEncoder = new TextEncoder();
   private textDecoder = new TextDecoder("utf-8", { fatal: false });
 
+  public onReady?: () => void;
   public onFrame?: (payload: FramePayload) => void;
   public onUartTx?: (text: string, rawBytes: Uint8Array) => void;
   public onBreakpoint?: (pc: number) => void;
   public onHexReloaded?: (info: { path: string; bytes: number }) => void;
+  public onError?: (msg: string) => void;
 
   constructor() {
     listen<{ path: string; bytes: number }>("pulse51://hex-reloaded", (ev) => {
       this.onHexReloaded?.(ev.payload);
       // 热重载后若处于暂停状态，立即拉取一帧最新复位快照刷新 UI
       if (!this.running) {
-        void this.pullFrame("sim_run_frame", { budget: 0 }, 0);
+        this.prevTotalCycles = 0n;
+        void this.pullFrame("sim_run_frame", { budget: 0 });
       }
     }).then((fn) => {
       this.unlistenReload = fn;
     });
+    // 拉取初始复位快照并触发 onReady，与 WasmSimulatorBackend 对齐
+    void this.pullFrame("sim_reset", {}).then(
+      () => this.onReady?.(),
+      (err: unknown) => {
+        this.onError?.(`Tauri 初始化失败: ${String(err)}`);
+      },
+    );
   }
 
-  private handleBinaryFrame(buf: ArrayBuffer, frameCycles: number) {
+  private handleBinaryFrame(buf: ArrayBuffer) {
     const raw = new Uint8Array(buf);
     const snapshot = decodeSnapshot(raw.subarray(0, SNAPSHOT_BYTES));
     const events = decodeEvents(raw.subarray(SNAPSHOT_BYTES));
+
+    // 用真实周期差驱动外设（断点暂停 / 单步时精确），而非预算值
+    const deltaCycles = Number(snapshot.totalCycles - this.prevTotalCycles);
+    this.prevTotalCycles = snapshot.totalCycles;
 
     const txBytes: number[] = [];
     for (const ev of events) {
@@ -53,18 +69,19 @@ export class TauriSimulatorBackend {
       this.pause();
       this.onBreakpoint?.(snapshot.pc);
     }
-    this.onFrame?.({ snapshot, events, frameCycles });
+    this.onFrame?.({ snapshot, events, frameCycles: deltaCycles });
   }
 
-  private async pullFrame(cmd: string, args: Record<string, unknown>, frameCycles: number) {
+  private async pullFrame(cmd: string, args: Record<string, unknown>) {
     const buf = await invoke<ArrayBuffer>(cmd, args);
-    this.handleBinaryFrame(buf, frameCycles);
+    this.handleBinaryFrame(buf);
   }
 
   /** 桌面端专属：加载本地 .hex 并自动监听编译器重新生成 */
   public async loadHexFile(path: string, autoReload = true) {
     this.pause();
-    await this.pullFrame("sim_load_hex_file", { path, autoReload }, 0);
+    this.prevTotalCycles = 0n;
+    await this.pullFrame("sim_load_hex_file", { path, autoReload });
   }
 
   public play() {
@@ -81,12 +98,13 @@ export class TauriSimulatorBackend {
 
   public step() {
     this.pause();
-    void this.pullFrame("sim_step", {}, 1);
+    void this.pullFrame("sim_step", {});
   }
 
   public reset() {
     this.pause();
-    void this.pullFrame("sim_reset", {}, 0);
+    this.prevTotalCycles = 0n;
+    void this.pullFrame("sim_reset", {});
   }
 
   public setBreakpoint(addr: number, enabled: boolean) {
@@ -116,7 +134,7 @@ export class TauriSimulatorBackend {
       const budget = Math.max(1, Math.floor((dtMs * (this.clockHz / 12) / 1000) * this.speedMultiplier));
       this.inFlight = true;
       invoke<ArrayBuffer>("sim_run_frame", { budget })
-        .then((buf) => this.handleBinaryFrame(buf, budget))
+        .then((buf) => this.handleBinaryFrame(buf))
         .finally(() => {
           this.inFlight = false;
         });
