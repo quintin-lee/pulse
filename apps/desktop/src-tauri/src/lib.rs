@@ -15,6 +15,8 @@ struct SimInner {
     mcu: Mcu,
     last_status: u8,
     debug_map: DebugMap,
+    /// 最近一次加载写入 ROM 的字节数
+    rom_bytes: usize,
 }
 
 pub struct SimState {
@@ -29,6 +31,7 @@ impl SimState {
                 mcu: Mcu::new(),
                 last_status: 0,
                 debug_map: DebugMap::default(),
+                rom_bytes: 0,
             })),
             watcher: Mutex::new(None),
         }
@@ -71,10 +74,12 @@ fn sim_load_hex_file(
 
     let frame = {
         let mut guard = state.inner.lock().unwrap();
-        guard
+        let n = guard
             .mcu
             .load_hex(&hex_text)
             .map_err(|e| format!("Intel HEX 解析失败: {e:?}"))?;
+        guard.rom_bytes = n;
+        guard.debug_map = DebugMap::default();
         guard.last_status = 0;
         pack_frame(&mut guard.mcu, 0)
     };
@@ -115,6 +120,7 @@ fn sim_load_hex_file(
             if let Ok(content) = std::fs::read_to_string(&target_file) {
                 let mut guard = shared_inner.lock().unwrap();
                 if let Ok(bytes) = guard.mcu.load_hex(&content) {
+                    guard.rom_bytes = bytes;
                     guard.last_status = 0;
                     let _ = app_handle.emit(
                         "pulse51://hex-reloaded",
@@ -135,6 +141,41 @@ fn sim_load_hex_file(
     }
 
     Ok(Response::new(frame))
+}
+
+/// 加载前端传入的 Intel HEX 文本（浏览器文件选择 / 拖拽），停止旧的文件热重载监听
+#[tauri::command]
+fn sim_load_hex_text(hex: String, state: State<'_, SimState>) -> Result<Response, String> {
+    *state.watcher.lock().unwrap() = None;
+    let mut guard = state.inner.lock().unwrap();
+    let n = guard
+        .mcu
+        .load_hex(&hex)
+        .map_err(|e| format!("Intel HEX 解析失败: {e:?}"))?;
+    guard.rom_bytes = n;
+    guard.debug_map = DebugMap::default();
+    guard.last_status = 0;
+    Ok(Response::new(pack_frame(&mut guard.mcu, 0)))
+}
+
+/// 最近一次加载写入 ROM 的字节数
+#[tauri::command]
+fn sim_rom_bytes(state: State<'_, SimState>) -> usize {
+    state.inner.lock().unwrap().rom_bytes
+}
+
+/// 读取拖入窗口的 board.json（仅允许 .json 扩展名，上限 1 MiB）
+#[tauri::command]
+fn sim_read_board_json(path: String) -> Result<String, String> {
+    let p = PathBuf::from(&path);
+    if p.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("json")) != Some(true) {
+        return Err("仅支持 .json 板卡配置文件".into());
+    }
+    let meta = std::fs::metadata(&p).map_err(|e| format!("无法读取 {path}: {e}"))?;
+    if meta.len() > 1024 * 1024 {
+        return Err("board.json 超过 1 MiB".into());
+    }
+    std::fs::read_to_string(&p).map_err(|e| format!("读取 {path} 失败: {e}"))
 }
 
 #[tauri::command]
@@ -242,8 +283,9 @@ fn sim_compile_and_load_c(
     let hex = std::fs::read_to_string(&ihx_path).map_err(|e| e.to_string())?;
     let cdb = std::fs::read_to_string(&cdb_path).unwrap_or_default();
 
+    *state.watcher.lock().unwrap() = None;
     let mut guard = state.inner.lock().unwrap();
-    guard.mcu.load_hex(&hex).map_err(|e| format!("{e:?}"))?;
+    guard.rom_bytes = guard.mcu.load_hex(&hex).map_err(|e| format!("{e:?}"))?;
     guard.debug_map = DebugMap::parse_cdb(&cdb);
     guard.last_status = 0;
 
@@ -311,6 +353,9 @@ pub fn run() {
         .manage(SimState::new())
         .invoke_handler(tauri::generate_handler![
             sim_load_hex_file,
+            sim_load_hex_text,
+            sim_rom_bytes,
+            sim_read_board_json,
             sim_run_frame,
             sim_step,
             sim_reset,

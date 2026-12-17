@@ -2,7 +2,7 @@
 
 [![Rust](https://img.shields.io/badge/language-Rust-orange.svg)](https://www.rust-lang.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-20%20passed-brightgreen.svg)](.)
+[![Tests](https://img.shields.io/badge/tests-21%20passed-brightgreen.svg)](.)
 
 Pulse51 是一个用 Rust 编写的 **零外部依赖**、**WASM/no_std 友好** 的 8051 微控制器循环准确仿真器。支持帧批处理运行循环、惰性同步定时器、两级中断控制器、完整 255 条操作码分派表、UART 串行 I/O、WASM 绑定、Web 前端虚拟硬件渲染、Tauri 桌面应用、C 源码级调试及 SDCC 工具链差分测试。
 
@@ -46,6 +46,7 @@ Pulse51/
 |------|------|------|
 | Rust | 稳定版 | 核心库、CLI、Tauri 后端 |
 | `wasm32-unknown-unknown` | rustup target | Web 前端 WASM 编译 |
+| wasm-pack | 任意 | `pnpm build:wasm` 生成 WASM 绑定 |
 | Node.js | 18+ | 前端依赖 |
 | pnpm | 9.15.0 | 前端包管理 |
 | sdcc | 稳定版 | C 固件编译、差分测试参考 |
@@ -70,11 +71,15 @@ cargo test -p pulse51-core
 ### 2. 启动 Web 前端 (WASM 后端)
 
 ```bash
+cargo install wasm-pack      # 首次
 pnpm install
+pnpm build:wasm              # 生成 apps/web/src/wasm/
 pnpm dev:web
 ```
 
-> WASM 实际编译需先安装 `wasm32-unknown-unknown` target（`cargo check` 无需该 target 即可通过）。
+打开页面后点 **打开固件** 加载 `.hex` / `.ihx`（可先试 `examples/firmware/marquee_uart.hex`），点 **运行**（F5）。侧栏提供寄存器、反汇编（点击槽位设断点）和串口终端。
+
+> 用 SDCC 编译自己的程序：`sdcc -mmcs51 main.c` 生成 `main.ihx`。
 
 ### 3. 运行 CLI 差分测试
 

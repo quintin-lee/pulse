@@ -2,27 +2,24 @@ import {
   EventKind,
   decodeEvents,
   decodeSnapshot,
-  type CpuSnapshot,
-  type SimEvent,
   type WorkerCommand,
   type WorkerMessage,
 } from "./protocol";
+import type { FramePayload, HexLoadedInfo, SimulatorBackend } from "./types";
 
-export interface FramePayload {
-  snapshot: CpuSnapshot;
-  events: SimEvent[];
-  frameCycles: number;
-}
+export type { FramePayload };
 
-export class WasmSimulatorBackend {
+export class WasmSimulatorBackend implements SimulatorBackend {
+  public readonly kind = "wasm" as const;
   private worker: Worker;
   private running = false;
   private inFlight = false;
   private rafId = 0;
   private lastTs = 0;
-  private pendingDisasm?: (value: string) => void;
+  private disasmQueue: Array<{ resolve: (v: string) => void; reject: (e: Error) => void }> = [];
+  private pendingLoad?: { resolve: (n: number) => void; reject: (e: Error) => void; source: string };
 
-  // 默认 11.0592MHz 12T（921,600 机器周期/秒），支持前端滑块动态变速
+  // 默认 11.0592MHz 12T（921,600 机器周期/秒）
   public clockHz = 11_059_200;
   public speedMultiplier = 1.0;
 
@@ -34,12 +31,15 @@ export class WasmSimulatorBackend {
   public onUartTx?: (text: string, rawBytes: Uint8Array) => void;
   public onBreakpoint?: (pc: number) => void;
   public onError?: (msg: string) => void;
+  public onHexLoaded?: (info: HexLoadedInfo) => void;
+  public onRunStateChange?: (running: boolean) => void;
 
   constructor() {
     this.worker = new Worker(new URL("./sim.worker.ts", import.meta.url), {
       type: "module",
     });
     this.worker.onmessage = (e: MessageEvent<WorkerMessage>) => this.handleMessage(e.data);
+    this.worker.onerror = (e) => this.onError?.(`Worker 启动失败: ${e.message}`);
   }
 
   private send(cmd: WorkerCommand, transfer: Transferable[] = []) {
@@ -51,59 +51,81 @@ export class WasmSimulatorBackend {
       case "ready":
         this.onReady?.();
         break;
-      case "error":
-        this.running = false;
-        this.inFlight = false;
-        this.onError?.(msg.message);
+      case "loaded": {
+        const p = this.pendingLoad;
+        this.pendingLoad = undefined;
+        if (p) {
+          p.resolve(msg.bytes);
+          this.onHexLoaded?.({ source: p.source, bytes: msg.bytes });
+        }
         break;
+      }
+      case "error": {
+        this.setRunning(false);
+        this.inFlight = false;
+        const p = this.pendingLoad;
+        this.pendingLoad = undefined;
+        if (p) p.reject(new Error(msg.message));
+        else this.onError?.(msg.message);
+        break;
+      }
       case "frame": {
         this.inFlight = false;
         const snapshot = decodeSnapshot(msg.snapshot);
         const events = decodeEvents(msg.events);
 
-        // 提取串口发送字节并桥接到终端
         const txBytes: number[] = [];
         for (const ev of events) {
           if (ev.kind === EventKind.UartTx) txBytes.push(ev.value);
         }
         if (txBytes.length > 0 && this.onUartTx) {
           const raw = new Uint8Array(txBytes);
-          const text = this.textDecoder.decode(raw, { stream: true });
-          this.onUartTx(text, raw);
+          this.onUartTx(this.textDecoder.decode(raw, { stream: true }), raw);
         }
 
-        // 命中断点自动暂停
         if (snapshot.status === 1) {
           this.pause();
           this.onBreakpoint?.(snapshot.pc);
         }
-
         this.onFrame?.({ snapshot, events, frameCycles: msg.frameCycles });
         break;
       }
-      case "disasm": {
-        this.pendingDisasm?.(msg.tsv);
-        this.pendingDisasm = undefined;
+      case "disasm":
+        this.disasmQueue.shift()?.resolve(msg.tsv);
         break;
-      }
     }
   }
 
-  public loadHex(hex: string) {
+  private setRunning(v: boolean) {
+    if (this.running === v) return;
+    this.running = v;
+    this.onRunStateChange?.(v);
+  }
+
+  public isRunning() {
+    return this.running;
+  }
+
+  public loadHexText(hex: string, source: string): Promise<number> {
     this.pause();
-    this.send({ type: "loadHex", hex });
+    this.pendingLoad?.reject(new Error("被新的加载请求取代"));
+    return new Promise((resolve, reject) => {
+      this.pendingLoad = { resolve, reject, source };
+      this.send({ type: "loadHex", hex });
+    });
   }
 
   public play() {
     if (this.running) return;
-    this.running = true;
+    this.setRunning(true);
     this.lastTs = performance.now();
-    this.loop(this.lastTs);
+    this.rafId = requestAnimationFrame(this.loop);
   }
 
   public pause() {
-    this.running = false;
+    this.setRunning(false);
     if (this.rafId) cancelAnimationFrame(this.rafId);
+    this.rafId = 0;
   }
 
   public step() {
@@ -129,18 +151,11 @@ export class WasmSimulatorBackend {
     this.send({ type: "setKeypadMask", port, mask });
   }
 
-  /** 反汇编从 start_pc 开始的 count 条指令，返回 TSV 文本 */
+  /** 反汇编从 start_pc 开始的 count 条指令，返回 TSV 文本（Worker 按序应答） */
   public disassemble(startPc: number, count: number): Promise<string> {
     return new Promise((resolve, reject) => {
-      this.pendingDisasm = resolve;
+      this.disasmQueue.push({ resolve, reject });
       this.send({ type: "disassemble", start_pc: startPc, count });
-      // 超时保护
-      setTimeout(() => {
-        if (this.pendingDisasm) {
-          this.pendingDisasm = undefined;
-          reject(new Error("disassemble timeout"));
-        }
-      }, 5000);
     });
   }
 
@@ -157,7 +172,7 @@ export class WasmSimulatorBackend {
     this.lastTs = now;
 
     if (!this.inFlight && dtMs > 0) {
-      const cyclesPerMs = (this.clockHz / 12) / 1000;
+      const cyclesPerMs = this.clockHz / 12 / 1000;
       const budget = Math.max(1, Math.floor(dtMs * cyclesPerMs * this.speedMultiplier));
       this.inFlight = true;
       this.send({ type: "runFrame", budget });
@@ -168,5 +183,7 @@ export class WasmSimulatorBackend {
   public dispose() {
     this.pause();
     this.worker.terminate();
+    for (const d of this.disasmQueue) d.reject(new Error("backend disposed"));
+    this.disasmQueue = [];
   }
 }
