@@ -7,7 +7,6 @@ import {
   type WorkerCommand,
   type WorkerMessage,
 } from "./protocol";
-
 export interface FramePayload {
   snapshot: CpuSnapshot;
   events: SimEvent[];
@@ -21,7 +20,8 @@ type PendingReq =
   | { kind: "lookupPc"; resolve: (v: string) => void }
   | { kind: "toggleSourceBreakpoint"; resolve: (v: number) => void }
   | { kind: "stepSource"; resolve: () => void }
-  | { kind: "getGlobals"; resolve: (v: string) => void };
+  | { kind: "getGlobals"; resolve: (v: string) => void }
+  | { kind: "fetchFrame"; resolve: (v: Uint8Array) => void };
 
 export class WasmSimulatorBackend {
   private worker: Worker;
@@ -168,6 +168,14 @@ export class WasmSimulatorBackend {
         }
         break;
       }
+      case "fetchFrame": {
+        const req = this.pendingReqs.get(msg.reqId);
+        if (req && req.kind === "fetchFrame") {
+          req.resolve(msg.snapshot);
+          this.pendingReqs.delete(msg.reqId);
+        }
+        break;
+      }
     }
   }
 
@@ -284,6 +292,15 @@ export class WasmSimulatorBackend {
       "getGlobals",
       (reqId) => ({ type: "getGlobals", reqId }),
       (tsv: string) => tsv,
+    );
+  }
+
+  /** 按需拉取最新 404B 快照（零周期推进），供寄存器面板双击改值后局部刷新 */
+  public fetchSnapshot(): Promise<CpuSnapshot> {
+    return this.withReq(
+      "fetchFrame",
+      (reqId) => ({ type: "fetchFrame", reqId }),
+      (buf: Uint8Array) => decodeSnapshot(buf),
     );
   }
 

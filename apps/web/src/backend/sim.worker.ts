@@ -106,6 +106,15 @@ self.onmessage = (e: MessageEvent<WorkerCommand>) => {
         post({ type: "disasm", tsv, reqId: cmd.reqId });
         break;
       }
+      case "fetchFrame": {
+        // 按需拉取最新快照（零周期推进），供寄存器监视器双击改值后局部刷新
+        const frame = sim.take_frame();
+        post(
+          { type: "fetchFrame", reqId: cmd.reqId, snapshot: frame },
+          [frame.buffer],
+        );
+        break;
+      }
     }
   } catch (err) {
     post({ type: "error", message: String(err) });

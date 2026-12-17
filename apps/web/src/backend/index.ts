@@ -1,6 +1,6 @@
 import { TauriSimulatorBackend } from "./tauriBackend";
 import { WasmSimulatorBackend } from "./wasmBackend";
-import type { FramePayload } from "./wasmBackend";
+import type { CpuSnapshot, FramePayload } from "./protocol";
 
 /** 统一前后端调试接口（WASM Worker 与 Tauri invoke 双实现，方法签名完全一致） */
 export interface SimulatorBackend {
@@ -38,6 +38,8 @@ export interface SimulatorBackend {
   stepSource(mode: 0 | 1 | 2): Promise<void>;
   /** 获取 .cdb 全局变量表 TSV："name\tspace\taddr" */
   getGlobals(): Promise<string>;
+  /** 按需拉取最新 404B 快照（零周期推进），供寄存器面板双击改值后局部刷新 */
+  fetchSnapshot(): Promise<CpuSnapshot>;
 
   dispose(): void;
 }
@@ -50,4 +52,4 @@ export function createSimulatorBackend(): SimulatorBackend {
   return isTauriEnv() ? new TauriSimulatorBackend() : new WasmSimulatorBackend();
 }
 
-export type { FramePayload };
+export type { CpuSnapshot, FramePayload };

@@ -11,7 +11,7 @@ apps/web/
 ├── vite.config.ts
 └── src/
     ├── main.tsx          # Preact 渲染入口
-    ├── App.tsx           # 主应用：后端初始化、画布、控制按钮、固件/示例加载
+    ├── App.tsx           # 主应用：后端初始化、画布、控制按钮、寄存器面板、固件/示例加载
     ├── examples/
     │   ├── firmware.ts   # 4 个内置示例固件（内嵌 Intel HEX 文本）
     │   ├── src/          # 示例 C 源文件（sdcc 编译）
@@ -21,7 +21,9 @@ apps/web/
     │   ├── protocol.ts   # 二进制协议 TS 类型 + 解码器
     │   ├── wasmBackend.ts # WASM 后端实现 (Web Worker)
     │   ├── tauriBackend.ts # Tauri 后端实现 (桌面共用代码)
-    │   └── sim.worker.ts  # Web Worker：承载 WasmSimulator，处理帧循环
+    │   └── sim.worker.ts  # Web Worker：承载 WasmSimulator，处理帧循环与 fetchFrame 请求
+    ├── components/
+    │   └── RegisterPanel.tsx # 寄存器/PSW/SFR/端口实时监视 + 变化高亮 + 速度倍率 + 双击改值
     ├── devices/
     │   ├── types.ts        # VirtualDevice 接口定义
     │   ├── boardRenderer.ts # 画布底板与设备容器
@@ -75,6 +77,7 @@ WASM 后端运行在专属 Web Worker 中，避免阻塞主线程渲染：
 | `setPortKeypadMask(port, mask)` | 设置矩阵键盘按键掩码 |
 | `sendUartText(text)` | 向串口 RX FIFO 注入文本 |
 | `disassemble(startPc, count)` | 反汇编指定范围指令，返回 TSV |
+| `fetchSnapshot()` | 按需拉取最新 404B 快照（零周期推进），用于双击改值后局部刷新 |
 | `dispose()` | 释放 Worker / 后端资源 |
 
 ### 2.4 帧循环与时序
@@ -158,6 +161,26 @@ export interface VirtualDevice {
 4. 渲染控制按钮栏（运行 / 暂停 / 单步 / 复位）和 PC / 断点状态栏。
 5. 处理画布指针交互（矩阵键盘点击）与滚轮缩放（逻辑分析仪）。
 6. 工具栏：内置示例固件下拉（自动切换推荐板卡）、本地 .hex/.ihx 文件选择、拖拽导入 .json/.hex/.ihx/.cdb。
+
+## 5.5 寄存器面板 (`components/RegisterPanel.tsx`)
+
+右侧固定宽度（340px）的实时监视面板，与画布并排布局，每帧由 `onFrame` 回调驱动 `lastSnapshot` 状态更新。
+
+**监视项**（变化时黄闪高亮）：
+- **核心寄存器**：PC、ACC(A)、B、SP、DPTR（DPH:DPL 拼接）
+- **PSW 位拆解**：CY / AC / F0 / RS1 / RS0 / OV / – / P（8 格彩色方块）
+- **寄存器组**：当前组 R0–R7（IRAM `bank*8..bank*8+7`，bank = `(PSW>>3)&3`）
+- **端口**：P0–P3 Pin / Latch 双行，8 位二进制 + 十六进制
+- **核心 SFR**：SP / PCON / TMOD / TCON / TH0 / TL0 / TH1 / TL1 / SCON / IE / IP（双击可改，暂停态）
+- **中断活动掩码**：bit0=INT0, bit1=INT1, bit2=T0, bit3=T1, bit4=UART
+- **统计**：累计机器周期、等效时间（12T 时钟换算）、实际 FPS（每秒采样）
+
+**速度倍率**：`SPEED_STEPS = [0.1, 0.25, 0.5, 1, 2, 5]`，滑块直接写 `backend.speedMultiplier`，无需额外接线；`loop()` 中 `budget = floor(dtMs × cyclesPerMs × speedMultiplier)` 即时生效。
+
+**双击改值**（仅暂停态允许，`running` 由 App.tsx 状态驱动）：
+1. 双击 SFR 单元格 → 弹出输入框（hex 0–FF）
+2. 确认 → `backend.writeRegisterOrMem(1, addr, value)`
+3. `backend.fetchSnapshot()` 局部刷新（零周期推进，不触发帧循环副作用）
 
 ## 6. 使用方法
 
