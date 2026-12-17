@@ -1,1 +1,1 @@
-{}
+{"core-capabilities":{"identifier":"core-capabilities","description":"Pulse51 桌面端核心能力","local":true,"windows":["*"],"permissions":["core:default","dialog:default"]}}
