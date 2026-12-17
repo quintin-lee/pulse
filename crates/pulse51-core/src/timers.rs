@@ -10,7 +10,7 @@ pub const TCON_TR0: u8 = 0x10;
 impl Mcu {
     /// 判断定时器 0 或 1 当前是否处于内部时钟计数状态
     #[inline(always)]
-    fn is_timer_running(&self, idx: usize) -> bool {
+    pub(crate) fn is_timer_running(&self, idx: usize) -> bool {
         let tcon = self.sfr[(TCON - 0x80) as usize];
         let tmod = self.sfr[(TMOD - 0x80) as usize];
         let (tr_mask, shift, int_pin_bit) = if idx == 0 {
@@ -42,14 +42,18 @@ impl Mcu {
                 self.advance_timer(0, delta);
             }
             if self.is_timer_running(1) {
-                self.advance_timer(1, delta);
+                let t1_ovf = self.advance_timer(1, delta);
+                if t1_ovf > 0 {
+                    self.uart_on_timer1_overflows(t1_ovf);
+                }
             }
             self.last_timer_sync = self.total_cycles;
         }
         self.recalc_next_event_cycle();
     }
 
-    fn advance_timer(&mut self, idx: usize, delta: u64) {
+    /// 推进定时器并返回产生的溢出次数（Mode 2 下可为 >1）
+    fn advance_timer(&mut self, idx: usize, delta: u64) -> u64 {
         let tmod = self.sfr[(TMOD - 0x80) as usize];
         let mode = if idx == 0 { tmod & 0x03 } else { (tmod >> 4) & 0x03 };
         let (tl_idx, th_idx, tf_mask) = if idx == 0 {
@@ -60,28 +64,32 @@ impl Mcu {
 
         let mut tl = self.sfr[tl_idx];
         let mut th = self.sfr[th_idx];
-        let mut overflowed = false;
+        let mut ovf_count: u64 = 0;
 
         match mode {
             // Mode 0: 13 位定时器（TH 为高 8 位，TL 低 5 位为低 5 位）
             0 => {
+                let limit: u64 = 8192;
                 let cur = ((th as u64) << 5) | ((tl & 0x1F) as u64);
                 let total = cur + delta;
-                if total >= 8192 {
-                    overflowed = true;
+                ovf_count = total / limit;
+                if ovf_count > 0 {
+                    self.sfr[(TCON - 0x80) as usize] |= tf_mask;
                 }
-                let next = total & 0x1FFF;
+                let next = total % limit;
                 th = (next >> 5) as u8;
                 tl = (tl & 0xE0) | ((next & 0x1F) as u8);
             }
             // Mode 1: 16 位定时器
             1 => {
+                let limit: u64 = 65536;
                 let cur = ((th as u64) << 8) | (tl as u64);
                 let total = cur + delta;
-                if total >= 65536 {
-                    overflowed = true;
+                ovf_count = total / limit;
+                if ovf_count > 0 {
+                    self.sfr[(TCON - 0x80) as usize] |= tf_mask;
                 }
-                let next = total & 0xFFFF;
+                let next = total % limit;
                 th = (next >> 8) as u8;
                 tl = (next & 0xFF) as u8;
             }
@@ -91,10 +99,10 @@ impl Mcu {
                 if delta < first_ovf {
                     tl = (tl as u64 + delta) as u8;
                 } else {
-                    overflowed = true;
-                    let rem = delta - first_ovf;
+                    ovf_count = 1 + (delta - first_ovf) / (256 - (th as u64));
                     let period = 256 - (th as u64); // 恒在 1..=256 之间
-                    tl = (th as u64 + (rem % period)) as u8;
+                    self.sfr[(TCON - 0x80) as usize] |= tf_mask;
+                    tl = (th as u64 + ((delta - first_ovf) % period)) as u8;
                 }
             }
             // Mode 3（双 8 位拆分模式）预留
@@ -103,21 +111,28 @@ impl Mcu {
 
         self.sfr[tl_idx] = tl;
         self.sfr[th_idx] = th;
-        if overflowed {
-            self.sfr[(TCON - 0x80) as usize] |= tf_mask;
-        }
+        ovf_count
     }
 
     /// 计算最近一次定时器溢出发生的绝对周期数
     pub fn recalc_next_event_cycle(&mut self) {
+        let ie = self.sfr[(crate::memory::IE - 0x80) as usize];
         let mut min_rem = u64::MAX;
-        for idx in 0..2 {
-            if let Some(rem) = self.cycles_until_overflow(idx) {
-                if rem < min_rem {
-                    min_rem = rem;
-                }
+
+        if let Some(rem) = self.cycles_until_overflow(0) {
+            min_rem = min_rem.min(rem);
+        }
+        // 关键优化：Timer 1 仅在开启中断（ET1=1）时按每次溢出唤醒；
+        // 作为波特率发生器（ET1=0）时，由下方 cycles_until_uart_event 接管唤醒！
+        if (ie & 0x08) != 0 {
+            if let Some(rem) = self.cycles_until_overflow(1) {
+                min_rem = min_rem.min(rem);
             }
         }
+        if let Some(rem) = self.cycles_until_uart_event() {
+            min_rem = min_rem.min(rem);
+        }
+
         self.next_event_cycle = if min_rem == u64::MAX {
             u64::MAX
         } else {

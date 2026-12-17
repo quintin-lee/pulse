@@ -5,6 +5,7 @@ pub mod loader;
 pub mod memory;
 pub mod opcodes;
 pub mod timers;
+pub mod uart;
 
 pub use cpu::{Mcu, RunStatus};
 pub use events::{EventKind, SimEvent};
@@ -96,5 +97,46 @@ mod tests {
         assert_eq!(mcu.sfr[(crate::memory::TL0 - 0x80) as usize], 0xFE);
         assert_ne!(mcu.sfr[(crate::memory::TCON - 0x80) as usize] & crate::timers::TCON_TF0, 0);
         assert_eq!(mcu.next_event_cycle, 8); // 下一次溢出在周期 8
+    }
+
+    #[test]
+    fn test_uart_mode1_9600bps_cycle_exact_tx_rx() {
+        use crate::memory::{SCON, SBUF, TCON, TH1, TL1, TMOD};
+        use crate::timers::TCON_TR1;
+        use crate::uart::{PCON_SMOD, SCON_RI, SCON_TI};
+
+        let mut mcu = Mcu::new();
+        // 配置 Timer 1 Mode 2 (0x20), TH1 = TL1 = 0xFD (周期 3), SMOD = 0
+        // 配置 SCON = 0x50 (Mode 1 + REN=1), 启动 TR1 = 1 (0x40)
+        mcu.write_sfr(TMOD, 0x20);
+        mcu.write_sfr(TH1, 0xFD);
+        mcu.write_sfr(TL1, 0xFD);
+        mcu.write_sfr(SCON, 0x50);
+        mcu.write_sfr(TCON, TCON_TR1);
+
+        // 1. 触发发送 'A' (0x41)，同时宿主机注入接收 'Z' (0x5A)
+        mcu.write_sfr(SBUF, b'A');
+        assert!(mcu.uart_inject_rx(b'Z'));
+
+        // 精确验证：10 bit * 32 ovf * 3 cycles = 960 机器周期
+        assert_eq!(mcu.next_event_cycle, 960);
+
+        // 跑 959 个周期（全是 NOP，每条 1 周期）：尚未完成
+        mcu.run_cycles(959);
+        assert_eq!(mcu.read_sfr(SCON) & SCON_TI, 0);
+        assert_eq!(mcu.read_sfr(SCON) & SCON_RI, 0);
+
+        // 再跑 1 个周期（到达第 960 周期）：TI 与 RI 同步置位！
+        mcu.run_cycles(1);
+        let scon = mcu.read_sfr(SCON);
+        assert_ne!(scon & SCON_TI, 0);
+        assert_ne!(scon & SCON_RI, 0);
+        assert_eq!(mcu.read_sfr(SBUF), b'Z'); // 读 SBUF 得到 RX 缓冲而非 TX 的 'A'
+
+        // 验证事件队列收到宿主机可消费的 UartTx('A')
+        let events = mcu.events.as_slice();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, crate::events::EventKind::UartTx);
+        assert_eq!(events[0].value, b'A');
     }
 }

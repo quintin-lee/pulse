@@ -2,6 +2,7 @@ use crate::events::{EventKind, EventRingBuffer};
 use crate::loader::{load_intel_hex, HexError};
 use crate::memory::{PortState, SP};
 use crate::opcodes::OPCODE_TABLE;
+use crate::uart::UartState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunStatus {
@@ -24,6 +25,7 @@ pub struct Mcu {
     pub irq_delay: bool,
     pub breakpoints: [u64; 1024],
     pub events: EventRingBuffer,
+    pub uart: UartState,
 }
 
 impl Mcu {
@@ -43,6 +45,7 @@ impl Mcu {
             irq_delay: false,
             breakpoints: [0; 1024],
             events: EventRingBuffer::new(),
+            uart: UartState::new(),
         };
         mcu.reset();
         mcu
@@ -61,6 +64,7 @@ impl Mcu {
         self.irq_active_mask = 0;
         self.irq_delay = false;
         self.events.clear();
+        self.uart.reset();
     }
 
     pub fn load_hex(&mut self, hex: &str) -> Result<usize, HexError> {

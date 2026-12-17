@@ -6,6 +6,7 @@ pub const P0: u8 = 0x80;
 pub const SP: u8 = 0x81;
 pub const DPL: u8 = 0x82;
 pub const DPH: u8 = 0x83;
+pub const PCON: u8 = 0x87;
 pub const TCON: u8 = 0x88;
 pub const TMOD: u8 = 0x89;
 pub const TL0: u8 = 0x8A;
@@ -57,6 +58,14 @@ impl Mcu {
             P1 => self.ports[1].read_pin(),
             P2 => self.ports[2].read_pin(),
             P3 => self.ports[3].read_pin(),
+            SBUF => {
+                self.sync_timers();
+                self.uart.rx_buf
+            }
+            SCON => {
+                self.sync_timers();
+                self.sfr[(SCON - 0x80) as usize]
+            }
             TCON | TL0 | TL1 | TH0 | TH1 => {
                 self.sync_timers();
                 self.sfr[(addr - 0x80) as usize]
@@ -112,10 +121,19 @@ impl Mcu {
                 self.update_parity(val);
             }
             SBUF => {
-                self.sfr[(SBUF - 0x80) as usize] = val;
-                let offset = (self.total_cycles - self.frame_start_cycle) as u32;
-                self.events.push(offset, EventKind::UartTx, 0, val);
-                // TODO: 接入波特率状态机，在目标周期后置位 TI
+                // SBUF 物理双缓冲：写走 TX 移位器，不写入 sfr[0x19]
+                self.uart_start_tx(val);
+            }
+            SCON => {
+                self.sync_timers();
+                self.sfr[(SCON - 0x80) as usize] = val;
+                self.uart_try_start_rx(); // 软件置位 REN=1 或清 RI 时，立即尝试接收队列中等待的字节
+                self.recalc_next_event_cycle();
+            }
+            PCON => {
+                self.sync_timers();
+                self.sfr[(PCON - 0x80) as usize] = val;
+                self.recalc_next_event_cycle();
             }
             IE | IP => {
                 self.sfr[(addr - 0x80) as usize] = val;
