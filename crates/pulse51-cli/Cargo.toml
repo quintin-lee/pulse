@@ -1,0 +1,7 @@
+[package]
+name = "pulse51-cli"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+pulse51-core = { path = "../pulse51-core" }

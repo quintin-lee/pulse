@@ -2229,6 +2229,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pulse51-cli"
+version = "0.1.0"
+dependencies = [
+ "pulse51-core",
+]
+
+[[package]]
 name = "pulse51-core"
 version = "0.1.0"
 
