@@ -1,0 +1,55 @@
+{
+  "version": "1.0",
+  "id": "classic-stc89c52",
+  "name": "经典 51 学习板 (11.0592MHz)",
+  "mcu": {
+    "model": "8052",
+    "clockHz": 11059200,
+    "clockMode": "12T"
+  },
+  "canvas": {
+    "width": 560,
+    "height": 504
+  },
+  "devices": [
+    {
+      "id": "led-bar",
+      "type": "led-array",
+      "x": 16,
+      "y": 16,
+      "pins": { "port": "P1" },
+      "props": { "activeLow": true, "color": "#ff3b30" }
+    },
+    {
+      "id": "seg4",
+      "type": "seven-seg-4",
+      "x": 304,
+      "y": 16,
+      "pins": { "segments": "P0", "digits": "P2.0..3" },
+      "props": { "segActiveHigh": true, "digActiveLow": true }
+    },
+    {
+      "id": "lcd",
+      "type": "lcd1602",
+      "x": 16,
+      "y": 112,
+      "pins": { "data": "P0", "rs": "P2.6", "rw": "P2.5", "e": "P2.7" }
+    },
+    {
+      "id": "keypad",
+      "type": "matrix-keypad",
+      "x": 344,
+      "y": 112,
+      "pins": { "port": "P3" },
+      "props": { "labels": ["1","2","3","A","4","5","6","B","7","8","9","C","*","0","#","D"] }
+    },
+    {
+      "id": "la-p1",
+      "type": "logic-analyzer",
+      "x": 16,
+      "y": 296,
+      "pins": { "port": "P1" },
+      "props": { "width": 520, "height": 192, "windowCycles": 10000 }
+    }
+  ]
+}

@@ -32,6 +32,9 @@ importers:
 
   apps/web:
     dependencies:
+      '@tauri-apps/api':
+        specifier: ^2.0.0
+        version: 2.13.0
       preact:
         specifier: ^10.25.0
         version: 10.29.8
