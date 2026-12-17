@@ -28,9 +28,9 @@ export class MatrixKeypadDevice implements VirtualDevice {
 
   constructor(config: MatrixKeypadConfig) {
     this.cfg = {
+      ...config,
       id: config.id ?? `keypad-p${config.port}`,
       labels: config.labels ?? DEFAULT_LABELS,
-      ...config,
     };
     this.id = this.cfg.id;
   }

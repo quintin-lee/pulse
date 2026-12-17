@@ -20,11 +20,11 @@ export class SevenSeg4Device implements VirtualDevice {
 
   constructor(config: SevenSeg4Config) {
     this.cfg = {
+      ...config,
       id: config.id ?? "seven-seg-4",
       digBitShift: config.digBitShift ?? 0,
       segActiveHigh: config.segActiveHigh ?? true,
       digActiveLow: config.digActiveLow ?? true,
-      ...config,
     };
     this.id = this.cfg.id;
   }

@@ -23,13 +23,13 @@ export class Lcd1602Device implements VirtualDevice {
 
   constructor(config: Lcd1602Config) {
     this.cfg = {
+      ...config,
       id: config.id ?? "lcd1602",
       dataPort: config.dataPort ?? 0,
       ctrlPort: config.ctrlPort ?? 2,
       rsBit: config.rsBit ?? 6,
       rwBit: config.rwBit ?? 5,
       eBit: config.eBit ?? 7,
-      ...config,
     };
     this.id = this.cfg.id;
   }
