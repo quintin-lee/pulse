@@ -388,14 +388,14 @@ fn op_mov_dir_ri<const I: usize>(mcu: &mut Mcu) -> u8 {
     let addr = mcu.read_rn(I);
     let val = mcu.read_indirect(addr);
     mcu.write_direct(dir, val);
-    1
+    2
 }
 
 fn op_mov_rn_dir<const N: usize>(mcu: &mut Mcu) -> u8 {
     let dir = mcu.fetch_u8();
     let val = mcu.read_direct(dir);
     mcu.write_rn(N, val);
-    1
+    2
 }
 
 fn op_xch_a_ri<const I: usize>(mcu: &mut Mcu) -> u8 {
@@ -445,7 +445,7 @@ fn op_movx_a_ri<const I: usize>(mcu: &mut Mcu) -> u8 {
     let addr = mcu.read_rn(I) as u16;
     let val = mcu.xram[addr as usize];
     mcu.write_sfr(ACC, val);
-    1
+    2
 }
 
 pub fn op_movx_a_dptr(mcu: &mut Mcu) -> u8 {
@@ -461,7 +461,7 @@ fn op_movx_ri_a<const I: usize>(mcu: &mut Mcu) -> u8 {
     let addr = mcu.read_rn(I) as u16;
     let val = mcu.read_sfr(ACC);
     mcu.xram[addr as usize] = val;
-    1
+    2
 }
 
 pub fn op_movx_dptr_a(mcu: &mut Mcu) -> u8 {
@@ -709,7 +709,7 @@ fn op_mov_ri_imm<const I: usize>(mcu: &mut Mcu) -> u8 {
     let imm = mcu.fetch_u8();
     let addr = mcu.read_rn(I);
     mcu.write_indirect(addr, imm);
-    2
+    1
 }
 
 // MOV direct, Rn  （0x88-0x8F）
@@ -717,7 +717,7 @@ fn op_mov_dir_rn<const N: usize>(mcu: &mut Mcu) -> u8 {
     let dir = mcu.fetch_u8();
     let val = mcu.read_rn(N);
     mcu.write_direct(dir, val);
-    1
+    2
 }
 
 // MOV @Ri, direct  （0xA6/0xA7）
@@ -726,7 +726,7 @@ fn op_mov_ri_dir<const I: usize>(mcu: &mut Mcu) -> u8 {
     let val = mcu.read_direct(dir);
     let addr = mcu.read_rn(I);
     mcu.write_indirect(addr, val);
-    1
+    2
 }
 
 // XCH A, Rn  （0xC8-0xCF）
