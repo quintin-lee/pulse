@@ -34,11 +34,11 @@ export class LogicAnalyzerDevice implements VirtualDevice {
 
   constructor(config: LogicAnalyzerConfig) {
     this.cfg = {
+      ...config,
       id: config.id ?? `la-p${config.port}`,
       width: config.width ?? 520,
       height: config.height ?? 192,
       windowCycles: config.windowCycles ?? 10_000,
-      ...config,
     };
     this.id = this.cfg.id;
     this.windowCycles = this.cfg.windowCycles;
