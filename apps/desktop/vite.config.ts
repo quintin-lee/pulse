@@ -7,6 +7,10 @@ export default defineConfig({
   build: {
     outDir: "../dist",
     emptyOutDir: true,
+    rollupOptions: {
+      // 桌面端 Tauri 环境不使用 WASM 后端，构建时无需解析 wasm 模块
+      external: (id: string) => id.startsWith("../wasm/"),
+    },
   },
   server: {
     port: 5173,
