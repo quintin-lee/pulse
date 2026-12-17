@@ -2,7 +2,7 @@
 
 [![Rust](https://img.shields.io/badge/language-Rust-orange.svg)](https://www.rust-lang.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-8%20passed-brightgreen.svg)](.)
+[![Tests](https://img.shields.io/badge/tests-20%20passed-brightgreen.svg)](.)
 
 Pulse51 是一个用 Rust 编写的 **零外部依赖**、**WASM/no_std 友好** 的 8051 微控制器循环准确仿真器。支持帧批处理运行循环、惰性同步定时器、两级中断控制器、完整 255 条操作码分派表、UART 串行 I/O、WASM 绑定、Web 前端虚拟硬件渲染、Tauri 桌面应用、C 源码级调试及 SDCC 工具链差分测试。
 

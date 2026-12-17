@@ -261,13 +261,26 @@ impl Mcu {
         self.iram[addr as usize] = val;
     }
 
+    /// 位读取（JB / JNB / MOV C,bit / ANL C,bit / ORL C,bit）：
+    /// 对端口读取**引脚**电平（与字节读 `MOV A, P1` 一致），动态 SFR 先同步。
     #[inline(always)]
     pub fn read_bit(&mut self, bit_addr: u8) -> bool {
         let mask = 1u8 << (bit_addr & 0x07);
         let byte = if bit_addr < 0x80 {
             self.iram[(0x20 + (bit_addr >> 3)) as usize]
         } else {
-            // 8051 位操作语义：读锁存器（含同步定时器/UART），不读外部引脚
+            self.read_sfr(bit_addr & 0xF8)
+        };
+        (byte & mask) != 0
+    }
+
+    /// 读-改-写位读取（CPL bit / JBC）：对端口读取**锁存器**，动态 SFR 先同步。
+    #[inline(always)]
+    pub fn read_bit_latch(&mut self, bit_addr: u8) -> bool {
+        let mask = 1u8 << (bit_addr & 0x07);
+        let byte = if bit_addr < 0x80 {
+            self.iram[(0x20 + (bit_addr >> 3)) as usize]
+        } else {
             self.read_sfr_rmw_sync(bit_addr & 0xF8)
         };
         (byte & mask) != 0
