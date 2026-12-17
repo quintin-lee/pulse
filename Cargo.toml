@@ -2,8 +2,8 @@
 resolver = "2"
 members = [
     "crates/pulse51-core",
+    "crates/pulse51-wasm",
     # 后续按阶段逐步取消注释：
-    # "crates/pulse51-wasm",
     # "crates/pulse51-cli",
     # "apps/desktop/src-tauri",
 ]
