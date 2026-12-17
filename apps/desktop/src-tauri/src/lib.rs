@@ -309,6 +309,7 @@ fn sim_step_source(mode: String, state: State<'_, SimState>) -> Response {
 pub fn run() {
     tauri::Builder::default()
         .manage(SimState::new())
+        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             sim_load_hex_file,
             sim_run_frame,

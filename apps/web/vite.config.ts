@@ -5,7 +5,7 @@ export default defineConfig({
   plugins: [preact()],
   root: __dirname,
   build: {
-    outDir: "../dist",
+    outDir: "dist",
     emptyOutDir: true,
   },
   server: {
