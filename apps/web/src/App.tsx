@@ -4,6 +4,7 @@ import { loadBoardFromConfig, type LoadedBoard } from "./board/loader";
 import { BOARD_PRESETS } from "./board/presets";
 import { validateBoardConfig, type BoardConfig } from "./board/schema";
 import { EXAMPLE_FIRMWARE, type ExampleFirmware } from "./examples/firmware";
+import RegisterPanel from "./components/RegisterPanel";
 
 const PRESET_IDS = Object.keys(BOARD_PRESETS);
 
@@ -19,6 +20,9 @@ export default function App() {
   const [dragActive, setDragActive] = useState(false);
   const [status, setStatus] = useState("初始化…");
   const [pc, setPc] = useState(0);
+  const [running, setRunning] = useState(false);
+  const [lastSnapshot, setLastSnapshot] = useState<import("./backend/index").CpuSnapshot | null>(null);
+  const [speed, setSpeed] = useState(1);
 
   /** 加载板卡到画布；保留后端实例，仅重建虚拟外设 */
   const applyBoardConfig = useCallback(
@@ -196,6 +200,7 @@ export default function App() {
 
     sim.onFrame = (payload: { snapshot: any }) => {
       setPc(payload.snapshot.pc);
+      setLastSnapshot(payload.snapshot);
       if (boardRef.current) {
         boardRef.current.renderer.onFrame(payload);
       }
@@ -204,11 +209,13 @@ export default function App() {
     sim.onBreakpoint = (bpPc: number) => {
       setStatus(`断点命中 PC=0x${bpPc.toString(16).padStart(4, "0")}`);
       sim.pause();
+      setRunning(false);
     };
 
     sim.onError = (msg: string) => {
       setStatus(`错误: ${msg}`);
       sim.pause();
+      setRunning(false);
     };
 
     setBackend(sim);
@@ -301,28 +308,28 @@ export default function App() {
             ))}
           </select>
           <button
-            onClick={() => backend?.play()}
+            onClick={() => { backend?.play(); setRunning(true); }}
             disabled={!backend}
             style={{ padding: "6px 14px", background: "#22c55e", border: "none", borderRadius: 6, color: "#fff", cursor: "pointer" }}
           >
             ▶ 运行
           </button>
           <button
-            onClick={() => backend?.pause()}
+            onClick={() => { backend?.pause(); setRunning(false); }}
             disabled={!backend}
             style={{ padding: "6px 14px", background: "#ef4444", border: "none", borderRadius: 6, color: "#fff", cursor: "pointer" }}
           >
             ■ 暂停
           </button>
           <button
-            onClick={() => backend?.step()}
+            onClick={() => { backend?.step(); setRunning(false); }}
             disabled={!backend}
             style={{ padding: "6px 14px", background: "#3b82f6", border: "none", borderRadius: 6, color: "#fff", cursor: "pointer" }}
           >
             ‣ 单步
           </button>
           <button
-            onClick={() => backend?.reset()}
+            onClick={() => { backend?.reset(); setRunning(false); setLastSnapshot(null); }}
             disabled={!backend}
             style={{ padding: "6px 14px", background: "#64748b", border: "none", borderRadius: 6, color: "#fff", cursor: "pointer" }}
           >
@@ -341,24 +348,30 @@ export default function App() {
         />
       </div>
 
-      {/* 右侧：说明 */}
-      <div style={{ width: 300, padding: 16, borderLeft: "1px solid #334155", background: "#161b22", overflow: "auto" }}>
-        <h2 style={{ fontSize: 16, marginTop: 0, color: "#38bdf8" }}>Pulse51 8051 仿真器</h2>
-        <p style={{ fontSize: 13, color: "#94a3b8" }}>
-          左侧画板由 board.json 声明式配置驱动，切换板卡时自动重建外设与画布监听。支持拖拽导入 .json / .hex / .ihx / .cdb，或从工具栏选择内置示例固件。
-        </p>
-        <ul style={{ fontSize: 13, color: "#cbd5e1", lineHeight: "1.6" }}>
-          <li><strong>支持外设类型：</strong> led-array、seven-seg-4、lcd1602、matrix-keypad、logic-analyzer</li>
-          <li><strong>内置示例固件：</strong> P1 流水灯、4 位数码管计数器、LCD1602 文字、UART 回显 + 键盘扫描</li>
-          <li><strong>本地固件：</strong> 拖拽 .hex/.ihx 文件到画布，或点击"加载固件"按钮选择</li>
-          <li><strong>调试信息：</strong> 拖拽 .cdb 文件加载 C 源码映射（Tauri 端由编译器生成）</li>
-          <li><strong>引脚表示：</strong> 人类可读 "P1"、"P2.6"、"P2.0..3"，自动解析端口与位偏移</li>
-          <li><strong>共享引脚提示：</strong> 多路复用仅给出温和警告，不阻断加载</li>
-          <li><strong>板卡切换：</strong> 下拉框切换预设，或拖拽 .json 导入自定义板卡</li>
-        </ul>
-        <p style={{ fontSize: 12, color: "#64748b", marginTop: 16 }}>
-          后端自动选择 Tauri（桌面）或 WASM（浏览器 Worker）。
-        </p>
+      {/* 右侧：寄存器面板 + 说明 */}
+      <div style={{ width: 340, padding: 16, borderLeft: "1px solid #334155", background: "#161b22", overflow: "auto", display: "flex", flexDirection: "column", gap: 16 }}>
+        <h2 style={{ fontSize: 16, margin: 0, color: "#38bdf8" }}>寄存器监视器</h2>
+        {backend && (
+          <RegisterPanel
+            backend={backend}
+            snapshot={lastSnapshot}
+            running={running}
+            onSpeedChange={setSpeed}
+          />
+        )}
+        <div style={{ borderTop: "1px solid #334155", paddingTop: 12 }}>
+          <h2 style={{ fontSize: 14, margin: "0 0 8px", color: "#38bdf8" }}>说明</h2>
+          <ul style={{ fontSize: 12, color: "#cbd5e1", lineHeight: "1.6", margin: 0, paddingLeft: 16 }}>
+            <li><strong>外设类型：</strong> led-array、seven-seg-4、lcd1602、matrix-keypad、logic-analyzer</li>
+            <li><strong>示例固件：</strong> P1 流水灯、4 位数码管计数器、LCD1602 文字、UART 回显 + 键盘扫描</li>
+            <li><strong>本地固件：</strong> 拖拽 .hex/.ihx 文件到画布，或点击"加载固件"按钮</li>
+            <li><strong>调试信息：</strong> 拖拽 .cdb 文件加载 C 源码映射（Tauri 端由编译器生成）</li>
+            <li><strong>双击改值：</strong> 暂停态下双击 SFR 可编辑，修改立即写入并刷新</li>
+          </ul>
+          <p style={{ fontSize: 11, color: "#64748b", marginTop: 8 }}>
+            后端自动选择 Tauri（桌面）或 WASM（浏览器 Worker）。
+          </p>
+        </div>
       </div>
     </div>
   );

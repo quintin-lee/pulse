@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { EventKind, decodeEvents, decodeSnapshot } from "./protocol";
+import { EventKind, decodeEvents, decodeSnapshot, type CpuSnapshot } from "./protocol";
 import type { FramePayload } from "./wasmBackend";
 
 const SNAPSHOT_BYTES = 404;
@@ -181,6 +181,15 @@ export class TauriSimulatorBackend {
   /** 获取 .cdb 全局变量表 TSV："name\tspace\taddr" */
   public async getGlobals(): Promise<string> {
     return invoke<string>("sim_get_globals");
+  }
+
+  /** 按需拉取最新 404B 快照（零周期推进），供寄存器面板双击改值后局部刷新 */
+  public async fetchSnapshot(): Promise<CpuSnapshot> {
+    // 复用 sim_reset 命令路径会重置 MCU，不可行；这里用 budget=0 的 sim_run_frame
+    // 仅拉取当前快照不推进周期，与 fetchFrame 语义对齐
+    const buf = await invoke<ArrayBuffer>("sim_run_frame", { budget: 0 });
+    const raw = new Uint8Array(buf);
+    return decodeSnapshot(raw.subarray(0, SNAPSHOT_BYTES));
   }
 
   private loop = (now: number) => {

@@ -39,7 +39,8 @@ export type WorkerCommand =
   | { type: "toggleSourceBreakpoint"; file: string; line: number; enabled: boolean; reqId: number }
   | { type: "stepSource"; mode: number; reqId: number }
   | { type: "getGlobals"; reqId: number }
-  | { type: "disassemble"; start_pc: number; count: number; reqId: number };
+  | { type: "disassemble"; start_pc: number; count: number; reqId: number }
+  | { type: "fetchFrame"; reqId: number };
 
 export type WorkerMessage =
   | { type: "ready" }
@@ -51,7 +52,8 @@ export type WorkerMessage =
   | { type: "lookupPc"; reqId: number; tsv: string }
   | { type: "toggleSourceBreakpoint"; reqId: number; addr: number }
   | { type: "stepSource"; reqId: number; status: number }
-  | { type: "getGlobals"; reqId: number; tsv: string };
+  | { type: "getGlobals"; reqId: number; tsv: string }
+  | { type: "fetchFrame"; reqId: number; snapshot: Uint8Array };
 
 export function decodeSnapshot(buf: Uint8Array): CpuSnapshot {
   const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
