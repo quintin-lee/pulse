@@ -3,7 +3,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use notify::{EventKind as NotifyKind, RecommendedWatcher, RecursiveMode, Watcher};
-use pulse51_core::{wire::pack_frame, Mcu, RunStatus};
+use pulse51_core::{
+    debug_map::{DebugMap, SourceStepMode},
+    wire::pack_frame, Mcu, RunStatus,
+};
 use serde::Serialize;
 use tauri::ipc::Response;
 use tauri::{AppHandle, Emitter, State};
@@ -11,6 +14,7 @@ use tauri::{AppHandle, Emitter, State};
 struct SimInner {
     mcu: Mcu,
     last_status: u8,
+    debug_map: DebugMap,
 }
 
 pub struct SimState {
@@ -24,6 +28,7 @@ impl SimState {
             inner: Arc::new(Mutex::new(SimInner {
                 mcu: Mcu::new(),
                 last_status: 0,
+                debug_map: DebugMap::default(),
             })),
             watcher: Mutex::new(None),
         }
@@ -34,6 +39,19 @@ impl SimState {
 struct HexReloadedPayload {
     path: String,
     bytes: usize,
+}
+
+#[derive(Serialize)]
+struct CompileResult {
+    ihx_path: String,
+    cdb_loaded: bool,
+    current_loc: Option<SourceLocDto>,
+}
+
+#[derive(Serialize)]
+struct SourceLocDto {
+    file: String,
+    line: u32,
 }
 
 /// 加载本地 .hex 文件，并可选开启文件变更自动热重载
@@ -198,6 +216,108 @@ fn sim_disassemble(start_pc: u16, count: usize, state: State<'_, SimState>) -> S
     pulse51_core::disasm::disasm_window_tsv(&guard.mcu.rom, start_pc, count)
 }
 
+/// 一键调用本地 sdcc --debug 编译 C 文件，并自动加载 .ihx 与 .cdb
+#[tauri::command]
+fn sim_compile_and_load_c(
+    c_path: String,
+    state: State<'_, SimState>,
+) -> Result<CompileResult, String> {
+    let src = PathBuf::from(&c_path);
+    let out_dir = src
+        .parent()
+        .ok_or("无效源文件路径")?
+        .join(".pulse51-build");
+    std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
+
+    let stem = src
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("main");
+    let ihx_path = out_dir.join(format!("{stem}.ihx"));
+    let cdb_path = out_dir.join(format!("{stem}.cdb"));
+
+    let out = std::process::Command::new("sdcc")
+        .args([
+            "-mmcs51",
+            "--debug",
+            "--model-small",
+            "-o",
+        ])
+        .arg(&ihx_path)
+        .arg(&src)
+        .output()
+        .map_err(|e| format!("无法执行 sdcc: {e}"))?;
+
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).into_owned());
+    }
+
+    let hex = std::fs::read_to_string(&ihx_path).map_err(|e| e.to_string())?;
+    let cdb = std::fs::read_to_string(&cdb_path).unwrap_or_default();
+
+    let mut guard = state.inner.lock().unwrap();
+    guard.mcu.load_hex(&hex).map_err(|e| format!("{e:?}"))?;
+    guard.debug_map = DebugMap::parse_cdb(&cdb);
+    guard.last_status = 0;
+
+    let current_loc = guard
+        .debug_map
+        .lookup_pc(guard.mcu.pc)
+        .map(|l| SourceLocDto {
+            file: l.file.clone(),
+            line: l.line,
+        });
+
+    Ok(CompileResult {
+        ihx_path: ihx_path.to_string_lossy().into_owned(),
+        cdb_loaded: !cdb.is_empty(),
+        current_loc,
+    })
+}
+
+/// 点击 C 源码行号设置/取消断点，返回实际绑定的 ROM 地址
+#[tauri::command]
+fn sim_toggle_source_breakpoint(
+    file: String,
+    line: u32,
+    enabled: bool,
+    state: State<'_, SimState>,
+) -> Option<u16> {
+    let mut guard = state.inner.lock().unwrap();
+    let addr = guard.debug_map.addr_for_line(&file, line)?;
+    guard.mcu.set_breakpoint(addr, enabled);
+    Some(addr)
+}
+
+/// 查找 PC 对应的 C 源码位置
+#[tauri::command]
+fn sim_lookup_pc(pc: u16, state: State<'_, SimState>) -> Option<SourceLocDto> {
+    let guard = state.inner.lock().unwrap();
+    guard.debug_map.lookup_pc(pc).map(|l| SourceLocDto {
+        file: l.file.clone(),
+        line: l.line,
+    })
+}
+
+/// C 源码级单步：mode = "into" | "over" | "out"，返回最新二进制帧
+#[tauri::command]
+fn sim_step_source(mode: String, state: State<'_, SimState>) -> Response {
+    let m = match mode.as_str() {
+        "over" => SourceStepMode::Over,
+        "out" => SourceStepMode::Out,
+        _ => SourceStepMode::Into,
+    };
+    let mut guard = state.inner.lock().unwrap();
+    let dbg = std::mem::take(&mut guard.debug_map);
+    let status = match guard.mcu.step_source(&dbg, m, 20_000) {
+        RunStatus::BudgetReached => 0,
+        RunStatus::BreakpointHit(_) => 1,
+    };
+    guard.debug_map = dbg;
+    guard.last_status = status;
+    Response::new(pack_frame(&mut guard.mcu, status))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -212,6 +332,10 @@ pub fn run() {
             sim_set_port_keypad_mask,
             sim_uart_rx,
             sim_disassemble,
+            sim_compile_and_load_c,
+            sim_toggle_source_breakpoint,
+            sim_lookup_pc,
+            sim_step_source,
         ])
         .run(tauri::generate_context!())
         .expect("启动 Pulse51 桌面端失败");

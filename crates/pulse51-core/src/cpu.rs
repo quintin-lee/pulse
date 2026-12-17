@@ -1,3 +1,4 @@
+use crate::debug_map::{DebugMap, SourceStepMode};
 use crate::events::{EventKind, EventRingBuffer};
 use crate::loader::{load_intel_hex, HexError};
 use crate::memory::{PortState, SP};
@@ -128,6 +129,45 @@ impl Mcu {
                 let offset = (self.total_cycles - self.frame_start_cycle) as u32;
                 self.events.push(offset, EventKind::BreakpointHit, 0, 0);
                 return RunStatus::BreakpointHit(self.pc);
+            }
+        }
+        RunStatus::BudgetReached
+    }
+
+    /// 执行一次 C 源码级单步；max_ins 防止遇到 while(1) 卡死。
+    /// 返回时 PC 已停在新的 C 源码行（或命中断点）。
+    pub fn step_source(
+        &mut self,
+        dbg: &DebugMap,
+        mode: SourceStepMode,
+        max_ins: usize,
+    ) -> RunStatus {
+        self.events.clear();
+        self.frame_start_cycle = self.total_cycles;
+
+        let start_loc = dbg.lookup_pc(self.pc).cloned();
+        let start_sp = self.sfr[(SP - 0x80) as usize];
+
+        for _ in 0..max_ins {
+            self.step();
+
+            if self.has_breakpoint(self.pc) {
+                return RunStatus::BreakpointHit(self.pc);
+            }
+
+            let cur_sp = self.sfr[(SP - 0x80) as usize];
+            let cur_loc = dbg.lookup_pc(self.pc);
+
+            let reached = match mode {
+                SourceStepMode::Into => cur_loc.is_some() && cur_loc != start_loc.as_ref(),
+                SourceStepMode::Over => {
+                    cur_sp <= start_sp && cur_loc.is_some() && cur_loc != start_loc.as_ref()
+                }
+                SourceStepMode::Out => cur_sp < start_sp && cur_loc.is_some(),
+            };
+
+            if reached {
+                return RunStatus::BudgetReached;
             }
         }
         RunStatus::BudgetReached

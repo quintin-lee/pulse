@@ -8,9 +8,11 @@ pub mod timers;
 pub mod uart;
 pub mod wire;
 pub mod disasm;
+pub mod debug_map;
 
 pub use cpu::{Mcu, RunStatus};
 pub use events::{EventKind, SimEvent};
+pub use debug_map::{DebugMap, GlobalVar, MemSpace, SourceLoc, SourceStepMode};
 
 #[cfg(test)]
 mod tests {
