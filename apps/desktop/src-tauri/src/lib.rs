@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use notify::{EventKind as NotifyKind, RecommendedWatcher, RecursiveMode, Watcher};
 use pulse51_core::{
-    debug_map::{DebugMap, SourceStepMode},
+    debug_map::{DebugMap, MemSpace, SourceStepMode},
     wire::pack_frame, Mcu, RunStatus,
 };
 use serde::Serialize;
@@ -52,6 +52,19 @@ struct CompileResult {
 struct SourceLocDto {
     file: String,
     line: u32,
+}
+
+/// 加载 hex 文本内容（Web 端 loadHex 对齐，Tauri 内置示例与拖拽 hex 字符串）
+#[tauri::command]
+fn sim_load_hex_text(hex: String, state: State<'_, SimState>) -> Result<Response, String> {
+    let mut guard = state.inner.lock().unwrap();
+    guard
+        .mcu
+        .load_hex(&hex)
+        .map_err(|e| format!("Intel HEX 解析失败: {e:?}"))?;
+    guard.last_status = 0;
+    let frame = pack_frame(&mut guard.mcu, 0);
+    Ok(Response::new(frame))
 }
 
 /// 加载本地 .hex 文件，并可选开启文件变更自动热重载
@@ -305,6 +318,59 @@ fn sim_step_source(mode: String, state: State<'_, SimState>) -> Response {
     Response::new(pack_frame(&mut guard.mcu, status))
 }
 
+/// 读取 ROM(0) / XRAM(1) 指定区域，供内存查看器使用
+#[tauri::command]
+fn sim_read_memory(space: u8, addr: u16, len: u16, state: State<'_, SimState>) -> Vec<u8> {
+    let guard = state.inner.lock().unwrap();
+    let addr = addr as usize;
+    let len = len as usize;
+    match space {
+        0 => guard.mcu.rom[addr..addr.saturating_add(len.min(65536 - addr))].to_vec(),
+        1 => guard.mcu.xram[addr..addr.saturating_add(len.min(65536 - addr))].to_vec(),
+        _ => Vec::new(),
+    }
+}
+
+/// 暂停态调试改值：写 IRAM(0) / SFR(1) / XRAM(2) / PC(3)
+#[tauri::command]
+fn sim_write_register_or_mem(space: u8, addr: u16, value: u8, state: State<'_, SimState>) {
+    let mut guard = state.inner.lock().unwrap();
+    match space {
+        0 => guard.mcu.iram[addr as usize] = value,
+        1 => {
+            if addr >= 0x80 && addr < 0x100 {
+                guard.mcu.sfr[(addr - 0x80) as usize] = value;
+            }
+        }
+        2 => guard.mcu.xram[addr as usize] = value,
+        3 => guard.mcu.pc = value as u16,
+        _ => {}
+    }
+}
+
+/// 获取 .cdb 全局变量表 TSV："name\tspace\taddr"
+#[tauri::command]
+fn sim_get_globals(state: State<'_, SimState>) -> String {
+    let guard = state.inner.lock().unwrap();
+    let mut out = String::new();
+    for g in &guard.debug_map.globals {
+        let sp = match g.space {
+            MemSpace::Iram => "iram",
+            MemSpace::Xram => "xram",
+            MemSpace::Code => "rom",
+        };
+        out.push_str(&format!("{}\t{}\t{:04X}\n", g.name, sp, g.addr));
+    }
+    out
+}
+
+/// 加载 .cdb 调试信息（Web 端拖入 .cdb 文件时调用）
+#[tauri::command]
+fn sim_load_cdb(cdb: String, state: State<'_, SimState>) {
+    let mut guard = state.inner.lock().unwrap();
+    guard.debug_map = DebugMap::parse_cdb(&cdb);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -312,6 +378,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             sim_load_hex_file,
+            sim_load_hex_text,
             sim_run_frame,
             sim_step,
             sim_reset,
@@ -324,6 +391,10 @@ pub fn run() {
             sim_toggle_source_breakpoint,
             sim_lookup_pc,
             sim_step_source,
+            sim_read_memory,
+            sim_write_register_or_mem,
+            sim_get_globals,
+            sim_load_cdb,
         ])
         .run(tauri::generate_context!())
         .expect("启动 Pulse51 桌面端失败");

@@ -2,19 +2,27 @@
 import init, { WasmSimulator } from "../wasm/pulse51_wasm";
 import type { WorkerCommand, WorkerMessage } from "./protocol";
 
+const SNAPSHOT_BYTES = 404;
+
 let sim: WasmSimulator | null = null;
 
 function post(msg: WorkerMessage, transfer: Transferable[] = []) {
   self.postMessage(msg, transfer);
 }
 
-function sendFrame(frameCycles: number) {
+/** 拆分 take_frame() 返回的 [快照 | 事件] 并转发给主线程（零拷贝传输） */
+function sendFrame(deltaCycles: number) {
   if (!sim) return;
-  const snapshot = sim.take_snapshot();
-  const events = sim.take_events();
+  const frame = sim.take_frame();
+  const snapshot = new Uint8Array(frame.buffer, frame.byteOffset, SNAPSHOT_BYTES);
+  const events = new Uint8Array(
+    frame.buffer,
+    frame.byteOffset + SNAPSHOT_BYTES,
+    frame.byteLength - SNAPSHOT_BYTES,
+  );
   post(
-    { type: "frame", frameCycles, snapshot, events },
-    [snapshot.buffer, events.buffer],
+    { type: "frame", frameCycles: deltaCycles, snapshot, events },
+    [frame.buffer],
   );
 }
 
@@ -61,9 +69,41 @@ self.onmessage = (e: MessageEvent<WorkerCommand>) => {
       case "uartRx":
         sim.uart_rx_bytes(cmd.bytes);
         break;
+      case "readMemory": {
+        const data = sim.read_memory(cmd.space, cmd.addr, cmd.len);
+        post({ type: "readMemory", reqId: cmd.reqId, data }, [data.buffer]);
+        break;
+      }
+      case "writeRegisterOrMem": {
+        sim.write_register_or_mem(cmd.space, cmd.addr, cmd.value);
+        break;
+      }
+      case "loadCdb": {
+        sim.load_cdb(cmd.cdb);
+        break;
+      }
+      case "lookupPc": {
+        post({ type: "lookupPc", reqId: cmd.reqId, tsv: sim.lookup_pc(cmd.pc) });
+        break;
+      }
+      case "toggleSourceBreakpoint": {
+        const addr = sim.toggle_source_breakpoint(cmd.file, cmd.line, cmd.enabled);
+        post({ type: "toggleSourceBreakpoint", reqId: cmd.reqId, addr });
+        break;
+      }
+      case "stepSource": {
+        const status = sim.step_source(cmd.mode);
+        post({ type: "stepSource", reqId: cmd.reqId, status });
+        sendFrame(0);
+        break;
+      }
+      case "getGlobals": {
+        post({ type: "getGlobals", reqId: cmd.reqId, tsv: sim.get_globals() });
+        break;
+      }
       case "disassemble": {
         const tsv = sim.disassemble(cmd.start_pc, cmd.count);
-        post({ type: "disasm", tsv });
+        post({ type: "disasm", tsv, reqId: cmd.reqId });
         break;
       }
     }

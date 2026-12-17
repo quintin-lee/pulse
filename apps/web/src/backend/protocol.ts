@@ -32,14 +32,26 @@ export type WorkerCommand =
   | { type: "setPortIn"; port: number; value: number }
   | { type: "setKeypadMask"; port: number; mask: number }
   | { type: "uartRx"; bytes: Uint8Array }
-  | { type: "disassemble"; start_pc: number; count: number };
+  | { type: "readMemory"; space: number; addr: number; len: number; reqId: number }
+  | { type: "writeRegisterOrMem"; space: number; addr: number; value: number }
+  | { type: "loadCdb"; cdb: string }
+  | { type: "lookupPc"; pc: number; reqId: number }
+  | { type: "toggleSourceBreakpoint"; file: string; line: number; enabled: boolean; reqId: number }
+  | { type: "stepSource"; mode: number; reqId: number }
+  | { type: "getGlobals"; reqId: number }
+  | { type: "disassemble"; start_pc: number; count: number; reqId: number };
 
 export type WorkerMessage =
   | { type: "ready" }
   | { type: "loaded"; bytes: number }
   | { type: "error"; message: string }
   | { type: "frame"; frameCycles: number; snapshot: Uint8Array; events: Uint8Array }
-  | { type: "disasm"; tsv: string };
+  | { type: "disasm"; tsv: string; reqId: number }
+  | { type: "readMemory"; reqId: number; data: Uint8Array }
+  | { type: "lookupPc"; reqId: number; tsv: string }
+  | { type: "toggleSourceBreakpoint"; reqId: number; addr: number }
+  | { type: "stepSource"; reqId: number; status: number }
+  | { type: "getGlobals"; reqId: number; tsv: string };
 
 export function decodeSnapshot(buf: Uint8Array): CpuSnapshot {
   const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);

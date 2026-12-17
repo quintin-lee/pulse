@@ -2,7 +2,45 @@ import { TauriSimulatorBackend } from "./tauriBackend";
 import { WasmSimulatorBackend } from "./wasmBackend";
 import type { FramePayload } from "./wasmBackend";
 
-export type SimulatorBackend = WasmSimulatorBackend | TauriSimulatorBackend;
+/** 统一前后端调试接口（WASM Worker 与 Tauri invoke 双实现，方法签名完全一致） */
+export interface SimulatorBackend {
+  clockHz: number;
+  speedMultiplier: number;
+
+  onReady?: () => void;
+  onFrame?: (payload: FramePayload) => void;
+  onUartTx?: (text: string, rawBytes: Uint8Array) => void;
+  onBreakpoint?: (pc: number) => void;
+  onError?: (msg: string) => void;
+
+  play(): void;
+  pause(): void;
+  step(): void;
+  reset(): void;
+  setBreakpoint(addr: number, enabled: boolean): void;
+  setPortIn(port: number, value: number): void;
+  setPortKeypadMask(port: number, mask: number): void;
+  sendUartText(text: string): void;
+  loadHex(hex: string): void | Promise<void>;
+  /** 反汇编 start_pc 开始的 count 条指令，返回 TSV 文本（reqId 并发安全） */
+  disassemble(startPc: number, count: number): Promise<string>;
+  /** 读取 ROM(0) / XRAM(1) 区域，供内存查看器使用 */
+  readMemory(space: 0 | 1, addr: number, len: number): Promise<Uint8Array>;
+  /** 暂停态调试改值：写 IRAM(0) / SFR(1) / XRAM(2) / PC(3) */
+  writeRegisterOrMem(space: 0 | 1 | 2 | 3, addr: number, value: number): void;
+  /** 加载 .cdb 调试信息（Web 端拖入，Tauri 端由 sim_compile_and_load_c 完成） */
+  loadCdb?(cdb: string): void;
+  /** 查询 PC 对应的 C 源码位置 "file\tline"（无映射则空串） */
+  lookupPc(pc: number): Promise<string>;
+  /** C 源码行设/取消断点，返回绑定 ROM 地址（0xFFFF 表示无映射） */
+  toggleSourceBreakpoint(file: string, line: number, enabled: boolean): Promise<number>;
+  /** C 源码级单步：0 into / 1 over / 2 out */
+  stepSource(mode: 0 | 1 | 2): Promise<void>;
+  /** 获取 .cdb 全局变量表 TSV："name\tspace\taddr" */
+  getGlobals(): Promise<string>;
+
+  dispose(): void;
+}
 
 export function isTauriEnv(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;

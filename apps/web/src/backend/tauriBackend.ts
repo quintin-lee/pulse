@@ -125,6 +125,64 @@ export class TauriSimulatorBackend {
     void invoke("sim_uart_rx", { bytes });
   }
 
+  /** 加载 hex 文本（Web 端 loadHex 对齐；Tauri 桌面端通常走 loadHexFile） */
+  public async loadHex(hex: string) {
+    this.pause();
+    this.prevTotalCycles = 0n;
+    // 将 hex 字符串通过 Tauri 写入临时文件再走 loadHexFile 路径
+    const buf = await invoke<ArrayBuffer>("sim_load_hex_text", { hex });
+    this.handleBinaryFrame(buf);
+  }
+
+  /** 桌面端专属：反汇编从 start_pc 开始的 count 条指令 */
+  public async disassemble(startPc: number, count: number): Promise<string> {
+    return invoke<string>("sim_disassemble", { start_pc: startPc, count });
+  }
+
+  /** 读取 ROM(0) / XRAM(1) 指定区域，供内存查看器使用 */
+  public async readMemory(space: 0 | 1, addr: number, len: number): Promise<Uint8Array> {
+    const data = await invoke<Uint8Array>("sim_read_memory", { space, addr, len });
+    return data;
+  }
+
+  /** 暂停态调试改值：写 IRAM(0) / SFR(1) / XRAM(2) / PC(3) */
+  public writeRegisterOrMem(space: 0 | 1 | 2 | 3, addr: number, value: number) {
+    void invoke("sim_write_register_or_mem", { space, addr, value });
+  }
+
+  /** 加载 .cdb 调试信息 */
+  public loadCdb(cdb: string) {
+    void invoke("sim_load_cdb", { cdb });
+  }
+
+  /** 查询 PC 对应的 C 源码位置（无映射则空串） */
+  public async lookupPc(pc: number): Promise<string> {
+    const loc = await invoke<{ file: string; line: number } | null>("sim_lookup_pc", { pc });
+    return loc ? `${loc.file}\t${loc.line}` : "";
+  }
+
+  /** C 源码行设/取消断点，返回绑定 ROM 地址（0xFFFF 表示无映射） */
+  public async toggleSourceBreakpoint(
+    file: string,
+    line: number,
+    enabled: boolean,
+  ): Promise<number> {
+    const addr = await invoke<number | null>("sim_toggle_source_breakpoint", { file, line, enabled });
+    return addr ?? 0xffff;
+  }
+
+  /** C 源码级单步：0 into / 1 over / 2 out */
+  public async stepSource(mode: 0 | 1 | 2): Promise<void> {
+    const modeStr = mode === 1 ? "over" : mode === 2 ? "out" : "into";
+    const buf = await invoke<ArrayBuffer>("sim_step_source", { mode: modeStr });
+    this.handleBinaryFrame(buf);
+  }
+
+  /** 获取 .cdb 全局变量表 TSV："name\tspace\taddr" */
+  public async getGlobals(): Promise<string> {
+    return invoke<string>("sim_get_globals");
+  }
+
   private loop = (now: number) => {
     if (!this.running) return;
     const dtMs = Math.min(now - this.lastTs, 50);
@@ -145,10 +203,5 @@ export class TauriSimulatorBackend {
   public dispose() {
     this.pause();
     this.unlistenReload?.();
-  }
-
-  /** 桌面端专属：反汇编从 start_pc 开始的 count 条指令 */
-  public async disassemble(startPc: number, count: number): Promise<string> {
-    return invoke<string>("sim_disassemble", { start_pc: startPc, count });
   }
 }
