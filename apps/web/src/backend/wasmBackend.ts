@@ -15,13 +15,22 @@ export interface FramePayload {
   frameCycles: number;
 }
 
+type PendingReq =
+  | { kind: "disasm"; resolve: (v: string) => void }
+  | { kind: "readMemory"; resolve: (v: Uint8Array) => void }
+  | { kind: "lookupPc"; resolve: (v: string) => void }
+  | { kind: "toggleSourceBreakpoint"; resolve: (v: number) => void }
+  | { kind: "stepSource"; resolve: () => void }
+  | { kind: "getGlobals"; resolve: (v: string) => void };
+
 export class WasmSimulatorBackend {
   private worker: Worker;
   private running = false;
   private inFlight = false;
   private rafId = 0;
   private lastTs = 0;
-  private pendingDisasm?: (value: string) => void;
+  private reqCounter = 0;
+  private pendingReqs = new Map<number, PendingReq>();
   /** 上一帧 totalCycles（用于计算真实 deltaCycles，复位时重置为 0） */
   private prevTotalCycles = 0n;
 
@@ -47,6 +56,29 @@ export class WasmSimulatorBackend {
 
   private send(cmd: WorkerCommand, transfer: Transferable[] = []) {
     this.worker.postMessage(cmd, transfer);
+  }
+
+  private withReq<T>(
+    kind: PendingReq["kind"],
+    build: (reqId: number) => WorkerCommand,
+    resolveFn: (payload: T) => void,
+  ): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const reqId = ++this.reqCounter;
+      this.pendingReqs.set(reqId, {
+        kind,
+        resolve: (v: unknown) => {
+          resolveFn(v as T);
+        },
+      } as PendingReq);
+      this.send(build(reqId));
+      setTimeout(() => {
+        if (this.pendingReqs.has(reqId)) {
+          this.pendingReqs.delete(reqId);
+          reject(new Error(`request ${reqId} timeout`));
+        }
+      }, 5000);
+    });
   }
 
   private handleMessage(msg: WorkerMessage) {
@@ -89,8 +121,51 @@ export class WasmSimulatorBackend {
         break;
       }
       case "disasm": {
-        this.pendingDisasm?.(msg.tsv);
-        this.pendingDisasm = undefined;
+        const req = this.pendingReqs.get(msg.reqId);
+        if (req && req.kind === "disasm") {
+          req.resolve(msg.tsv);
+          this.pendingReqs.delete(msg.reqId);
+        }
+        break;
+      }
+      case "readMemory": {
+        const req = this.pendingReqs.get(msg.reqId);
+        if (req && req.kind === "readMemory") {
+          req.resolve(msg.data);
+          this.pendingReqs.delete(msg.reqId);
+        }
+        break;
+      }
+      case "lookupPc": {
+        const req = this.pendingReqs.get(msg.reqId);
+        if (req && req.kind === "lookupPc") {
+          req.resolve(msg.tsv);
+          this.pendingReqs.delete(msg.reqId);
+        }
+        break;
+      }
+      case "toggleSourceBreakpoint": {
+        const req = this.pendingReqs.get(msg.reqId);
+        if (req && req.kind === "toggleSourceBreakpoint") {
+          req.resolve(msg.addr);
+          this.pendingReqs.delete(msg.reqId);
+        }
+        break;
+      }
+      case "stepSource": {
+        const req = this.pendingReqs.get(msg.reqId);
+        if (req && req.kind === "stepSource") {
+          req.resolve();
+          this.pendingReqs.delete(msg.reqId);
+        }
+        break;
+      }
+      case "getGlobals": {
+        const req = this.pendingReqs.get(msg.reqId);
+        if (req && req.kind === "getGlobals") {
+          req.resolve(msg.tsv);
+          this.pendingReqs.delete(msg.reqId);
+        }
         break;
       }
     }
@@ -98,6 +173,7 @@ export class WasmSimulatorBackend {
 
   public loadHex(hex: string) {
     this.pause();
+    this.prevTotalCycles = 0n;
     this.send({ type: "loadHex", hex });
   }
 
@@ -132,30 +208,83 @@ export class WasmSimulatorBackend {
     this.send({ type: "setPortIn", port, value });
   }
 
-  /** 设置指定端口的 4×4 矩阵键盘按键掩码（bit (r*4+c) == 1: 第 r 行第 c 列按下） */
+  /** 设置指定端口的 4×4 矩阵键盘按键掩码（bit (r*4+c) == 1 表示第 r 行第 c 列被按下） */
   public setPortKeypadMask(port: number, mask: number) {
     this.send({ type: "setKeypadMask", port, mask });
-  }
-
-  /** 反汇编从 start_pc 开始的 count 条指令，返回 TSV 文本 */
-  public disassemble(startPc: number, count: number): Promise<string> {
-    return new Promise((resolve, reject) => {
-      this.pendingDisasm = resolve;
-      this.send({ type: "disassemble", start_pc: startPc, count });
-      // 超时保护
-      setTimeout(() => {
-        if (this.pendingDisasm) {
-          this.pendingDisasm = undefined;
-          reject(new Error("disassemble timeout"));
-        }
-      }, 5000);
-    });
   }
 
   /** 终端用户输入字符串 -> 转字节流注入 8051 串口 RX FIFO */
   public sendUartText(text: string) {
     const bytes = this.textEncoder.encode(text);
     this.send({ type: "uartRx", bytes }, [bytes.buffer]);
+  }
+
+  /** 反汇编从 start_pc 开始的 count 条指令，返回 TSV 文本（reqId 并发安全） */
+  public disassemble(startPc: number, count: number): Promise<string> {
+    return this.withReq(
+      "disasm",
+      (reqId) => ({ type: "disassemble", start_pc: startPc, count, reqId }),
+      (tsv: string) => tsv,
+    );
+  }
+
+  /** 读取 ROM(0) / XRAM(1) 指定区域，供内存查看器使用 */
+  public readMemory(space: 0 | 1, addr: number, len: number): Promise<Uint8Array> {
+    return this.withReq(
+      "readMemory",
+      (reqId) => ({ type: "readMemory", space, addr, len, reqId }),
+      (data: Uint8Array) => data,
+    );
+  }
+
+  /** 暂停态调试改值：写 IRAM(0) / SFR(1) / XRAM(2) / PC(3) */
+  public writeRegisterOrMem(space: 0 | 1 | 2 | 3, addr: number, value: number) {
+    this.send({ type: "writeRegisterOrMem", space, addr, value });
+  }
+
+  /** 加载 .cdb 调试信息 */
+  public loadCdb(cdb: string) {
+    this.send({ type: "loadCdb", cdb });
+  }
+
+  /** 查询 PC 对应的 C 源码位置 "file\tline"（无映射则空串） */
+  public lookupPc(pc: number): Promise<string> {
+    return this.withReq(
+      "lookupPc",
+      (reqId) => ({ type: "lookupPc", pc, reqId }),
+      (tsv: string) => tsv,
+    );
+  }
+
+  /** C 源码行设/取消断点，返回绑定 ROM 地址（0xFFFF 表示无映射） */
+  public toggleSourceBreakpoint(
+    file: string,
+    line: number,
+    enabled: boolean,
+  ): Promise<number> {
+    return this.withReq(
+      "toggleSourceBreakpoint",
+      (reqId) => ({ type: "toggleSourceBreakpoint", file, line, enabled, reqId }),
+      (addr: number) => addr,
+    );
+  }
+
+  /** C 源码级单步：0 into / 1 over / 2 out */
+  public stepSource(mode: 0 | 1 | 2): Promise<void> {
+    return this.withReq(
+      "stepSource",
+      (reqId) => ({ type: "stepSource", mode, reqId }),
+      () => undefined,
+    );
+  }
+
+  /** 获取 .cdb 全局变量表 TSV："name\tspace\taddr" */
+  public getGlobals(): Promise<string> {
+    return this.withReq(
+      "getGlobals",
+      (reqId) => ({ type: "getGlobals", reqId }),
+      (tsv: string) => tsv,
+    );
   }
 
   private loop = (now: number) => {
@@ -175,6 +304,7 @@ export class WasmSimulatorBackend {
 
   public dispose() {
     this.pause();
+    this.pendingReqs.clear();
     this.worker.terminate();
   }
 }
