@@ -108,6 +108,10 @@ fn op_cpl_bit(mcu: &mut Mcu) -> u8 {
     1
 }
 
+fn op_reti(mcu: &mut Mcu) -> u8 {
+    mcu.execute_reti()
+}
+
 fn op_unimplemented(_mcu: &mut Mcu) -> u8 {
     1
 }
@@ -117,6 +121,7 @@ pub const fn build_opcode_table() -> [OpHandler; 256] {
     table[0x00] = op_nop;
     table[0x02] = op_ljmp;
     table[0x24] = op_add_a_imm;
+    table[0x32] = op_reti;
     table[0x74] = op_mov_a_imm;
     table[0x75] = op_mov_direct_imm;
     table[0x78] = op_mov_r0_imm;

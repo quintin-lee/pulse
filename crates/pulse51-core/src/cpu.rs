@@ -14,6 +14,7 @@ pub struct Mcu {
     pub total_cycles: u64,
     pub frame_start_cycle: u64,
     pub next_event_cycle: u64,
+    pub last_timer_sync: u64,
     pub rom: [u8; 65536],
     pub iram: [u8; 256],
     pub sfr: [u8; 128],
@@ -32,6 +33,7 @@ impl Mcu {
             total_cycles: 0,
             frame_start_cycle: 0,
             next_event_cycle: u64::MAX,
+            last_timer_sync: 0,
             rom: [0; 65536],
             iram: [0; 256],
             sfr: [0; 128],
@@ -51,6 +53,7 @@ impl Mcu {
         self.total_cycles = 0;
         self.frame_start_cycle = 0;
         self.next_event_cycle = u64::MAX;
+        self.last_timer_sync = 0;
         self.iram.fill(0);
         self.sfr.fill(0);
         self.sfr[(SP - 0x80) as usize] = 0x07; // 8051 复位后 SP 默认为 0x07
@@ -127,11 +130,6 @@ impl Mcu {
     }
 
     fn service_peripherals(&mut self) {
-        // TODO: 结算 Timer 0/1 与 UART 状态并重算 next_event_cycle
-        self.next_event_cycle = u64::MAX;
-    }
-
-    fn check_interrupts(&mut self) {
-        // TODO: 按 IP / IE 优先级检查中断标志并压栈跳转
+        self.sync_timers();
     }
 }

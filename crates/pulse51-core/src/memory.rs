@@ -51,7 +51,23 @@ impl PortState {
 
 impl Mcu {
     #[inline(always)]
-    pub fn read_sfr(&self, addr: u8) -> u8 {
+    pub fn read_sfr(&mut self, addr: u8) -> u8 {
+        match addr {
+            P0 => self.ports[0].read_pin(),
+            P1 => self.ports[1].read_pin(),
+            P2 => self.ports[2].read_pin(),
+            P3 => self.ports[3].read_pin(),
+            TCON | TL0 | TL1 | TH0 | TH1 => {
+                self.sync_timers();
+                self.sfr[(addr - 0x80) as usize]
+            }
+            _ => self.sfr[(addr - 0x80) as usize],
+        }
+    }
+
+    /// 供调试器无副作用查看 SFR
+    #[inline(always)]
+    pub fn peek_sfr(&self, addr: u8) -> u8 {
         match addr {
             P0 => self.ports[0].read_pin(),
             P1 => self.ports[1].read_pin(),
@@ -105,6 +121,11 @@ impl Mcu {
                 self.sfr[(addr - 0x80) as usize] = val;
                 self.irq_delay = true;
             }
+            TCON | TMOD | TL0 | TL1 | TH0 | TH1 => {
+                self.sync_timers();
+                self.sfr[(addr - 0x80) as usize] = val;
+                self.recalc_next_event_cycle();
+            }
             _ => {
                 self.sfr[(addr - 0x80) as usize] = val;
             }
@@ -113,7 +134,7 @@ impl Mcu {
 
     /// 直接寻址：0x00..=0x7F 访问 IRAM，0x80..=0xFF 访问 SFR
     #[inline(always)]
-    pub fn read_direct(&self, addr: u8) -> u8 {
+    pub fn read_direct(&mut self, addr: u8) -> u8 {
         if addr < 0x80 {
             self.iram[addr as usize]
         } else {
@@ -151,7 +172,7 @@ impl Mcu {
     }
 
     #[inline(always)]
-    pub fn read_bit(&self, bit_addr: u8) -> bool {
+    pub fn read_bit(&mut self, bit_addr: u8) -> bool {
         let mask = 1u8 << (bit_addr & 0x07);
         let byte = if bit_addr < 0x80 {
             self.iram[(0x20 + (bit_addr >> 3)) as usize]
