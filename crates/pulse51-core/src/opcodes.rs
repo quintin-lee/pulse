@@ -1,5 +1,5 @@
 use crate::cpu::Mcu;
-use crate::memory::{ACC, B, PSW, PSW_AC, PSW_CY, PSW_OV};
+use crate::memory::{ACC, B, DPH, DPL, PSW, PSW_AC, PSW_CY, PSW_OV};
 
 pub type OpHandler = fn(&mut Mcu) -> u8;
 
@@ -291,7 +291,7 @@ fn op_acall<const PAGE: u16>(mcu: &mut Mcu) -> u8 {
     2
 }
 
-fn op_lcall(mcu: &mut Mcu) -> u8 {
+pub fn op_lcall(mcu: &mut Mcu) -> u8 {
     let hi = mcu.fetch_u8() as u16;
     let lo = mcu.fetch_u8() as u16;
     let ret_pc = mcu.pc;
@@ -351,27 +351,322 @@ fn op_cjne_rn_imm<const N: usize>(mcu: &mut Mcu) -> u8 {
 }
 
 // ============================================================
-// 剩余基础指令（NOP / MOV / DJNZ / RETI / LJMP / SJMP / CPL bit）
+// 数据传送（MOV 内部 / XCH / XCHD / 堆栈 / 外部数据存储器）
 // ============================================================
 
-fn op_nop(_mcu: &mut Mcu) -> u8 {
+pub fn op_mov_a_dir(mcu: &mut Mcu) -> u8 {
+    let dir = mcu.fetch_u8();
+    let val = mcu.read_direct(dir);
+    mcu.write_sfr(ACC, val);
     1
 }
 
-fn op_ljmp(mcu: &mut Mcu) -> u8 {
+fn op_mov_a_ri<const I: usize>(mcu: &mut Mcu) -> u8 {
+    let addr = mcu.read_rn(I);
+    mcu.write_sfr(ACC, mcu.read_indirect(addr));
+    1
+}
+
+pub fn op_mov_dir_dir(mcu: &mut Mcu) -> u8 {
+    // 机器码为 MOV src,dst 的编码形式：先取 src 字节，再取 dst 字节
+    let src = mcu.fetch_u8();
+    let dst = mcu.fetch_u8();
+    let val = mcu.read_direct(src);
+    mcu.write_direct(dst, val);
+    2
+}
+
+fn op_mov_ri_a<const I: usize>(mcu: &mut Mcu) -> u8 {
+    let addr = mcu.read_rn(I);
+    let val = mcu.read_sfr(ACC);
+    mcu.write_indirect(addr, val);
+    1
+}
+
+fn op_mov_dir_ri<const I: usize>(mcu: &mut Mcu) -> u8 {
+    let dir = mcu.fetch_u8();
+    let addr = mcu.read_rn(I);
+    let val = mcu.read_indirect(addr);
+    mcu.write_direct(dir, val);
+    1
+}
+
+fn op_mov_rn_dir<const N: usize>(mcu: &mut Mcu) -> u8 {
+    let dir = mcu.fetch_u8();
+    let val = mcu.read_direct(dir);
+    mcu.write_rn(N, val);
+    1
+}
+
+fn op_xch_a_ri<const I: usize>(mcu: &mut Mcu) -> u8 {
+    let addr = mcu.read_rn(I);
+    let a = mcu.read_sfr(ACC);
+    mcu.write_sfr(ACC, mcu.read_indirect(addr));
+    mcu.write_indirect(addr, a);
+    1
+}
+
+pub fn op_xch_a_dir(mcu: &mut Mcu) -> u8 {
+    let dir = mcu.fetch_u8();
+    let a = mcu.read_sfr(ACC);
+    let val = mcu.read_direct(dir);
+    mcu.write_sfr(ACC, val);
+    mcu.write_direct(dir, a);
+    1
+}
+
+fn op_xchd_a_ri<const I: usize>(mcu: &mut Mcu) -> u8 {
+    let addr = mcu.read_rn(I);
+    let a = mcu.read_sfr(ACC);
+    let m = mcu.read_indirect(addr);
+    // 仅交换低 4 位（半字节）
+    mcu.write_sfr(ACC, (a & 0xF0) | (m & 0x0F));
+    mcu.write_indirect(addr, (m & 0xF0) | (a & 0x0F));
+    1
+}
+
+pub fn op_push(mcu: &mut Mcu) -> u8 {
+    let dir = mcu.fetch_u8();
+    let val = mcu.read_direct(dir);
+    mcu.push_u8(val);
+    2
+}
+
+pub fn op_pop(mcu: &mut Mcu) -> u8 {
+    let dir = mcu.fetch_u8();
+    let val = mcu.pop_u8();
+    mcu.write_direct(dir, val);
+    2
+}
+
+// ---- 外部数据存储器（MOVX）----
+
+fn op_movx_a_ri<const I: usize>(mcu: &mut Mcu) -> u8 {
+    let addr = mcu.read_rn(I) as u16;
+    let val = mcu.xram[addr as usize];
+    mcu.write_sfr(ACC, val);
+    1
+}
+
+pub fn op_movx_a_dptr(mcu: &mut Mcu) -> u8 {
+    let lo = mcu.read_sfr(DPL) as u16;
+    let hi = mcu.read_sfr(DPH) as u16;
+    let addr = (hi << 8) | lo;
+    let val = mcu.xram[addr as usize];
+    mcu.write_sfr(ACC, val);
+    2
+}
+
+fn op_movx_ri_a<const I: usize>(mcu: &mut Mcu) -> u8 {
+    let addr = mcu.read_rn(I) as u16;
+    let val = mcu.read_sfr(ACC);
+    mcu.xram[addr as usize] = val;
+    1
+}
+
+pub fn op_movx_dptr_a(mcu: &mut Mcu) -> u8 {
+    let lo = mcu.read_sfr(DPL) as u16;
+    let hi = mcu.read_sfr(DPH) as u16;
+    let addr = (hi << 8) | lo;
+    let val = mcu.read_sfr(ACC);
+    mcu.xram[addr as usize] = val;
+    2
+}
+
+// ---- 代码存储器查表（MOVC）----
+
+pub fn op_movc_a_a_dptr(mcu: &mut Mcu) -> u8 {
+    let dph = mcu.read_sfr(DPH) as u16;
+    let dpl = mcu.read_sfr(DPL) as u16;
+    let a = mcu.read_sfr(ACC) as u16;
+    let addr = ((dph << 8) | dpl + a) & 0xFFFF;
+    let val = mcu.rom[addr as usize];
+    mcu.write_sfr(ACC, val);
+    2
+}
+
+pub fn op_movc_a_a_dp0(mcu: &mut Mcu) -> u8 {
+    // A + DPTR，结果仅取低 11 位（同一 2K 代码页内）
+    let page = mcu.read_sfr(DPH) & 0xF8;
+    let dpl = mcu.read_sfr(DPL) as u16 & 0x07FF;
+    let a = mcu.read_sfr(ACC) as u16;
+    let addr = (((page as u16) << 8) | (dpl + a) & 0x07FF) as u16;
+    let val = mcu.rom[addr as usize];
+    mcu.write_sfr(ACC, val);
+    2
+}
+
+// ============================================================
+// 累加器操作（CLR A / CPL A / SWAP A / 旋转）
+// ============================================================
+
+pub fn op_clr_a(mcu: &mut Mcu) -> u8 {
+    mcu.write_sfr(ACC, 0);
+    1
+}
+
+pub fn op_cpl_a(mcu: &mut Mcu) -> u8 {
+    let a = mcu.read_sfr(ACC);
+    mcu.write_sfr(ACC, !a);
+    1
+}
+
+pub fn op_swap_a(mcu: &mut Mcu) -> u8 {
+    let a = mcu.read_sfr(ACC);
+    mcu.write_sfr(ACC, (a << 4) | (a >> 4));
+    1
+}
+
+pub fn op_rr_a(mcu: &mut Mcu) -> u8 {
+    let a = mcu.read_sfr(ACC);
+    let c = get_cy(mcu) as u8;
+    let new_c = (a & 0x80) != 0;
+    mcu.write_sfr(ACC, ((a << 1) | c) & 0xFF);
+    set_cy(mcu, new_c);
+    1
+}
+
+pub fn op_rrc_a(mcu: &mut Mcu) -> u8 {
+    let a = mcu.read_sfr(ACC);
+    let c = get_cy(mcu) as u8;
+    let new_c = a & 0x01;
+    mcu.write_sfr(ACC, (a >> 1) | (c << 7));
+    set_cy(mcu, new_c != 0);
+    1
+}
+
+pub fn op_rl_a(mcu: &mut Mcu) -> u8 {
+    let a = mcu.read_sfr(ACC);
+    let c = get_cy(mcu) as u8;
+    let new_c = a & 0x80;
+    mcu.write_sfr(ACC, ((a << 1) | c) & 0xFF);
+    set_cy(mcu, new_c != 0);
+    1
+}
+
+pub fn op_rlc_a(mcu: &mut Mcu) -> u8 {
+    let a = mcu.read_sfr(ACC);
+    let c = get_cy(mcu) as u8;
+    let new_c = (a >> 7) & 1;
+    mcu.write_sfr(ACC, ((a << 1) | c) & 0xFF);
+    set_cy(mcu, new_c != 0);
+    1
+}
+
+// ============================================================
+// 寄存器/直接地址 增减（INC / DEC）
+// ============================================================
+
+pub fn op_inc_a(mcu: &mut Mcu) -> u8 {
+    let a = mcu.read_sfr(ACC);
+    mcu.write_sfr(ACC, a.wrapping_add(1));
+    1
+}
+
+pub fn op_inc_dir(mcu: &mut Mcu) -> u8 {
+    let dir = mcu.fetch_u8();
+    let val = mcu.read_direct(dir).wrapping_add(1);
+    mcu.write_direct(dir, val);
+    1
+}
+
+fn op_inc_ri<const I: usize>(mcu: &mut Mcu) -> u8 {
+    let addr = mcu.read_rn(I);
+    let val = mcu.read_indirect(addr).wrapping_add(1);
+    mcu.write_indirect(addr, val);
+    1
+}
+
+fn op_inc_rn<const N: usize>(mcu: &mut Mcu) -> u8 {
+    let val = mcu.read_rn(N).wrapping_add(1);
+    mcu.write_rn(N, val);
+    1
+}
+
+pub fn op_dec_a(mcu: &mut Mcu) -> u8 {
+    let a = mcu.read_sfr(ACC);
+    mcu.write_sfr(ACC, a.wrapping_sub(1));
+    1
+}
+
+pub fn op_dec_dir(mcu: &mut Mcu) -> u8 {
+    let dir = mcu.fetch_u8();
+    let val = mcu.read_direct(dir).wrapping_sub(1);
+    mcu.write_direct(dir, val);
+    1
+}
+
+fn op_dec_ri<const I: usize>(mcu: &mut Mcu) -> u8 {
+    let addr = mcu.read_rn(I);
+    let val = mcu.read_indirect(addr).wrapping_sub(1);
+    mcu.write_indirect(addr, val);
+    1
+}
+
+fn op_dec_rn<const N: usize>(mcu: &mut Mcu) -> u8 {
+    let val = mcu.read_rn(N).wrapping_sub(1);
+    mcu.write_rn(N, val);
+    1
+}
+
+// ============================================================
+// 堆栈指针 INC/DEC（0x07 / 0x08）、DPTR INC、DJNZ direct
+// ============================================================
+
+pub fn op_inc_dptr(mcu: &mut Mcu) -> u8 {
+    let lo = mcu.read_sfr(DPL).wrapping_add(1);
+    let hi = if lo == 0 { mcu.read_sfr(DPH).wrapping_add(1) } else { mcu.read_sfr(DPH) };
+    mcu.write_sfr(DPL, lo);
+    mcu.write_sfr(DPH, hi);
+    2
+}
+
+pub fn op_djnz_dir_rel(mcu: &mut Mcu) -> u8 {
+    let dir = mcu.fetch_u8();
+    let rel = mcu.fetch_u8() as i8;
+    let val = mcu.read_direct(dir).wrapping_sub(1);
+    mcu.write_direct(dir, val);
+    if val != 0 {
+        mcu.pc = mcu.pc.wrapping_add_signed(rel as i16);
+    }
+    2
+}
+
+// ============================================================
+// 跳转 JMP @A+DPTR（73）
+// ============================================================
+
+pub fn op_jmp_a_dptr(mcu: &mut Mcu) -> u8 {
+    // PC = (DPTR + A)，取 16 位结果
+    let lo = (mcu.read_sfr(DPL) as u16 + mcu.read_sfr(ACC) as u16) & 0xFF;
+    let carry = (mcu.read_sfr(DPL) as u16 + mcu.read_sfr(ACC) as u16) > 0xFF;
+    let hi = mcu.read_sfr(DPH) as u16 + (carry as u16);
+    mcu.pc = (hi << 8) | lo;
+    2
+}
+
+// ============================================================
+// 剩余基础指令（NOP / MOV / DJNZ / RETI / LJMP / SJMP / CPL bit）
+// ============================================================
+
+pub fn op_nop(_mcu: &mut Mcu) -> u8 {
+    1
+}
+
+pub fn op_ljmp(mcu: &mut Mcu) -> u8 {
     let hi = mcu.fetch_u8() as u16;
     let lo = mcu.fetch_u8() as u16;
     mcu.pc = (hi << 8) | lo;
     2
 }
 
-fn op_mov_a_imm(mcu: &mut Mcu) -> u8 {
+pub fn op_mov_a_imm(mcu: &mut Mcu) -> u8 {
     let imm = mcu.fetch_u8();
     mcu.write_sfr(ACC, imm);
     1
 }
 
-fn op_mov_direct_imm(mcu: &mut Mcu) -> u8 {
+pub fn op_mov_direct_imm(mcu: &mut Mcu) -> u8 {
     let dir = mcu.fetch_u8();
     let imm = mcu.fetch_u8();
     mcu.write_direct(dir, imm);
@@ -384,28 +679,77 @@ fn op_mov_rn_imm<const N: usize>(mcu: &mut Mcu) -> u8 {
     1
 }
 
-fn op_mov_direct_a(mcu: &mut Mcu) -> u8 {
+pub fn op_mov_direct_a(mcu: &mut Mcu) -> u8 {
     let dir = mcu.fetch_u8();
     let a = mcu.read_sfr(ACC);
     mcu.write_direct(dir, a);
     1
 }
 
-fn op_sjmp(mcu: &mut Mcu) -> u8 {
+pub fn op_sjmp(mcu: &mut Mcu) -> u8 {
     let rel = mcu.fetch_u8() as i8;
     mcu.pc = mcu.pc.wrapping_add_signed(rel as i16);
     2
 }
 
-fn op_cpl_bit(mcu: &mut Mcu) -> u8 {
-    let bit = mcu.fetch_u8();
-    let cur = mcu.read_bit(bit);
-    mcu.write_bit(bit, !cur);
+pub fn op_mov_dp_imm(mcu: &mut Mcu) -> u8 {
+    // MOV DPTR, #imm16：先取 DPH，再取 DPL
+    let hi = mcu.fetch_u8();
+    let lo = mcu.fetch_u8();
+    mcu.write_sfr(DPH, hi);
+    mcu.write_sfr(DPL, lo);
+    2
+}
+pub fn op_reti(mcu: &mut Mcu) -> u8 {
+    mcu.execute_reti()
+}
+
+// MOV @Ri, #imm  （0x76/0x77）
+fn op_mov_ri_imm<const I: usize>(mcu: &mut Mcu) -> u8 {
+    let imm = mcu.fetch_u8();
+    let addr = mcu.read_rn(I);
+    mcu.write_indirect(addr, imm);
+    2
+}
+
+// MOV direct, Rn  （0x88-0x8F）
+fn op_mov_dir_rn<const N: usize>(mcu: &mut Mcu) -> u8 {
+    let dir = mcu.fetch_u8();
+    let val = mcu.read_rn(N);
+    mcu.write_direct(dir, val);
     1
 }
 
-fn op_reti(mcu: &mut Mcu) -> u8 {
-    mcu.execute_reti()
+// MOV @Ri, direct  （0xA6/0xA7）
+fn op_mov_ri_dir<const I: usize>(mcu: &mut Mcu) -> u8 {
+    let dir = mcu.fetch_u8();
+    let val = mcu.read_direct(dir);
+    let addr = mcu.read_rn(I);
+    mcu.write_indirect(addr, val);
+    1
+}
+
+// XCH A, Rn  （0xC8-0xCF）
+fn op_xch_a_rn<const N: usize>(mcu: &mut Mcu) -> u8 {
+    let a = mcu.read_sfr(ACC);
+    let rn = mcu.read_rn(N);
+    mcu.write_sfr(ACC, rn);
+    mcu.write_rn(N, a);
+    1
+}
+
+// MOV A, Rn  （0xE8-0xEF）
+fn op_mov_a_rn<const N: usize>(mcu: &mut Mcu) -> u8 {
+    let val = mcu.read_rn(N);
+    mcu.write_sfr(ACC, val);
+    1
+}
+
+// MOV Rn, A  （0xF8-0xFF）
+fn op_mov_rn_a<const N: usize>(mcu: &mut Mcu) -> u8 {
+    let val = mcu.read_sfr(ACC);
+    mcu.write_rn(N, val);
+    1
 }
 
 fn op_djnz_rn_rel<const N: usize>(mcu: &mut Mcu) -> u8 {
@@ -418,7 +762,7 @@ fn op_djnz_rn_rel<const N: usize>(mcu: &mut Mcu) -> u8 {
     2
 }
 
-fn op_unimplemented(_mcu: &mut Mcu) -> u8 {
+pub fn op_unimplemented(_mcu: &mut Mcu) -> u8 {
     1
 }
 
@@ -473,6 +817,59 @@ pub const fn build_opcode_table() -> [OpHandler; 256] {
     bind_rn!(t, 0x78, op_mov_rn_imm);
     bind_rn!(t, 0xD8, op_djnz_rn_rel);
     t[0xF5] = op_mov_direct_a;
+
+    // 5. 旋转与累加器操作
+    t[0x03] = op_rr_a;  t[0x13] = op_rrc_a;
+    t[0x23] = op_rl_a;  t[0x33] = op_rlc_a;
+    t[0xC4] = op_swap_a;
+    t[0xE4] = op_clr_a;  t[0xF4] = op_cpl_a;
+
+    // 6. XCH / XCHD
+    t[0xC5] = op_xch_a_dir;
+    t[0xC6] = op_xch_a_ri::<0>;  t[0xC7] = op_xch_a_ri::<1>;   // XCH A,@R0/@R1
+    t[0xC8] = op_xch_a_rn::<0>;  t[0xC9] = op_xch_a_rn::<1>;
+    t[0xCA] = op_xch_a_rn::<2>;  t[0xCB] = op_xch_a_rn::<3>;
+    t[0xCC] = op_xch_a_rn::<4>;  t[0xCD] = op_xch_a_rn::<5>;
+    t[0xCE] = op_xch_a_rn::<6>;  t[0xCF] = op_xch_a_rn::<7>;
+    t[0xD6] = op_xchd_a_ri::<0>;  t[0xD7] = op_xchd_a_ri::<1>;
+
+    // 7. 堆栈
+    t[0xC0] = op_push;  t[0xD0] = op_pop;
+
+    // 8. 外部数据存储器（MOVX）与代码查表（MOVC）
+    t[0xE0] = op_movx_a_ri::<0>;
+    t[0xF0] = op_movx_ri_a::<0>;
+    t[0xE2] = op_movx_a_ri::<1>;
+    t[0xF2] = op_movx_ri_a::<1>;
+    t[0xE3] = op_movx_a_dptr;  t[0xF3] = op_movx_dptr_a;
+    t[0x93] = op_movc_a_a_dptr;  t[0x83] = op_movc_a_a_dp0;
+
+    // 9. 内部数据传送（MOV 变体）
+    t[0xE5] = op_mov_a_dir;
+    bind_ri!(t, 0xE6, op_mov_a_ri);
+    bind_rn!(t, 0xE8, op_mov_a_rn);          // MOV A, R0-R7
+    bind_ri!(t, 0xF6, op_mov_ri_a);
+    bind_rn!(t, 0xF8, op_mov_rn_a);           // MOV R0-R7, A
+    t[0x85] = op_mov_dir_dir;
+    t[0x90] = op_mov_dp_imm;
+    bind_rn!(t, 0xA8, op_mov_rn_dir);        // MOV R0-R7, direct
+    bind_ri!(t, 0x86, op_mov_dir_ri);        // MOV direct, @R0/@R1
+    bind_rn!(t, 0x88, op_mov_dir_rn);        // MOV direct, R0-R7
+    bind_ri!(t, 0xA6, op_mov_ri_dir);        // MOV @R0/@R1, direct
+    t[0x76] = op_mov_ri_imm::<0>;  t[0x77] = op_mov_ri_imm::<1>;  // MOV @R0/@R1, #imm
+
+    // 10. INC / DEC 族
+    t[0x04] = op_inc_a;  t[0x14] = op_dec_a;
+    t[0x05] = op_inc_dir;  t[0x15] = op_dec_dir;
+    bind_ri!(t, 0x06, op_inc_ri);
+    bind_ri!(t, 0x16, op_dec_ri);
+    bind_rn!(t, 0x08, op_inc_rn);
+    bind_rn!(t, 0x18, op_dec_rn);
+    t[0xA3] = op_inc_dptr;
+
+    // 11. 控制流补充
+    t[0x73] = op_jmp_a_dptr;
+    t[0xD5] = op_djnz_dir_rel;
 
     t
 }

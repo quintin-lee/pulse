@@ -107,7 +107,7 @@ mod tests {
     fn test_uart_mode1_9600bps_cycle_exact_tx_rx() {
         use crate::memory::{SCON, SBUF, TCON, TH1, TL1, TMOD};
         use crate::timers::TCON_TR1;
-        use crate::uart::{PCON_SMOD, SCON_RI, SCON_TI};
+        use crate::uart::{SCON_RI, SCON_TI};
 
         let mut mcu = Mcu::new();
         // 配置 Timer 1 Mode 2 (0x20), TH1 = TL1 = 0xFD (周期 3), SMOD = 0
@@ -143,6 +143,73 @@ mod tests {
         assert_eq!(events[0].kind, crate::events::EventKind::UartTx);
         assert_eq!(events[0].value, b'A');
     }
+
+/// 验证操作码分派表对全部有效 8051 编码均绑定至真实处理函数（而非 `op_unimplemented`）。
+///
+/// 8051 指令集共 118 条助记符，产生 247 个有效操作码；其余 9 个字节值属于 Intel 官方保留区域，
+/// 允许回退至 `op_unimplemented`。
+#[test]
+fn test_opcode_table_full_coverage() {
+    use crate::opcodes::{op_unimplemented, OPCODE_TABLE};
+
+    // 8051 官方未定义（保留）操作码——仅 0xA5 一个字节是 Intel 官方保留位。
+    const RESERVED: &[u8] = &[
+        0xA5,
+    ];
+
+    // 收集所有绑定到 op_unimplemented 的槽位，排除保留区域后应为空
+    let unbound: Vec<u8> = (0..=0xFFu8)
+        .filter(|&b| !RESERVED.contains(&b) && OPCODE_TABLE[b as usize] == op_unimplemented)
+        .collect();
+
+    assert!(
+        unbound.is_empty(),
+        "以下有效 8051 操作码仍绑定至 op_unimplemented: {unbound:#04x?}"
+    );
+
+    // 反向断言：保留槽位确实为 op_unimplemented（防止误绑定）
+    for &reserved in RESERVED {
+        assert!(
+            OPCODE_TABLE[reserved as usize] == op_unimplemented,
+            "保留操作码 0x{reserved:02X} 不应被绑定至真实处理函数"
+        );
+    }
+
+    // 抽样验证关键操作码绑定至正确的处理函数（fn 指针用 == 比较，无需 Debug）
+    use crate::opcodes::*;
+    assert!(OPCODE_TABLE[0x04] == op_inc_a);
+    assert!(OPCODE_TABLE[0x14] == op_dec_a);
+    assert!(OPCODE_TABLE[0x05] == op_inc_dir);
+    assert!(OPCODE_TABLE[0x15] == op_dec_dir);
+    assert!(OPCODE_TABLE[0xA3] == op_inc_dptr);
+    assert!(OPCODE_TABLE[0x73] == op_jmp_a_dptr);
+    assert!(OPCODE_TABLE[0xD5] == op_djnz_dir_rel);
+    assert!(OPCODE_TABLE[0x03] == op_rr_a);
+    assert!(OPCODE_TABLE[0x13] == op_rrc_a);
+    assert!(OPCODE_TABLE[0x23] == op_rl_a);
+    assert!(OPCODE_TABLE[0x33] == op_rlc_a);
+    assert!(OPCODE_TABLE[0xC4] == op_swap_a);
+    assert!(OPCODE_TABLE[0xE4] == op_clr_a);
+    assert!(OPCODE_TABLE[0xF4] == op_cpl_a);
+    assert!(OPCODE_TABLE[0xC5] == op_xch_a_dir);
+    assert!(OPCODE_TABLE[0xC0] == op_push);
+    assert!(OPCODE_TABLE[0xD0] == op_pop);
+    assert!(OPCODE_TABLE[0xE3] == op_movx_a_dptr);
+    assert!(OPCODE_TABLE[0xF3] == op_movx_dptr_a);
+    assert!(OPCODE_TABLE[0x93] == op_movc_a_a_dptr);
+    assert!(OPCODE_TABLE[0x83] == op_movc_a_a_dp0);
+    assert!(OPCODE_TABLE[0x02] == op_ljmp);
+    assert!(OPCODE_TABLE[0x12] == op_lcall);
+    assert!(OPCODE_TABLE[0x80] == op_sjmp);
+    assert!(OPCODE_TABLE[0x32] == op_reti);
+    assert!(OPCODE_TABLE[0x00] == op_nop);
+    assert!(OPCODE_TABLE[0x74] == op_mov_a_imm);
+    assert!(OPCODE_TABLE[0x75] == op_mov_direct_imm);
+    assert!(OPCODE_TABLE[0xF5] == op_mov_direct_a);
+    assert!(OPCODE_TABLE[0xE5] == op_mov_a_dir);
+    assert!(OPCODE_TABLE[0x85] == op_mov_dir_dir);
+    assert!(OPCODE_TABLE[0x90] == op_mov_dp_imm);
+}
 
     #[test]
     fn test_disasm_at_basic() {
