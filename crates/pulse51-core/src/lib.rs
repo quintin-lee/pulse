@@ -64,14 +64,14 @@ mod tests {
         //   MOV TMOD, #0x01  (75 89 01) -> Timer0 Mode1 (16位)
         //   MOV TH0,  #0xFF  (75 8C FF)
         //   MOV TL0,  #0xFA  (75 8A FA) -> 距离溢出 6 个机器周期
-        //   MOV IE,   #0x82  (75 A8 82) -> EA=1, ET0=1
+        //   MOV IE,   #0x88  (75 A8 88) -> EA=1, ET0=1 (IE bit 3 = 0x08)
         //   MOV TCON, #0x10  (75 88 10) -> TR0=1 启动计数
         //   SJMP -2          (80 FE)    -> 原地等待中断
         let main_prog = [
             0x75, 0x89, 0x01,
             0x75, 0x8C, 0xFF,
             0x75, 0x8A, 0xFA,
-            0x75, 0xA8, 0x82,
+            0x75, 0xA8, 0x88,
             0x75, 0x88, 0x10,
             0x80, 0xFE,
         ];
@@ -330,5 +330,128 @@ fn test_opcode_table_full_coverage() {
         assert_eq!(lines[0], "1000\t74 0A\tMOV\tA, #0AH\t");
         assert_eq!(lines[1], "1002\tF5 90\tMOV\tP1, A\t");
         assert_eq!(lines[2], "1004\t80 FE\tSJMP\t1004H\t1004");
+    }
+
+    // ── Task 1.3 回归测试 ──────────────────────────────────────────────────
+
+    /// 验证 CLR TR0 不丢失并发 TF0：
+    /// 1. 配置 Timer 0 Mode 1，使 TL0/TH0 = 0xFFFF（1 周期后溢出）
+    /// 2. 开启 TR0，执行 1 条指令使 TF0 置位
+    /// 3. 执行 CLR TR0（写 TCON.TF0 位）——RMW 必须保留 TF0
+    #[test]
+    fn test_clr_tr0_preserves_tf0() {
+        use crate::memory::{TCON, TMOD, TL0, TH0};
+        let mut mcu = Mcu::new();
+        // 配置 Timer 0 Mode 1
+        mcu.write_sfr(TMOD, 0x01);
+        // 设 TL0=0xFF, TH0=0xFF（1 周期后溢出）
+        mcu.write_sfr(TL0, 0xFF);
+        mcu.write_sfr(TH0, 0xFF);
+        // 开启 TR0：写 TCON = TCON | TR0
+        mcu.write_sfr(TCON, 0x10); // TR0=1
+
+        // 执行 NOP（1 周期）→ 定时器推进 → TF0 应置位
+        mcu.rom[0] = 0x00; // NOP
+        mcu.rom[1] = 0x00; // NOP
+        mcu.pc = 0;
+        mcu.step(); // NOP @0x0000, 1 cycle
+        // 此时 TF0 应已被硬件置位
+        mcu.sync_timers();
+        let tcon_after_overflow = mcu.sfr[(TCON - 0x80) as usize];
+        assert_eq!(tcon_after_overflow & 0x20, 0x20, "TF0 应在 Timer0 溢出后置位");
+
+        // 现在执行 CLR TR0（bit 操作 0x8C = TCON bit 2 = TR0）
+        // 机器码：CLR bit = D2 ... 不对，CLR bit 是 C2 xx
+        // C2 8C = CLR TR0 (TCON.2)
+        mcu.rom[2] = 0xC2; // CLR bit
+        mcu.rom[3] = 0x8C; // TCON bit 2 = TR0
+        mcu.pc = 2;
+        mcu.step(); // CLR TR0, 1 cycle
+
+        // 验证：TR0 已清，但 TF0 必须保持置位
+        let tcon_final = mcu.sfr[(TCON - 0x80) as usize];
+        assert_eq!(tcon_final & 0x10, 0, "TR0 应被 CLR 清零");
+        assert_eq!(tcon_final & 0x20, 0x20, "TF0 不应被 CLR TR0 误清除");
+    }
+
+    /// 验证 CPL P1.0 在外部引脚被拉低时翻转锁存器：
+    /// 8051 RMW 语义：CPL P1.0 操作的是锁存器值，不是外部引脚值
+    #[test]
+    fn test_cpl_p1_flips_latch_not_pin() {
+        use crate::memory::{P1};
+        let mut mcu = Mcu::new();
+
+        // 默认 P1 锁存器 = 0xFF（复位值）
+        // 拉低外部 P1.0 引脚：external_in bit 0 = 0
+        mcu.set_port_external_in(1, 0xFE); // P1 外部输入 = 1111 1110
+
+        // 读引脚：P1 pin = latch & external_in = 0xFF & 0xFE = 0xFE（bit 0 = 0）
+        let pin = mcu.read_sfr(P1);
+        assert_eq!(pin & 0x01, 0, "P1.0 引脚应被外部拉低");
+
+        // 锁存器仍为 0xFF
+        assert_eq!(mcu.ports[1].latch, 0xFF, "P1 锁存器应保持 0xFF");
+
+        // 执行 CPL P1.0（机器码 B2 90）
+        // CPL 操作锁存器：0xFF -> 0xFE（翻转 bit 0）
+        mcu.rom[0] = 0xB2; // CPL bit
+        mcu.rom[1] = 0x90; // P1.0
+        mcu.pc = 0;
+        mcu.step();
+
+        let latch = mcu.ports[1].latch;
+        assert_eq!(latch, 0xFE, "CPL P1.0 应将锁存器从 0xFF 翻转为 0xFE");
+
+        // 此时引脚 = latch & external_in = 0xFE & 0xFE = 0xFE
+        let pin_after = mcu.read_sfr(P1);
+        assert_eq!(pin_after, 0xFE, "翻转后 P1 引脚 = 0xFE & 0xFE = 0xFE");
+    }
+
+    /// 验证先开 TR1 后开 ET1 能正常触发 Timer 1 中断
+    #[test]
+    fn test_timer1_irq_enable_order() {
+        use crate::memory::{TCON, TMOD, TL1, TH1, IE, IP};
+        let mut mcu = Mcu::new();
+
+        // 配置 Timer 1 Mode 1，使 TL1/TH1 = 0xFFFF（1 周期后溢出）
+        mcu.write_sfr(TMOD, 0x00 | (0x01 << 4)); // Timer 1 Mode 1
+        mcu.write_sfr(TL1, 0xFF);
+        mcu.write_sfr(TH1, 0xFF);
+
+        // ISR 入口（0x001B）：先写 A=#0x55，再 MOV P2, A，最后 RETI
+        mcu.rom[0x1B] = 0x74; mcu.rom[0x1C] = 0x55; // MOV A, #0x55
+        mcu.rom[0x1D] = 0xF5; mcu.rom[0x1E] = 0xA0; // MOV P2, A
+        mcu.rom[0x1F] = 0x32;                        // RETI
+
+        // 主循环：开启 TR1，然后开 ET1 + EA，等待中断
+        // 0x0000: MOV P2, #0x00  (75 A0 00) — 2 cycles
+        mcu.rom[0x00] = 0x75; mcu.rom[0x01] = 0xA0; mcu.rom[0x02] = 0x00;
+        // 0x0003: SETB TR1     (D2 8E) — 1 cycle
+        mcu.rom[0x03] = 0xD2; mcu.rom[0x04] = 0x8E;
+        // 0x0005: SETB ET1     (D2 AD) — 1 cycle, IE bit 5 (0x20)
+        mcu.rom[0x05] = 0xD2; mcu.rom[0x06] = 0xAD;
+        // 0x0007: SETB EA      (D2 AF) — 1 cycle
+        mcu.rom[0x07] = 0xD2; mcu.rom[0x08] = 0xAF;
+        // 0x0009: SJMP $       (80 FE) — 2 cycles, 自跳
+        mcu.rom[0x09] = 0x80; mcu.rom[0x0A] = 0xFE;
+
+        mcu.pc = 0;
+        // 运行足够多周期，让 Timer 1 中断触发且 ISR 完整执行（含 RETI）
+        // ISR 入口 0x1B：MOV A,#0x55 -> MOV P2,A -> RETI，RETI 后 PC 回到 0x0A(SJMP $)
+        for _ in 0..60 {
+            let _c = mcu.step();
+            // RETI 完成标志：irq_active_mask 清零 且 PC 已离开 ISR 向量 0x1B..=0x1F
+            if mcu.irq_active_mask == 0 && !((0x1B..=0x1F).contains(&mcu.pc)) {
+                // ISR 已执行 RETI 并返回主循环
+                if mcu.ports[2].latch == 0x55 {
+                    break;
+                }
+            }
+        }
+
+        // 验证 ISR 执行过：P2 应被写入 0x55
+        assert_eq!(mcu.ports[2].latch, 0x55, "Timer 1 ISR 应已执行并写 P2 = 0x55");
+        // 验证 RETI 已执行且中断响应完成
+        assert_eq!(mcu.irq_active_mask, 0, "RETI 后 irq_active_mask 应清零");
     }
 }

@@ -176,4 +176,42 @@ impl Mcu {
     fn service_peripherals(&mut self) {
         self.sync_timers();
     }
+
+    /// 设置外部引脚输入电平（取代 WASM/Tauri 直接改 `ports[idx].external_in`）。
+    /// 当 `read_pin()` 结果因外部输入变化时，同步推送 `PinChange` 事件并刷新 `next_event_cycle`。
+    pub fn set_port_external_in(&mut self, port: u8, value: u8) {
+        if port > 3 { return; }
+        let idx = port as usize;
+        if port == 3 {
+            // P3 含 INT0/INT1/T0/T1/串行引脚，必须先同步定时器再改写外部输入
+            self.sync_timers();
+        }
+        let old_pin = self.ports[idx].read_pin();
+        self.ports[idx].external_in = value;
+        let new_pin = self.ports[idx].read_pin();
+        if old_pin != new_pin {
+            let offset = (self.total_cycles - self.frame_start_cycle) as u32;
+            self.events.push(offset, EventKind::PinChange, idx as u8, new_pin);
+        }
+        if port == 3 {
+            self.recalc_next_event_cycle();
+        }
+    }
+
+    /// 设置 4×4 矩阵键盘按键掩码（bit r*4+c == 1 表示第 r 行第 c 列被按下）。
+    pub fn set_port_keypad_mask(&mut self, port: u8, mask: u16) {
+        if port > 3 { return; }
+        let idx = port as usize;
+        let old_pin = self.ports[idx].read_pin();
+        self.ports[idx].set_keypad_mask(mask);
+        let new_pin = self.ports[idx].read_pin();
+        if old_pin != new_pin {
+            let offset = (self.total_cycles - self.frame_start_cycle) as u32;
+            self.events.push(offset, EventKind::PinChange, idx as u8, new_pin);
+        }
+        if port == 3 {
+            self.sync_timers();
+            self.recalc_next_event_cycle();
+        }
+    }
 }

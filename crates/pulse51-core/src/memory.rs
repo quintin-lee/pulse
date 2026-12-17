@@ -119,10 +119,32 @@ impl Mcu {
         }
     }
 
-    /// 供读-改-写指令（如 CPL P1.0、ANL P1, #imm）使用：读锁存器而非外部引脚
+    /// 供读-改-写指令（如 CPL P1.0、ANL P1, #imm）使用：读锁存器而非外部引脚。
+    /// 对动态 SFR（TCON/TL0/TL1/TH0/TH1/SCON）需先同步定时器再读锁存值。
     #[inline(always)]
     pub fn read_sfr_rmw(&self, addr: u8) -> u8 {
         match addr {
+            P0 => self.ports[0].latch,
+            P1 => self.ports[1].latch,
+            P2 => self.ports[2].latch,
+            P3 => self.ports[3].latch,
+            _ => self.sfr[(addr - 0x80) as usize],
+        }
+    }
+
+    /// 动态 SFR 锁存器读取：先同步定时器/UART 再读，避免用过期快照做 RMW。
+    /// 用于 CPL bit / JBC / ANL-C / ORL-C 等读-改-写指令的 SFR 路径。
+    #[inline(always)]
+    pub fn read_sfr_rmw_sync(&mut self, addr: u8) -> u8 {
+        match addr {
+            TCON | TL0 | TL1 | TH0 | TH1 => {
+                self.sync_timers();
+                self.sfr[(addr - 0x80) as usize]
+            }
+            SCON => {
+                self.sync_timers();
+                self.sfr[(SCON - 0x80) as usize]
+            }
             P0 => self.ports[0].latch,
             P1 => self.ports[1].latch,
             P2 => self.ports[2].latch,
@@ -171,11 +193,26 @@ impl Mcu {
             IE | IP => {
                 self.sfr[(addr - 0x80) as usize] = val;
                 self.irq_delay = true;
+                // 使能中断源后若定时器已溢出或 UART 有事件，立即重算唤醒周期
+                self.sync_timers();
+                self.recalc_next_event_cycle();
             }
             TCON | TMOD | TL0 | TL1 | TH0 | TH1 => {
                 self.sync_timers();
                 self.sfr[(addr - 0x80) as usize] = val;
                 self.recalc_next_event_cycle();
+            }
+            PSW => {
+                // 保护奇偶位 P：写入后保持 P 与当前 ACC 一致
+                self.sfr[(PSW - 0x80) as usize] = val;
+                let acc = self.sfr[(ACC - 0x80) as usize];
+                let expected_p = (acc.count_ones() & 1) as u8;
+                let psw = &mut self.sfr[(PSW - 0x80) as usize];
+                if expected_p != 0 {
+                    *psw |= PSW_P;
+                } else {
+                    *psw &= !PSW_P;
+                }
             }
             _ => {
                 self.sfr[(addr - 0x80) as usize] = val;
@@ -194,11 +231,13 @@ impl Mcu {
     }
 
     #[inline(always)]
-    pub fn read_direct_rmw(&self, addr: u8) -> u8 {
+    pub fn read_direct_rmw(&mut self, addr: u8) -> u8 {
         if addr < 0x80 {
             self.iram[addr as usize]
         } else {
-            self.read_sfr_rmw(addr)
+            // 动态 SFR（TCON/TL0/TL1/TH0/TH1/SCON）读-改-写前必须同步定时器，
+            // 避免用滞后快照覆盖硬件新置位的 TF0/TF1/RI/TI。
+            self.read_sfr_rmw_sync(addr)
         }
     }
 
@@ -228,7 +267,8 @@ impl Mcu {
         let byte = if bit_addr < 0x80 {
             self.iram[(0x20 + (bit_addr >> 3)) as usize]
         } else {
-            self.read_sfr(bit_addr & 0xF8)
+            // 8051 位操作语义：读锁存器（含同步定时器/UART），不读外部引脚
+            self.read_sfr_rmw_sync(bit_addr & 0xF8)
         };
         (byte & mask) != 0
     }
@@ -240,8 +280,10 @@ impl Mcu {
             let idx = (0x20 + (bit_addr >> 3)) as usize;
             if val { self.iram[idx] |= mask; } else { self.iram[idx] &= !mask; }
         } else {
+            // 对 SFR 位：读-改-写必须使用同步锁存器值，避免用过期 TCON/SCON 快照覆盖
+            // 硬件新置位的 TF0/TF1/RI/TI。
             let sfr_addr = bit_addr & 0xF8;
-            let mut byte = self.read_sfr_rmw(sfr_addr);
+            let mut byte = self.read_sfr_rmw_sync(sfr_addr);
             if val { byte |= mask; } else { byte &= !mask; }
             self.write_sfr(sfr_addr, byte);
         }

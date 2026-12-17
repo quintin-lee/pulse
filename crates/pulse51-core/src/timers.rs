@@ -122,9 +122,9 @@ impl Mcu {
         if let Some(rem) = self.cycles_until_overflow(0) {
             min_rem = min_rem.min(rem);
         }
-        // 关键优化：Timer 1 仅在开启中断（ET1=1）时按每次溢出唤醒；
+        // 关键优化：Timer 1 仅在开启中断（ET1=IE bit 5=0x20）时按每次溢出唤醒；
         // 作为波特率发生器（ET1=0）时，由下方 cycles_until_uart_event 接管唤醒！
-        if (ie & 0x08) != 0 {
+        if (ie & 0x20) != 0 {
             if let Some(rem) = self.cycles_until_overflow(1) {
                 min_rem = min_rem.min(rem);
             }
