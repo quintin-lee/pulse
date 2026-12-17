@@ -161,6 +161,16 @@ pub fn disasm_at(rom: &[u8; 65536], addr: u16) -> DisasmLine {
         }
 
         // INC / DEC 族
+        // 旋转 / 累加器操作
+        0x03 => (1, "RR",  "A".into()),
+        0x13 => (1, "RRC", "A".into()),
+        0x23 => (1, "RL",  "A".into()),
+        0x33 => (1, "RLC", "A".into()),
+        0xC4 => (1, "SWAP", "A".into()),
+        0xE4 => (1, "CLR", "A".into()),
+        0xF4 => (1, "CPL", "A".into()),
+
+        // INC / DEC 族
         0x04 => (1, "INC", "A".into()),
         0x14 => (1, "DEC", "A".into()),
         0x05 => (2, "INC", fmt_dir(b1)),
@@ -171,6 +181,10 @@ pub fn disasm_at(rom: &[u8; 65536], addr: u16) -> DisasmLine {
         0x18..=0x1F => (1, "DEC", format!("R{}", b0 & 7)),
         0xA3 => (1, "INC", "DPTR".into()),
 
+        // JMP / MOVC 补充
+        0x73 => (1, "JMP", "@A+DPTR".into()),
+        0x83 => (1, "MOVC", "A, @A+PC".into()),
+
         // MOV 常见族
         0x74 => (2, "MOV", format!("A, #{b1:02X}H")),
         0x75 => (3, "MOV", format!("{}, #{b2:02X}H", fmt_dir(b1))),
@@ -178,16 +192,30 @@ pub fn disasm_at(rom: &[u8; 65536], addr: u16) -> DisasmLine {
         0x78..=0x7F => (2, "MOV", format!("R{}, #{b1:02X}H", b0 & 7)),
         // 注意：0x85 机器码顺序为 [0x85, src, dst]，汇编语法为 MOV dst, src
         0x85 => (3, "MOV", format!("{}, {}", fmt_dir(b2), fmt_dir(b1))),
+        0x86..=0x87 => (2, "MOV", format!("{}, @R{}", fmt_dir(b1), b0 & 1)),
+        0x88..=0x8F => (2, "MOV", format!("{}, R{}", fmt_dir(b1), b0 & 7)),
         0x90 => (3, "MOV", format!("DPTR, #{:04X}H", ((b1 as u16) << 8) | (b2 as u16))),
+        0xA6..=0xA7 => (2, "MOV", format!("@R{}, {}", b0 & 1, fmt_dir(b1))),
+        0xA8..=0xAF => (2, "MOV", format!("R{}, {}", b0 & 7, fmt_dir(b1))),
         0xE5 => (2, "MOV", format!("A, {}", fmt_dir(b1))),
         0xE6..=0xE7 => (1, "MOV", format!("A, @R{}", b0 & 1)),
         0xE8..=0xEF => (1, "MOV", format!("A, R{}", b0 & 7)),
         0xF5 => (2, "MOV", format!("{}, A", fmt_dir(b1))),
         0xF6..=0xF7 => (1, "MOV", format!("@R{}, A", b0 & 1)),
         0xF8..=0xFF => (1, "MOV", format!("R{}, A", b0 & 7)),
+
+        // MOVX 族
         0xE0 => (1, "MOVX", "A, @DPTR".into()),
+        0xE2..=0xE3 => (1, "MOVX", format!("A, @R{}", b0 & 1)),
         0xF0 => (1, "MOVX", "@DPTR, A".into()),
+        0xF2..=0xF3 => (1, "MOVX", format!("@R{}, A", b0 & 1)),
         0x93 => (1, "MOVC", "A, @A+DPTR".into()),
+
+        // XCH / XCHD 族
+        0xC5 => (2, "XCH", format!("A, {}", fmt_dir(b1))),
+        0xC6..=0xC7 => (1, "XCH", format!("A, @R{}", b0 & 1)),
+        0xC8..=0xCF => (1, "XCH", format!("A, R{}", b0 & 7)),
+        0xD6..=0xD7 => (1, "XCHD", format!("A, @R{}", b0 & 1)),
 
         // CJNE / DJNZ
         0xB4 => {
@@ -230,13 +258,18 @@ pub fn disasm_at(rom: &[u8; 65536], addr: u16) -> DisasmLine {
         0xB3 => (1, "CPL", "C".into()),
         0xA2 => (2, "MOV", format!("C, {}", fmt_bit(b1))),
         0x92 => (2, "MOV", format!("{}, C", fmt_bit(b1))),
+        // 位逻辑（CY 与位地址）
+        0x72 => (2, "ORL",  format!("C, {}", fmt_bit(b1))),
+        0xA0 => (2, "ORL",  format!("C, /{}", fmt_bit(b1))),
+        0x82 => (2, "ANL",  format!("C, {}", fmt_bit(b1))),
+        0xB0 => (2, "ANL",  format!("C, /{}", fmt_bit(b1))),
         0xC0 => (2, "PUSH", fmt_dir(b1)),
         0xD0 => (2, "POP", fmt_dir(b1)),
         0x84 => (1, "DIV", "AB".into()),
         0xA4 => (1, "MUL", "AB".into()),
         0xD4 => (1, "DA", "A".into()),
 
-        // 未定义操作码（如 0xA5）或数据区回退
+        // 未定义操作码（0xA5）或数据区回退
         _ => (1, "DB", format!("{b0:02X}H")),
     };
 
