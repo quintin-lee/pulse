@@ -1,0 +1,203 @@
+use crate::cpu::Mcu;
+use crate::events::EventKind;
+
+// 常用 SFR 地址常量
+pub const P0: u8 = 0x80;
+pub const SP: u8 = 0x81;
+pub const DPL: u8 = 0x82;
+pub const DPH: u8 = 0x83;
+pub const TCON: u8 = 0x88;
+pub const TMOD: u8 = 0x89;
+pub const TL0: u8 = 0x8A;
+pub const TL1: u8 = 0x8B;
+pub const TH0: u8 = 0x8C;
+pub const TH1: u8 = 0x8D;
+pub const P1: u8 = 0x90;
+pub const SCON: u8 = 0x98;
+pub const SBUF: u8 = 0x99;
+pub const P2: u8 = 0xA0;
+pub const IE: u8 = 0xA8;
+pub const P3: u8 = 0xB0;
+pub const IP: u8 = 0xB8;
+pub const PSW: u8 = 0xD0;
+pub const ACC: u8 = 0xE0;
+pub const B: u8 = 0xF0;
+
+// PSW 标志位掩码
+pub const PSW_CY: u8 = 0x80;
+pub const PSW_AC: u8 = 0x40;
+pub const PSW_OV: u8 = 0x04;
+pub const PSW_P: u8 = 0x01;
+
+#[derive(Debug, Clone, Copy)]
+pub struct PortState {
+    pub latch: u8,
+    pub external_in: u8,
+}
+
+impl PortState {
+    pub const fn new() -> Self {
+        Self {
+            latch: 0xFF,
+            external_in: 0xFF,
+        }
+    }
+
+    #[inline(always)]
+    pub const fn read_pin(&self) -> u8 {
+        self.latch & self.external_in
+    }
+}
+
+impl Mcu {
+    #[inline(always)]
+    pub fn read_sfr(&self, addr: u8) -> u8 {
+        match addr {
+            P0 => self.ports[0].read_pin(),
+            P1 => self.ports[1].read_pin(),
+            P2 => self.ports[2].read_pin(),
+            P3 => self.ports[3].read_pin(),
+            _ => self.sfr[(addr - 0x80) as usize],
+        }
+    }
+
+    /// 供读-改-写指令（如 CPL P1.0、ANL P1, #imm）使用：读锁存器而非外部引脚
+    #[inline(always)]
+    pub fn read_sfr_rmw(&self, addr: u8) -> u8 {
+        match addr {
+            P0 => self.ports[0].latch,
+            P1 => self.ports[1].latch,
+            P2 => self.ports[2].latch,
+            P3 => self.ports[3].latch,
+            _ => self.sfr[(addr - 0x80) as usize],
+        }
+    }
+
+    #[inline(always)]
+    pub fn write_sfr(&mut self, addr: u8, val: u8) {
+        match addr {
+            P0 | P1 | P2 | P3 => {
+                let idx = match addr {
+                    P0 => 0,
+                    P1 => 1,
+                    P2 => 2,
+                    _ => 3,
+                };
+                let old_pin = self.ports[idx].read_pin();
+                self.ports[idx].latch = val;
+                let new_pin = self.ports[idx].read_pin();
+                if old_pin != new_pin {
+                    let offset = (self.total_cycles - self.frame_start_cycle) as u32;
+                    self.events.push(offset, EventKind::PinChange, idx as u8, new_pin);
+                }
+            }
+            ACC => {
+                self.sfr[(ACC - 0x80) as usize] = val;
+                self.update_parity(val);
+            }
+            SBUF => {
+                self.sfr[(SBUF - 0x80) as usize] = val;
+                let offset = (self.total_cycles - self.frame_start_cycle) as u32;
+                self.events.push(offset, EventKind::UartTx, 0, val);
+                // TODO: 接入波特率状态机，在目标周期后置位 TI
+            }
+            IE | IP => {
+                self.sfr[(addr - 0x80) as usize] = val;
+                self.irq_delay = true;
+            }
+            _ => {
+                self.sfr[(addr - 0x80) as usize] = val;
+            }
+        }
+    }
+
+    /// 直接寻址：0x00..=0x7F 访问 IRAM，0x80..=0xFF 访问 SFR
+    #[inline(always)]
+    pub fn read_direct(&self, addr: u8) -> u8 {
+        if addr < 0x80 {
+            self.iram[addr as usize]
+        } else {
+            self.read_sfr(addr)
+        }
+    }
+
+    #[inline(always)]
+    pub fn read_direct_rmw(&self, addr: u8) -> u8 {
+        if addr < 0x80 {
+            self.iram[addr as usize]
+        } else {
+            self.read_sfr_rmw(addr)
+        }
+    }
+
+    #[inline(always)]
+    pub fn write_direct(&mut self, addr: u8, val: u8) {
+        if addr < 0x80 {
+            self.iram[addr as usize] = val;
+        } else {
+            self.write_sfr(addr, val);
+        }
+    }
+
+    /// 间接寻址（@R0/@R1 与堆栈）：始终访问完整 256B IRAM
+    #[inline(always)]
+    pub fn read_indirect(&self, addr: u8) -> u8 {
+        self.iram[addr as usize]
+    }
+
+    #[inline(always)]
+    pub fn write_indirect(&mut self, addr: u8, val: u8) {
+        self.iram[addr as usize] = val;
+    }
+
+    #[inline(always)]
+    pub fn read_bit(&self, bit_addr: u8) -> bool {
+        let mask = 1u8 << (bit_addr & 0x07);
+        let byte = if bit_addr < 0x80 {
+            self.iram[(0x20 + (bit_addr >> 3)) as usize]
+        } else {
+            self.read_sfr(bit_addr & 0xF8)
+        };
+        (byte & mask) != 0
+    }
+
+    #[inline(always)]
+    pub fn write_bit(&mut self, bit_addr: u8, val: bool) {
+        let mask = 1u8 << (bit_addr & 0x07);
+        if bit_addr < 0x80 {
+            let idx = (0x20 + (bit_addr >> 3)) as usize;
+            if val { self.iram[idx] |= mask; } else { self.iram[idx] &= !mask; }
+        } else {
+            let sfr_addr = bit_addr & 0xF8;
+            let mut byte = self.read_sfr_rmw(sfr_addr);
+            if val { byte |= mask; } else { byte &= !mask; }
+            self.write_sfr(sfr_addr, byte);
+        }
+    }
+
+    #[inline(always)]
+    pub fn reg_bank_base(&self) -> usize {
+        (((self.sfr[(PSW - 0x80) as usize] >> 3) & 0x03) as usize) * 8
+    }
+
+    #[inline(always)]
+    pub fn read_rn(&self, n: usize) -> u8 {
+        self.iram[self.reg_bank_base() + n]
+    }
+
+    #[inline(always)]
+    pub fn write_rn(&mut self, n: usize, val: u8) {
+        let idx = self.reg_bank_base() + n;
+        self.iram[idx] = val;
+    }
+
+    #[inline(always)]
+    pub fn update_parity(&mut self, acc: u8) {
+        let psw = &mut self.sfr[(PSW - 0x80) as usize];
+        if (acc.count_ones() & 1) != 0 {
+            *psw |= PSW_P;
+        } else {
+            *psw &= !PSW_P;
+        }
+    }
+}

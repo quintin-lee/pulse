@@ -1,0 +1,8 @@
+[package]
+name = "pulse51-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+# 保持零外部依赖，确保编译极快、可无缝编译至 WASM 与 no_std

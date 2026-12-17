@@ -1,0 +1,20 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/pulse51-core",
+    # 后续按阶段逐步取消注释：
+    # "crates/pulse51-wasm",
+    # "crates/pulse51-cli",
+    # "apps/desktop/src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/quintin-lee/pulse51"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1

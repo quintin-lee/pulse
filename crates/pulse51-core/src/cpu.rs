@@ -1,0 +1,137 @@
+use crate::events::{EventKind, EventRingBuffer};
+use crate::loader::{load_intel_hex, HexError};
+use crate::memory::{PortState, SP};
+use crate::opcodes::OPCODE_TABLE;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunStatus {
+    BudgetReached,
+    BreakpointHit(u16),
+}
+
+pub struct Mcu {
+    pub pc: u16,
+    pub total_cycles: u64,
+    pub frame_start_cycle: u64,
+    pub next_event_cycle: u64,
+    pub rom: [u8; 65536],
+    pub iram: [u8; 256],
+    pub sfr: [u8; 128],
+    pub xram: [u8; 65536],
+    pub ports: [PortState; 4],
+    pub irq_active_mask: u8,
+    pub irq_delay: bool,
+    pub breakpoints: [u64; 1024],
+    pub events: EventRingBuffer,
+}
+
+impl Mcu {
+    pub fn new() -> Self {
+        let mut mcu = Self {
+            pc: 0,
+            total_cycles: 0,
+            frame_start_cycle: 0,
+            next_event_cycle: u64::MAX,
+            rom: [0; 65536],
+            iram: [0; 256],
+            sfr: [0; 128],
+            xram: [0; 65536],
+            ports: [PortState::new(); 4],
+            irq_active_mask: 0,
+            irq_delay: false,
+            breakpoints: [0; 1024],
+            events: EventRingBuffer::new(),
+        };
+        mcu.reset();
+        mcu
+    }
+
+    pub fn reset(&mut self) {
+        self.pc = 0x0000;
+        self.total_cycles = 0;
+        self.frame_start_cycle = 0;
+        self.next_event_cycle = u64::MAX;
+        self.iram.fill(0);
+        self.sfr.fill(0);
+        self.sfr[(SP - 0x80) as usize] = 0x07; // 8051 复位后 SP 默认为 0x07
+        self.ports = [PortState::new(); 4];
+        self.irq_active_mask = 0;
+        self.irq_delay = false;
+        self.events.clear();
+    }
+
+    pub fn load_hex(&mut self, hex: &str) -> Result<usize, HexError> {
+        self.rom.fill(0);
+        let n = load_intel_hex(hex, &mut self.rom)?;
+        self.reset();
+        Ok(n)
+    }
+
+    #[inline(always)]
+    pub fn fetch_u8(&mut self) -> u8 {
+        let b = self.rom[self.pc as usize];
+        self.pc = self.pc.wrapping_add(1);
+        b
+    }
+
+    #[inline(always)]
+    pub fn set_breakpoint(&mut self, addr: u16, enabled: bool) {
+        let word = (addr >> 6) as usize;
+        let bit = 1u64 << (addr & 63);
+        if enabled {
+            self.breakpoints[word] |= bit;
+        } else {
+            self.breakpoints[word] &= !bit;
+        }
+    }
+
+    #[inline(always)]
+    pub fn has_breakpoint(&self, addr: u16) -> bool {
+        let word = (addr >> 6) as usize;
+        (self.breakpoints[word] & (1u64 << (addr & 63))) != 0
+    }
+
+    /// 执行单条指令并返回消耗的机器周期数
+    #[inline(always)]
+    pub fn step(&mut self) -> u8 {
+        let opcode = self.fetch_u8();
+        let cycles = OPCODE_TABLE[opcode as usize](self);
+        self.total_cycles += cycles as u64;
+
+        if self.total_cycles >= self.next_event_cycle {
+            self.service_peripherals();
+        }
+        if !self.irq_delay {
+            self.check_interrupts();
+        } else {
+            self.irq_delay = false;
+        }
+        cycles
+    }
+
+    /// 帧批处理入口：每帧由 WASM Worker 或 Tauri 后端调用一次
+    pub fn run_cycles(&mut self, budget: u64) -> RunStatus {
+        self.events.clear();
+        self.frame_start_cycle = self.total_cycles;
+        let target = self.total_cycles.saturating_add(budget);
+
+        while self.total_cycles < target {
+            self.step();
+            if self.has_breakpoint(self.pc) {
+                let offset = (self.total_cycles - self.frame_start_cycle) as u32;
+                self.events.push(offset, EventKind::BreakpointHit, 0, 0);
+                return RunStatus::BreakpointHit(self.pc);
+            }
+        }
+        RunStatus::BudgetReached
+    }
+
+    fn service_peripherals(&mut self) {
+        // TODO: 结算 Timer 0/1 与 UART 状态并重算 next_event_cycle
+        self.next_event_cycle = u64::MAX;
+    }
+
+    fn check_interrupts(&mut self) {
+        // TODO: 按 IP / IE 优先级检查中断标志并压栈跳转
+    }
+}
