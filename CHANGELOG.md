@@ -4,6 +4,16 @@
 
 ## [Unreleased]
 
+### 修复
+- **core**: `JB`/`JNB`/`MOV C,bit`/`ANL C,bit`/`ORL C,bit` 对端口改为读引脚电平（此前读锁存器，导致按键/外部输入失效）；`CPL bit`/`JBC` 保持读锁存器
+- **core**: `RR A`/`RL A` 改为不经过 CY 的循环移位（此前误实现为带进位左移）
+- **core**: `MOVC A,@A+PC`（0x83）改为以下一条指令地址为基址（此前误用 DPTR）
+- **core**: `MOVC A,@A+DPTR` 修复 DPL+A 进位未进入高字节的运算符优先级错误
+- **core**: 修正 `MOV direct,@Ri`/`MOV Rn,direct`/`MOV direct,Rn`/`MOV @Ri,direct`/`MOVX @Ri` 为 2 周期、`MOV @Ri,#imm` 为 1 周期
+
+### 测试
+- 新增端口位读取、循环移位、MOVC 寻址、指令周期数回归测试（共 20 个单测）
+
 ### 文档
 - 添加 `AGENTS.md` 项目开发规范（仓库结构、环境前置条件、常用命令、代码约定、提交规范、文档变更映射）
 - 丰富 `README.md`：环境前置条件表、pnpm 工作空间命令、`AGENTS.md` 指针
