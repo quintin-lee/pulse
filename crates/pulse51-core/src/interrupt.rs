@@ -18,12 +18,14 @@ struct IrqDesc {
 }
 
 /// 8051 同级固定自然查询顺序：INT0 -> T0 -> INT1 -> T1 -> UART
+/// enable_bit 对应 IE / IP 寄存器中的标准 8051 位定义：
+/// EX0=0x04(IE.2), ET0=0x08(IE.3), EX1=0x10(IE.4), ET1=0x20(IE.5), ES=0x40(IE.6)
 const IRQ_TABLE: [IrqDesc; 5] = [
-    IrqDesc { enable_bit: 0x01, vector: 0x0003 }, // External 0
-    IrqDesc { enable_bit: 0x02, vector: 0x000B }, // Timer 0
-    IrqDesc { enable_bit: 0x04, vector: 0x0013 }, // External 1
-    IrqDesc { enable_bit: 0x08, vector: 0x001B }, // Timer 1
-    IrqDesc { enable_bit: 0x10, vector: 0x0023 }, // Serial (RI | TI)
+    IrqDesc { enable_bit: 0x04, vector: 0x0003 }, // External 0 (EX0, IE bit 2)
+    IrqDesc { enable_bit: 0x08, vector: 0x000B }, // Timer 0 (ET0, IE bit 3)
+    IrqDesc { enable_bit: 0x10, vector: 0x0013 }, // External 1 (EX1, IE bit 4)
+    IrqDesc { enable_bit: 0x20, vector: 0x001B }, // Timer 1 (ET1, IE bit 5)
+    IrqDesc { enable_bit: 0x40, vector: 0x0023 }, // Serial (ES, IE bit 6)
 ];
 
 impl Mcu {

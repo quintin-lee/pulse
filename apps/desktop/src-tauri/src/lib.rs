@@ -173,27 +173,14 @@ fn sim_set_breakpoint(addr: u16, enabled: bool, state: State<'_, SimState>) {
 
 #[tauri::command]
 fn sim_set_port_in(port: u8, value: u8, state: State<'_, SimState>) {
-    if port < 4 {
-        let mut guard = state.inner.lock().unwrap();
-        if port == 3 {
-            guard.mcu.sync_timers();
-        }
-        guard.mcu.ports[port as usize].external_in = value;
-        if port == 3 {
-            guard.mcu.recalc_next_event_cycle();
-        }
-    }
+    let mut guard = state.inner.lock().unwrap();
+    guard.mcu.set_port_external_in(port, value);
 }
 
 #[tauri::command]
 fn sim_set_port_keypad_mask(port: u8, mask: u16, state: State<'_, SimState>) {
-    if port < 4 {
-        let mut guard = state.inner.lock().unwrap();
-        guard.mcu.ports[port as usize].set_keypad_mask(mask);
-        if port == 3 {
-            guard.mcu.recalc_next_event_cycle();
-        }
-    }
+    let mut guard = state.inner.lock().unwrap();
+    guard.mcu.set_port_keypad_mask(port, mask);
 }
 
 #[tauri::command]
