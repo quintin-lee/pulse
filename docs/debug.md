@@ -1,0 +1,184 @@
+# Pulse51 反汇编与 C 源码级调试
+
+本文档描述 Pulse51 的反汇编器、`DebugMap` 调试信息映射、以及基于 SDCC `.cdb` 的 C 源码级单步（步入 / 步过 / 跳出）。
+
+## 1. 反汇编器 (`disasm.rs`)
+
+### 1.1 核心 API
+
+| 函数 | 说明 |
+|------|------|
+| `disasm_at(rom, addr) -> DisasmLine` | 单条指令解码 |
+| `disasm_window(rom, start_pc, count) -> Vec<DisasmLine>` | 批量解码连续 `count` 条指令 |
+| `disasm_window_tsv(rom, start_pc, count) -> String` | TSV 文本导出，供 WASM/Tauri 前端解析 |
+
+`DisasmLine` 字段：
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `addr` | `u16` | 指令起始 ROM 地址 |
+| `len` | `u8` | 指令长度 (1–3 字节) |
+| `bytes` | `[u8; 3]` | 机器码原始字节 |
+| `mnemonic` | `&'static str` | 助记符，如 `MOV`, `ADD`, `LJMP` |
+| `operands` | `String` | 操作数文本（已使用 SFR/位符号名） |
+| `target` | `Option<u16>` | 跳转目标地址，非跳转指令为 `None` |
+
+### 1.2 TSV 导出格式
+
+`disasm_window_tsv` 输出每行制表符分隔的 5 列：
+
+```
+<地址>\t<机器码>\t<助记符>\t<操作数>\t<目标地址>
+```
+
+示例：
+
+```
+1000	74 0A	MOV	A, #0AH	
+1002	F5 90	MOV	P1, A	
+1004	80 FE	SJMP	1004H	1004
+```
+
+前端按 `\t` 分割解析，目标列为空表示非跳转指令。
+
+### 1.3 特殊编码处理
+
+#### 0x85 MOV 操作数反转
+
+机器码 `85 src dst` 在汇编语法中表示 `MOV dst, src`（目的操作数在后）。反汇编器自动交换顺序输出：
+
+```
+85 90 A0  →  MOV P1, P2   (dst=P1=0x90, src=P2=0xA0)
+```
+
+#### 11 位页跳转 (AJMP/ACALL)
+
+目标地址 = `(PC + 2 & 0xF800) | ((opcode >> 5) << 8) | imm8`
+
+高 3 位页码取自下一条指令所在页 (PC+2 的高 11 位中的页位)。
+
+#### 相对跳转 (SJMP / JC / JZ / JNZ / JBC / JB / JNB / CJNE / DJNZ)
+
+目标地址 = `PC + 指令长度 + sign_extend(imm8)`，偏移范围 -128 ~ +127。
+
+#### SFR / 位符号名
+
+反汇编输出使用可读符号名而非原始地址：
+
+| 机器码 | 反汇编输出 | 说明 |
+|--------|-----------|------|
+| `75 89 01` | `MOV TMOD, #01H` | 而非 `MOV 89H, #01H` |
+| `D2 AF` | `SETB EA` | 而非 `SETB 0xAF` |
+| `B2 90` | `CPL P1.0` | 而非 `CPL 0x90.0` |
+
+## 2. C 源码级调试 (`debug_map.rs`)
+
+### 2.1 概述
+
+Pulse51 解析 SDCC `--debug` 生成的 `.cdb` 文件，在 PC（机器码地址）与 C 源码行号之间建立双向映射，支持源码级断点与单步调试。
+
+### 2.2 数据结构
+
+| 结构体 | 说明 |
+|--------|------|
+| `SourceLoc { file, line }` | C 源码位置（文件名 + 行号） |
+| `SourceStepMode` | 单步模式：`Into` / `Over` / `Out` |
+| `MemSpace` | 变量存储区：`Iram` / `Xram` / `Code` |
+| `GlobalVar { name, space, addr }` | 全局变量地址，供 Watch 窗口实时读取 |
+| `DebugMap` | `.cdb` 解析后的 PC↔源码映射表 |
+
+### 2.3 `.cdb` 文件解析规则
+
+SDCC `.cdb` 每行以 `L:` 或 `S:` 开头，`DebugMap::parse_cdb` 处理三类记录：
+
+| 记录前缀 | 含义 | 示例 |
+|----------|------|------|
+| `L:C$file$line$...$...:ADDR` | C 源码行号 → ROM 地址映射 | `L:C$main.c$18$1$3:004B` |
+| `S:G$name$...:...),D` | 全局变量存储空间 (D=Iram) | `S:G$sink$0$0({...}),D,0,0` |
+| `L:G$name$ADDR` / `L:XG$name$ADDR` | 函数起始 / 结束地址 | `L:G$main$0:0048` |
+
+解析后：
+- `addr_lines` 按 ROM 地址升序排列，支持 `partition_point` 二分定位任意 PC 所属的 C 行。
+- `line_to_addr` 反向映射 `(file, line) → 首个 ROM 地址`，供前端点击源码行号设断点。
+- `func_ranges` 函数地址范围表，防止 CRT0 等无源码区误匹配到最后一行。
+
+### 2.4 核心方法
+
+| 方法 | 签名 | 说明 |
+|------|------|------|
+| `parse_cdb` | `parse_cdb(cdb: &str) -> Self` | 解析 SDCC `.cdb` 文本 |
+| `lookup_pc` | `lookup_pc(pc: u16) -> Option<&SourceLoc>` | PC 反查 C 源码行 (O(log N) 二分)；PC 在无源码区时返回 `None` |
+| `addr_for_line` | `addr_for_line(file, line) -> Option<u16>` | C 行号查断点地址 |
+
+### 2.5 源码级单步 (`step_source`)
+
+`Mcu::step_source(dbg, mode, max_ins)` 在 `DebugMap` 指导下执行 C 源码级单步，基于 SP ±2 特性实现：
+
+| 模式 | 完成条件 |
+|------|----------|
+| `Into` | 到达任意新的 C 源码行（包括进入子函数内部） |
+| `Over` | SP 不增加且到达新的 C 行（不进入子函数） |
+| `Out` | SP 小于起始 SP 且到达新的 C 行（当前函数返回） |
+
+实现核心（<30 行）：
+
+1. 记录 `start_loc = lookup_pc(start_pc)` 和 `start_sp`。
+2. 逐条 `step()`，每条后：
+   - 若命中断点，立即返回 `BreakpointHit(pc)`。
+   - 比较 `cur_sp` 与 `start_sp`，以及 `cur_loc` 与 `start_loc`。
+   - 根据 `mode` 判断是否达成单步条件，达成则返回 `BudgetReached`。
+3. 达到 `max_ins` 仍未完成则返回 `BudgetReached`（防止 `while(1)` 卡死）。
+
+RET / RETI 使 SP 减 2，LCALL 使 SP 增 2，据此可可靠区分“步入/步过/跳出”。
+
+## 3. 断点
+
+`Mcu` 维护 `breakpoints: [u64; 1024]` 位图（64KB PC 空间，每 64 个地址一个 u64 字）：
+
+- `set_breakpoint(addr, enabled)`：设置/清除指定 PC 的断点。
+- `has_breakpoint(addr)`：查询指定 PC 是否有断点。
+- 在 `run_cycles` 和 `step_source` 中，每条指令执行后检查 `has_breakpoint(self.pc)`，命中则立即返回 `RunStatus::BreakpointHit(pc)`。
+
+## 4. 使用示例
+
+### 4.1 加载 SDCC .cdb 并查询 PC 对应源码行
+
+```rust
+use pulse51_core::debug_map::DebugMap;
+
+let cdb = std::fs::read_to_string("firmware.cdb")?;
+let dbg = DebugMap::parse_cdb(&cdb);
+
+if let Some(loc) = dbg.lookup_pc(0x004B) {
+    println!("PC=0x004B 对应 {} 第 {} 行", loc.file, loc.line);
+}
+```
+
+### 4.2 查找某 C 行的断点地址
+
+```rust
+if let Some(addr) = dbg.addr_for_line("main.c", 18) {
+    mcu.set_breakpoint(addr, true);
+}
+```
+
+### 4.3 源码级单步（步入）
+
+```rust
+use pulse51_core::debug_map::{DebugMap, SourceStepMode};
+
+let status = mcu.step_source(&dbg, SourceStepMode::Into, 1000);
+match status {
+    RunStatus::BudgetReached => println!("已到达新的 C 行"),
+    RunStatus::BreakpointHit(pc) => println!("命中断点 PC=0x{:04X}", pc),
+}
+```
+
+## 5. 测试用例
+
+位于 `crates/pulse51-core/src/lib.rs` `mod tests`：
+
+- `test_disasm_at_basic` — NOP / MOV / ADD 基础反汇编
+- `test_disasm_mov_operand_reversal` — 0x85 操作数反转
+- `test_disasm_jump_targets` — LJMP / SJMP / JC / AJMP 目标计算
+- `test_disasm_window_tsv` — TSV 导出格式
