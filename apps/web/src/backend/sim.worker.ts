@@ -58,6 +58,11 @@ self.onmessage = (e: MessageEvent<WorkerCommand>) => {
       case "uartRx":
         sim.uart_rx_bytes(cmd.bytes);
         break;
+      case "disassemble": {
+        const tsv = sim.disassemble(cmd.start_pc, cmd.count);
+        post({ type: "disasm", tsv });
+        break;
+      }
     }
   } catch (err) {
     post({ type: "error", message: String(err) });

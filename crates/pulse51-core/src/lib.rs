@@ -7,6 +7,7 @@ pub mod opcodes;
 pub mod timers;
 pub mod uart;
 pub mod wire;
+pub mod disasm;
 
 pub use cpu::{Mcu, RunStatus};
 pub use events::{EventKind, SimEvent};
@@ -139,5 +140,98 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].kind, crate::events::EventKind::UartTx);
         assert_eq!(events[0].value, b'A');
+    }
+
+    #[test]
+    fn test_disasm_at_basic() {
+        let mut rom = [0u8; 65536];
+        // 0x0000: NOP
+        // 0x0001: MOV A, #0x42
+        // 0x0003: ADD A, #0x10
+        rom[0x0000] = 0x00;
+        rom[0x0001] = 0x74;
+        rom[0x0002] = 0x42;
+        rom[0x0003] = 0x24;
+        rom[0x0004] = 0x10;
+
+        let line = crate::disasm::disasm_at(&rom, 0x0000);
+        assert_eq!(line.addr, 0x0000);
+        assert_eq!(line.len, 1);
+        assert_eq!(line.mnemonic, "NOP");
+        assert_eq!(line.target, None);
+
+        let line = crate::disasm::disasm_at(&rom, 0x0001);
+        assert_eq!(line.addr, 0x0001);
+        assert_eq!(line.len, 2);
+        assert_eq!(line.mnemonic, "MOV");
+        assert_eq!(line.operands, "A, #42H");
+        assert_eq!(line.target, None);
+
+        let line = crate::disasm::disasm_at(&rom, 0x0003);
+        assert_eq!(line.mnemonic, "ADD");
+        assert_eq!(line.operands, "A, #10H");
+    }
+
+    #[test]
+    fn test_disasm_mov_operand_reversal() {
+        let mut rom = [0u8; 65536];
+        // 0x85 src dst -> MOV dst, src
+        // MOV TMOD, #0x01 -> machine code: 75 89 01 (MOV direct, #imm)
+        // MOV P1, P2 -> machine code: 85 A0 90 (src=P2=0x90, dst=P1=0x90)
+        rom[0x1000] = 0x85;
+        rom[0x1001] = 0xA0; // src = P2 (0xA0)
+        rom[0x1002] = 0x90; // dst = P1 (0x90)
+
+        let line = crate::disasm::disasm_at(&rom, 0x1000);
+        assert_eq!(line.mnemonic, "MOV");
+        assert_eq!(line.operands, "P1, P2"); // dst first, src second
+    }
+
+    #[test]
+    fn test_disasm_jump_targets() {
+        let mut rom = [0u8; 65536];
+        // LJMP 0x1234
+        rom[0x0000] = 0x02;
+        rom[0x0001] = 0x12;
+        rom[0x0002] = 0x34;
+        let line = crate::disasm::disasm_at(&rom, 0x0000);
+        assert_eq!(line.mnemonic, "LJMP");
+        assert_eq!(line.target, Some(0x1234));
+
+        // SJMP +7 (80 07) at 0x0010: target = 0x0010 + 2 + 7 = 0x0019
+        rom[0x0010] = 0x80;
+        rom[0x0011] = 0x07;
+        let line = crate::disasm::disasm_at(&rom, 0x0010);
+        assert_eq!(line.mnemonic, "SJMP");
+        assert_eq!(line.target, Some(0x0019));
+
+        // JC -3 (40 FD) at 0x0020: target = 0x0020 + 2 + (-3) = 0x001F
+        rom[0x0020] = 0x40;
+        rom[0x0021] = 0xFD;
+        let line = crate::disasm::disasm_at(&rom, 0x0020);
+        assert_eq!(line.mnemonic, "JC");
+        assert_eq!(line.target, Some(0x001F));
+
+        // AJMP page 0, addr 0x0040 (01 40) -> target = (0x0022 & 0xF800) | ((0x01>>5)<<8) | 0x40 = 0x0040
+        rom[0x0020] = 0x01;
+        rom[0x0021] = 0x40;
+        let line = crate::disasm::disasm_at(&rom, 0x0020);
+        assert_eq!(line.mnemonic, "AJMP");
+        assert_eq!(line.target, Some(0x0040));
+    }
+
+    #[test]
+    fn test_disasm_window_tsv() {
+        let mut rom = [0u8; 65536];
+        rom[0x1000] = 0x74; rom[0x1001] = 0x0A; // MOV A, #0x0A
+        rom[0x1002] = 0xF5; rom[0x1003] = 0x90; // MOV P1, A
+        rom[0x1004] = 0x80; rom[0x1005] = 0xFE; // SJMP -2
+
+        let tsv = crate::disasm::disasm_window_tsv(&rom, 0x1000, 3);
+        let lines: Vec<&str> = tsv.trim().split('\n').collect();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0], "1000\t74 0A\tMOV\tA, #0AH\t");
+        assert_eq!(lines[1], "1002\tF5 90\tMOV\tP1, A\t");
+        assert_eq!(lines[2], "1004\t80 FE\tSJMP\t1004H\t1004");
     }
 }

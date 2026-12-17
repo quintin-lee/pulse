@@ -20,6 +20,7 @@ export class WasmSimulatorBackend {
   private inFlight = false;
   private rafId = 0;
   private lastTs = 0;
+  private pendingDisasm?: (value: string) => void;
 
   // 默认 11.0592MHz 12T（921,600 机器周期/秒），支持前端滑块动态变速
   public clockHz = 11_059_200;
@@ -80,6 +81,11 @@ export class WasmSimulatorBackend {
         this.onFrame?.({ snapshot, events, frameCycles: msg.frameCycles });
         break;
       }
+      case "disasm": {
+        this.pendingDisasm?.(msg.tsv);
+        this.pendingDisasm = undefined;
+        break;
+      }
     }
   }
 
@@ -116,6 +122,21 @@ export class WasmSimulatorBackend {
 
   public setPortIn(port: number, value: number) {
     this.send({ type: "setPortIn", port, value });
+  }
+
+  /** 反汇编从 start_pc 开始的 count 条指令，返回 TSV 文本 */
+  public disassemble(startPc: number, count: number): Promise<string> {
+    return new Promise((resolve, reject) => {
+      this.pendingDisasm = resolve;
+      this.send({ type: "disassemble", start_pc: startPc, count });
+      // 超时保护
+      setTimeout(() => {
+        if (this.pendingDisasm) {
+          this.pendingDisasm = undefined;
+          reject(new Error("disassemble timeout"));
+        }
+      }, 5000);
+    });
   }
 
   /** 终端用户输入字符串 -> 转字节流注入 8051 串口 RX FIFO */

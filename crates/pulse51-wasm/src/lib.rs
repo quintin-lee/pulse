@@ -88,4 +88,9 @@ impl WasmSimulator {
         let frame = pack_frame(&mut self.mcu, self.last_status);
         frame[SNAPSHOT_BYTES..].to_vec()
     }
+
+    /// 反汇编从 start_pc 开始的 count 条指令，返回 TSV 文本
+    pub fn disassemble(&self, start_pc: u16, count: usize) -> String {
+        pulse51_core::disasm::disasm_window_tsv(&self.mcu.rom, start_pc, count)
+    }
 }

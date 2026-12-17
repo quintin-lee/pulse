@@ -123,4 +123,9 @@ export class TauriSimulatorBackend {
     this.pause();
     this.unlistenReload?.();
   }
+
+  /** 桌面端专属：反汇编从 start_pc 开始的 count 条指令 */
+  public async disassemble(startPc: number, count: number): Promise<string> {
+    return invoke<string>("sim_disassemble", { start_pc: startPc, count });
+  }
 }

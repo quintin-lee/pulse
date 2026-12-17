@@ -181,6 +181,12 @@ fn sim_uart_rx(bytes: Vec<u8>, state: State<'_, SimState>) -> usize {
     accepted
 }
 
+#[tauri::command]
+fn sim_disassemble(start_pc: u16, count: usize, state: State<'_, SimState>) -> String {
+    let guard = state.inner.lock().unwrap();
+    pulse51_core::disasm::disasm_window_tsv(&guard.mcu.rom, start_pc, count)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -193,6 +199,7 @@ pub fn run() {
             sim_set_breakpoint,
             sim_set_port_in,
             sim_uart_rx,
+            sim_disassemble,
         ])
         .run(tauri::generate_context!())
         .expect("启动 Pulse51 桌面端失败");

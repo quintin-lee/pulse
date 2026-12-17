@@ -30,13 +30,15 @@ export type WorkerCommand =
   | { type: "runFrame"; budget: number }
   | { type: "setBreakpoint"; addr: number; enabled: boolean }
   | { type: "setPortIn"; port: number; value: number }
-  | { type: "uartRx"; bytes: Uint8Array };
+  | { type: "uartRx"; bytes: Uint8Array }
+  | { type: "disassemble"; start_pc: number; count: number };
 
 export type WorkerMessage =
   | { type: "ready" }
   | { type: "loaded"; bytes: number }
   | { type: "error"; message: string }
-  | { type: "frame"; frameCycles: number; snapshot: Uint8Array; events: Uint8Array };
+  | { type: "frame"; frameCycles: number; snapshot: Uint8Array; events: Uint8Array }
+  | { type: "disasm"; tsv: string };
 
 export function decodeSnapshot(buf: Uint8Array): CpuSnapshot {
   const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
