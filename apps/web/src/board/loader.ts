@@ -120,10 +120,18 @@ export function loadBoardFromConfig(
   }
 
   // 统一绑定画布指针与滚轮事件，切换板卡时自动清理旧监听
-  const onPointerDown = (e: PointerEvent) => {
+  // 将 CSS 像素坐标转换为 Canvas 内部像素坐标（乘 DPR 缩放比）
+  const toCanvasCoords = (e: PointerEvent) => {
     const rect = canvas.getBoundingClientRect();
-    const px = e.clientX - rect.left;
-    const py = e.clientY - rect.top;
+    const scaleX = canvas.width / rect.width;
+    const scaleY = canvas.height / rect.height;
+    return {
+      px: (e.clientX - rect.left) * scaleX,
+      py: (e.clientY - rect.top) * scaleY,
+    };
+  };
+  const onPointerDown = (e: PointerEvent) => {
+    const { px, py } = toCanvasCoords(e);
     for (const kp of keypads) {
       if (kp.onPointerDown(px, py)) break;
     }
@@ -141,6 +149,9 @@ export function loadBoardFromConfig(
   canvas.addEventListener("pointerdown", onPointerDown);
   window.addEventListener("pointerup", onPointerUp);
   canvas.addEventListener("wheel", onWheel, { passive: false });
+
+  // 加载完成后主动清屏并渲染一帧初始空状态，避免残留上一块板卡的画布内容
+  renderer.reset();
 
   return {
     renderer,

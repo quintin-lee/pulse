@@ -11,6 +11,7 @@ import {
 export interface FramePayload {
   snapshot: CpuSnapshot;
   events: SimEvent[];
+  /** 本帧实际消耗的机器周期数（由 snapshot.totalCycles 差值计算，非预算值） */
   frameCycles: number;
 }
 
@@ -21,6 +22,8 @@ export class WasmSimulatorBackend {
   private rafId = 0;
   private lastTs = 0;
   private pendingDisasm?: (value: string) => void;
+  /** 上一帧 totalCycles（用于计算真实 deltaCycles，复位时重置为 0） */
+  private prevTotalCycles = 0n;
 
   // 默认 11.0592MHz 12T（921,600 机器周期/秒），支持前端滑块动态变速
   public clockHz = 11_059_200;
@@ -61,6 +64,10 @@ export class WasmSimulatorBackend {
         const snapshot = decodeSnapshot(msg.snapshot);
         const events = decodeEvents(msg.events);
 
+        // 用真实周期差驱动外设（断点暂停 / 单步时精确），而非预算值
+        const deltaCycles = Number(snapshot.totalCycles - this.prevTotalCycles);
+        this.prevTotalCycles = snapshot.totalCycles;
+
         // 提取串口发送字节并桥接到终端
         const txBytes: number[] = [];
         for (const ev of events) {
@@ -78,7 +85,7 @@ export class WasmSimulatorBackend {
           this.onBreakpoint?.(snapshot.pc);
         }
 
-        this.onFrame?.({ snapshot, events, frameCycles: msg.frameCycles });
+        this.onFrame?.({ snapshot, events, frameCycles: deltaCycles });
         break;
       }
       case "disasm": {
@@ -113,6 +120,7 @@ export class WasmSimulatorBackend {
 
   public reset() {
     this.pause();
+    this.prevTotalCycles = 0n;
     this.send({ type: "reset" });
   }
 

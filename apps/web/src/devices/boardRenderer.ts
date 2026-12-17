@@ -26,6 +26,16 @@ export class BoardRenderer {
   public reset() {
     this.prevPins.fill(0xFF);
     for (const dev of this.devices) dev.reset();
+    // 复位后立即清屏，避免切换板卡时残留上一块画布内容
+    this.clearCanvas();
+  }
+
+  private clearCanvas() {
+    const { ctx, canvas } = this;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.restore();
   }
 
   public onFrame({ snapshot, events, frameCycles }: FramePayload) {
@@ -37,10 +47,9 @@ export class BoardRenderer {
     this.prevPins.set(snapshot.pins);
 
     // 3. 绘制虚拟开发板画布
-    const { ctx, canvas } = this;
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    this.clearCanvas();
     for (const dev of this.devices) {
-      dev.render(ctx);
+      dev.render(this.ctx);
     }
 
     // 4. 向外部回调汇报本帧（供 App 层同步 PC 等状态）

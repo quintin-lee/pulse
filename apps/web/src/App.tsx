@@ -1,108 +1,84 @@
 import { useEffect, useRef, useState, useCallback } from "preact/hooks";
-import { createSimulatorBackend } from "./backend/index";
+import { createSimulatorBackend, type SimulatorBackend } from "./backend/index";
 import { loadBoardFromConfig, type LoadedBoard } from "./board/loader";
 import { BOARD_PRESETS } from "./board/presets";
 import { validateBoardConfig, type BoardConfig } from "./board/schema";
-import type { SimulatorBackend } from "./backend/index";
-
-// 后端接口（Wasm 与 Tauri 保持一致）
-interface BackendLike {
-  clockHz: number;
-  speedMultiplier: number;
-  onReady?: () => void;
-  onFrame?: (payload: any) => void;
-  onUartTx?: (text: string, rawBytes: Uint8Array) => void;
-  onBreakpoint?: (pc: number) => void;
-  onError?: (msg: string) => void;
-  play(): void;
-  pause(): void;
-  step(): void;
-  reset(): void;
-  setBreakpoint(addr: number, enabled: boolean): void;
-  setPortIn(port: number, value: number): void;
-  setPortKeypadMask(port: number, mask: number): void;
-  sendUartText(text: string): void;
-  disassemble(startPc: number, count: number): Promise<string>;
-  dispose(): void;
-}
 
 const PRESET_IDS = Object.keys(BOARD_PRESETS);
 
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const [backend, setBackend] = useState<BackendLike | null>(null);
-  const [board, setBoard] = useState<LoadedBoard | null>(null);
+  // 后端生命周期独立于板卡：仅首次挂载创建一次，切换板卡不销毁 Worker
+  const simRef = useRef<SimulatorBackend | null>(null);
+  const boardRef = useRef<LoadedBoard | null>(null);
+  const boardInitRef = useRef(false);
+  const [backend, setBackend] = useState<SimulatorBackend | null>(null);
   const [presetId, setPresetId] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const [status, setStatus] = useState("初始化…");
   const [pc, setPc] = useState(0);
-  const [breakpoints, setBreakpoints] = useState<Set<number>>(new Set());
+
+  /** 加载板卡到画布；保留后端实例，仅重建虚拟外设 */
+  const applyBoardConfig = useCallback(
+    (config: BoardConfig, id: string | null) => {
+      const canvas = canvasRef.current!;
+      const sim = simRef.current!;
+      if (boardRef.current) boardRef.current.dispose();
+
+      const loaded = loadBoardFromConfig(canvas, config, {
+        clockHz: sim.clockHz,
+        setPortKeypadMask: (port, mask) => sim.setPortKeypadMask(port, mask),
+      });
+      boardRef.current = loaded;
+      sim.clockHz = config.mcu.clockHz;
+
+      setPresetId(id);
+      setStatus(
+        `已加载板卡: ${config.name} (${config.mcu.clockHz / 1e6}MHz ${config.mcu.clockMode})`,
+      );
+    },
+    [],
+  );
 
   const loadBoard = useCallback(
     (id: string) => {
-      const canvas = canvasRef.current!;
-      if (board) board.dispose();
-
+      const sim = simRef.current;
+      if (!sim || !canvasRef.current) return;
       const config = BOARD_PRESETS[id];
       if (!config) {
         setStatus(`未知板卡预设: ${id}`);
         setPresetId(null);
         return;
       }
-
-      const sim = backend!;
-      const loaded = loadBoardFromConfig(canvas, config, {
-        clockHz: sim.clockHz,
-        setPortKeypadMask: (port, mask) => sim.setPortKeypadMask(port, mask),
-      });
-
-      sim.clockHz = config.mcu.clockHz;
-
-      setBoard(loaded);
-      setPresetId(id);
-      setStatus(`已加载板卡: ${config.name} (${config.mcu.clockHz / 1e6}MHz ${config.mcu.clockMode})`);
+      applyBoardConfig(config, id);
     },
-    [backend, board],
+    [applyBoardConfig],
   );
 
   /** 拖拽导入自定义 board.json */
   const importBoardFromFile = useCallback(
     async (file: File) => {
+      const sim = simRef.current;
+      if (!sim || !canvasRef.current) return;
       if (!file.name.toLowerCase().endsWith(".json")) {
         setStatus("仅支持 .json 板卡配置文件");
         return;
       }
-      const canvas = canvasRef.current!;
-      if (board) board.dispose();
-
       try {
         const text = await file.text();
         const config = JSON.parse(text) as BoardConfig;
-
-        // 校验并收集共享引脚提示（不阻断）
         const { warnings } = validateBoardConfig(config);
-
-        const sim = backend!;
-        const loaded = loadBoardFromConfig(canvas, config, {
-          clockHz: sim.clockHz,
-          setPortKeypadMask: (port, mask) => sim.setPortKeypadMask(port, mask),
-        });
-
-        sim.clockHz = config.mcu.clockHz;
-
-        setBoard(loaded);
-        setPresetId(null);
-        setStatus(
-          `已导入板卡: ${config.name}` +
-            (warnings.length
-              ? " （共享引脚提示：" + warnings.join("；") + "）"
-              : ""),
-        );
+        applyBoardConfig(config, null);
+        if (warnings.length > 0) {
+          setStatus(
+            `已导入板卡: ${config.name}（共享引脚提示：${warnings.join("；")}）`,
+          );
+        }
       } catch (err) {
         setStatus(`导入失败: ${err instanceof Error ? err.message : String(err)}`);
       }
     },
-    [backend, board],
+    [applyBoardConfig],
   );
 
   const handleDrop = useCallback(
@@ -124,19 +100,27 @@ export default function App() {
     setDragActive(false);
   }, []);
 
+  // 后端仅在首次挂载时创建一次；cleanup 只销毁后端，板卡清理在卸载时单独处理
   useEffect(() => {
-    const sim = createSimulatorBackend() as BackendLike;
+    const sim = createSimulatorBackend();
+    simRef.current = sim;
 
     sim.onReady = () => {
       setStatus("就绪");
       sim.reset();
-      if (!board) loadBoard(PRESET_IDS[0]);
+      if (!boardInitRef.current && canvasRef.current) {
+        boardInitRef.current = true;
+        const config = BOARD_PRESETS[PRESET_IDS[0]];
+        if (config) {
+          loadBoard(PRESET_IDS[0]);
+        }
+      }
     };
 
-    sim.onFrame = ({ snapshot, events, frameCycles }: any) => {
-      setPc(snapshot.pc);
-      if (board) {
-        board.renderer.onFrame({ snapshot, events, frameCycles });
+    sim.onFrame = (payload: { snapshot: any }) => {
+      setPc(payload.snapshot.pc);
+      if (boardRef.current) {
+        boardRef.current.renderer.onFrame(payload);
       }
     };
 
@@ -153,10 +137,13 @@ export default function App() {
     setBackend(sim);
 
     return () => {
-      if (board) board.dispose();
       sim.dispose();
+      simRef.current = null;
+      boardRef.current?.dispose();
+      boardRef.current = null;
     };
-  }, [board, loadBoard, PRESET_IDS]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   return (
     <div style={{ display: "flex", height: "100vh", background: "#0f1216", color: "#cbd5e1", fontFamily: "ui-sans-serif, system-ui, sans-serif" }}>
@@ -234,8 +221,7 @@ export default function App() {
         </div>
 
         <div style={{ marginTop: 8, fontSize: 12, color: "#94a3b8" }}>
-          PC: 0x{pc.toString(16).toUpperCase().padStart(4, "0")} &nbsp;|&nbsp;
-          断点: {breakpoints.size} 个
+          PC: 0x{pc.toString(16).toUpperCase().padStart(4, "0")}
         </div>
 
         <canvas
