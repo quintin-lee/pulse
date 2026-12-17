@@ -1,0 +1,122 @@
+# Pulse51 — 8051 单片机循环准确仿真器
+
+[![Rust](https://img.shields.io/badge/language-Rust-orange.svg)](https://www.rust-lang.org/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Tests](https://img.shields.io/badge/tests-8%20passed-brightgreen.svg)](.)
+
+Pulse51 是一个用 Rust 编写的 **零外部依赖**、**WASM/no_std 友好** 的 8051 微控制器循环准确仿真器。支持帧批处理运行循环、惰性同步定时器、两级中断控制器、完整 255 条操作码分派表、UART 串行 I/O、WASM 绑定、Web 前端虚拟硬件渲染、Tauri 桌面应用、C 源码级调试及 SDCC 工具链差分测试。
+
+## 项目结构
+
+```
+Pulse51/
+├── crates/
+│   ├── pulse51-core/       # 核心仿真器库 (zero-dependency, no_std friendly)
+│   ├── pulse51-wasm/       # WASM 绑定层
+│   └── pulse51-cli/        # 命令行差分测试工具 (sdcc + s51)
+├── apps/
+│   ├── desktop/src-tauri/  # Tauri v2 桌面应用后端
+│   └── web/                # Vite + Preact + TypeScript Web 前端
+├── tests/
+│   └── firmware/           # SDCC C 验证用例
+├── docs/                   # 项目文档
+└── Cargo.toml              # 工作空间根
+```
+
+## 核心特性
+
+| 特性 | 说明 |
+|------|------|
+| **零外部依赖** | 核心 crate 仅依赖 Rust std，编译极快，WASM/no_std 友好 |
+| **循环准确** | 每条指令精确消耗对应的机器周期 |
+| **惰性同步定时器** | 仅在溢出、SFR 读写或显式调用时同步，`next_event_cycle` 驱动唤醒 |
+| **两级中断控制器** | 优先级 + 屏蔽掩码，`irq_delay` 防止指令后立即响应中断 |
+| **255 条操作码** | 使用 const generics + `macro_rules!` 单态化，无运行时开销 |
+| **UART 循环准确** | 基于 Timer 1 溢出计数，SBUF 物理双缓冲，64B RX FIFO 零堆分配 |
+| **二进制 Wire 协议** | 404B 快照 + 8B/事件，零 JSON，WASM 与 Tauri 共用 `pack_frame()` |
+| **反汇编器** | 完整指令解码、SFR/位符号名、跳转目标计算、TSV 导出 |
+| **C 源码级调试** | 解析 SDCC `.cdb`，PC↔C 行号双向映射，步入/步过/跳出 |
+| **矩阵键盘** | 4×4 准双向口线瞬时计算，支持行扫描和线翻转两种模式 |
+| **逻辑分析仪** | 边沿记录、滚轮缩放、上升/下降沿单次触发冻结 |
+| **差分测试** | 与开源 s51/ucsim_51 逐指令比对，验证寄存器与周期 |
+
+## 环境前置条件
+
+| 工具 | 版本 | 用途 |
+|------|------|------|
+| Rust | 稳定版 | 核心库、CLI、Tauri 后端 |
+| `wasm32-unknown-unknown` | rustup target | Web 前端 WASM 编译 |
+| Node.js | 18+ | 前端依赖 |
+| pnpm | 9.15.0 | 前端包管理 |
+| sdcc | 稳定版 | C 固件编译、差分测试参考 |
+| s51 / ucsim_51 | 任意 | CLI 差分测试的参考模拟器 |
+
+安装 Rust WASM target：
+
+```bash
+rustup target add wasm32-unknown-unknown
+```
+
+详细开发环境与命令约定见 [AGENTS.md](AGENTS.md)。
+
+## 快速开始
+
+### 1. 运行核心库测试
+
+```bash
+cargo test -p pulse51-core
+```
+
+### 2. 启动 Web 前端 (WASM 后端)
+
+```bash
+pnpm install
+pnpm dev:web
+```
+
+> WASM 实际编译需先安装 `wasm32-unknown-unknown` target（`cargo check` 无需该 target 即可通过）。
+
+### 3. 运行 CLI 差分测试
+
+需要系统安装 `sdcc` 与 `s51`/`ucsim_51`：
+
+```bash
+cargo run -p pulse51-cli -- diff tests/firmware/alu_stress.c 5000
+```
+
+### 4. Tauri 桌面应用
+
+```bash
+cd apps/desktop/src-tauri
+cargo build --release
+```
+
+或通过 Tauri CLI 运行：
+
+```bash
+pnpm dev:desktop
+```
+
+## 文档索引
+
+| 文档 | 内容 |
+|------|------|
+| [docs/architecture.md](docs/architecture.md) | 系统架构与设计决策 |
+| [docs/opcodes.md](docs/opcodes.md) | 操作码分派表与指令编码 |
+| [docs/debug.md](docs/debug.md) | 反汇编、C 源码级调试、SDCC .cdb |
+| [docs/wire.md](docs/wire.md) | 二进制帧协议 (404B 快照 + 8B 事件) |
+| [docs/cli.md](docs/cli.md) | pulse51-cli 差分测试工具使用 |
+| [docs/web.md](docs/web.md) | Web 前端集成与虚拟外设 |
+| [docs/desktop.md](docs/desktop.md) | Tauri 桌面应用集成 |
+
+## 贡献
+
+- 英文提交消息
+- 核心 crate 保持零第三方依赖
+- 新增指令族请使用 const generics + `macro_rules!` 模式
+- 核心逻辑变更请补充单元测试
+- 调试相关变更请同步更新 `docs/debug.md`
+
+## 许可证
+
+MIT License
