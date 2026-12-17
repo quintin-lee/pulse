@@ -1,4 +1,4 @@
-use pulse51_core::{Mcu, RunStatus};
+use pulse51_core::{Mcu, RunStatus, wire::pack_frame, wire::SNAPSHOT_BYTES};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
@@ -79,34 +79,13 @@ impl WasmSimulator {
     /// [0..2] pc, [2..10] total_cycles, [10..14] pins(P0-P3), [14..18] latches(P0-P3),
     /// [18] status, [19] irq_active_mask, [20..276] iram(256B), [276..404] sfr(128B)
     pub fn take_snapshot(&mut self) -> Vec<u8> {
-        self.mcu.sync_timers();
-        let mut out = Vec::with_capacity(404);
-        out.extend_from_slice(&self.mcu.pc.to_le_bytes());
-        out.extend_from_slice(&self.mcu.total_cycles.to_le_bytes());
-        for i in 0..4 {
-            out.push(self.mcu.ports[i].read_pin());
-        }
-        for i in 0..4 {
-            out.push(self.mcu.ports[i].latch);
-        }
-        out.push(self.last_status);
-        out.push(self.mcu.irq_active_mask);
-        out.extend_from_slice(&self.mcu.iram);
-        out.extend_from_slice(&self.mcu.sfr);
-        out
+        let frame = pack_frame(&mut self.mcu, self.last_status);
+        frame[..SNAPSHOT_BYTES].to_vec()
     }
 
     /// 导出本帧所有事件（每条 8 字节，小端序）
-    pub fn take_events(&self) -> Vec<u8> {
-        let events = self.mcu.events.as_slice();
-        let mut out = Vec::with_capacity(events.len() * 8);
-        for ev in events {
-            out.extend_from_slice(&ev.cycle_offset.to_le_bytes());
-            out.push(ev.kind as u8);
-            out.push(ev.port);
-            out.push(ev.value);
-            out.push(0);
-        }
-        out
+    pub fn take_events(&mut self) -> Vec<u8> {
+        let frame = pack_frame(&mut self.mcu, self.last_status);
+        frame[SNAPSHOT_BYTES..].to_vec()
     }
 }

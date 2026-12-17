@@ -6,6 +6,7 @@ pub mod memory;
 pub mod opcodes;
 pub mod timers;
 pub mod uart;
+pub mod wire;
 
 pub use cpu::{Mcu, RunStatus};
 pub use events::{EventKind, SimEvent};

@@ -1,0 +1,20 @@
+[package]
+name = "pulse51-desktop"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "pulse51_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[lints.rust]
+unexpected_cfgs = { level = "allow", check-cfg = ['cfg(mobile)'] }
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+pulse51-core = { path = "../../../crates/pulse51-core" }
+tauri = { version = "2", features = [] }
+notify = "7"
+serde = { version = "1", features = ["derive"] }
