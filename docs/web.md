@@ -94,6 +94,9 @@ WASM 后端运行在专属 Web Worker 中，避免阻塞主线程渲染：
 | `getGlobals()` | 获取 .cdb 全局变量表 TSV：`name\tspace\taddr\tsize` |
 | `disassemble(startPc, count)` | 反汇编指定范围指令，返回 TSV |
 | `fetchSnapshot()` | 按需拉取最新 404B 快照（零周期推进），用于双击改值后局部刷新 |
+| `listMcuProfiles()` | 获取核心注册表内置 MCU 型号列表（`McuProfileInfo[]`） |
+| `getMcuProfile()` | 获取当前激活内核的 `McuProfileInfo` |
+| `setMcuModel(modelId)` | 切换当前仿真内核 MCU 型号（保留已加载固件并复位） |
 | `dispose()` | 释放 Worker / 后端资源 |
 | `onReady` / `onFrame` / `onUartTx` / `onBreakpoint` / `onError` / `onHexLoaded` / `onRunStateChange` | 事件回调 |
 
@@ -199,9 +202,7 @@ export interface VirtualDevice {
 1. 在挂载时**仅创建一次**后端（`useEffect(..., [])`），板卡 / 后端实例存放在 `ref` 中，帧回调始终读取最新板卡，切换板卡不会重建 Worker。
 2. 创建 `BoardRenderer` 画布（760×480），挂载外设（LED、数码管、LCD1602、矩阵键盘、独立按键、拨码开关、蜂鸣器、逻辑分析仪）。
 3. 绑定后端回调：`onReady` / `onFrame` / `onBreakpoint` / `onError` / `onUartTx`。
-4. 渲染控制按钮栏（运行 / 暂停 / 单步 / 复位）和 PC / 断点状态栏。
-5. 处理画布指针交互（矩阵键盘/按键/拨码点击）与滚轮缩放（逻辑分析仪）。
-6. 工具栏：内置示例固件下拉（自动切换推荐板卡并同步载入内嵌 C 源码与 `.cdb` 调试映射）、本地 `.hex`/`.ihx` 文件选择、拖拽导入 `.json`/`.hex`/`.ihx`/`.c`/`.cdb`、运行/暂停/单步按钮随运行状态自动禁用切换、PC 与晶振/倍率实时显示，以及桌面端 SDCC 编译诊断日志展示框。
+4. 工具栏：内置示例固件下拉（自动切换推荐板卡并同步载入内嵌 C 源码与 `.cdb` 调试映射）、板卡预设下拉、**MCU 型号下拉**（支持即时切换 STC89C52RC 12T/6T、AT89C51、AT89C52、STC12C5A60S2 1T 等型号并保留当前固件复位运行）、本地 `.hex`/`.ihx` 文件选择、拖拽导入 `.json`/`.hex`/`.ihx`/`.c`/`.cdb`、运行/暂停/单步按钮随运行状态自动禁用切换、MCU 规格/PC/晶振实时显示，以及桌面端 SDCC 编译诊断日志展示框。
 
 ## 5.5 寄存器面板 (`components/RegisterPanel.tsx`)
 
@@ -211,8 +212,8 @@ export interface VirtualDevice {
 - **核心寄存器**：PC、ACC(A)、B、SP、DPTR（DPH:DPL 拼接，暂停态双击可直接写入 16 位地址）
 - **PSW 位拆解**：CY / AC / F0 / RS1 / RS0 / OV / – / P（8 格彩色方块；暂停态点击可翻转可写控制位）
 - **寄存器组**：当前组 R0–R7（IRAM `bank*8..bank*8+7`，bank = `(PSW>>3)&3`）
-- **端口**：P0–P3 Pin / Latch 双行，8 位二进制 + 十六进制
-- **核心 SFR**：SP / PCON / TMOD / TCON / TH0 / TL0 / TH1 / TL1 / SCON / IE / IP / T2CON / RCAP2H / RCAP2L / TH2 / TL2（双击可改，暂停态）
+- **端口**：按当前 `mcuProfile.portCount` 渲染 P0–P3 Pin / Latch 双行，8 位二进制 + 十六进制
+- **核心 SFR**：根据当前 `mcuProfile.sfrs` 动态筛选监视（如 AT89C51 自动隐藏 Timer 2 SFR，STC89/STC12 自动展示 `AUXR`、`AUXR1`、`IPH`、`WDT_CONTR` 等，双击可改）
 - **中断活动掩码**：bit0=INT0, bit1=INT1, bit2=T0, bit3=T1, bit4=UART
 - **统计**：累计机器周期、等效时间（12T 时钟换算）、实际 FPS（每秒采样）
 
@@ -253,10 +254,10 @@ export interface VirtualDevice {
 
 右侧 **寄存器/内存** 标签页中位于 RegisterPanel 下方的内存查看面板，支持 4 个内存空间的实时监视与暂停态编辑。
 
-**空间 Tab 切换**：
+**空间 Tab 切换**（容量标签随 `mcuProfile` 动态更新）：
 | Tab | 大小 | 数据来源 | 说明 |
 |-----|------|----------|------|
-| IRAM | 256B | `snapshot.iram`（实时） | 内部 RAM，高亮栈顶 SP（橙色）与当前寄存器组 R0-R7（蓝色） |
+| IRAM | 128B / 256B（按型号） | `snapshot.iram`（实时） | 内部 RAM，高亮栈顶 SP（橙色）与当前寄存器组 R0-R7（蓝色） |
 | SFR | 128B | `snapshot.sfr`（实时，offset 0 = 0x80） | 特殊功能寄存器，地址显示 0x80–0xFF |
 | XRAM | 64KB | `backend.readMemory(1, addr, 256)` 分页拉取 | 外部 RAM，支持 256 页翻页 |
 | ROM | 64KB | `backend.readMemory(0, addr, 256)` 分页拉取 | 程序存储器，只读 |
@@ -300,7 +301,7 @@ export interface VirtualDevice {
 
 **波特率推断**：
 - 每帧基于 `snapshot.sfr` 与 `backend.clockHz` 重算，显示在日志区上方（橙色数值 + 灰色模式说明）。
-- 计算依据 SCON 模式位、T2CON（Timer 2 波特率发生器）、TMOD.T1M1/T1M0、TH1、PCON.SMOD：
+- 计算依据 SCON 模式位、T2CON（仅 `hasTimer2` 时）、AUXR.T1x12 / UART_M0x6（仅 `has1tTimers` 时）、TMOD.T1M1/T1M0、TH1、PCON.SMOD：
   - **Mode 2**（SCON 模式 = 10）：固定 `clockHz/64`（SMOD=1 时 `clockHz/32`）
   - **Mode 1/3**（01/11）：若启用 `T2CON.RCLK/TCLK` 则按 `clockHz / (32 × (65536 - RCAP2))` 计算；否则要求 Timer1 运行于 Mode 2，`baud = (clockHz/cyclesPerMachine) / ((256-TH1) × (SMOD ? 16 : 32))`
   - **Mode 0**（00）：同步移位寄存器，`baud = clockHz/12`
