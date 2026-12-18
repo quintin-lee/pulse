@@ -1,3 +1,4 @@
+use crate::bus::BusSystem;
 use crate::cpu::{Mcu, RunStatus};
 use crate::debug_map::{DebugMap, MemSpace, SourceLoc, SourceStepMode};
 use crate::disasm::disasm_window_tsv_for_profile;
@@ -28,6 +29,13 @@ pub trait McuCore: Send {
     fn write_register_or_mem(&mut self, space: u8, addr: u16, value: u16);
     fn disassemble_tsv(&self, start_pc: u16, count: usize) -> String;
     fn pack_frame(&mut self, last_status: u8) -> Vec<u8>;
+    /// 晶振频率（Hz），供外部总线器件微秒时序换算
+    fn set_clock_hz(&mut self, hz: u32);
+    fn set_bus_devices(&mut self, spec: &str);
+    fn set_bus_device_param(&mut self, index: usize, key: &str, value: f64);
+    fn bus_device_state(&mut self, index: usize) -> String;
+    fn take_bus(&mut self) -> Option<Box<BusSystem>>;
+    fn install_bus(&mut self, bus: Option<Box<BusSystem>>);
 }
 
 impl McuCore for Mcu {
@@ -127,6 +135,30 @@ impl McuCore for Mcu {
     fn pack_frame(&mut self, last_status: u8) -> Vec<u8> {
         pack_frame(self, last_status)
     }
+
+    fn set_clock_hz(&mut self, hz: u32) {
+        Mcu::set_clock_hz(self, hz);
+    }
+
+    fn set_bus_devices(&mut self, spec: &str) {
+        Mcu::set_bus_devices(self, spec);
+    }
+
+    fn set_bus_device_param(&mut self, index: usize, key: &str, value: f64) {
+        Mcu::set_bus_device_param(self, index, key, value);
+    }
+
+    fn bus_device_state(&mut self, index: usize) -> String {
+        Mcu::bus_device_state(self, index)
+    }
+
+    fn take_bus(&mut self) -> Option<Box<BusSystem>> {
+        Mcu::take_bus(self)
+    }
+
+    fn install_bus(&mut self, bus: Option<Box<BusSystem>>) {
+        Mcu::install_bus(self, bus);
+    }
 }
 
 /// 根据 MCU 型号档案实例化对应的架构内核
@@ -144,6 +176,8 @@ pub struct Simulator {
     debug_map: DebugMap,
     rom_bytes: usize,
     last_hex: Option<String>,
+    /// 前端显式设置的晶振频率（切换型号时沿用）
+    clock_hz: Option<u32>,
 }
 
 impl Simulator {
@@ -158,6 +192,7 @@ impl Simulator {
             debug_map: DebugMap::default(),
             rom_bytes: 0,
             last_hex: None,
+            clock_hz: None,
         }
     }
 
@@ -173,7 +208,8 @@ impl Simulator {
         profiles_json()
     }
 
-    /// 切换 MCU 型号：构建新内核并复位；若此前已加载过固件则自动重加载到新核
+    /// 切换 MCU 型号：构建新内核并复位；若此前已加载过固件则自动重加载到新核。
+    /// 已挂载的外部总线器件（含 EEPROM 内容 / RTC 时间）迁移到新内核，仅复位协议状态机。
     pub fn select_mcu(&mut self, model_id: &str) -> Result<&'static McuProfile, String> {
         let profile =
             find_mcu_profile(model_id).ok_or_else(|| format!("未知 MCU 型号: {model_id}"))?;
@@ -183,6 +219,10 @@ impl Simulator {
                 .load_hex(hex)
                 .map_err(|e| format!("重载固件失败: {e:?}"))?;
         }
+        if let Some(hz) = self.clock_hz {
+            next.set_clock_hz(hz);
+        }
+        next.install_bus(self.core.take_bus());
         self.core = next;
         self.last_status = 0;
         Ok(profile)
@@ -321,6 +361,33 @@ impl Simulator {
 
     pub fn last_status(&self) -> u8 {
         self.last_status
+    }
+
+    /// 设置晶振频率（Hz）：外部总线器件（DS18B20 时隙 / DS1302 走时）据此换算真实时间
+    pub fn set_clock_hz(&mut self, hz: u32) {
+        if hz == 0 {
+            return;
+        }
+        self.clock_hz = Some(hz);
+        self.core.set_clock_hz(hz);
+    }
+
+    /// 替换全部外部总线器件：换行分隔，行序即器件索引；空串 = 卸载。
+    /// - `ds18b20 dq=P3.7`
+    /// - `at24c02 scl=P2.1 sda=P2.0 addr=0`
+    /// - `ds1302 rst=P3.5 sclk=P3.6 io=P3.4`
+    pub fn set_bus_devices(&mut self, spec: &str) {
+        self.core.set_bus_devices(spec);
+    }
+
+    /// 设置器件参数：ds18b20 `temp_mc` / ds1302 `epoch` / at24c02 `clear`
+    pub fn set_bus_device_param(&mut self, index: usize, key: &str, value: f64) {
+        self.core.set_bus_device_param(index, key, value);
+    }
+
+    /// 器件状态（分号分隔 key=value），索引无效返回空串
+    pub fn bus_device_state(&mut self, index: usize) -> String {
+        self.core.bus_device_state(index)
     }
 }
 

@@ -1,3 +1,4 @@
+use crate::bus::BusSystem;
 use crate::debug_map::{DebugMap, SourceStepMode};
 use crate::events::{EventKind, EventRingBuffer};
 use crate::loader::{load_intel_hex, HexError};
@@ -50,6 +51,14 @@ pub struct Mcu {
     pub breakpoints: [u64; 1024],
     pub events: EventRingBuffer,
     pub uart: UartState,
+    /// 晶振频率（Hz），仅用于外部总线器件的 µs ↔ 机器周期换算
+    pub clock_hz: u32,
+    /// 外部双向总线器件（None = 未挂载，热路径零开销）
+    pub bus: Option<Box<BusSystem>>,
+    /// 挂有总线器件的端口位掩码（bit p = Pp）
+    pub bus_port_mask: u8,
+    /// 下一次器件自发电平变化的绝对周期（无则 u64::MAX）
+    pub bus_deadline: u64,
 }
 
 impl Mcu {
@@ -83,6 +92,10 @@ impl Mcu {
             breakpoints: [0; 1024],
             events: EventRingBuffer::new(),
             uart: UartState::new(),
+            clock_hz: profile.default_clock_hz,
+            bus: None,
+            bus_port_mask: 0,
+            bus_deadline: u64::MAX,
         };
         mcu.reset();
         mcu
@@ -98,6 +111,16 @@ impl Mcu {
     }
 
     pub fn reset(&mut self) {
+        // 外部器件不随 MCU 复位丢失存储 / 时间：先把器件时间推进到复位前一刻，再复位协议状态机
+        if let Some(bus) = self.bus.as_mut() {
+            bus.advance_to(
+                self.total_cycles,
+                self.profile.clock_mode.cycles_per_machine(),
+                self.clock_hz,
+            );
+            bus.on_mcu_reset();
+        }
+        self.bus_deadline = u64::MAX;
         self.pc = 0x0000;
         self.total_cycles = 0;
         self.frame_start_cycle = 0;
@@ -408,6 +431,121 @@ impl Mcu {
 
     fn service_peripherals(&mut self) {
         self.sync_timers();
+        if self.total_cycles >= self.bus_deadline {
+            self.bus_sync();
+            self.recalc_next_event_cycle();
+        }
+    }
+
+    /// 外部总线器件同步：推进器件时间→以主机驱动电平（latch & external_in）驱动器件状态机→
+    /// 刷新各端口 `bus_in` 线与拉低掩码，引脚电平变化时推送 PinChange 事件并触发边沿检测。
+    #[inline(never)]
+    pub fn bus_sync(&mut self) {
+        let Some(mut bus) = self.bus.take() else {
+            return;
+        };
+        let cpm = self.profile.clock_mode.cycles_per_machine();
+        bus.advance_to(self.total_cycles, cpm, self.clock_hz);
+        let master = [
+            self.ports[0].latch & self.ports[0].external_in,
+            self.ports[1].latch & self.ports[1].external_in,
+            self.ports[2].latch & self.ports[2].external_in,
+            self.ports[3].latch & self.ports[3].external_in,
+        ];
+        let bus_in = bus.evaluate(&master);
+        self.bus_deadline = bus.deadline_cycle(self.total_cycles, cpm, self.clock_hz);
+        self.bus = Some(bus);
+        if self.bus_deadline < self.next_event_cycle {
+            self.next_event_cycle = self.bus_deadline;
+        }
+        for (idx, &new_in) in bus_in.iter().enumerate() {
+            if self.ports[idx].bus_in == new_in {
+                continue;
+            }
+            let old_pin = self.ports[idx].read_pin();
+            self.ports[idx].bus_in = new_in;
+            let new_pin = self.ports[idx].read_pin();
+            if old_pin != new_pin {
+                let offset = (self.total_cycles - self.frame_start_cycle) as u32;
+                self.events
+                    .push(offset, EventKind::PinChange, idx as u8, new_pin);
+                if idx == 1 {
+                    self.update_timer2_ext_pins();
+                } else if idx == 3 {
+                    self.update_ext_pulse_counters();
+                    self.update_ext_interrupts();
+                }
+            }
+        }
+    }
+
+    /// 设置晶振频率（Hz），影响总线器件微秒级时序与 RTC 走时
+    pub fn set_clock_hz(&mut self, hz: u32) {
+        if hz == 0 || hz == self.clock_hz {
+            return;
+        }
+        // 先按旧频率结算已流逝时间
+        self.bus_sync();
+        self.clock_hz = hz;
+        self.bus_sync();
+        self.recalc_next_event_cycle();
+    }
+
+    /// 替换全部总线器件（空串 = 卸载）。见 `BusSystem::from_spec` 的行格式。
+    pub fn set_bus_devices(&mut self, spec: &str) {
+        let next = BusSystem::from_spec(spec).map(Box::new);
+        self.install_bus(next);
+    }
+
+    /// 取出总线器件系统（用于 MCU 型号切换时迁移到新内核）
+    pub fn take_bus(&mut self) -> Option<Box<BusSystem>> {
+        self.bus_sync();
+        let bus = self.bus.take();
+        self.install_bus(None);
+        bus
+    }
+
+    /// 安装总线器件系统：协议状态机复位，时间基准对齐当前 total_cycles
+    pub fn install_bus(&mut self, bus: Option<Box<BusSystem>>) {
+        self.bus = bus;
+        self.bus_deadline = u64::MAX;
+        self.bus_port_mask = 0;
+        if let Some(b) = self.bus.as_mut() {
+            b.on_mcu_reset();
+            b.align_cycle(self.total_cycles);
+            self.bus_port_mask = b.port_mask;
+            self.bus_sync();
+        } else {
+            for idx in 0..4 {
+                if self.ports[idx].bus_in != 0xFF {
+                    let old_pin = self.ports[idx].read_pin();
+                    self.ports[idx].bus_in = 0xFF;
+                    let new_pin = self.ports[idx].read_pin();
+                    if old_pin != new_pin {
+                        let offset = (self.total_cycles - self.frame_start_cycle) as u32;
+                        self.events
+                            .push(offset, EventKind::PinChange, idx as u8, new_pin);
+                    }
+                }
+            }
+        }
+        self.recalc_next_event_cycle();
+    }
+
+    pub fn set_bus_device_param(&mut self, index: usize, key: &str, value: f64) {
+        self.bus_sync();
+        if let Some(bus) = self.bus.as_mut() {
+            bus.set_param(index, key, value);
+        }
+        self.bus_sync();
+    }
+
+    pub fn bus_device_state(&mut self, index: usize) -> String {
+        self.bus_sync();
+        match self.bus.as_mut() {
+            Some(bus) => bus.state(index),
+            None => String::new(),
+        }
     }
 
     /// 8052 Timer 2 外部引脚检测：P1.0 (T2) 下降沿计数与 P1.1 (T2EX) 下降沿捕获/重载。
@@ -484,6 +622,9 @@ impl Mcu {
         }
         let old_pin = self.ports[idx].read_pin();
         self.ports[idx].external_in = value;
+        if self.bus_port_mask & (1 << idx) != 0 {
+            self.bus_sync();
+        }
         let new_pin = self.ports[idx].read_pin();
         if old_pin != new_pin {
             let offset = (self.total_cycles - self.frame_start_cycle) as u32;
