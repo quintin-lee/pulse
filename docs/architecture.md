@@ -178,6 +178,8 @@ pulse51-core (零第三方依赖，仅 std)
 
 ## 6. 测试策略
 
-- 单元测试：HEX 加载、定时器中断、UART 收发、反汇编、操作数反转
+- 单元测试：HEX 加载（含 Type 02/04 扩展段/线性地址）、定时器中断、UART 收发、反汇编、操作数反转（`cargo test -p pulse51-core`，127 个用例）
 - 差分测试：`pulse51-cli diff` 与 s51/ucsim_51 逐指令比对寄存器与周期
+- 无头运行：`pulse51-cli run` 执行固件至 while(1)，输出 UART TX 与最终状态；`pulse51-cli disasm` 命令行反汇编
 - 集成测试：Web 前端虚拟外设渲染、Tauri 命令响应
+- CI：GitHub Actions 自动执行 Rust 测试/Clippy、Web TypeScript 构建与 SDCC 差分测试
