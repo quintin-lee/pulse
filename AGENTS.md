@@ -44,3 +44,29 @@ cargo run -p pulse51-cli -- diff tests/firmware/alu_stress.c 5000 # 差分测试
 - 提交信息使用**英文** Conventional Commits：`<type>(<scope>): <subject>`（如 `feat(core): add UART Mode 1 support`），正文可用项目符号说明变更。
 - 远程仓库为 GitHub 时，提交末尾附加：`Co-Authored-By: jeikcode <code@jeikcode.top>`。
 - 仅暂存本次会话触碰的文件，不混入未关联改动。
+
+## 构建脚本（`scripts/`）
+
+`scripts/run.sh` 是唯一的入口，支持静默与详细两种输出模式。Agent 调用一律使用静默模式，减少 token 消耗。
+
+### 快速命令
+
+| 脚本 | 等价命令 |
+|------|---------|
+| `./scripts/check.sh` | `cargo check + clippy + fmt --check + tsc --noEmit` |
+| `./scripts/test.sh [args]` | `cargo test --workspace [args]` |
+| `./scripts/build.sh` | `cargo build --release --workspace` |
+| `./scripts/diff-test.sh [file] [steps]` | `cargo run -p pulse51-cli -- diff <file> <steps>` |
+| `./scripts/package.sh [web\|desktop]` | 构建前端/桌面打包产物 |
+| `./scripts/format.sh` | `pnpm format`（`cargo fmt --all`） |
+
+### 静默模式（Agent 约定）
+
+```bash
+PULSE_SILENT=1 ./scripts/check.sh    # 成功仅输出 "OK"，失败输出最后 40 行日志
+PULSE_SILENT=0 ./scripts/test.sh     # 正常输出全部 cargo/pnpm 日志
+```
+
+- 成功：stdout 仅一行 `OK`，exit 0
+- 失败：stderr 输出 `FAIL: <command>` 及最后 40 行日志，exit 非零
+- Agent 调用约定：**先 `PULSE_SILENT=1 ./scripts/check.sh`**（快、无输出）；仅在 check 通过且需要全量验证时再 `PULSE_SILENT=1 ./scripts/test.sh`
