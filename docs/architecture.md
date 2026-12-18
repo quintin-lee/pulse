@@ -83,13 +83,14 @@ bind_page_ops!  (8× AJMP/ACALL 页码跳转)
 - Timer 1 可作为 UART 波特率发生器 (ET1=0 时跳过逐溢出唤醒，直接批量推进到字节完成点)
 - Timer 2 溢出仅在 ET2=1 时按逐次唤醒；作为波特率发生器（TCLK|RCLK=1 且 ET2=0）时由 `cycles_until_uart_event` 接管
 
-### 2.4 两级中断控制器 (`interrupt.rs`)
+### 2.4 两级/四级中断控制器与省电模式 (`interrupt.rs` & `cpu.rs`)
 
 - **IE (Interrupt Enable)** — 全局中断允许 + 各中断源屏蔽
-- **IP (Interrupt Priority)** — 高/低优先级
+- **IP / IPH (Interrupt Priority)** — 标准型号支持 2 级优先级，启用 `has_auxr` 的 STC89/STC12 型号支持由 `(IPH.bit, IP.bit)` 组合的 4 级中断优先级嵌套抢占（`irq_active_mask` 低 4 位跟踪各活跃级，`RETI` 自动清除最高活跃级）
 - **`irq_delay` 标志** — 指令执行后的一个机器周期内不响应新中断 (8051 标准行为)
+- **PCON 空闲 (`IDL=0x01`) / 掉电 (`PD=0x02`) 模式**：`IDL` 期间停止取指并由定时器/使能中断唤醒；`PD` 期间停止取指与主时钟外设，仅外部中断 `INT0`/`INT1` 可唤醒并自动清零 `PD`/`IDL`
 - 中断向量表固定地址 (0x0003, 0x000B, 0x0013, 0x001B, 0x0023, 0x002B)
-- 第 6 个中断源 **Timer 2（8052，向量 0x002B，使能位 ET2=IE.6=0x40，优先级 PT2=IP.6=0x40）**，标志 `TF2`/`EXF2` 需软件清零（进入 ISR 时不自动清零）
+- 第 6 个中断源 **Timer 2（8052，向量 0x002B，使能位 ET2=IE.5=0x20，优先级 PT2=IP.5=0x20）**，标志 `TF2`/`EXF2` 需软件清零（进入 ISR 时不自动清零）
 
 ### 2.5 UART (`uart.rs`)
 
@@ -110,7 +111,8 @@ bind_page_ops!  (8× AJMP/ACALL 页码跳转)
 - **Timer 0 Mode 3**（双 8 位拆分）：TL0 由 TR0/TF0 驱动（独立 8 位）；TH0 借用 TR1/TF1 作为独立 8 位定时器；`sync_timers` 中 TH0 推进逻辑独立于 T0 的 TR0 门控
 - **外部脉冲计数（C/T=1）**：P3.4 下降沿递增 T0，P3.5 下降沿递增 T1；按模式宽度处理溢出（13-bit Mode 0，16-bit Mode 1，8-bit Mode 3 仅 T0）；`update_ext_pulse_counters` 只读取 `prev_int_pins`，不提交（提交由 `update_ext_interrupts` 统一负责）
 - **Timer 2（8052）**：16 位自动重装（CP/RL=0）、16 位连续计数/捕获（CP/RL=1）、`P1.0 (T2)` 外部计数（`C/T2=1`）与 `P1.1 (T2EX)` 下降沿捕获/重载（`EXEN2=1`）；T2 波特率发生器模式（TCLK/RCLK=1）由 `is_timer2_baud_gen` 判断
-- **`recalc_next_event_cycle`**：取所有定时器溢出与 UART 事件的最近唤醒点，避免无谓唤醒
+- **看门狗定时器 (`WDT_CONTR`)**：支持 `STC89` (`0xE1`) 与 `STC12` (`0xC1`)，实现 `EN_WDT` 硬件锁存、`CLR_WDT` 喂狗自清零、`IDLE_WDT` 空闲门控、`PS` 分频系数及超时整机复位并置位 `WDT_FLAG`
+- **`recalc_next_event_cycle`**：取所有定时器溢出、UART 事件与看门狗超时的最近唤醒点，避免无谓唤醒
 
 ### 2.7 内存与端口 (`memory.rs`)
 

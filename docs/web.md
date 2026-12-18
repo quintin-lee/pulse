@@ -199,13 +199,14 @@ export interface VirtualDevice {
 
 ### 4.6 蜂鸣器 (`buzzer.ts`)
 
-- 绑定单引脚，基于 `PinChange` 事件的频率/占空比通过 Web Audio API 发声。
-- 默认静音，可点击扬声器图标开启/关闭声音（防打扰）。
+- 绑定单引脚，基于 `PinChange` 事件的频率/占空比通过 Web Audio API 发声，仿真暂停/断点命中时自动静音，销毁/切换板卡时关闭 `AudioContext`。
+- 默认静音，可点击蜂鸣器区域开启/关闭声音（防打扰）。
 
-### 4.7 其他外设
+### 4.7 其他外设与板卡预设
 
 - `ledArray.ts`：LED 阵列，根据端口引脚电平点亮/熄灭。
-- `sevenSeg4.ts`：4 位七段数码管，显示端口数值。
+- `sevenSeg4.ts`：4 位七段数码管，显示端口数值（支持暂停态手动修改引脚即时刷新）。
+- 内置预设板卡（`board/presets.ts`）：`minimal-led`、`classic-stc89c52`（经典 51 学习板）与 `stc12-1t-lab`（STC12C5A60S2 24MHz 1T 高速实验板）。
 
 ## 5. 工作台布局与主应用 (`App.tsx`)
 
