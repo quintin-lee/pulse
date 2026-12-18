@@ -27,6 +27,7 @@ export default function App() {
   const [running, setRunning] = useState(false);
   const [lastSnapshot, setLastSnapshot] = useState<CpuSnapshot | null>(null);
   const [speed, setSpeed] = useState(1);
+  const [firmwareRev, setFirmwareRev] = useState(0);
   /** 启用中的断点地址集合 */
   const [breakpoints, setBreakpoints] = useState<ReadonlySet<number>>(new Set());
   /** 手动跳转目标地址（非 null 时 DisasmPanel 围绕该地址渲染而非 PC） */
@@ -59,13 +60,17 @@ export default function App() {
       const sim = simRef.current!;
       if (boardRef.current) boardRef.current.dispose();
 
+      sim.clockHz = config.mcu.clockHz;
+      sim.cyclesPerMachine =
+        config.mcu.clockMode === "1T" ? 1 : config.mcu.clockMode === "6T" ? 6 : 12;
+
       const loaded = loadBoardFromConfig(canvas, config, {
         clockHz: sim.clockHz,
+        cyclesPerMachine: sim.cyclesPerMachine,
         setPortKeypadMask: (port, mask) => sim.setPortKeypadMask(port, mask),
         setPortIn: (port, value) => sim.setPortIn(port, value),
       });
       boardRef.current = loaded;
-      sim.clockHz = config.mcu.clockHz;
 
       setPresetId(id);
       setStatus(
@@ -116,27 +121,26 @@ export default function App() {
     [applyBoardConfig],
   );
 
-  const handleDrop = useCallback(
-    async (e: DragEvent) => {
-      e.preventDefault();
-      setDragActive(false);
-      const file = e.dataTransfer?.files[0];
-      if (!file) return;
+  /** 统一导入浏览器文件（拖拽与按钮选择共用），支持 .json / .hex / .ihx / .cdb / .c */
+  const importBrowserFile = useCallback(
+    async (file: File) => {
+      const sim = simRef.current;
       const name = file.name.toLowerCase();
       if (name.endsWith(".json")) {
         await importBoardFromFile(file);
         return;
       }
       if (name.endsWith(".hex") || name.endsWith(".ihx")) {
-        const sim = simRef.current;
         if (!sim) return;
         try {
           const hexText = await file.text();
-          sim.loadHex(hexText);
-          sim.reset();
+          setRunning(false);
+          await sim.loadHex(hexText);
+          boardRef.current?.renderer.reset();
+          boardRef.current?.syncInputs();
           clearAllBpsOnReload();
-          // 固件切换后 .cdb 与 C 源码映射失效，重置
           setCdbLoaded(false);
+          setFirmwareRev((r) => r + 1);
           setStatus(`已加载固件: ${file.name}`);
         } catch (err) {
           setStatus(`固件加载失败: ${err instanceof Error ? err.message : String(err)}`);
@@ -144,7 +148,6 @@ export default function App() {
         return;
       }
       if (name.endsWith(".cdb")) {
-        const sim = simRef.current;
         if (!sim || !sim.loadCdb) return;
         try {
           const cdbText = await file.text();
@@ -172,56 +175,61 @@ export default function App() {
     [importBoardFromFile, clearAllBpsOnReload],
   );
 
+  const handleDrop = useCallback(
+    async (e: DragEvent) => {
+      e.preventDefault();
+      setDragActive(false);
+      const files = e.dataTransfer?.files;
+      if (!files || files.length === 0) return;
+      for (let i = 0; i < files.length; i++) {
+        await importBrowserFile(files[i]);
+      }
+    },
+    [importBrowserFile],
+  );
+
   /** 加载示例固件 */
   const loadExample = useCallback(
-    (id: string) => {
+    async (id: string) => {
       const sim = simRef.current;
-      if (!sim) return;
+      if (!sim || !id) return;
       setExampleId(id);
       const ex = EXAMPLE_FIRMWARE.find((e) => e.id === id);
       if (!ex) return;
-      // 若推荐板卡与当前不同，先切换板卡
       if (ex.recommendedBoard && ex.recommendedBoard !== presetId) {
         loadBoard(ex.recommendedBoard);
       }
-      sim.loadHex(ex.hexText);
-      sim.reset();
-      clearAllBpsOnReload();
-      // 示例固件无 .cdb，重置源码调试映射状态
-      setCdbLoaded(false);
-      setStatus(`已加载示例: ${ex.name}`);
-    },
-    [loadBoard, presetId, clearAllBpsOnReload],
-  );
-
-  /** 加载本地 .hex/.ihx 文件 */
-  const importFirmwareFromFile = useCallback(
-    async (file: File) => {
-      const sim = simRef.current;
-      if (!sim) return;
       try {
-        const hexText = await file.text();
-        sim.loadHex(hexText);
-        sim.reset();
+        setRunning(false);
+        await sim.loadHex(ex.hexText);
+        boardRef.current?.renderer.reset();
+        boardRef.current?.syncInputs();
         clearAllBpsOnReload();
         setCdbLoaded(false);
-        setStatus(`已加载固件: ${file.name}`);
+        setFirmwareRev((r) => r + 1);
+        setStatus(`已加载示例: ${ex.name}`);
       } catch (err) {
-        setStatus(`固件加载失败: ${err instanceof Error ? err.message : String(err)}`);
+        setStatus(`示例加载失败: ${err instanceof Error ? err.message : String(err)}`);
       }
     },
-    [clearAllBpsOnReload],
+    [loadBoard, presetId, clearAllBpsOnReload],
   );
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const handleFileInput = useCallback(
     (e: Event) => {
       const input = e.currentTarget as HTMLInputElement;
-      const file = input.files?.[0];
-      if (file) importFirmwareFromFile(file);
+      const files = input.files;
+      if (files) {
+        void (async () => {
+          for (let i = 0; i < files.length; i++) {
+            await importBrowserFile(files[i]);
+          }
+        })();
+      }
       input.value = "";
     },
-    [importFirmwareFromFile],
+    [importBrowserFile],
   );
 
   const handleDragOver = useCallback((e: DragEvent) => {
@@ -261,12 +269,22 @@ export default function App() {
     setJumpAddrBoth(null);
   }, [setJumpAddrBoth]);
 
+  /** 与源码断点同步断点集合（不清除 jumpAddr） */
+  const syncBreakpointSet = useCallback((addr: number, enabled: boolean) => {
+    setBreakpoints((prev) => {
+      const next = new Set(prev);
+      if (enabled) next.add(addr);
+      else next.delete(addr);
+      return next;
+    });
+  }, []);
+
   /** 跳转到指定地址重新渲染反汇编窗口 */
   const handleJumpTo = useCallback((addr: number) => {
     setJumpAddrBoth(addr);
   }, [setJumpAddrBoth]);
 
-  /** F5 运行/暂停、F10 单步、Shift+F5 复位 */
+  /** F5 运行/暂停、Shift+F5 复位（保留断点）、F10 单步/步过、F11 步入、Shift+F11 跳出 */
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
@@ -275,22 +293,31 @@ export default function App() {
       if (e.key === "F5" && !e.shiftKey) {
         e.preventDefault();
         if (running) { sim.pause(); setRunning(false); }
-        else { sim.play(); setRunning(true); }
+        else { setJumpAddrBoth(null); sim.play(); setRunning(true); }
       } else if (e.key === "F5" && e.shiftKey) {
         e.preventDefault();
         sim.reset();
+        boardRef.current?.renderer.reset();
+        boardRef.current?.syncInputs();
         setRunning(false);
-        setLastSnapshot(null);
-        clearAllBpsOnReload();
+        setJumpAddrBoth(null);
+        setFirmwareRev((r) => r + 1);
       } else if (e.key === "F10") {
         e.preventDefault();
-        sim.step();
+        setJumpAddrBoth(null);
         setRunning(false);
+        if (cdbLoaded) void sim.stepSource(1);
+        else sim.step();
+      } else if (e.key === "F11" && cdbLoaded) {
+        e.preventDefault();
+        setJumpAddrBoth(null);
+        setRunning(false);
+        void sim.stepSource(e.shiftKey ? 2 : 0);
       }
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [running, clearAllBpsOnReload]);
+  }, [running, cdbLoaded, setJumpAddrBoth]);
 
   /** 断点命中后自动定位反汇编面板到命中 PC */
   const onBreakpointHit = useCallback((bpPc: number) => {
@@ -372,7 +399,7 @@ export default function App() {
               marginBottom: 8,
             }}
           >
-            setStatus(`松手以导入 board.json / .hex / .ihx / .cdb / .c`)
+            松手以导入 board.json / .hex / .ihx / .cdb / .c
           </div>
         )}
 
@@ -403,7 +430,8 @@ export default function App() {
           <input
             ref={fileInputRef}
             type="file"
-            accept=".hex,.ihx,.cdb,.c"
+            multiple
+            accept=".json,.hex,.ihx,.cdb,.c"
             style={{ display: "none" }}
             onChange={handleFileInput}
           />
@@ -422,7 +450,7 @@ export default function App() {
             ))}
           </select>
           <button
-            onClick={() => { backend?.play(); setRunning(true); }}
+            onClick={() => { setJumpAddrBoth(null); backend?.play(); setRunning(true); }}
             disabled={!backend}
             style={{ padding: "6px 14px", background: "#22c55e", border: "none", borderRadius: 6, color: "#fff", cursor: "pointer" }}
           >
@@ -436,14 +464,21 @@ export default function App() {
             ■ 暂停
           </button>
           <button
-            onClick={() => { backend?.step(); setRunning(false); }}
+            onClick={() => { setJumpAddrBoth(null); backend?.step(); setRunning(false); }}
             disabled={!backend}
             style={{ padding: "6px 14px", background: "#3b82f6", border: "none", borderRadius: 6, color: "#fff", cursor: "pointer" }}
           >
             ‣ 单步
           </button>
           <button
-            onClick={() => { backend?.reset(); setRunning(false); setLastSnapshot(null); }}
+            onClick={() => {
+              backend?.reset();
+              boardRef.current?.renderer.reset();
+              boardRef.current?.syncInputs();
+              setRunning(false);
+              setJumpAddrBoth(null);
+              setFirmwareRev((r) => r + 1);
+            }}
             disabled={!backend}
             style={{ padding: "6px 14px", background: "#64748b", border: "none", borderRadius: 6, color: "#fff", cursor: "pointer" }}
           >
@@ -467,6 +502,8 @@ export default function App() {
             <DisasmPanel
               backend={backend}
               snapshot={lastSnapshot}
+              running={running}
+              revision={firmwareRev}
               breakpoints={breakpoints}
               onToggleBreakpoint={toggleBreakpoint}
               onClearBreakpoints={clearBreakpoints}
@@ -486,6 +523,7 @@ export default function App() {
             snapshot={lastSnapshot}
             running={running}
             onSpeedChange={setSpeed}
+            onSnapshotRefresh={setLastSnapshot}
           />
         )}
         <div style={{ borderTop: "1px solid #334155", paddingTop: 12 }}>
@@ -495,6 +533,8 @@ export default function App() {
               backend={backend}
               snapshot={lastSnapshot}
               running={running}
+              revision={firmwareRev}
+              onSnapshotRefresh={setLastSnapshot}
             />
           )}
         </div>
@@ -518,6 +558,7 @@ export default function App() {
               cSource={cSource}
               cFile={cFile}
               cdbLoaded={cdbLoaded}
+              onSyncBreakpoint={syncBreakpointSet}
             />
           )}
         </div>

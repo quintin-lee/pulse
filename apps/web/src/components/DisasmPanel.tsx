@@ -27,7 +27,7 @@ function parseTsv(tsv: string): DisasmRow[] {
       mnemonic,
       operands,
       target,
-      hasTarget: target !== 0 && tgt !== undefined && tgt !== "",
+      hasTarget: tgt !== undefined && tgt !== "",
     });
   }
   return rows;
@@ -39,6 +39,9 @@ const fmtAddr = (a: number) => a.toString(16).toUpperCase().padStart(4, "0");
 interface Props {
   backend: SimulatorBackend;
   snapshot: CpuSnapshot | null;
+  running: boolean;
+  /** 固件重载版本号（变化时立即重抓反汇编，即便 PC 保持 0000） */
+  revision?: number;
   /** 前端维护的断点地址集合（启用中） */
   breakpoints: ReadonlySet<number>;
   onToggleBreakpoint: (addr: number) => void;
@@ -52,6 +55,8 @@ interface Props {
 export default function DisasmPanel({
   backend,
   snapshot,
+  running,
+  revision = 0,
   breakpoints,
   onToggleBreakpoint,
   onClearBreakpoints,
@@ -65,36 +70,45 @@ export default function DisasmPanel({
 
   // 当前反汇编窗口围绕的地址：手动跳转时优先用 jumpAddr，否则跟随实际 PC
   const centerAddr = jumpAddr ?? (snapshot?.pc ?? 0);
-  const pc = snapshot?.pc ?? 0;
 
-  /** 围绕 centerAddr（jumpAddr 或 PC）拉取反汇编窗口 */
+  /** 围绕 centerAddr 拉取反汇编：以 centerAddr 为锚保证对齐不丢失，前导行仅在指令边界精准汇合时保留 */
   const fetchWindow = useCallback(async () => {
     if (!snapshot) return;
     setLoading(true);
     try {
-      // 3 是最大指令字节数，保守估计 centerAddr 之前需要的前置行数
-      const start = Math.max(0, centerAddr - BEFORE * 3);
-      const tsv = await backend.disassemble(start, BEFORE + AFTER);
-      const parsed = parseTsv(tsv);
-      setRows(parsed.filter((r) => r.addr >= start));
+      const tailTsv = await backend.disassemble(centerAddr, AFTER);
+      const tailRows = parseTsv(tailTsv);
+      let prefixRows: DisasmRow[] = [];
+      if (centerAddr > 0) {
+        const headStart = Math.max(0, centerAddr - BEFORE * 3);
+        const headTsv = await backend.disassemble(headStart, BEFORE + 6);
+        const headRows = parseTsv(headTsv);
+        const anchorIdx = headRows.findIndex((r) => r.addr === centerAddr);
+        if (anchorIdx > 0) {
+          prefixRows = headRows.slice(Math.max(0, anchorIdx - BEFORE), anchorIdx);
+        }
+      }
+      setRows([...prefixRows, ...tailRows]);
     } catch {
       /* Worker 尚未就绪或 ROM 为空时静默忽略 */
     } finally {
       setLoading(false);
     }
-  }, [backend, centerAddr, snapshot]);
+  }, [backend, centerAddr, snapshot !== null]);
 
   useEffect(() => {
+    if (running) return;
     void fetchWindow();
-  }, [fetchWindow]);
+  }, [fetchWindow, running, revision, snapshot?.totalCycles]);
 
-  // 渲染完成后滚动到当前 PC 行
+  // 暂停态渲染完成后滚动到当前 PC / 跳转行
   useEffect(() => {
+    if (running) return;
     const el = pcRef.current;
     if (el && scrollRef.current) {
-      el.scrollIntoView({ block: "center", behavior: "smooth" });
+      el.scrollIntoView({ block: "center", behavior: "auto" });
     }
-  }, [rows]);
+  }, [rows, running]);
 
   const handleToggleBp = (addr: number) => {
     onToggleBreakpoint(addr);

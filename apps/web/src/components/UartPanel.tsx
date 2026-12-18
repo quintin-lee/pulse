@@ -10,28 +10,29 @@ const IDX_SCON = 0x98 - 0x80;
 const IDX_TH1 = 0x8d - 0x80;
 const IDX_PCON = 0x87 - 0x80;
 const IDX_TMOD = 0x89 - 0x80;
-const IDX_TL1 = 0x8b - 0x80;
+const IDX_T2CON = 0xc8 - 0x80;
+const IDX_RCAP2L = 0xca - 0x80;
+const IDX_RCAP2H = 0xcb - 0x80;
 
 const PCON_SMOD = 0x80;
+const T2CON_RCLK_TCLK = 0x30;
 
 /** 常见波特率（用于就近标注） */
 const STD_BAUD = [300, 600, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400];
 
 /**
- * 根据 SCON 模式 / TH1 / PCON.SMOD / 振荡频率推断 UART 波特率。
- * - Mode 2 (SM1SM0=10): 固定 fosc/64（SMOD=1 时 fosc/32）
- * - Mode 1/3 (01/11): 由 Timer1 Mode 2 自动重装驱动，
- *   baud = (fosc/12) / ((256-TH1) × (SMOD ? 16 : 32))
- * - Mode 0 (00): 移位寄存器，bit 时间 = 12 个机器周期（8 bit 字节）
+ * 根据 SCON 模式 / Timer1 / Timer2 / PCON.SMOD / 振荡频率推断 UART 波特率。
  */
 function inferBaudRate(
   snapshot: CpuSnapshot,
   clockHz: number,
+  cyclesPerMachine = 12,
 ): { label: string; value: number | null; mode: string } {
   const scon = snapshot.sfr[IDX_SCON];
   const mode = (scon >> 6) & 3;
   const smod = (snapshot.sfr[IDX_PCON] & PCON_SMOD) !== 0;
   const t1Mode = (snapshot.sfr[IDX_TMOD] >> 4) & 3;
+  const t2con = snapshot.sfr[IDX_T2CON];
 
   switch (mode) {
     case 2: {
@@ -41,21 +42,34 @@ function inferBaudRate(
     }
     case 1:
     case 3: {
+      if ((t2con & T2CON_RCLK_TCLK) !== 0) {
+        const rcap2 = (snapshot.sfr[IDX_RCAP2H] << 8) | snapshot.sfr[IDX_RCAP2L];
+        const period = 65536 - rcap2;
+        const value = clockHz / (32 * period);
+        return {
+          label: fmtBps(value),
+          value,
+          mode: `Mode ${mode}（Timer 2, RCAP2=0x${rcap2.toString(16).toUpperCase().padStart(4, "0")}）`,
+        };
+      }
       if (t1Mode !== 2) {
         return { label: "—", value: null, mode: "Mode 1/3（T1 非 Mode 2，无法推断）" };
       }
       const th1 = snapshot.sfr[IDX_TH1];
-      const period = 256 - th1; // 机器周期 / T1 溢出
-      if (period <= 0) return { label: "—", value: null, mode: "Mode 1/3（TH1=0xFF 无效）" };
+      const period = 256 - th1;
       const ovfPerBit = smod ? 16 : 32;
-      const machineHz = clockHz / 12;
+      const machineHz = clockHz / cyclesPerMachine;
       const value = machineHz / (period * ovfPerBit);
-      return { label: fmtBps(value), value, mode: `Mode ${mode}（T1 Mode 2, TH1=0x${th1.toString(16).toUpperCase().padStart(2, "0")}${smod ? ", SMOD=1" : ""}）` };
+      return {
+        label: fmtBps(value),
+        value,
+        mode: `Mode ${mode}（T1 Mode 2, TH1=0x${th1.toString(16).toUpperCase().padStart(2, "0")}${smod ? ", SMOD=1" : ""}）`,
+      };
     }
     default: {
-      // Mode 0：移位寄存器，每 bit = 12 机器周期（固定，不随 T1）
-      const value = (clockHz / 12) / 12;
-      return { label: fmtBps(value), value, mode: "Mode 0（移位寄存器）" };
+      // Mode 0：同步移位寄存器，固定 fosc / 12
+      const value = clockHz / 12;
+      return { label: fmtBps(value), value, mode: "Mode 0（同步移位）" };
     }
   }
 }
@@ -94,11 +108,17 @@ interface Props {
   clockHz: number;
 }
 
+interface UartEntry {
+  id: number;
+  dir: "rx" | "tx";
+  raw?: Uint8Array;
+  text?: string;
+}
+
 export default function UartPanel({ backend, snapshot, clockHz }: Props) {
-  /** 单片机 -> 用户 的 TX 日志（按事件累积，存原始字节；渲染时按当前视图转换） */
-  const [txLog, setTxLog] = useState<Uint8Array[]>([]);
-  /** 用户 -> 单片机 的 RX 发送记录（镜像到同屏日志上方标注） */
-  const [rxSent, setRxSent] = useState<string[]>([]);
+  /** 按收发时间顺序合并存储 TX 与 RX 记录 */
+  const [entries, setEntries] = useState<UartEntry[]>([]);
+  const nextIdRef = useRef(1);
   /** 累计字节计数 */
   const [txBytes, setTxBytes] = useState(0);
   const [rxBytes, setRxBytes] = useState(0);
@@ -115,29 +135,33 @@ export default function UartPanel({ backend, snapshot, clockHz }: Props) {
   const autoScrollRef = useRef(true);
   autoScrollRef.current = autoScroll;
 
+  const appendEntry = useCallback((entry: Omit<UartEntry, "id">) => {
+    const id = nextIdRef.current++;
+    setEntries((prev) => {
+      const next = [...prev, { ...entry, id }];
+      return next.length > 500 ? next.slice(-500) : next;
+    });
+  }, []);
+
   /** 接入 backend.onUartTx（挂载时注册，卸载时注销） */
   useEffect(() => {
     const prev = backend.onUartTx;
     backend.onUartTx = (_text: string, rawBytes: Uint8Array) => {
-      setTxLog((log) => {
-        const next = [...log, new Uint8Array(rawBytes)];
-        return next.length > 500 ? next.slice(-500) : next;
-      });
+      appendEntry({ dir: "tx", raw: new Uint8Array(rawBytes) });
       setTxBytes((n) => n + rawBytes.length);
-      // 旧回调可能已有（未来多面板场景），保持链式调用
       prev?.(_text, rawBytes);
     };
     return () => {
       backend.onUartTx = prev;
     };
-  }, [backend]);
+  }, [backend, appendEntry]);
 
   /** 新数据到达时自动滚底 */
   useEffect(() => {
     if (autoScrollRef.current && logRef.current) {
       logRef.current.scrollTop = logRef.current.scrollHeight;
     }
-  }, [txLog, rxSent]);
+  }, [entries]);
 
   /** 滚动手势检测：滚到非底部则关闭自动滚底 */
   const handleScroll = useCallback(() => {
@@ -153,24 +177,27 @@ export default function UartPanel({ backend, snapshot, clockHz }: Props) {
       if (sendHex) {
         const bytes = parseHexBytes(text);
         if (bytes === null) {
-          setRxSent((l) => [...l, `⚠ 非法 HEX: "${text}"`]);
+          appendEntry({ dir: "rx", text: `⚠ 非法 HEX: "${text}"` });
           return;
         }
         if (bytes.length === 0) return;
         backend.sendUartBytes(bytes);
-        setRxSent((l) => [...l, `[HEX] ${bytesToHex(bytes)}`]);
+        appendEntry({ dir: "rx", raw: new Uint8Array(bytes), text: `[HEX] ${bytesToHex(bytes)}` });
         setRxBytes((n) => n + bytes.length);
       } else {
         const payload = text + newline;
         backend.sendUartText(payload);
-        setRxSent((l) => [...l, `[TXT] ${text}${newline === "\n" ? "⏎" : newline === "\r\n" ? "⏎⌫" : ""}`]);
+        appendEntry({
+          dir: "rx",
+          text: `[TXT] ${text}${newline === "\n" ? "⏎" : newline === "\r\n" ? "⏎⌫" : ""}`,
+        });
         setRxBytes((n) => n + new TextEncoder().encode(payload).length);
       }
       setHistory((h) => [...h, text]);
       setHistIdx(-1);
       setInput("");
     },
-    [sendHex, newline, backend],
+    [sendHex, newline, backend, appendEntry],
   );
 
   /** 输入栏键盘：Enter 发送，Up/Down 浏览历史 */
@@ -202,15 +229,14 @@ export default function UartPanel({ backend, snapshot, clockHz }: Props) {
   );
 
   const clearAll = useCallback(() => {
-    setTxLog([]);
-    setRxSent([]);
+    setEntries([]);
     setTxBytes(0);
     setRxBytes(0);
     // 保留发送历史（用户可能继续用 ↑↓ 引用）
   }, []);
 
   /** 波特率推断（随 snapshot 每帧刷新） */
-  const baud = snapshot ? inferBaudRate(snapshot, clockHz) : null;
+  const baud = snapshot ? inferBaudRate(snapshot, clockHz, backend.cyclesPerMachine) : null;
 
   /** TX 日志渲染：按当前视图转换（文本视图使用非 fatal 解码避免半字中断） */
   const renderTxLine = useCallback(
@@ -286,26 +312,26 @@ export default function UartPanel({ backend, snapshot, clockHz }: Props) {
           lineHeight: 1.5,
         }}
       >
-        {txLog.length === 0 && rxSent.length === 0 ? (
+        {entries.length === 0 ? (
           <div style={{ color: "#475569", fontSize: 11 }}>
             {view === "hex" ? "等待串口数据（HEX 视图）…" : "等待串口数据（文本视图）…"}
             <br />
             下方输入栏可直接向单片机发送串口数据。
           </div>
         ) : (
-          <>
-            {rxSent.map((line, i) => (
-              <div key={`rx-${i}`} style={{ color: "#22d3ee" }}>
-                <span style={{ color: "#64748b", marginRight: 4 }}>»</span>{line}
+          entries.map((entry) =>
+            entry.dir === "rx" ? (
+              <div key={entry.id} style={{ color: "#22d3ee" }}>
+                <span style={{ color: "#64748b", marginRight: 4 }}>»</span>
+                {entry.raw && view === "hex" ? `[HEX] ${bytesToHex(entry.raw)}` : entry.text}
               </div>
-            ))}
-            {txLog.map((raw, i) => (
-              <div key={`tx-${i}`} style={{ color: "#e2e8f0", whiteSpace: "pre-wrap", wordBreak: "break-all" }}>
+            ) : (
+              <div key={entry.id} style={{ color: "#e2e8f0", whiteSpace: "pre-wrap", wordBreak: "break-all" }}>
                 <span style={{ color: "#64748b", marginRight: 4 }}>«</span>
-                {renderTxLine(raw)}
+                {entry.raw ? renderTxLine(entry.raw) : ""}
               </div>
-            ))}
-          </>
+            ),
+          )
         )}
       </div>
 

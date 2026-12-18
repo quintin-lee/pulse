@@ -11,9 +11,9 @@ const SPACE_LABELS: Record<MemSpace, string> = {
   rom:  "ROM (64KB)",
 };
 const PAGE_SIZE = 256;
-const COLS = 16;
+const COLS = 8;
 
-/** 把字节数组渲染为 16 列 Hex + ASCII 的一行 */
+/** 把字节数组渲染为 8 列 Hex + ASCII 的一行 */
 interface HexRow {
   addr: number;
   hexCells: string[];  // 16 个 2 字符 hex
@@ -44,9 +44,17 @@ interface Props {
   backend: SimulatorBackend;
   snapshot: CpuSnapshot | null;
   running: boolean;
+  revision?: number;
+  onSnapshotRefresh?: (snap: CpuSnapshot) => void;
 }
 
-export default function MemoryPanel({ backend, snapshot, running }: Props) {
+export default function MemoryPanel({
+  backend,
+  snapshot,
+  running,
+  revision = 0,
+  onSnapshotRefresh,
+}: Props) {
   const [space, setSpace] = useState<MemSpace>("xram");
   const [page, setPage] = useState(0);
   const [data, setData] = useState<Uint8Array | null>(null);
@@ -59,12 +67,11 @@ export default function MemoryPanel({ backend, snapshot, running }: Props) {
   const iramData = snapshot?.iram ?? null;
   const sfrData  = snapshot?.sfr  ?? null;
 
-  // 当前 SP 值（IRAM 视图中高亮栈顶）
-  // SFR array: offset 0 → 0x80, SP at 0x81 → index 1
-  const spActual = snapshot ? (snapshot.sfr[0x81 - 0x80]) : 0;
+  // 当前 SP 值（IRAM 视图中高亮栈顶）：SP @ 0x81
+  const spActual = snapshot ? snapshot.sfr[0x81 - 0x80] : 0;
 
-  // 当前寄存器组 bank（PSW 0x8D → SFR offset 0x8D-0x80=0x0D）
-  const psw = snapshot ? (snapshot.sfr[0x8D - 0x80]) : 0;
+  // 当前寄存器组 bank：PSW @ 0xD0 → SFR offset 0xD0 - 0x80 = 0x50
+  const psw = snapshot ? snapshot.sfr[0xD0 - 0x80] : 0;
   const bank = (psw >> 3) & 3;
 
   /** XRAM / ROM 页数据拉取 */
@@ -82,9 +89,10 @@ export default function MemoryPanel({ backend, snapshot, running }: Props) {
     }
   }, [backend]);
 
+  const pausedCycleKey = running ? -1 : Number(snapshot?.totalCycles ?? 0);
   useEffect(() => {
     if (space === "xram" || space === "rom") void fetchPage(space, page);
-  }, [space, page, fetchPage]);
+  }, [space, page, revision, pausedCycleKey, fetchPage]);
 
   /** 单击字节编辑（仅暂停态） */
   const startEdit = useCallback((addr: number, currentByte: number) => {
@@ -118,10 +126,12 @@ export default function MemoryPanel({ backend, snapshot, running }: Props) {
     if (sp === "xram" || sp === "rom") {
       await fetchPage(sp, page);
     } else {
-      // IRAM/SFR 等下一帧快照自动刷新；也可立即拉快照
-      try { await backend.fetchSnapshot(); } catch { /* ignore */ }
+      try {
+        const snap = await backend.fetchSnapshot();
+        onSnapshotRefresh?.(snap);
+      } catch { /* ignore */ }
     }
-  }, [editingAddr, editVal, space, page, backend, fetchPage]);
+  }, [editingAddr, editVal, space, page, backend, fetchPage, onSnapshotRefresh]);
 
   /** 地址跳转 */
   const handleJump = useCallback(() => {
@@ -255,15 +265,16 @@ export default function MemoryPanel({ backend, snapshot, running }: Props) {
       <div
         style={{
           display: "grid",
-          gridTemplateColumns: `${space === "iram" || space === "sfr" ? 5 : 6}ch 16ch 16ch`,
+          gridTemplateColumns: "6ch 19ch 8ch",
           gap: "2px 8px",
           fontSize: 11,
           color: "#475569",
           padding: "2px 4px",
+          fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
         }}
       >
-        <span>{space === "xram" || space === "rom" ? "ADDR" : "ADDR"}</span>
-        <span style={{ letterSpacing: 2 }}>00 01 02 03 04 05 06 07 08 09 0A 0B 0C 0D 0E 0F</span>
+        <span>ADDR</span>
+        <span>00 01 02 03 04 05 06 07</span>
         <span>ASCII</span>
       </div>
 
@@ -271,6 +282,7 @@ export default function MemoryPanel({ backend, snapshot, running }: Props) {
       <div
         style={{
           overflowY: "auto",
+          overflowX: "auto",
           maxHeight: space === "xram" || space === "rom" ? 320 : 400,
           background: "#0b0d11",
           border: "1px solid #334155",
@@ -287,10 +299,11 @@ export default function MemoryPanel({ backend, snapshot, running }: Props) {
             key={row.addr}
             style={{
               display: "grid",
-              gridTemplateColumns: `${space === "iram" || space === "sfr" ? 5 : 6}ch 1fr 1fr`,
+              gridTemplateColumns: "6ch 19ch 8ch",
               gap: "0 8px",
               padding: "0 4px",
-              lineHeight: 1.4,
+              lineHeight: 1.45,
+              alignItems: "center",
             }}
           >
             {/* 地址 */}
@@ -299,7 +312,7 @@ export default function MemoryPanel({ backend, snapshot, running }: Props) {
             </span>
 
             {/* Hex 单元格 */}
-            <div style={{ display: "flex", gap: 2, flexWrap: "wrap" }}>
+            <div style={{ display: "flex", gap: 4, flexWrap: "nowrap" }}>
               {row.hexCells.map((hex, ci) => {
                 const cellAddr = row.addr + ci;
                 const isSp = isSpAddr(cellAddr);
@@ -326,7 +339,7 @@ export default function MemoryPanel({ backend, snapshot, running }: Props) {
                       onBlur={commitEdit}
                       onKeyDown={(e) => e.key === "Enter" && commitEdit()}
                       style={{
-                        width: 28, padding: "0 2px",
+                        width: 22, padding: "0 1px",
                         background: "#1e293b", border: "1px solid #ef4444",
                         borderRadius: 2, color: "#ef4444",
                         fontSize: 11, fontFamily: "inherit", textAlign: "center",
@@ -350,8 +363,8 @@ export default function MemoryPanel({ backend, snapshot, running }: Props) {
                     onClick={() => canEdit && startEdit(cellAddr, byteVal)}
                     title={title}
                     style={{
-                      minWidth: 20,
-                      padding: "0 2px",
+                      minWidth: 16,
+                      padding: "0 1px",
                       background: bg,
                       color,
                       borderRadius: 2,
