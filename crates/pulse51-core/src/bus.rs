@@ -223,7 +223,11 @@ impl Ds18b20 {
 
     fn raw_temp(&self) -> u16 {
         let t = self.temp_mc as i64 * 16;
-        let raw = if t >= 0 { (t + 500) / 1000 } else { (t - 500) / 1000 };
+        let raw = if t >= 0 {
+            (t + 500) / 1000
+        } else {
+            (t - 500) / 1000
+        };
         let clear = (1i64 << (12 - self.resolution())) - 1;
         ((raw & !clear) as i16) as u16
     }
@@ -688,6 +692,18 @@ pub struct Ds1302 {
 
 const DS1302_DEFAULT_EPOCH: i64 = 1_767_225_600; // 2026-01-01 00:00:00
 
+/// DS1302 日历/时钟拆分字段。
+#[derive(Clone, Copy)]
+struct RtcFields {
+    y: i64,
+    mo: u32,
+    d: u32,
+    h: u32,
+    mi: u32,
+    s: u32,
+    dow: u32,
+}
+
 impl Ds1302 {
     pub fn new(rst: PinRef, sclk: PinRef, io: PinRef) -> Self {
         Self {
@@ -734,20 +750,28 @@ impl Ds1302 {
     }
 
     /// (year, month, date, hour24, min, sec, dow 1..7)
-    fn fields(&self) -> (i64, u32, u32, u32, u32, u32, u32) {
+    fn fields(&self) -> RtcFields {
         let days = self.secs.div_euclid(86_400);
         let sod = self.secs.rem_euclid(86_400) as u32;
         let (y, m, d) = civil_from_days(days);
         let dow = (weekday_mon0(days) + self.dow_off).rem_euclid(7) as u32 + 1;
-        (y, m, d, sod / 3600, (sod / 60) % 60, sod % 60, dow)
+        RtcFields {
+            y,
+            mo: m,
+            d,
+            h: sod / 3600,
+            mi: (sod / 60) % 60,
+            s: sod % 60,
+            dow,
+        }
     }
 
-    fn set_fields(&mut self, y: i64, mo: u32, d: u32, h: u32, mi: u32, s: u32, dow: u32) {
-        let mo = mo.clamp(1, 12);
-        let d = d.clamp(1, days_in_month(y, mo));
-        let days = days_from_civil(y, mo, d);
-        self.secs = days * 86_400 + (h.min(23) * 3600 + mi.min(59) * 60 + s.min(59)) as i64;
-        self.dow_off = (dow.clamp(1, 7) as i64 - 1) - weekday_mon0(days);
+    fn set_fields(&mut self, f: RtcFields) {
+        let mo = f.mo.clamp(1, 12);
+        let d = f.d.clamp(1, days_in_month(f.y, mo));
+        let days = days_from_civil(f.y, mo, d);
+        self.secs = days * 86_400 + (f.h.min(23) * 3600 + f.mi.min(59) * 60 + f.s.min(59)) as i64;
+        self.dow_off = (f.dow.clamp(1, 7) as i64 - 1) - weekday_mon0(days);
     }
 
     pub fn set_epoch(&mut self, epoch: i64) {
@@ -758,23 +782,23 @@ impl Ds1302 {
     }
 
     fn read_reg(&self, idx: u8) -> u8 {
-        let (y, mo, d, h, mi, s, dow) = self.fields();
+        let f = self.fields();
         match idx {
-            0 => to_bcd(s) | ((self.halted as u8) << 7),
-            1 => to_bcd(mi),
+            0 => to_bcd(f.s) | ((self.halted as u8) << 7),
+            1 => to_bcd(f.mi),
             2 => {
                 if self.h12 {
-                    let pm = h >= 12;
-                    let h12 = if h % 12 == 0 { 12 } else { h % 12 };
+                    let pm = f.h >= 12;
+                    let h12 = if f.h.is_multiple_of(12) { 12 } else { f.h % 12 };
                     0x80 | ((pm as u8) << 5) | to_bcd(h12)
                 } else {
-                    to_bcd(h)
+                    to_bcd(f.h)
                 }
             }
-            3 => to_bcd(d),
-            4 => to_bcd(mo),
-            5 => dow as u8,
-            6 => to_bcd(y.rem_euclid(100) as u32),
+            3 => to_bcd(f.d),
+            4 => to_bcd(f.mo),
+            5 => f.dow as u8,
+            6 => to_bcd(f.y.rem_euclid(100) as u32),
             7 => (self.wp as u8) << 7,
             8 => self.trickle,
             _ => 0,
@@ -785,28 +809,28 @@ impl Ds1302 {
         if self.wp && idx != 7 {
             return;
         }
-        let (mut y, mut mo, mut d, mut h, mut mi, mut s, mut dow) = self.fields();
+        let mut f = self.fields();
         match idx {
             0 => {
                 self.halted = v & 0x80 != 0;
-                s = from_bcd(v & 0x7F);
+                f.s = from_bcd(v & 0x7F);
                 self.sub_ns = 0;
             }
-            1 => mi = from_bcd(v & 0x7F),
+            1 => f.mi = from_bcd(v & 0x7F),
             2 => {
                 if v & 0x80 != 0 {
                     self.h12 = true;
                     let hh = from_bcd(v & 0x1F).clamp(1, 12) % 12;
-                    h = hh + if v & 0x20 != 0 { 12 } else { 0 };
+                    f.h = hh + if v & 0x20 != 0 { 12 } else { 0 };
                 } else {
                     self.h12 = false;
-                    h = from_bcd(v & 0x3F);
+                    f.h = from_bcd(v & 0x3F);
                 }
             }
-            3 => d = from_bcd(v & 0x3F),
-            4 => mo = from_bcd(v & 0x1F),
-            5 => dow = (v & 0x07) as u32,
-            6 => y = 2000 + from_bcd(v) as i64,
+            3 => f.d = from_bcd(v & 0x3F),
+            4 => f.mo = from_bcd(v & 0x1F),
+            5 => f.dow = (v & 0x07) as u32,
+            6 => f.y = 2000 + from_bcd(v) as i64,
             7 => {
                 self.wp = v & 0x80 != 0;
                 return;
@@ -817,7 +841,7 @@ impl Ds1302 {
             }
             _ => return,
         }
-        self.set_fields(y, mo, d, h, mi, s, dow);
+        self.set_fields(f);
     }
 
     fn cmd_is_ram(&self) -> bool {
@@ -832,7 +856,13 @@ impl Ds1302 {
         let idx = self.cmd_index();
         let burst = idx == 31;
         if self.cmd_is_ram() {
-            let a = if burst { k as usize } else if k == 0 { idx as usize } else { return };
+            let a = if burst {
+                k as usize
+            } else if k == 0 {
+                idx as usize
+            } else {
+                return;
+            };
             if a < 31 && !self.wp {
                 self.ram[a] = v;
             }
@@ -849,7 +879,13 @@ impl Ds1302 {
         let idx = self.cmd_index();
         let burst = idx == 31;
         if self.cmd_is_ram() {
-            let a = if burst { k as usize } else if k == 0 { idx as usize } else { return None };
+            let a = if burst {
+                k as usize
+            } else if k == 0 {
+                idx as usize
+            } else {
+                return None;
+            };
             self.ram.get(a).copied()
         } else if burst {
             (k < 8).then(|| self.snap[k as usize])
@@ -942,12 +978,12 @@ impl Ds1302 {
     }
 
     fn state_str(&self) -> String {
-        let (y, mo, d, h, mi, s, _) = self.fields();
+        let f = self.fields();
         let mut out = String::with_capacity(120);
         let _ = write!(
             out,
             "type=ds1302;time={:04}-{:02}-{:02} {:02}:{:02}:{:02};halt={};wp={};ram=",
-            y, mo, d, h, mi, s, self.halted as u8, self.wp as u8
+            f.y, f.mo, f.d, f.h, f.mi, f.s, self.halted as u8, self.wp as u8
         );
         push_hex(&mut out, &self.ram);
         out
@@ -1217,7 +1253,10 @@ mod tests {
     #[test]
     fn crc8_known_vector() {
         // Maxim AN27 示例 ROM：02 1C B8 01 00 00 00 -> CRC A2
-        assert_eq!(crc8_maxim(&[0x02, 0x1C, 0xB8, 0x01, 0x00, 0x00, 0x00]), 0xA2);
+        assert_eq!(
+            crc8_maxim(&[0x02, 0x1C, 0xB8, 0x01, 0x00, 0x00, 0x00]),
+            0xA2
+        );
     }
 
     #[test]

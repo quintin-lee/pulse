@@ -436,16 +436,10 @@ fn compile_with_sdcc(c_path: &str) -> Result<SdccOutput, String> {
     })
 }
 
-fn load_sdcc_output(
-    out: SdccOutput,
-    state: &State<'_, SimState>,
-) -> Result<CompileResult, String> {
+fn load_sdcc_output(out: SdccOutput, state: &State<'_, SimState>) -> Result<CompileResult, String> {
     *state.watcher.lock().unwrap() = None;
     let mut guard = state.inner.lock().unwrap();
-    guard
-        .sim
-        .load_hex(&out.hex)
-        .map_err(|e| format!("{e:?}"))?;
+    guard.sim.load_hex(&out.hex).map_err(|e| format!("{e:?}"))?;
     guard.sim.load_cdb(&out.cdb);
     guard.c_source = Some(out.src);
 

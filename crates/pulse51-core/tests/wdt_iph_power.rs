@@ -73,7 +73,7 @@ fn stc89_four_level_interrupt_preemption_via_iph() {
     mcu.rom[0x0003..0x000B].copy_from_slice(&[
         0xD2, 0xB2, // SETB P3.2
         0xC2, 0xB3, // CLR P3.3 (触发 INT1，优先级 3 > 1 应抢占 INT0)
-        0x85, P0, P1, // MOV P1, P0
+        0x85, P0, P1,   // MOV P1, P0
         0x32, // RETI
     ]);
 
