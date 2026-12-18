@@ -17,6 +17,7 @@ import { EXAMPLE_FIRMWARE } from "./examples/firmware";
 import BoardBuilderModal from "./components/BoardBuilderModal";
 import { parseSdccDiagnostics, type SdccDiagnostic } from "./components/cSyntax";
 import DisasmPanel from "./components/DisasmPanel";
+import Board3DCanvas from "./components/Board3DCanvas";
 import { IconChevronDown, IconChevronUp, IconClose } from "./components/Icons";
 import LogicAnalyzerDrawer from "./components/LogicAnalyzerDrawer";
 import McuPickerModal from "./components/McuPickerModal";
@@ -34,6 +35,8 @@ type RightTab = "regs" | "pinout" | "source" | "uart" | "help";
 type BottomTab = "disasm" | "logic" | "build";
 /** 板卡画布缩放模式：fit 自适应舞台，actual 固定 1:1 */
 type ZoomMode = "fit" | "actual";
+/** 板卡舞台视图模式：2D 画布 / 3D 立体开发板 */
+type BoardViewMode = "2d" | "3d";
 type ToastKind = "info" | "success" | "warning" | "error";
 
 interface ToastMessage {
@@ -47,6 +50,7 @@ const STORAGE_KEYS = {
   bottomRatio: "pulse51.layout.bottomRatio",
   bottomCollapsed: "pulse51.layout.bottomCollapsed",
   boardZoom: "pulse51.layout.boardZoom",
+  viewMode: "pulse51.layout.viewMode",
   speed: "pulse51.sim.speed",
 } as const;
 
@@ -192,6 +196,14 @@ export default function App() {
       return "fit";
     }
   });
+  const [viewMode, setViewMode] = useState<BoardViewMode>(() => {
+    try {
+      return window.localStorage.getItem(STORAGE_KEYS.viewMode) === "3d" ? "3d" : "2d";
+    } catch {
+      return "2d";
+    }
+  });
+  const [cameraReq, setCameraReq] = useState<{ preset: "iso" | "top"; seq: number } | null>(null);
   const [boardScale, setBoardScale] = useState(1);
   /** 每次重建板卡渲染器自增，用于触发画布缩放重算 */
   const [boardRev, setBoardRev] = useState(0);
@@ -292,10 +304,10 @@ export default function App() {
   /** 板卡画布缩放：fit 模式随舞台尺寸（分栏拖拽 / 窗口缩放 / 切换板卡）自动适配 */
   useEffect(() => {
     const stage = stageRef.current;
-    if (!stage || boardRev === 0) return;
+    if (!stage || boardRev === 0 || viewMode !== "2d") return;
     const apply = () => {
       const renderer = boardRef.current?.renderer;
-      if (!renderer) return;
+      if (!renderer || stage.clientWidth <= 0) return;
       let scale = 1;
       if (zoomMode === "fit") {
         const { width, height } = renderer.logicalSize;
@@ -314,7 +326,17 @@ export default function App() {
     const ro = new ResizeObserver(() => apply());
     ro.observe(stage);
     return () => ro.disconnect();
-  }, [zoomMode, boardRev]);
+  }, [zoomMode, boardRev, viewMode]);
+
+  /** 2D/3D 模式切换：3D 下跳过 2D 主画布绘制以节省性能，切回 2D 时立即补绘一帧 */
+  useEffect(() => {
+    const renderer = boardRef.current?.renderer;
+    if (!renderer) return;
+    renderer.skip2dPaint = viewMode === "3d";
+    if (viewMode === "2d") {
+      renderer.renderOnly();
+    }
+  }, [viewMode, boardRev]);
 
   /** 编译失败时自动展开底部抽屉并切到“编译输出” */
   useEffect(() => {
@@ -329,6 +351,11 @@ export default function App() {
   const changeZoomMode = useCallback((mode: ZoomMode) => {
     setZoomMode(mode);
     writeStored(STORAGE_KEYS.boardZoom, mode);
+  }, []);
+
+  const changeViewMode = useCallback((mode: BoardViewMode) => {
+    setViewMode(mode);
+    writeStored(STORAGE_KEYS.viewMode, mode);
   }, []);
 
   /** 固件/板卡重载时清除全部断点与跳转 */
@@ -1334,30 +1361,88 @@ export default function App() {
         {/* 左侧主区：自适应缩放的虚拟开发板舞台 + 底部可缩放抽屉 */}
         <section className="pane-left" ref={paneLeftRef}>
           <div className="board-stage-wrap">
-            <div className="board-stage" ref={stageRef}>
+            <div
+              className="board-stage"
+              ref={stageRef}
+              style={{ display: viewMode === "2d" ? undefined : "none" }}
+            >
               <div className="board-canvas-frame">
                 <canvas ref={canvasRef} className="board-canvas" />
               </div>
             </div>
+            {viewMode === "3d" && (
+              <Board3DCanvas
+                board={boardRef.current}
+                config={activeBoardConfig}
+                mcuLabel={mcuProfile?.name ?? activeBoardConfig?.mcu.model ?? "STC89C52RC"}
+                clockLabel={formatClockMHz(clockHz)}
+                boardRev={boardRev}
+                cameraReq={cameraReq}
+              />
+            )}
             {activeBoardConfig && (
-              <div className="zoom-control" title="板卡画布缩放">
-                <span className="zoom-value">{Math.round(boardScale * 100)}%</span>
+              <div className="zoom-control" title="视图与板卡缩放">
                 <button
                   type="button"
-                  className={`zoom-btn${zoomMode === "fit" ? " active" : ""}`}
-                  onClick={() => changeZoomMode("fit")}
-                  title="按可用空间自动缩放板卡"
+                  className={`zoom-btn${viewMode === "2d" ? " active" : ""}`}
+                  onClick={() => changeViewMode("2d")}
+                  title="切换到 2D 平面开发板画布"
                 >
-                  适应
+                  2D
                 </button>
                 <button
                   type="button"
-                  className={`zoom-btn${zoomMode === "actual" ? " active" : ""}`}
-                  onClick={() => changeZoomMode("actual")}
-                  title="按 board.json 原始尺寸 1:1 显示"
+                  className={`zoom-btn${viewMode === "3d" ? " active" : ""}`}
+                  onClick={() => changeViewMode("3d")}
+                  title="切换到 3D 交互开发板模型"
                 >
-                  1:1
+                  3D
                 </button>
+                <span className="zoom-divider" />
+                {viewMode === "2d" ? (
+                  <>
+                    <span className="zoom-value">{Math.round(boardScale * 100)}%</span>
+                    <button
+                      type="button"
+                      className={`zoom-btn${zoomMode === "fit" ? " active" : ""}`}
+                      onClick={() => changeZoomMode("fit")}
+                      title="按可用空间自动缩放板卡"
+                    >
+                      适应
+                    </button>
+                    <button
+                      type="button"
+                      className={`zoom-btn${zoomMode === "actual" ? " active" : ""}`}
+                      onClick={() => changeZoomMode("actual")}
+                      title="按 board.json 原始尺寸 1:1 显示"
+                    >
+                      1:1
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      className="zoom-btn"
+                      onClick={() =>
+                        setCameraReq((r) => ({ preset: "iso", seq: (r?.seq ?? 0) + 1 }))
+                      }
+                      title="复位到 3/4 斜视视角"
+                    >
+                      斜视
+                    </button>
+                    <button
+                      type="button"
+                      className="zoom-btn"
+                      onClick={() =>
+                        setCameraReq((r) => ({ preset: "top", seq: (r?.seq ?? 0) + 1 }))
+                      }
+                      title="切换到正上方俯视视角"
+                    >
+                      俯视
+                    </button>
+                  </>
+                )}
               </div>
             )}
           </div>
@@ -1688,7 +1773,7 @@ export default function App() {
                 }}
               >
                 <li>
-                  <strong>工作台布局：</strong> 左右/上下分割线可拖拽，尺寸按窗口比例自动保存；板卡画布居中显示，右下角可在“适应”（自动缩放）和“1:1”之间切换；顶部工具栏集中管理固件、MCU、晶振频率与全局仿真倍速，窄屏时按钮只显示图标
+                  <strong>工作台布局：</strong> 左右/上下分割线可拖拽，尺寸按窗口比例自动保存；板卡舞台右下角支持在 2D（适应 / 1:1）与 3D 交互开发板（斜视 / 俯视、自由旋转缩放、直接点击器件）之间一键切换；顶部工具栏集中管理固件、MCU、晶振频率与全局仿真倍速，窄屏时按钮只显示图标
                 </li>
                 <li>
                   <strong>MCU 与晶振配置：</strong> 点击顶部芯片按钮（或底栏型号标签）打开 MCU 规格弹窗；支持在线调整晶振频率并保留已加载固件
