@@ -7,6 +7,14 @@
     "build:wasm": "wasm-pack build crates/pulse51-wasm --target web --out-dir ../../apps/web/src/wasm",
     "dev:web": "pnpm --filter @pulse51/web dev",
     "dev:desktop": "pnpm --filter @pulse51/desktop tauri dev",
-    "build:desktop": "pnpm --filter @pulse51/desktop tauri build"
+    "build:desktop": "pnpm --filter @pulse51/desktop tauri build",
+    "format": "cargo fmt --all",
+    "check": "./scripts/check.sh",
+    "test": "./scripts/test.sh",
+    "build": "./scripts/build.sh",
+    "package": "./scripts/package.sh",
+    "diff-test": "./scripts/diff-test.sh",
+    "agent-check": "PULSE_SILENT=1 ./scripts/check.sh",
+    "agent-test": "PULSE_SILENT=1 ./scripts/test.sh"
   }
 }
