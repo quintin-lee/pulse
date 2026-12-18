@@ -38,7 +38,7 @@
   - [x] Task 4.4：扩展 `board.json` 常用 51 交互外设
 - [ ] **M5：CLI 扩展、工程 CI 与文档对齐**
   - [x] Task 5.1：增强 `pulse51-cli` 无头运行能力与 HEX 加载器
-  - [ ] Task 5.2：补齐 GitHub Actions CI 并同步全部文档
+  - [x] Task 5.2：补齐 GitHub Actions CI 并同步全部文档
 
 ---
 
@@ -298,7 +298,7 @@
 - **验收标准**：
   - `cargo run -p pulse51-cli -- run tests/firmware/uart_echo.c --uart-rx "hi"` 正常打印回显内容并返回退出码 `0`。
 
-### - [ ] Task 5.2：补齐 GitHub Actions CI 并同步全部文档
+### - [x] Task 5.2：补齐 GitHub Actions CI 并同步全部文档
 - **依赖**：M1–M4 全部任务
 - **涉及文件**：`.github/workflows/ci.yml`（新建）、[README.md](../README.md)、`docs/` 下相关文档
 - **具体内容**：
