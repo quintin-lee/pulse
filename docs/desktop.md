@@ -57,6 +57,11 @@ apps/desktop/
 | `sim_fetch_snapshot` | `{}` → `Response(ArrayBuffer)` | 二进制帧 | 无副作用读取最新完整快照，不清除事件状态 |
 | `sim_load_hex_text` | `{ hex: String }` → `Response(ArrayBuffer)` | 二进制帧 | 加载前端传入的 HEX 文本（文件选择框），停止旧的热重载监听 |
 | `sim_rom_bytes` | `{}` → `usize` | 字节数 | 最近一次加载写入 ROM 的字节数 |
+| `sim_set_mcu_model` | `{ modelId: String }` → `String` | 激活型号 JSON | 切换 MCU 型号并迁移已挂载总线器件 |
+| `sim_set_clock_hz` | `{ hz: u32 }` → 空 | — | 同步晶振频率（供总线器件 µs/RTC 换算） |
+| `sim_set_bus_devices` | `{ spec: String }` → 空 | — | 替换全部核心总线器件（换行分隔，空串卸载） |
+| `sim_set_bus_device_param` | `{ index: usize, key: String, value: f64 }` → 空 | — | 设置核心总线器件参数（`temp_mc` / `epoch` / `clear`） |
+| `sim_get_bus_device_state` | `{ index: usize }` → `String` | 分号分隔状态串 | 查询核心总线器件状态（温度 / EEPROM 内存 / RTC 时间） |
 | `sim_read_board_json` | `{ path }` → `String` | JSON 文本 | 读取拖入的 board.json（限 `.json` 扩展名、≤ 1 MiB） |
 | `sim_run_frame` | `{ budget: u64 }` → `Response(ArrayBuffer)` | 二进制帧 | 执行 `budget` 个机器周期，打包状态快照 |
 | `sim_step` | `{}` → `Response(ArrayBuffer)` | 二进制帧 | 单步执行一条指令 |
