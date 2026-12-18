@@ -32,12 +32,12 @@
   - [ ] Task 3.5：串口终端（UART Terminal）面板
   - [ ] Task 3.6：C 源码级调试与 Watch 面板
 - [ ] **M4：8052 外设完整度与虚拟硬件升级**
-  - [ ] Task 4.1：实现 8052 Timer 2 及其中断与波特率模式
+  - [x] Task 4.1：实现 8052 Timer 2 及其中断与波特率模式
   - [x] Task 4.2：补齐定时器与 UART 剩余硬件模式
-  - [ ] Task 4.3：升级虚拟 LCD1602 与逻辑分析仪控制能力
-  - [ ] Task 4.4：扩展 `board.json` 常用 51 交互外设
+  - [x] Task 4.3：升级虚拟 LCD1602 与逻辑分析仪控制能力
+  - [x] Task 4.4：扩展 `board.json` 常用 51 交互外设
 - [ ] **M5：CLI 扩展、工程 CI 与文档对齐**
-  - [ ] Task 5.1：增强 `pulse51-cli` 无头运行能力与 HEX 加载器
+  - [x] Task 5.1：增强 `pulse51-cli` 无头运行能力与 HEX 加载器
   - [ ] Task 5.2：补齐 GitHub Actions CI 并同步全部文档
 
 ---
@@ -272,7 +272,7 @@
   - 使用带"读忙标志判忙"和 4-bit 初始化的典型 51 LCD1602 固件能正常清屏和显示字符。
   - 在逻辑分析仪上设置 `P1.0` 下降沿单次触发，命中后波形自动冻结且鼠标悬停可准确读出高/低电平脉宽。
 
-### - [ ] Task 4.4：扩展 `board.json` 常用 51 交互外设
+### - [x] Task 4.4：扩展 `board.json` 常用 51 交互外设
 - **依赖**：Task 1.4, Task 2.2
 - **涉及文件**：[schema.ts](../apps/web/src/board/schema.ts)、[loader.ts](../apps/web/src/board/loader.ts)、[classic-stc89c52.board.json](../apps/web/src/board/classic-stc89c52.board.json)、`apps/web/src/devices/`（新增外设类）
 - **具体内容**：
@@ -287,7 +287,7 @@
 
 ## M5：CLI 扩展、工程 CI 与文档对齐
 
-### - [ ] Task 5.1：增强 `pulse51-cli` 无头运行能力与 HEX 加载器
+### - [x] Task 5.1：增强 `pulse51-cli` 无头运行能力与 HEX 加载器
 - **依赖**：Task 1.5
 - **涉及文件**：[crates/pulse51-cli/src/main.rs](../crates/pulse51-cli/src/main.rs)、[loader.rs](../crates/pulse51-core/src/loader.rs)
 - **具体内容**：

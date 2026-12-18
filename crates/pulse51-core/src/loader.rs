@@ -7,6 +7,7 @@ pub enum HexError {
 
 pub fn load_intel_hex(hex: &str, rom: &mut [u8; 65536]) -> Result<usize, HexError> {
     let mut loaded_bytes = 0usize;
+    let mut base = 0u32; // 高位基础地址：type 02 为 (seg << 4)，type 04 为 linear base
 
     for (line_no, raw_line) in hex.lines().enumerate() {
         let line = raw_line.trim();
@@ -25,8 +26,8 @@ pub fn load_intel_hex(hex: &str, rom: &mut [u8; 65536]) -> Result<usize, HexErro
         };
 
         let count = parse_u8(1)? as usize;
-        let addr_hi = parse_u8(3)? as usize;
-        let addr_lo = parse_u8(5)? as usize;
+        let addr_hi = parse_u8(3)? as u32;
+        let addr_lo = parse_u8(5)? as u32;
         let rec_type = parse_u8(7)?;
 
         if bytes.len() != 11 + count * 2 {
@@ -38,17 +39,16 @@ pub fn load_intel_hex(hex: &str, rom: &mut [u8; 65536]) -> Result<usize, HexErro
             .wrapping_add(addr_lo as u8)
             .wrapping_add(rec_type);
 
-        let base_addr = (addr_hi << 8) | addr_lo;
-
         match rec_type {
             0x00 => {
-                if base_addr + count > rom.len() {
+                let full = base + (addr_hi << 8) + addr_lo;
+                if full + count as u32 > rom.len() as u32 {
                     return Err(HexError::AddressOverflow(line_no + 1));
                 }
                 for i in 0..count {
                     let b = parse_u8(9 + i * 2)?;
                     sum = sum.wrapping_add(b);
-                    rom[base_addr + i] = b;
+                    rom[(full + i as u32) as usize] = b;
                 }
                 loaded_bytes += count;
             }
@@ -58,6 +58,34 @@ pub fn load_intel_hex(hex: &str, rom: &mut [u8; 65536]) -> Result<usize, HexErro
                     return Err(HexError::BadChecksum(line_no + 1));
                 }
                 break;
+            }
+            0x02 => {
+                // 扩展段地址：count 必须为 2，数据为 16 位段号，base = seg << 4
+                if count != 2 {
+                    return Err(HexError::InvalidFormat(line_no + 1));
+                }
+                let seg_hi = parse_u8(9)? as u32;
+                let seg_lo = parse_u8(11)? as u32;
+                sum = sum.wrapping_add(seg_hi as u8).wrapping_add(seg_lo as u8);
+                let seg = (seg_hi << 8) | seg_lo;
+                if seg >= 4096 {
+                    return Err(HexError::AddressOverflow(line_no + 1));
+                }
+                base = seg << 4;
+            }
+            0x04 => {
+                // 线性地址：count 必须为 2，数据为 16 位基址高 16 位，base = lin
+                if count != 2 {
+                    return Err(HexError::InvalidFormat(line_no + 1));
+                }
+                let lin_hi = parse_u8(9)? as u32;
+                let lin_lo = parse_u8(11)? as u32;
+                sum = sum.wrapping_add(lin_hi as u8).wrapping_add(lin_lo as u8);
+                let lin = (lin_hi << 8) | lin_lo;
+                if lin >= 0x10000 {
+                    return Err(HexError::AddressOverflow(line_no + 1));
+                }
+                base = lin;
             }
             _ => {
                 for i in 0..count {
@@ -82,5 +110,105 @@ fn hex_nibble(b: u8) -> Option<u8> {
         b'a'..=b'f' => Some(b - b'a' + 10),
         b'A'..=b'F' => Some(b - b'A' + 10),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_hex_line(bytes: &[u8], rec_type: u8, addr: u16) -> String {
+        let count = bytes.len() as u8;
+        let mut sum = count
+            .wrapping_add((addr >> 8) as u8)
+            .wrapping_add((addr & 0xFF) as u8)
+            .wrapping_add(rec_type);
+        for &b in bytes {
+            sum = sum.wrapping_add(b);
+        }
+        let checksum = sum.wrapping_neg();
+        let mut s = format!(
+            ":{:02X}{:04X}{:02X}",
+            count,
+            addr,
+            rec_type
+        );
+        for &b in bytes {
+            s.push_str(&format!("{:02X}", b));
+        }
+        s.push_str(&format!("{:02X}", checksum));
+        s
+    }
+
+    #[test]
+    fn load_basic_data() {
+        let mut rom = [0u8; 65536];
+        let hex = make_hex_line(&[0x12, 0x34, 0x56], 0x00, 0x0100);
+        let hex = format!("{}\n", hex);
+        let n = load_intel_hex(&hex, &mut rom).unwrap();
+        assert_eq!(n, 3);
+        assert_eq!(rom[0x0100], 0x12);
+        assert_eq!(rom[0x0101], 0x34);
+        assert_eq!(rom[0x0102], 0x56);
+    }
+
+    #[test]
+    fn load_extended_segment() {
+        let mut rom = [0u8; 65536];
+        // Type 02: segment 0x0040 → base = 0x400
+        let seg_line = make_hex_line(&[0x00, 0x40], 0x02, 0x0000);
+        let data_line = make_hex_line(&[0xAA], 0x00, 0x0000);
+        let eof = make_hex_line(&[], 0x01, 0x0000);
+        let hex = format!("{}\n{}\n{}\n", seg_line, data_line, eof);
+        let n = load_intel_hex(&hex, &mut rom).unwrap();
+        assert_eq!(n, 1);
+        assert_eq!(rom[0x400], 0xAA);
+    }
+
+    #[test]
+    fn load_linear_address() {
+        let mut rom = [0u8; 65536];
+        // Type 04: linear base 0x0010
+        let lin_line = make_hex_line(&[0x00, 0x10], 0x04, 0x0000);
+        let data_line = make_hex_line(&[0xBB], 0x00, 0x0000);
+        let eof = make_hex_line(&[], 0x01, 0x0000);
+        let hex = format!("{}\n{}\n{}\n", lin_line, data_line, eof);
+        let n = load_intel_hex(&hex, &mut rom).unwrap();
+        assert_eq!(n, 1);
+        assert_eq!(rom[0x10], 0xBB);
+    }
+
+    #[test]
+    fn bad_checksum_rejected() {
+        let mut rom = [0u8; 65536];
+        let bad = ":0100000042FF".to_string(); // wrong checksum
+        let result = load_intel_hex(&bad, &mut rom);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn address_overflow_rejected() {
+        let mut rom = [0u8; 65536];
+        // Type 04: base = 0xFFFF，后续数据记录超出 64K 范围
+        let lin = make_hex_line(&[0xFF, 0xFF], 0x04, 0x0000);
+        // 0xFFFF + 0xFF + 1 > 65536 → 溢出
+        let data = make_hex_line(&[0x42], 0x00, 0xFFFE);
+        let hex = format!("{}\n{}\n", lin, data);
+        let result = load_intel_hex(&hex, &mut rom);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn linear_base_boundary_ok() {
+        let mut rom = [0u8; 65536];
+        // Type 04: base = 0xFFFE，数据 2 字节刚好填满 64K 末尾
+        let lin = make_hex_line(&[0xFF, 0xFE], 0x04, 0x0000);
+        let data = make_hex_line(&[0x42, 0x43], 0x00, 0x0000);
+        let eof = make_hex_line(&[], 0x01, 0x0000);
+        let hex = format!("{}\n{}\n{}\n", lin, data, eof);
+        let n = load_intel_hex(&hex, &mut rom).unwrap();
+        assert_eq!(n, 2);
+        assert_eq!(rom[0xFFFE], 0x42);
+        assert_eq!(rom[0xFFFF], 0x43);
     }
 }
