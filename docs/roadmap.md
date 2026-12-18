@@ -259,9 +259,9 @@
 - **验收标准**：
   - 为上述每种模式补充对应核心单元测试，均通过周期数断言。
 
-### - [ ] Task 4.3：升级虚拟 LCD1602 与逻辑分析仪控制能力
+### - [x] Task 4.3：升级虚拟 LCD1602 与逻辑分析仪控制能力
 - **依赖**：Task 2.2, Task 3.1
-- **涉及文件**：[lcd1602.ts](../apps/web/src/devices/lcd1602.ts)、[logicAnalyzer.ts](../apps/web/src/devices/logicAnalyzer.ts)、[schema.ts](../apps/web/src/board/schema.ts)、[loader.ts](../apps/web/src/board/loader.ts)
+- **涉及文件**：[lcd1602.ts](../apps/web/src/devices/lcd1602.ts)、[logicAnalyzer.ts](../apps/web/src/devices/logicAnalyzer.ts)、[schema.ts](../apps/web/src/board/schema.ts)、[loader.ts](../apps/web/src/board/loader.ts)、[App.tsx](../apps/web/src/App.tsx)
 - **具体内容**：
   1. **LCD1602 兼容真实教材代码**：
      - 支持 `RW=1, RS=0` 读状态字（返回 `BF=0` 与当前地址，回写数据端口外部输入使常见 `while(LCD_Busy())` 不会死循环）。
@@ -269,7 +269,7 @@
   2. **逻辑分析仪交互增强**：
      - 为逻辑分析仪添加轻量控制条（绑定到画布外设上方或侧边栏）：通道触发选择（`P?.0..7`）、触发边沿（上升/下降沿）、单次触发 Arm / 冻结 / 恢复、时间窗口缩放按钮、以及鼠标悬停十字光标显示周期差 `Δcycles / Δms`。
 - **验收标准**：
-  - 使用带“读忙标志判忙”和 4-bit 初始化的典型 51 LCD1602 固件能正常清屏和显示字符。
+  - 使用带"读忙标志判忙"和 4-bit 初始化的典型 51 LCD1602 固件能正常清屏和显示字符。
   - 在逻辑分析仪上设置 `P1.0` 下降沿单次触发，命中后波形自动冻结且鼠标悬停可准确读出高/低电平脉宽。
 
 ### - [ ] Task 4.4：扩展 `board.json` 常用 51 交互外设
