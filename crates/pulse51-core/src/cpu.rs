@@ -3,7 +3,8 @@ use crate::events::{EventKind, EventRingBuffer};
 use crate::loader::{load_intel_hex, HexError};
 use crate::mcu_profile::{find_mcu_profile, McuProfile, PROFILE_GENERIC_8052};
 use crate::memory::{
-    PortState, RCAP2H, RCAP2L, SP, T2CON, TCON, TH0, TH1, TH2, TL0, TL1, TL2, TMOD,
+    PortState, PCON, PCON_IDL, PCON_PD, RCAP2H, RCAP2L, SP, T2CON, TCON, TH0, TH1, TH2, TL0,
+    TL1, TL2, TMOD, WDT_CONTR_STC12, WDT_CONTR_STC89,
 };
 use crate::opcodes::OPCODE_TABLE;
 use crate::timers::{
@@ -38,6 +39,9 @@ pub struct Mcu {
     pub t0_sub: u8,
     pub t1_sub: u8,
     pub t2_sub: u8,
+    /// STC 看门狗是否已锁存使能（EN_WDT 一旦置位不可通过软件清除）与累计机器周期计数
+    pub wdt_enabled: bool,
+    pub wdt_counter: u64,
     /// 上一采样周期的 P3 引脚电平（read_pin 结果），用于 INT0/INT1 下降沿检测（P3.2/P3.3）
     /// 以及 Timer 0/1 外部脉冲计数（C/T=1，P3.4/P3.5 下降沿）。
     pub prev_int_pins: u8,
@@ -72,6 +76,8 @@ impl Mcu {
             t0_sub: 0,
             t1_sub: 0,
             t2_sub: 0,
+            wdt_enabled: false,
+            wdt_counter: 0,
             prev_int_pins: 0xFF, // P3 复位后默认高电平
             prev_p1_pins: 0xFF,  // P1 复位后默认高电平
             breakpoints: [0; 1024],
@@ -112,6 +118,8 @@ impl Mcu {
         self.t0_sub = 0;
         self.t1_sub = 0;
         self.t2_sub = 0;
+        self.wdt_enabled = false;
+        self.wdt_counter = 0;
         self.prev_int_pins = 0xFF;
         self.prev_p1_pins = 0xFF;
         self.events.clear();
@@ -228,14 +236,89 @@ impl Mcu {
         (self.breakpoints[word] & (1u64 << (addr & 63))) != 0
     }
 
+    /// 当前型号看门狗控制寄存器 SFR 地址（无 WDT 返回 None）
+    #[inline(always)]
+    pub fn wdt_sfr_addr(&self) -> Option<u8> {
+        if !self.profile.features.has_wdt {
+            None
+        } else if self.profile.features.has_1t_timers {
+            Some(WDT_CONTR_STC12)
+        } else {
+            Some(WDT_CONTR_STC89)
+        }
+    }
+
+    /// 看门狗超时机器周期数 = max(1, 12 / cpm) * 32768 * 2^(PS + 1)
+    #[inline(always)]
+    pub fn wdt_period_cycles(&self) -> u64 {
+        let Some(addr) = self.wdt_sfr_addr() else {
+            return u64::MAX;
+        };
+        let ps = (self.sfr[(addr - 0x80) as usize] & 0x07) as u32;
+        let div = (12u64 / (self.profile.clock_mode.cycles_per_machine() as u64)).max(1);
+        div * 32768u64 * (1u64 << (ps + 1))
+    }
+
+    /// 看门狗当前是否处于计数状态（受 PCON.PD 与 IDLE_WDT 门控）
+    #[inline(always)]
+    pub fn wdt_is_ticking(&self) -> bool {
+        let Some(addr) = self.wdt_sfr_addr() else {
+            return false;
+        };
+        if !self.wdt_enabled {
+            return false;
+        }
+        let pcon = self.sfr[(PCON - 0x80) as usize];
+        if (pcon & PCON_PD) != 0 {
+            return false;
+        }
+        if (pcon & PCON_IDL) != 0 {
+            return (self.sfr[(addr - 0x80) as usize] & 0x08) != 0;
+        }
+        true
+    }
+
+    /// 看门狗溢出复位：保留外部输入激励并置位 WDT_FLAG (bit 7)
+    pub(crate) fn wdt_reset_mcu(&mut self) {
+        let ext_in = [
+            self.ports[0].external_in,
+            self.ports[1].external_in,
+            self.ports[2].external_in,
+            self.ports[3].external_in,
+        ];
+        let kp_mask = [
+            self.ports[0].keypad_mask,
+            self.ports[1].keypad_mask,
+            self.ports[2].keypad_mask,
+            self.ports[3].keypad_mask,
+        ];
+        self.reset();
+        for i in 0..4 {
+            self.ports[i].external_in = ext_in[i];
+            self.ports[i].keypad_mask = kp_mask[i];
+        }
+        self.prev_p1_pins = self.ports[1].read_pin();
+        self.prev_int_pins = self.ports[3].read_pin();
+        if let Some(addr) = self.wdt_sfr_addr() {
+            self.sfr[(addr - 0x80) as usize] |= 0x80;
+        }
+    }
+
     /// 执行单条指令并返回消耗的机器周期数
     #[inline(always)]
     pub fn step(&mut self) -> u8 {
-        let opcode = self.fetch_u8();
-        let cycles = OPCODE_TABLE[opcode as usize](self);
+        let pcon = self.sfr[(PCON - 0x80) as usize];
+        let cycles = if (pcon & (PCON_IDL | PCON_PD)) != 0 {
+            1
+        } else {
+            let opcode = self.fetch_u8();
+            OPCODE_TABLE[opcode as usize](self)
+        };
         self.total_cycles += cycles as u64;
 
-        if self.total_cycles >= self.next_event_cycle {
+        if (pcon & PCON_PD) != 0 {
+            self.last_timer_sync = self.total_cycles;
+        } else if self.total_cycles >= self.next_event_cycle {
             self.service_peripherals();
         }
         if !self.irq_delay {

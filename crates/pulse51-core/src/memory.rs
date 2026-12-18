@@ -49,6 +49,10 @@ pub const PSW_AC: u8 = 0x40;
 pub const PSW_OV: u8 = 0x04;
 pub const PSW_P: u8 = 0x01;
 
+// PCON 省电控制位掩码
+pub const PCON_IDL: u8 = 0x01;
+pub const PCON_PD: u8 = 0x02;
+
 #[derive(Debug, Clone, Copy)]
 pub struct PortState {
     pub latch: u8,
@@ -250,6 +254,34 @@ impl Mcu {
                 // 使能中断源后若定时器已溢出或 UART 有事件，立即重算唤醒周期
                 self.sync_timers();
                 self.recalc_next_event_cycle();
+            }
+            IPH => {
+                self.sfr[(IPH - 0x80) as usize] = val;
+                if self.profile.features.has_auxr {
+                    self.irq_delay = true;
+                    self.sync_timers();
+                    self.recalc_next_event_cycle();
+                }
+            }
+            WDT_CONTR_STC89 | WDT_CONTR_STC12 => {
+                if self.wdt_sfr_addr() == Some(addr) {
+                    let was_enabled = self.wdt_enabled;
+                    self.sync_timers();
+                    // 若在同步瞬间刚发生看门狗超时复位，保留复位后状态不覆盖
+                    if was_enabled && !self.wdt_enabled {
+                        return;
+                    }
+                    let next_en = self.wdt_enabled || (val & 0x20) != 0;
+                    if (val & 0x10) != 0 || (!self.wdt_enabled && next_en) {
+                        self.wdt_counter = 0;
+                    }
+                    self.wdt_enabled = next_en;
+                    self.sfr[(addr - 0x80) as usize] =
+                        (val & !0x10) | if next_en { 0x20 } else { 0 };
+                    self.recalc_next_event_cycle();
+                } else {
+                    self.sfr[(addr - 0x80) as usize] = val;
+                }
             }
             TCON | TMOD | TL0 | TL1 | TH0 | TH1 => {
                 self.sync_timers();

@@ -1,5 +1,5 @@
 use crate::cpu::Mcu;
-use crate::memory::{IE, IP, SCON, SP, T2CON, TCON};
+use crate::memory::{IE, IP, IPH, PCON, PCON_IDL, PCON_PD, SCON, SP, T2CON, TCON};
 use crate::timers::{
     T2CON_EXF2, T2CON_TF2, TCON_IE0, TCON_IE1, TCON_IT0, TCON_IT1, TCON_TF0, TCON_TF1,
 };
@@ -10,9 +10,6 @@ const SCON_RI_TI: u8 = 0x03;
 // P3 引脚位掩码：INT0 = P3.2 (bit 2 = 0x04)，INT1 = P3.3 (bit 3 = 0x08)
 const P3_INT0: u8 = 0x04;
 const P3_INT1: u8 = 0x08;
-
-const PRIO_LOW_MASK: u8 = 0x01;
-const PRIO_HIGH_MASK: u8 = 0x02;
 
 struct IrqDesc {
     enable_bit: u8, // 在 IE / IP 中的位掩码
@@ -133,63 +130,85 @@ impl Mcu {
         self.prev_int_pins = p3;
     }
 
-    /// 每条指令结束后调用：先刷新外部中断请求标志，再按两级优先级仲裁并响应中断
+    /// 每条指令结束后调用：先刷新外部中断请求标志，再按两级/四级优先级仲裁并响应中断
     pub fn check_interrupts(&mut self) {
         self.update_ext_interrupts();
         let ie = self.sfr[(IE - 0x80) as usize];
         if (ie & IE_EA) == 0 {
             return;
         }
-        // 高优先级 ISR 正在运行时，禁止任何中断抢占
-        if (self.irq_active_mask & PRIO_HIGH_MASK) != 0 {
+        let active = self.irq_active_mask & 0x0F;
+        // 最高级别 (3) 正在运行时禁止任何抢占；仅当更高优先级可抢占当前级
+        if (active & 0x08) != 0 {
             return;
         }
+        let min_prio = if active == 0 {
+            0u8
+        } else {
+            // min_prio = 最高已活跃优先级 + 1
+            8 - active.leading_zeros() as u8
+        };
 
         let ip = self.sfr[(IP - 0x80) as usize];
-        let low_active = (self.irq_active_mask & PRIO_LOW_MASK) != 0;
+        let iph = if self.profile.features.has_auxr {
+            self.sfr[(IPH - 0x80) as usize]
+        } else {
+            0
+        };
+        let in_pd = (self.sfr[(PCON - 0x80) as usize] & PCON_PD) != 0;
 
-        // 1. 先扫描高优先级中断（允许抢占低优先级 ISR）
-        if let Some(idx) = self.pick_pending_irq(ie, ip, true) {
-            self.enter_interrupt(idx, true);
-            return;
-        }
-        // 2. 仅当无任何 ISR 运行时，才响应低优先级中断
-        if !low_active {
-            if let Some(idx) = self.pick_pending_irq(ie, ip, false) {
-                self.enter_interrupt(idx, false);
+        for prio in (min_prio..=3).rev() {
+            if let Some(idx) = self.pick_pending_irq_prio(ie, ip, iph, prio, in_pd) {
+                self.enter_interrupt(idx, prio);
+                return;
             }
         }
     }
 
-    fn pick_pending_irq(&self, ie: u8, ip: u8, high_priority: bool) -> Option<usize> {
+    fn pick_pending_irq_prio(
+        &self,
+        ie: u8,
+        ip: u8,
+        iph: u8,
+        target_prio: u8,
+        in_pd: bool,
+    ) -> Option<usize> {
         for (idx, desc) in IRQ_TABLE.iter().enumerate() {
             if (ie & desc.enable_bit) == 0 {
                 continue;
             }
-            let is_high = (ip & desc.enable_bit) != 0;
-            if is_high == high_priority && self.is_irq_pending(idx) {
+            // 掉电模式下主时钟停振，仅外部中断 INT0 / INT1 可唤醒芯片
+            if in_pd && idx != 0 && idx != 2 {
+                continue;
+            }
+            let hi = if (iph & desc.enable_bit) != 0 { 2 } else { 0 };
+            let lo = if (ip & desc.enable_bit) != 0 { 1 } else { 0 };
+            if (hi | lo) == target_prio && self.is_irq_pending(idx) {
                 return Some(idx);
             }
         }
         None
     }
 
-    fn enter_interrupt(&mut self, idx: usize, is_high: bool) {
+    fn enter_interrupt(&mut self, idx: usize, prio: u8) {
+        let pcon_idx = (PCON - 0x80) as usize;
+        let was_pd = (self.sfr[pcon_idx] & PCON_PD) != 0;
+        self.sfr[pcon_idx] &= !(PCON_IDL | PCON_PD);
+
         let pc = self.pc;
         self.push_u8((pc & 0xFF) as u8);
         self.push_u8((pc >> 8) as u8);
 
         self.clear_hardware_irq_flag(idx);
-        self.irq_active_mask |= if is_high {
-            PRIO_HIGH_MASK
-        } else {
-            PRIO_LOW_MASK
-        };
+        self.irq_active_mask |= 1u8 << prio;
         self.pc = IRQ_TABLE[idx].vector;
 
         // 8051 硬件响应中断（类似 LCALL）耗时 2 个机器周期
         self.total_cycles += 2;
-        if self.total_cycles >= self.next_event_cycle {
+        if was_pd {
+            self.last_timer_sync = self.total_cycles;
+            self.recalc_next_event_cycle();
+        } else if self.total_cycles >= self.next_event_cycle {
             self.sync_timers();
         }
     }
@@ -200,10 +219,10 @@ impl Mcu {
         let lo = self.pop_u8() as u16;
         self.pc = (hi << 8) | lo;
 
-        if (self.irq_active_mask & PRIO_HIGH_MASK) != 0 {
-            self.irq_active_mask &= !PRIO_HIGH_MASK;
-        } else {
-            self.irq_active_mask &= !PRIO_LOW_MASK;
+        let active = self.irq_active_mask & 0x0F;
+        if active != 0 {
+            let highest_bit = 7 - active.leading_zeros();
+            self.irq_active_mask &= !(1u8 << highest_bit);
         }
         self.irq_delay = true;
         2
