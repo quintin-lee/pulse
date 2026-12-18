@@ -52,7 +52,9 @@ apps/desktop/
 
 | 命令 | 参数 | 返回 | 说明 |
 |------|------|------|------|
-| `sim_load_hex_file` | `{ path, autoReload }` → `Response(ArrayBuffer)` | 二进制帧 (404B + 事件流) | 加载本地 `.hex` 固件，可选开启目录文件监听热重载 |
+| `sim_pick_file` | `{ title, filterName, extensions }` → `Option<String>` | 选中文件路径 | 弹出系统原生文件选择对话框 |
+| `sim_load_hex_file` | `{ path, autoReload }` → `Response(ArrayBuffer)` | 二进制帧 (404B + 事件流) | 加载本地 `.hex` 固件（自动加载同目录伴随 `.cdb`/`.c`），可选开启热重载 |
+| `sim_fetch_snapshot` | `{}` → `Response(ArrayBuffer)` | 二进制帧 | 无副作用读取最新完整快照，不清除事件状态 |
 | `sim_load_hex_text` | `{ hex: String }` → `Response(ArrayBuffer)` | 二进制帧 | 加载前端传入的 HEX 文本（文件选择框），停止旧的热重载监听 |
 | `sim_rom_bytes` | `{}` → `usize` | 字节数 | 最近一次加载写入 ROM 的字节数 |
 | `sim_read_board_json` | `{ path }` → `String` | JSON 文本 | 读取拖入的 board.json（限 `.json` 扩展名、≤ 1 MiB） |
@@ -116,17 +118,14 @@ apps/desktop/
 |------|-----------|------|
 | 点击源码行设断点 | `sim_toggle_source_breakpoint` | `DebugMap::addr_for_line(file, line)` 查 ROM 地址 → `Mcu::set_breakpoint` |
 | PC 反查源码行 | `sim_lookup_pc` | `DebugMap::lookup_pc(pc)` 二分定位 |
-| 源码单步 (into/over/out) | `sim_step_source` | `Mcu::step_source(dbg, mode, 20000)`，基于 SP ±2 特性 |
+| 源码单步 (into/over/out) | `sim_step_source` | `Mcu::step_source(dbg, mode, 2_000_000)`，基于 SP ±2 特性 |
 
 详细调试原理见 [docs/debug.md](./debug.md)。
 
 ### 4.1 界面操作
 
-1. 把 `.c` 文件拖进窗口，或在路径输入框输入绝对路径后点 **加载**。编译产物写入源文件同目录的 `.pulse51-build/`。
-2. 主区右侧出现 **C 源码** 面板（语法高亮）：
-   - 带 `·` 的行是可执行行，点击槽位切换断点（红点），与反汇编窗口共用同一断点集合。
-   - 当前 PC 所在行高亮并自动滚动；运行中每 200ms 刷新一次。
-   - 编译警告 / 错误显示在面板底部日志区。
+1. 点击工具栏 **⚙ 编译 .c** 按钮或直接把 `.c` 文件拖进桌面窗口，桌面后端自动调用 `sdcc -mmcs51 --debug` 编译到源文件同目录的 `.pulse51-build/` 并载入 `.ihx` 与 `.cdb`。
+2. 右侧 **源码调试 + Watch** 面板支持多文件页签、点击行号设源码断点、Step Into/Over/Out 与全局 Watch。
 3. 工具栏 / 快捷键：
 
 | 操作 | 按钮 | 快捷键 |
