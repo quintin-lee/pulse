@@ -37,10 +37,17 @@ pub struct GlobalVar {
 
 /// 从 SDCC .cdb Symbol 记录 `name$0$0({N}...)` 提取字节尺寸（默认 1，限制 1..=4）
 fn parse_cdb_size(rest: &str) -> u8 {
-    let Some(open) = rest.find("({") else { return 1 };
+    let Some(open) = rest.find("({") else {
+        return 1;
+    };
     let after = &rest[open + 2..];
-    let Some(close) = after.find('}') else { return 1 };
-    after[..close].parse::<u8>().map(|n| n.clamp(1, 4)).unwrap_or(1)
+    let Some(close) = after.find('}') else {
+        return 1;
+    };
+    after[..close]
+        .parse::<u8>()
+        .map(|n| n.clamp(1, 4))
+        .unwrap_or(1)
 }
 
 /// SDCC .cdb 调试信息解析后的映射表
@@ -151,7 +158,12 @@ impl DebugMap {
 
         for (name, addr) in global_addrs {
             if let Some(&(space, size)) = sym_space.get(&name) {
-                map.globals.push(GlobalVar { name, space, addr, size });
+                map.globals.push(GlobalVar {
+                    name,
+                    space,
+                    addr,
+                    size,
+                });
             }
         }
 
@@ -244,7 +256,14 @@ L:C$main.c$12$1_0$5:50
         // 同一行多段代码取最小地址
         assert_eq!(
             m.line_addrs("main.c"),
-            vec![(4, 0x30), (5, 0x34), (6, 0x3E), (10, 0x40), (12, 0x43), (13, 0x48)]
+            vec![
+                (4, 0x30),
+                (5, 0x34),
+                (6, 0x3E),
+                (10, 0x40),
+                (12, 0x43),
+                (13, 0x48)
+            ]
         );
         assert_eq!(m.addr_for_line("main.c", 12), Some(0x43));
         assert_eq!(m.lookup_pc(0x49).map(|l| l.line), Some(13));

@@ -5,7 +5,8 @@ use std::time::{Duration, Instant};
 use notify::{EventKind as NotifyKind, RecommendedWatcher, RecursiveMode, Watcher};
 use pulse51_core::{
     debug_map::{DebugMap, MemSpace, SourceStepMode},
-    wire::pack_frame, Mcu, RunStatus,
+    wire::pack_frame,
+    Mcu, RunStatus,
 };
 use serde::Serialize;
 use tauri::ipc::Response;
@@ -80,7 +81,10 @@ const MAX_SOURCE_BYTES: u64 = 2 * 1024 * 1024;
 
 /// 汇总当前调试信息：仅读取 .cdb 中出现、且位于源文件同目录下的文件
 fn collect_debug_info(inner: &SimInner) -> DebugInfoDto {
-    let root = inner.c_source.as_ref().and_then(|p| p.parent().map(|d| d.to_path_buf()));
+    let root = inner
+        .c_source
+        .as_ref()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()));
     let files = inner
         .debug_map
         .files()
@@ -94,7 +98,9 @@ fn collect_debug_info(inner: &SimInner) -> DebugInfoDto {
             });
             let text = resolved.as_ref().and_then(|p| {
                 let len = std::fs::metadata(p).ok()?.len();
-                (len <= MAX_SOURCE_BYTES).then(|| std::fs::read_to_string(p).ok()).flatten()
+                (len <= MAX_SOURCE_BYTES)
+                    .then(|| std::fs::read_to_string(p).ok())
+                    .flatten()
             });
             SourceFileDto {
                 lines: inner.debug_map.line_addrs(&name),
@@ -105,7 +111,10 @@ fn collect_debug_info(inner: &SimInner) -> DebugInfoDto {
         })
         .collect();
     DebugInfoDto {
-        source: inner.c_source.as_ref().map(|p| p.to_string_lossy().into_owned()),
+        source: inner
+            .c_source
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned()),
         files,
     }
 }
@@ -166,8 +175,7 @@ fn sim_load_hex_file(
         .canonicalize()
         .map_err(|e| format!("无法定位固件路径: {e}"))?;
 
-    let hex_text = std::fs::read_to_string(&target)
-        .map_err(|e| format!("读取 .hex 失败: {e}"))?;
+    let hex_text = std::fs::read_to_string(&target).map_err(|e| format!("读取 .hex 失败: {e}"))?;
 
     let frame = {
         let mut guard = state.inner.lock().unwrap();
@@ -199,10 +207,7 @@ fn sim_load_hex_file(
 
         let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
             let Ok(event) = res else { return };
-            if !matches!(
-                event.kind,
-                NotifyKind::Modify(_) | NotifyKind::Create(_)
-            ) {
+            if !matches!(event.kind, NotifyKind::Modify(_) | NotifyKind::Create(_)) {
                 return;
             }
             if !event.paths.iter().any(|p| p == &target_file) {
@@ -269,7 +274,11 @@ fn sim_rom_bytes(state: State<'_, SimState>) -> usize {
 #[tauri::command]
 fn sim_read_board_json(path: String) -> Result<String, String> {
     let p = PathBuf::from(&path);
-    if p.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("json")) != Some(true) {
+    if p.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("json"))
+        != Some(true)
+    {
         return Err("仅支持 .json 板卡配置文件".into());
     }
     let meta = std::fs::metadata(&p).map_err(|e| format!("无法读取 {path}: {e}"))?;
@@ -310,7 +319,12 @@ fn sim_reset(state: State<'_, SimState>) -> Response {
 
 #[tauri::command]
 fn sim_set_breakpoint(addr: u16, enabled: bool, state: State<'_, SimState>) {
-    state.inner.lock().unwrap().mcu.set_breakpoint(addr, enabled);
+    state
+        .inner
+        .lock()
+        .unwrap()
+        .mcu
+        .set_breakpoint(addr, enabled);
 }
 
 #[tauri::command]
@@ -362,16 +376,10 @@ fn compile_with_sdcc(c_path: &str) -> Result<SdccOutput, String> {
     if src.extension().and_then(|e| e.to_str()) != Some("c") {
         return Err("仅支持编译 .c 源文件".into());
     }
-    let out_dir = src
-        .parent()
-        .ok_or("无效源文件路径")?
-        .join(".pulse51-build");
+    let out_dir = src.parent().ok_or("无效源文件路径")?.join(".pulse51-build");
     std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
 
-    let stem = src
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("main");
+    let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("main");
     let ihx_path = out_dir.join(format!("{stem}.ihx"));
     let cdb_path = out_dir.join(format!("{stem}.cdb"));
 
@@ -388,12 +396,22 @@ fn compile_with_sdcc(c_path: &str) -> Result<SdccOutput, String> {
         String::from_utf8_lossy(&out.stderr)
     );
     if !out.status.success() {
-        return Err(if log.trim().is_empty() { "sdcc 编译失败".into() } else { log });
+        return Err(if log.trim().is_empty() {
+            "sdcc 编译失败".into()
+        } else {
+            log
+        });
     }
 
     let hex = std::fs::read_to_string(&ihx_path).map_err(|e| e.to_string())?;
     let cdb = std::fs::read_to_string(&cdb_path).unwrap_or_default();
-    Ok(SdccOutput { src, ihx_path, hex, cdb, log })
+    Ok(SdccOutput {
+        src,
+        ihx_path,
+        hex,
+        cdb,
+        log,
+    })
 }
 
 /// 一键调用本地 sdcc --debug 编译 C 文件，并自动加载 .ihx 与 .cdb
@@ -402,7 +420,13 @@ fn sim_compile_and_load_c(
     c_path: String,
     state: State<'_, SimState>,
 ) -> Result<CompileResult, String> {
-    let SdccOutput { src, ihx_path, hex, cdb, log } = compile_with_sdcc(&c_path)?;
+    let SdccOutput {
+        src,
+        ihx_path,
+        hex,
+        cdb,
+        log,
+    } = compile_with_sdcc(&c_path)?;
 
     *state.watcher.lock().unwrap() = None;
     let mut guard = state.inner.lock().unwrap();
@@ -637,7 +661,10 @@ mod tests {
     }
 
     fn sdcc_available() -> bool {
-        std::process::Command::new("sdcc").arg("--version").output().is_ok()
+        std::process::Command::new("sdcc")
+            .arg("--version")
+            .output()
+            .is_ok()
     }
 
     /// 端到端：真实调用 sdcc 编译 → 加载 → 调试信息带源码；编译错误返回日志。未安装 sdcc 时跳过。
@@ -653,12 +680,18 @@ mod tests {
         std::fs::copy(fixture_dir().join("blink_debug.c"), &c).unwrap();
 
         let out = compile_with_sdcc(c.to_str().unwrap()).expect("sdcc 编译应成功");
-        assert!(out.ihx_path.starts_with(tmp.join(".pulse51-build").canonicalize().unwrap()));
+        assert!(out
+            .ihx_path
+            .starts_with(tmp.join(".pulse51-build").canonicalize().unwrap()));
         let mut inner = inner_with(&out.cdb, Some(out.src.clone()));
         assert!(inner.mcu.load_hex(&out.hex).unwrap() > 0);
         let info = collect_debug_info(&inner);
         assert_eq!(info.files[0].name, "blink_debug.c");
-        assert!(info.files[0].text.as_deref().unwrap().contains("delay(100)"));
+        assert!(info.files[0]
+            .text
+            .as_deref()
+            .unwrap()
+            .contains("delay(100)"));
 
         // 源码单步到 main
         let dbg = std::mem::take(&mut inner.debug_map);
@@ -668,7 +701,9 @@ mod tests {
         // 编译错误返回 sdcc 诊断信息
         let bad = tmp.join("bad.c");
         std::fs::write(&bad, "void main(void) { P9 = 1; }\n").unwrap();
-        let err = compile_with_sdcc(bad.to_str().unwrap()).err().expect("应编译失败");
+        let err = compile_with_sdcc(bad.to_str().unwrap())
+            .err()
+            .expect("应编译失败");
         assert!(err.contains("P9"), "错误日志应包含未定义标识符: {err}");
         assert!(compile_with_sdcc(tmp.join("x.txt").to_str().unwrap()).is_err());
 

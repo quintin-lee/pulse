@@ -130,12 +130,7 @@ mod tests {
             sum = sum.wrapping_add(b);
         }
         let checksum = sum.wrapping_neg();
-        let mut s = format!(
-            ":{:02X}{:04X}{:02X}",
-            count,
-            addr,
-            rec_type
-        );
+        let mut s = format!(":{:02X}{:04X}{:02X}", count, addr, rec_type);
         for &b in bytes {
             s.push_str(&format!("{:02X}", b));
         }

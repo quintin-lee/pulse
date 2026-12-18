@@ -1,5 +1,5 @@
 use crate::cpu::Mcu;
-use crate::memory::{RCAP2H, RCAP2L, T2CON, TL2, TH2, TCON, TH0, TH1, TL0, TL1, TMOD};
+use crate::memory::{RCAP2H, RCAP2L, T2CON, TCON, TH0, TH1, TH2, TL0, TL1, TL2, TMOD};
 
 // TCON 位掩码
 pub const TCON_TF1: u8 = 0x80;
@@ -13,14 +13,14 @@ pub const TCON_IT0: u8 = 0x01; // INT0 触发模式：1=下降沿，0=低电平
 
 // T2CON 位掩码（标准 8052 Timer 2 控制寄存器，地址 0xC8）
 // 位布局：TF2(0x80) | EXF2(0x40) | RCLK(0x20) | TCLK(0x10) | EXEN2(0x08) | TR2(0x04) | C/T2(0x02) | CP/RL2(0x01)
-pub const T2CON_TF2: u8 = 0x80;   // bit 7: Timer 2 溢出标志（软件清零；波特率发生器模式下不置位）
-pub const T2CON_EXF2: u8 = 0x40;  // bit 6: T2EX 外部捕获/重载标志
-pub const T2CON_RCLK: u8 = 0x20;  // bit 5: RCLK=1 时 Timer 2 作为 UART RX 波特率发生器
-pub const T2CON_TCLK: u8 = 0x10;  // bit 4: TCLK=1 时 Timer 2 作为 UART TX 波特率发生器
+pub const T2CON_TF2: u8 = 0x80; // bit 7: Timer 2 溢出标志（软件清零；波特率发生器模式下不置位）
+pub const T2CON_EXF2: u8 = 0x40; // bit 6: T2EX 外部捕获/重载标志
+pub const T2CON_RCLK: u8 = 0x20; // bit 5: RCLK=1 时 Timer 2 作为 UART RX 波特率发生器
+pub const T2CON_TCLK: u8 = 0x10; // bit 4: TCLK=1 时 Timer 2 作为 UART TX 波特率发生器
 pub const T2CON_EXEN2: u8 = 0x08; // bit 3: 允许 T2EX 下降沿捕获/重载
-pub const T2CON_TR2: u8 = 0x04;   // bit 2: Timer 2 启动/停止
-pub const T2CON_T2C: u8 = 0x02;   // bit 1 (C/T2): 1=外部计数，0=内部时钟
-pub const T2CON_CPRL: u8 = 0x01;  // bit 0 (CP/RL2): 1=捕获模式，0=16 位自动重装
+pub const T2CON_TR2: u8 = 0x04; // bit 2: Timer 2 启动/停止
+pub const T2CON_T2C: u8 = 0x02; // bit 1 (C/T2): 1=外部计数，0=内部时钟
+pub const T2CON_CPRL: u8 = 0x01; // bit 0 (CP/RL2): 1=捕获模式，0=16 位自动重装
 
 impl Mcu {
     /// 判断定时器 0 或 1 当前是否处于内部时钟计数状态
@@ -52,10 +52,7 @@ impl Mcu {
             return false;
         }
         let gate = (cfg & 0x08) != 0;
-        if gate && ((self.ports[3].read_pin() & (1 << int_pin_bit)) == 0) {
-            return false;
-        }
-        true
+        !(gate && ((self.ports[3].read_pin() & (1 << int_pin_bit)) == 0))
     }
 
     /// Timer 2（8052）是否由内部机器时钟驱动计数（TR2=1 且 T2C=0）
@@ -141,7 +138,11 @@ impl Mcu {
     /// 推进定时器并返回产生的溢出次数（Mode 2 下可为 >1）
     fn advance_timer(&mut self, idx: usize, delta: u64) -> u64 {
         let tmod = self.sfr[(TMOD - 0x80) as usize];
-        let mode = if idx == 0 { tmod & 0x03 } else { (tmod >> 4) & 0x03 };
+        let mode = if idx == 0 {
+            tmod & 0x03
+        } else {
+            (tmod >> 4) & 0x03
+        };
         let (tl_idx, th_idx, tf_mask) = if idx == 0 {
             ((TL0 - 0x80) as usize, (TH0 - 0x80) as usize, TCON_TF0)
         } else {
@@ -192,23 +193,21 @@ impl Mcu {
                 }
             }
             // Mode 3（双 8 位拆分）：TL0 使用 TR0/TF0，TH0 借用 TR1/TF1（advance_th0_mode3 处理）
-            3 => {
-                if idx == 0 {
-                    // TL0：8 位非重装计数器，TR0=1 时计数（TR0 在 is_t01_running 已校验）
-                    let first_ovf = 256 - (tl as u64);
-                    let tl_ovf = if delta >= first_ovf {
-                        1 + (delta - first_ovf) / 256
-                    } else {
-                        0
-                    };
-                    if tl_ovf > 0 {
-                        self.sfr[(TCON - 0x80) as usize] |= TCON_TF0;
-                    }
-                    tl = tl.wrapping_add(delta as u8);
-                    ovf_count = tl_ovf;
-                    // TH0 由 advance_th0_mode3 在 sync_timers 中单独推进
+            // Timer 1 的 Mode 3 不做任何推进（硬件上 TL1/TH1 空闲）
+            3 if idx == 0 => {
+                // TL0：8 位非重装计数器，TR0=1 时计数（TR0 在 is_t01_running 已校验）
+                let first_ovf = 256 - (tl as u64);
+                let tl_ovf = if delta >= first_ovf {
+                    1 + (delta - first_ovf) / 256
+                } else {
+                    0
+                };
+                if tl_ovf > 0 {
+                    self.sfr[(TCON - 0x80) as usize] |= TCON_TF0;
                 }
-                // Timer 1 的 Mode 3 不做任何推进（硬件上 TL1/TH1 空闲）
+                tl = tl.wrapping_add(delta as u8);
+                ovf_count = tl_ovf;
+                // TH0 由 advance_th0_mode3 在 sync_timers 中单独推进
             }
             // 其他（TMOD 高位非法值）：不推进
             _ => {}
@@ -339,11 +338,21 @@ impl Mcu {
         match idx {
             0 | 1 => {
                 let tmod = self.sfr[(TMOD - 0x80) as usize];
-                let mode = if idx == 0 { tmod & 0x03 } else { (tmod >> 4) & 0x03 };
-                let (tl, th) = if idx == 0 {
-                    (self.sfr[(TL0 - 0x80) as usize], self.sfr[(TH0 - 0x80) as usize])
+                let mode = if idx == 0 {
+                    tmod & 0x03
                 } else {
-                    (self.sfr[(TL1 - 0x80) as usize], self.sfr[(TH1 - 0x80) as usize])
+                    (tmod >> 4) & 0x03
+                };
+                let (tl, th) = if idx == 0 {
+                    (
+                        self.sfr[(TL0 - 0x80) as usize],
+                        self.sfr[(TH0 - 0x80) as usize],
+                    )
+                } else {
+                    (
+                        self.sfr[(TL1 - 0x80) as usize],
+                        self.sfr[(TH1 - 0x80) as usize],
+                    )
                 };
 
                 match mode {

@@ -25,11 +25,11 @@ pub fn pack_frame(mcu: &mut Mcu, last_status: u8) -> Vec<u8> {
 
     out.extend_from_slice(&mcu.pc.to_le_bytes());
     out.extend_from_slice(&mcu.total_cycles.to_le_bytes());
-    for i in 0..4 {
-        out.push(mcu.ports[i].read_pin());
+    for port in &mcu.ports {
+        out.push(port.read_pin());
     }
-    for i in 0..4 {
-        out.push(mcu.ports[i].latch);
+    for port in &mcu.ports {
+        out.push(port.latch);
     }
     out.push(last_status);
     out.push(mcu.irq_active_mask);

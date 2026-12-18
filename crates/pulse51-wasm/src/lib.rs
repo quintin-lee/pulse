@@ -1,6 +1,7 @@
 use pulse51_core::{
     debug_map::{DebugMap, MemSpace, SourceStepMode},
-    wire::pack_frame, Mcu, RunStatus,
+    wire::pack_frame,
+    Mcu, RunStatus,
 };
 use wasm_bindgen::prelude::*;
 
@@ -190,5 +191,11 @@ impl WasmSimulator {
     /// 反汇编从 start_pc 开始的 count 条指令，返回 TSV 文本
     pub fn disassemble(&self, start_pc: u16, count: usize) -> String {
         pulse51_core::disasm::disasm_window_tsv(&self.mcu.rom, start_pc, count)
+    }
+}
+
+impl Default for WasmSimulator {
+    fn default() -> Self {
+        Self::new()
     }
 }

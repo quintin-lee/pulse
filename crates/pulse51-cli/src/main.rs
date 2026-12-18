@@ -19,10 +19,7 @@ fn main() {
                 .get(2)
                 .map(String::as_str)
                 .unwrap_or("tests/firmware/alu_stress.c");
-            let max_steps: usize = args
-                .get(3)
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(2000);
+            let max_steps: usize = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(2000);
             cmd_diff(firmware, max_steps);
         }
         Some("run") => {
@@ -48,10 +45,7 @@ fn compile_with_sdcc(c_file: &Path) -> Result<PathBuf, String> {
     let out_dir = std::env::temp_dir().join("pulse51-diff");
     std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
 
-    let stem = c_file
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("fw");
+    let stem = c_file.file_stem().and_then(|s| s.to_str()).unwrap_or("fw");
     let ihx_path = out_dir.join(format!("{stem}.ihx"));
 
     let status = Command::new("sdcc")
@@ -261,8 +255,8 @@ fn cmd_run(args: &[String]) {
         mcu.sfr[(ACC - 0x80) as usize],
         mcu.sfr[(B - 0x80) as usize]
     );
-    let dptr = ((mcu.sfr[(DPH - 0x80) as usize] as u16) << 8)
-        | (mcu.sfr[(DPL - 0x80) as usize] as u16);
+    let dptr =
+        ((mcu.sfr[(DPH - 0x80) as usize] as u16) << 8) | (mcu.sfr[(DPL - 0x80) as usize] as u16);
     println!(
         "SP={:02X}  DPL={:02X}  DPH={:02X}  DPTR={:04X}",
         mcu.sfr[(SP - 0x80) as usize],
@@ -303,9 +297,8 @@ fn cmd_disasm(args: &[String]) {
     let mut fw_path: Option<String> = None;
     let mut start: u16 = 0;
     let mut count: usize = 64;
-    let mut positional = 0;
 
-    for a in args {
+    for (positional, a) in args.iter().enumerate() {
         if a.starts_with('-') {
             eprintln!("Unexpected flag: {a}");
             process::exit(1);
@@ -329,7 +322,6 @@ fn cmd_disasm(args: &[String]) {
                 }
             },
         }
-        positional += 1;
     }
 
     let path_str = match fw_path {
@@ -358,16 +350,16 @@ fn cmd_disasm(args: &[String]) {
     }
 
     println!(
-        "{:<6}  {:<12}  {:<10}  {:<16}  {}",
-        "ADDR", "BYTES", "MNEMONIC", "OPERANDS", "TARGET"
+        "{:<6}  {:<12}  {:<10}  {:<16}  TARGET",
+        "ADDR", "BYTES", "MNEMONIC", "OPERANDS"
     );
     for line in disasm_window(&rom, start, count) {
         let mut hex_bytes = String::with_capacity(8);
-        for i in 0..(line.len as usize) {
+        for (i, &byte) in line.bytes.iter().take(line.len as usize).enumerate() {
             if i > 0 {
                 hex_bytes.push(' ');
             }
-            hex_bytes.push_str(&format!("{:02X}", line.bytes[i]));
+            hex_bytes.push_str(&format!("{:02X}", byte));
         }
         let tgt = line.target.map(|t| format!("{t:04X}")).unwrap_or_default();
         println!(

@@ -1,7 +1,7 @@
 use crate::debug_map::{DebugMap, SourceStepMode};
 use crate::events::{EventKind, EventRingBuffer};
 use crate::loader::{load_intel_hex, HexError};
-use crate::memory::{TH0, TH1, TL0, TL1, TCON, TMOD, PortState, SP};
+use crate::memory::{PortState, SP, TCON, TH0, TH1, TL0, TL1, TMOD};
 use crate::opcodes::OPCODE_TABLE;
 use crate::timers::{TCON_TF0, TCON_TF1, TCON_TR0, TCON_TR1};
 use crate::uart::UartState;
@@ -246,7 +246,11 @@ impl Mcu {
 
         let start_loc = dbg.lookup_pc(self.pc).cloned();
         let start_sp = self.sfr[(SP - 0x80) as usize];
-        let mode = if start_loc.is_none() { SourceStepMode::Into } else { mode };
+        let mode = if start_loc.is_none() {
+            SourceStepMode::Into
+        } else {
+            mode
+        };
 
         for _ in 0..max_ins {
             self.step();
@@ -280,7 +284,9 @@ impl Mcu {
     /// 设置外部引脚输入电平（取代 WASM/Tauri 直接改 `ports[idx].external_in`）。
     /// 当 `read_pin()` 结果因外部输入变化时，同步推送 `PinChange` 事件并刷新 `next_event_cycle`。
     pub fn set_port_external_in(&mut self, port: u8, value: u8) {
-        if port > 3 { return; }
+        if port > 3 {
+            return;
+        }
         let idx = port as usize;
         if port == 3 {
             // P3 含 INT0/INT1/T0/T1/串行引脚，必须先同步定时器再改写外部输入
@@ -291,7 +297,8 @@ impl Mcu {
         let new_pin = self.ports[idx].read_pin();
         if old_pin != new_pin {
             let offset = (self.total_cycles - self.frame_start_cycle) as u32;
-            self.events.push(offset, EventKind::PinChange, idx as u8, new_pin);
+            self.events
+                .push(offset, EventKind::PinChange, idx as u8, new_pin);
         }
         if port == 3 {
             // 顺序关键：先调用 update_ext_pulse_counters（使用旧 prev_int_pins 检测 T0/T1 脉冲边沿，不提交 prev_int_pins），
@@ -305,14 +312,17 @@ impl Mcu {
 
     /// 设置 4×4 矩阵键盘按键掩码（bit r*4+c == 1 表示第 r 行第 c 列被按下）。
     pub fn set_port_keypad_mask(&mut self, port: u8, mask: u16) {
-        if port > 3 { return; }
+        if port > 3 {
+            return;
+        }
         let idx = port as usize;
         let old_pin = self.ports[idx].read_pin();
         self.ports[idx].set_keypad_mask(mask);
         let new_pin = self.ports[idx].read_pin();
         if old_pin != new_pin {
             let offset = (self.total_cycles - self.frame_start_cycle) as u32;
-            self.events.push(offset, EventKind::PinChange, idx as u8, new_pin);
+            self.events
+                .push(offset, EventKind::PinChange, idx as u8, new_pin);
         }
         if port == 3 {
             self.sync_timers();
@@ -322,5 +332,11 @@ impl Mcu {
             self.update_ext_interrupts();
             self.recalc_next_event_cycle();
         }
+    }
+}
+
+impl Default for Mcu {
+    fn default() -> Self {
+        Self::new()
     }
 }

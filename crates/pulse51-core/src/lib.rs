@@ -1,4 +1,6 @@
 pub mod cpu;
+pub mod debug_map;
+pub mod disasm;
 pub mod events;
 pub mod interrupt;
 pub mod loader;
@@ -7,12 +9,10 @@ pub mod opcodes;
 pub mod timers;
 pub mod uart;
 pub mod wire;
-pub mod disasm;
-pub mod debug_map;
 
 pub use cpu::{Mcu, RunStatus};
-pub use events::{EventKind, SimEvent};
 pub use debug_map::{DebugMap, GlobalVar, MemSpace, SourceLoc, SourceStepMode};
+pub use events::{EventKind, SimEvent};
 
 #[cfg(test)]
 mod tests {
@@ -53,7 +53,7 @@ mod tests {
         mcu.rom[0x0000] = 0x02; // LJMP
         mcu.rom[0x0001] = 0x00;
         mcu.rom[0x0002] = 0x30;
-        
+
         // Timer0 ISR @ 0x000B:
         //   MOV P1, #0xAA    (75 90 AA)
         //   RETI             (32)
@@ -68,12 +68,8 @@ mod tests {
         //   MOV TCON, #0x10  (75 88 10) -> TR0=1 启动计数
         //   SJMP -2          (80 FE)    -> 原地等待中断
         let main_prog = [
-            0x75, 0x89, 0x01,
-            0x75, 0x8C, 0xFF,
-            0x75, 0x8A, 0xFA,
-            0x75, 0xA8, 0x82,
-            0x75, 0x88, 0x10,
-            0x80, 0xFE,
+            0x75, 0x89, 0x01, 0x75, 0x8C, 0xFF, 0x75, 0x8A, 0xFA, 0x75, 0xA8, 0x82, 0x75, 0x88,
+            0x10, 0x80, 0xFE,
         ];
         mcu.rom[0x0030..0x0030 + main_prog.len()].copy_from_slice(&main_prog);
 
@@ -81,8 +77,8 @@ mod tests {
         mcu.run_cycles(40);
 
         assert_eq!(mcu.ports[1].latch, 0xAA); // 证明成功进入 0x000B ISR
-        assert_eq!(mcu.irq_active_mask, 0);   // 证明 RETI 已清除活跃中断状态
-        assert_eq!(mcu.pc, 0x003F);           // 证明精确返回到 SJMP 循环处 (0x003D + 2)
+        assert_eq!(mcu.irq_active_mask, 0); // 证明 RETI 已清除活跃中断状态
+        assert_eq!(mcu.pc, 0x003F); // 证明精确返回到 SJMP 循环处 (0x003D + 2)
     }
 
     #[test]
@@ -99,13 +95,16 @@ mod tests {
         mcu.sync_timers();
 
         assert_eq!(mcu.sfr[(crate::memory::TL0 - 0x80) as usize], 0xFE);
-        assert_ne!(mcu.sfr[(crate::memory::TCON - 0x80) as usize] & crate::timers::TCON_TF0, 0);
+        assert_ne!(
+            mcu.sfr[(crate::memory::TCON - 0x80) as usize] & crate::timers::TCON_TF0,
+            0
+        );
         assert_eq!(mcu.next_event_cycle, 8); // 下一次溢出在周期 8
     }
 
     #[test]
     fn test_uart_mode1_9600bps_cycle_exact_tx_rx() {
-        use crate::memory::{SCON, SBUF, TCON, TH1, TL1, TMOD};
+        use crate::memory::{SBUF, SCON, TCON, TH1, TL1, TMOD};
         use crate::timers::TCON_TR1;
         use crate::uart::{SCON_RI, SCON_TI};
 
@@ -144,76 +143,84 @@ mod tests {
         assert_eq!(events[0].value, b'A');
     }
 
-/// 验证操作码分派表对全部有效 8051 编码均绑定至真实处理函数（而非 `op_unimplemented`）。
-///
-/// 8051 指令集共 118 条助记符，产生 247 个有效操作码；其余 9 个字节值属于 Intel 官方保留区域，
-/// 允许回退至 `op_unimplemented`。
-#[test]
-fn test_opcode_table_full_coverage() {
-    use crate::opcodes::{op_unimplemented, OPCODE_TABLE};
+    /// 验证操作码分派表对全部有效 8051 编码均绑定至真实处理函数（而非 `op_unimplemented`）。
+    ///
+    /// 8051 指令集共 118 条助记符，产生 247 个有效操作码；其余 9 个字节值属于 Intel 官方保留区域，
+    /// 允许回退至 `op_unimplemented`。
+    #[test]
+    fn test_opcode_table_full_coverage() {
+        use crate::opcodes::{op_unimplemented, OPCODE_TABLE};
 
-    // 8051 官方未定义（保留）操作码——仅 0xA5 一个字节是 Intel 官方保留位。
-    const RESERVED: &[u8] = &[
-        0xA5,
-    ];
+        // 8051 官方未定义（保留）操作码——仅 0xA5 一个字节是 Intel 官方保留位。
+        const RESERVED: &[u8] = &[0xA5];
 
-    // 收集所有绑定到 op_unimplemented 的槽位，排除保留区域后应为空
-    let unbound: Vec<u8> = (0..=0xFFu8)
-        .filter(|&b| !RESERVED.contains(&b) && OPCODE_TABLE[b as usize] == op_unimplemented)
-        .collect();
+        // 收集所有绑定到 op_unimplemented 的槽位，排除保留区域后应为空
+        let unbound: Vec<u8> = (0..=0xFFu8)
+            .filter(|&b| {
+                !RESERVED.contains(&b)
+                    && std::ptr::fn_addr_eq(
+                        OPCODE_TABLE[b as usize],
+                        op_unimplemented as crate::opcodes::OpHandler,
+                    )
+            })
+            .collect();
 
-    assert!(
-        unbound.is_empty(),
-        "以下有效 8051 操作码仍绑定至 op_unimplemented: {unbound:#04x?}"
-    );
-
-    // 反向断言：保留槽位确实为 op_unimplemented（防止误绑定）
-    for &reserved in RESERVED {
         assert!(
-            OPCODE_TABLE[reserved as usize] == op_unimplemented,
-            "保留操作码 0x{reserved:02X} 不应被绑定至真实处理函数"
+            unbound.is_empty(),
+            "以下有效 8051 操作码仍绑定至 op_unimplemented: {unbound:#04x?}"
         );
-    }
 
-    // 抽样验证关键操作码绑定至正确的处理函数（fn 指针用 == 比较，无需 Debug）
-    use crate::opcodes::*;
-    assert!(OPCODE_TABLE[0x04] == op_inc_a);
-    assert!(OPCODE_TABLE[0x14] == op_dec_a);
-    assert!(OPCODE_TABLE[0x05] == op_inc_dir);
-    assert!(OPCODE_TABLE[0x15] == op_dec_dir);
-    assert!(OPCODE_TABLE[0xA3] == op_inc_dptr);
-    assert!(OPCODE_TABLE[0x73] == op_jmp_a_dptr);
-    assert!(OPCODE_TABLE[0xD5] == op_djnz_dir_rel);
-    assert!(OPCODE_TABLE[0x03] == op_rr_a);
-    assert!(OPCODE_TABLE[0x13] == op_rrc_a);
-    assert!(OPCODE_TABLE[0x23] == op_rl_a);
-    assert!(OPCODE_TABLE[0x33] == op_rlc_a);
-    assert!(OPCODE_TABLE[0xC4] == op_swap_a);
-    assert!(OPCODE_TABLE[0xE4] == op_clr_a);
-    assert!(OPCODE_TABLE[0xF4] == op_cpl_a);
-    assert!(OPCODE_TABLE[0xC5] == op_xch_a_dir);
-    assert!(OPCODE_TABLE[0xC0] == op_push);
-    assert!(OPCODE_TABLE[0xD0] == op_pop);
-    assert!(OPCODE_TABLE[0xE0] == op_movx_a_dptr);
-    assert!(OPCODE_TABLE[0xF0] == op_movx_dptr_a);
-    assert!(OPCODE_TABLE[0xE2] == op_movx_a_ri::<0>);
-    assert!(OPCODE_TABLE[0xF2] == op_movx_ri_a::<0>);
-    assert!(OPCODE_TABLE[0xE3] == op_movx_a_ri::<1>);
-    assert!(OPCODE_TABLE[0xF3] == op_movx_ri_a::<1>);
-    assert!(OPCODE_TABLE[0x93] == op_movc_a_a_dptr);
-    assert!(OPCODE_TABLE[0x83] == op_movc_a_a_pc);
-    assert!(OPCODE_TABLE[0x02] == op_ljmp);
-    assert!(OPCODE_TABLE[0x12] == op_lcall);
-    assert!(OPCODE_TABLE[0x80] == op_sjmp);
-    assert!(OPCODE_TABLE[0x32] == op_reti);
-    assert!(OPCODE_TABLE[0x00] == op_nop);
-    assert!(OPCODE_TABLE[0x74] == op_mov_a_imm);
-    assert!(OPCODE_TABLE[0x75] == op_mov_direct_imm);
-    assert!(OPCODE_TABLE[0xF5] == op_mov_direct_a);
-    assert!(OPCODE_TABLE[0xE5] == op_mov_a_dir);
-    assert!(OPCODE_TABLE[0x85] == op_mov_dir_dir);
-    assert!(OPCODE_TABLE[0x90] == op_mov_dp_imm);
-}
+        // 反向断言：保留槽位确实为 op_unimplemented（防止误绑定）
+        for &reserved in RESERVED {
+            assert!(
+                std::ptr::fn_addr_eq(
+                    OPCODE_TABLE[reserved as usize],
+                    op_unimplemented as crate::opcodes::OpHandler
+                ),
+                "保留操作码 0x{reserved:02X} 不应被绑定至真实处理函数"
+            );
+        }
+
+        // 抽样验证关键操作码绑定至正确的处理函数
+        use crate::opcodes::*;
+        let is_handler = |op: u8, f: OpHandler| std::ptr::fn_addr_eq(OPCODE_TABLE[op as usize], f);
+        assert!(is_handler(0x04, op_inc_a));
+        assert!(is_handler(0x14, op_dec_a));
+        assert!(is_handler(0x05, op_inc_dir));
+        assert!(is_handler(0x15, op_dec_dir));
+        assert!(is_handler(0xA3, op_inc_dptr));
+        assert!(is_handler(0x73, op_jmp_a_dptr));
+        assert!(is_handler(0xD5, op_djnz_dir_rel));
+        assert!(is_handler(0x03, op_rr_a));
+        assert!(is_handler(0x13, op_rrc_a));
+        assert!(is_handler(0x23, op_rl_a));
+        assert!(is_handler(0x33, op_rlc_a));
+        assert!(is_handler(0xC4, op_swap_a));
+        assert!(is_handler(0xE4, op_clr_a));
+        assert!(is_handler(0xF4, op_cpl_a));
+        assert!(is_handler(0xC5, op_xch_a_dir));
+        assert!(is_handler(0xC0, op_push));
+        assert!(is_handler(0xD0, op_pop));
+        assert!(is_handler(0xE0, op_movx_a_dptr));
+        assert!(is_handler(0xF0, op_movx_dptr_a));
+        assert!(is_handler(0xE2, op_movx_a_ri::<0>));
+        assert!(is_handler(0xF2, op_movx_ri_a::<0>));
+        assert!(is_handler(0xE3, op_movx_a_ri::<1>));
+        assert!(is_handler(0xF3, op_movx_ri_a::<1>));
+        assert!(is_handler(0x93, op_movc_a_a_dptr));
+        assert!(is_handler(0x83, op_movc_a_a_pc));
+        assert!(is_handler(0x02, op_ljmp));
+        assert!(is_handler(0x12, op_lcall));
+        assert!(is_handler(0x80, op_sjmp));
+        assert!(is_handler(0x32, op_reti));
+        assert!(is_handler(0x00, op_nop));
+        assert!(is_handler(0x74, op_mov_a_imm));
+        assert!(is_handler(0x75, op_mov_direct_imm));
+        assert!(is_handler(0xF5, op_mov_direct_a));
+        assert!(is_handler(0xE5, op_mov_a_dir));
+        assert!(is_handler(0x85, op_mov_dir_dir));
+        assert!(is_handler(0x90, op_mov_dp_imm));
+    }
 
     /// 遍历全部 255 个有效 8051 操作码（仅 0xA5 保留），验证 disasm_at 对每个
     /// 操作码字节都能给出非 "DB"（data-byte fallback）的合法助记符。
@@ -227,7 +234,9 @@ fn test_opcode_table_full_coverage() {
         let mut undecoded: Vec<u8> = Vec::new();
 
         for byte in 0u8..=0xFF {
-            if RESERVED.contains(&byte) { continue; }
+            if RESERVED.contains(&byte) {
+                continue;
+            }
 
             // 把 byte 作为操作码放在 0x0000，operand 字节保持 0
             rom[0] = byte;
@@ -324,9 +333,12 @@ fn test_opcode_table_full_coverage() {
     #[test]
     fn test_disasm_window_tsv() {
         let mut rom = [0u8; 65536];
-        rom[0x1000] = 0x74; rom[0x1001] = 0x0A; // MOV A, #0x0A
-        rom[0x1002] = 0xF5; rom[0x1003] = 0x90; // MOV P1, A
-        rom[0x1004] = 0x80; rom[0x1005] = 0xFE; // SJMP -2
+        rom[0x1000] = 0x74;
+        rom[0x1001] = 0x0A; // MOV A, #0x0A
+        rom[0x1002] = 0xF5;
+        rom[0x1003] = 0x90; // MOV P1, A
+        rom[0x1004] = 0x80;
+        rom[0x1005] = 0xFE; // SJMP -2
 
         let tsv = crate::disasm::disasm_window_tsv(&rom, 0x1000, 3);
         let lines: Vec<&str> = tsv.trim().split('\n').collect();
@@ -344,7 +356,7 @@ fn test_opcode_table_full_coverage() {
     /// 3. 执行 CLR TR0（写 TCON.TF0 位）——RMW 必须保留 TF0
     #[test]
     fn test_clr_tr0_preserves_tf0() {
-        use crate::memory::{TCON, TMOD, TL0, TH0};
+        use crate::memory::{TCON, TH0, TL0, TMOD};
         let mut mcu = Mcu::new();
         // 配置 Timer 0 Mode 1
         mcu.write_sfr(TMOD, 0x01);
@@ -359,10 +371,14 @@ fn test_opcode_table_full_coverage() {
         mcu.rom[1] = 0x00; // NOP
         mcu.pc = 0;
         mcu.step(); // NOP @0x0000, 1 cycle
-        // 此时 TF0 应已被硬件置位
+                    // 此时 TF0 应已被硬件置位
         mcu.sync_timers();
         let tcon_after_overflow = mcu.sfr[(TCON - 0x80) as usize];
-        assert_eq!(tcon_after_overflow & 0x20, 0x20, "TF0 应在 Timer0 溢出后置位");
+        assert_eq!(
+            tcon_after_overflow & 0x20,
+            0x20,
+            "TF0 应在 Timer0 溢出后置位"
+        );
 
         // 现在执行 CLR TR0（bit 操作 0x8C = TCON bit 2 = TR0）
         // 机器码：CLR bit = D2 ... 不对，CLR bit 是 C2 xx
@@ -382,7 +398,7 @@ fn test_opcode_table_full_coverage() {
     /// 8051 RMW 语义：CPL P1.0 操作的是锁存器值，不是外部引脚值
     #[test]
     fn test_cpl_p1_flips_latch_not_pin() {
-        use crate::memory::{P1};
+        use crate::memory::P1;
         let mut mcu = Mcu::new();
 
         // 默认 P1 锁存器 = 0xFF（复位值）
@@ -414,30 +430,38 @@ fn test_opcode_table_full_coverage() {
     /// 验证先开 TR1 后开 ET1 能正常触发 Timer 1 中断
     #[test]
     fn test_timer1_irq_enable_order() {
-        use crate::memory::{TCON, TMOD, TL1, TH1, IE, IP};
+        use crate::memory::{TH1, TL1, TMOD};
         let mut mcu = Mcu::new();
 
         // 配置 Timer 1 Mode 1，使 TL1/TH1 = 0xFFFF（1 周期后溢出）
-        mcu.write_sfr(TMOD, 0x00 | (0x01 << 4)); // Timer 1 Mode 1
+        mcu.write_sfr(TMOD, 0x01 << 4); // Timer 1 Mode 1
         mcu.write_sfr(TL1, 0xFF);
         mcu.write_sfr(TH1, 0xFF);
 
         // ISR 入口（0x001B）：先写 A=#0x55，再 MOV P2, A，最后 RETI
-        mcu.rom[0x1B] = 0x74; mcu.rom[0x1C] = 0x55; // MOV A, #0x55
-        mcu.rom[0x1D] = 0xF5; mcu.rom[0x1E] = 0xA0; // MOV P2, A
-        mcu.rom[0x1F] = 0x32;                        // RETI
+        mcu.rom[0x1B] = 0x74;
+        mcu.rom[0x1C] = 0x55; // MOV A, #0x55
+        mcu.rom[0x1D] = 0xF5;
+        mcu.rom[0x1E] = 0xA0; // MOV P2, A
+        mcu.rom[0x1F] = 0x32; // RETI
 
         // 主循环：开启 TR1，然后开 ET1 + EA，等待中断
         // 0x0000: MOV P2, #0x00  (75 A0 00) — 2 cycles
-        mcu.rom[0x00] = 0x75; mcu.rom[0x01] = 0xA0; mcu.rom[0x02] = 0x00;
+        mcu.rom[0x00] = 0x75;
+        mcu.rom[0x01] = 0xA0;
+        mcu.rom[0x02] = 0x00;
         // 0x0003: SETB TR1     (D2 8E) — 1 cycle
-        mcu.rom[0x03] = 0xD2; mcu.rom[0x04] = 0x8E;
+        mcu.rom[0x03] = 0xD2;
+        mcu.rom[0x04] = 0x8E;
         // 0x0005: SETB ET1     (D2 AB) — 1 cycle, IE bit 3 (0x08)
-        mcu.rom[0x05] = 0xD2; mcu.rom[0x06] = 0xAB;
+        mcu.rom[0x05] = 0xD2;
+        mcu.rom[0x06] = 0xAB;
         // 0x0007: SETB EA      (D2 AF) — 1 cycle
-        mcu.rom[0x07] = 0xD2; mcu.rom[0x08] = 0xAF;
+        mcu.rom[0x07] = 0xD2;
+        mcu.rom[0x08] = 0xAF;
         // 0x0009: SJMP $       (80 FE) — 2 cycles, 自跳
-        mcu.rom[0x09] = 0x80; mcu.rom[0x0A] = 0xFE;
+        mcu.rom[0x09] = 0x80;
+        mcu.rom[0x0A] = 0xFE;
 
         mcu.pc = 0;
         // 运行足够多周期，让 Timer 1 中断触发且 ISR 完整执行（含 RETI）
@@ -454,7 +478,10 @@ fn test_opcode_table_full_coverage() {
         }
 
         // 验证 ISR 执行过：P2 应被写入 0x55
-        assert_eq!(mcu.ports[2].latch, 0x55, "Timer 1 ISR 应已执行并写 P2 = 0x55");
+        assert_eq!(
+            mcu.ports[2].latch, 0x55,
+            "Timer 1 ISR 应已执行并写 P2 = 0x55"
+        );
         // 验证 RETI 已执行且中断响应完成
         assert_eq!(mcu.irq_active_mask, 0, "RETI 后 irq_active_mask 应清零");
     }
@@ -462,7 +489,7 @@ fn test_opcode_table_full_coverage() {
     /// INT0 下降沿触发：IT0=1 时仅 1->0 下降沿置位 TCON.IE0，低电平不重触发
     #[test]
     fn test_int0_falling_edge_trigger() {
-        use crate::memory::{TCON, IE};
+        use crate::memory::{IE, TCON};
         use crate::timers::TCON_IT0;
 
         let mut mcu = Mcu::new();
@@ -470,12 +497,13 @@ fn test_opcode_table_full_coverage() {
         let isr = [0x75, 0x90, 0xA5, 0x32];
         mcu.rom[0x0003..0x0003 + isr.len()].copy_from_slice(&isr);
         // 主循环 @ 0x0030：SJMP $
-        mcu.rom[0x0030] = 0x80; mcu.rom[0x0031] = 0xFE;
+        mcu.rom[0x0030] = 0x80;
+        mcu.rom[0x0031] = 0xFE;
 
         // IT0 = 1 (下降沿触发), EX0 使能, EA 使能
         mcu.write_sfr(TCON, TCON_IT0);
         mcu.write_sfr(IE, 0x80 | 0x01 | 0x02); // EA + EX0 + ET0
-        // P3.2 初始为高电平 (0xFF & 0xFF = 1)
+                                               // P3.2 初始为高电平 (0xFF & 0xFF = 1)
         assert_eq!(mcu.read_sfr(TCON) & 0x02, 0, "高电平不应置位 IE0");
 
         // 保持高电平若干周期 -> 不应触发
@@ -486,8 +514,8 @@ fn test_opcode_table_full_coverage() {
         assert_eq!(mcu.ports[1].latch, 0xFF, "持续高电平不应触发 INT0");
 
         // 外部拉低 P3.2 -> 下降沿，应触发 INT0 ISR
-        mcu.set_port_external_in(3, 0xFF & !0x04); // P3.2 = 0
-        // 运行足够多周期让 ISR 执行完（含 RETI 返回主循环）
+        mcu.set_port_external_in(3, !0x04u8); // P3.2 = 0
+                                              // 运行足够多周期让 ISR 执行完（含 RETI 返回主循环）
         for _ in 0..10 {
             mcu.step();
             // RETI 完成：irq_active_mask 清零 且 PC 离开 ISR 向量 0x03..=0x06
@@ -501,19 +529,24 @@ fn test_opcode_table_full_coverage() {
         for _ in 0..10 {
             mcu.step();
         }
-        assert_eq!(mcu.read_sfr(TCON) & 0x02, 0, "下降沿模式持续低电平不应重触发");
+        assert_eq!(
+            mcu.read_sfr(TCON) & 0x02,
+            0,
+            "下降沿模式持续低电平不应重触发"
+        );
     }
 
     /// INT0 低电平触发：IT0=0 时 P3.2 拉低即持续置位 IE0，拉高则清零
     #[test]
     fn test_int0_low_level_trigger() {
-        use crate::memory::{TCON, IE};
+        use crate::memory::{IE, TCON};
 
         let mut mcu = Mcu::new();
         // ISR @ 0x0003：写 P1 = 0xB6，RETI
         let isr = [0x75, 0x90, 0xB6, 0x32];
         mcu.rom[0x0003..0x0003 + isr.len()].copy_from_slice(&isr);
-        mcu.rom[0x0030] = 0x80; mcu.rom[0x0031] = 0xFE;
+        mcu.rom[0x0030] = 0x80;
+        mcu.rom[0x0031] = 0xFE;
 
         // IT0 = 0 (低电平触发), EX0 使能, EA 使能
         mcu.write_sfr(TCON, 0x00);
@@ -521,7 +554,7 @@ fn test_opcode_table_full_coverage() {
         mcu.pc = 0x0030;
 
         // 外部拉低 P3.2 -> 立即触发
-        mcu.set_port_external_in(3, 0xFF & !0x04);
+        mcu.set_port_external_in(3, !0x04u8);
         for _ in 0..5 {
             mcu.step();
         }
@@ -540,18 +573,26 @@ fn test_opcode_table_full_coverage() {
     /// 确保 P3.2 下降沿落在 Timer0 ISR 运行期间，验证嵌套中断与 RETI 返回。
     #[test]
     fn test_int0_edge_preempt_timer0_nested_return() {
-        use crate::memory::{TCON, IE, IP, TH0, TL0, TMOD};
+        use crate::memory::{IE, IP, TCON, TH0, TL0, TMOD};
         use crate::timers::{TCON_IT0, TCON_TR0};
 
         let mut mcu = Mcu::new();
         // INT0 ISR @ 0x0003：写 P1 = 0xC7，RETI（高优先级，PX0=1）
-        mcu.rom[0x0003] = 0x75; mcu.rom[0x0004] = 0x90; mcu.rom[0x0005] = 0xC7; mcu.rom[0x0006] = 0x32;
+        mcu.rom[0x0003] = 0x75;
+        mcu.rom[0x0004] = 0x90;
+        mcu.rom[0x0005] = 0xC7;
+        mcu.rom[0x0006] = 0x32;
         // Timer0 ISR @ 0x000B：5x INC A 填充 + 写 P2 = 0xD8 + RETI（低优先级）
-        for i in 0..5 { mcu.rom[0x000B + i] = 0x04; }          // INC A x5 @0x0B..0x0F
-        mcu.rom[0x0010] = 0x75; mcu.rom[0x0011] = 0xA0; mcu.rom[0x0012] = 0xD8; // MOV P2,#0xD8
-        mcu.rom[0x0013] = 0x32;                                    // RETI
-        // 主循环 @ 0x0030
-        mcu.rom[0x0030] = 0x80; mcu.rom[0x0031] = 0xFE;
+        for i in 0..5 {
+            mcu.rom[0x000B + i] = 0x04;
+        } // INC A x5 @0x0B..0x0F
+        mcu.rom[0x0010] = 0x75;
+        mcu.rom[0x0011] = 0xA0;
+        mcu.rom[0x0012] = 0xD8; // MOV P2,#0xD8
+        mcu.rom[0x0013] = 0x32; // RETI
+                                // 主循环 @ 0x0030
+        mcu.rom[0x0030] = 0x80;
+        mcu.rom[0x0031] = 0xFE;
 
         // 配置 Timer0 Mode1 即将溢出，TR0 启动；IT0=1（INT0 下降沿）
         mcu.write_sfr(TMOD, 0x01);
@@ -569,19 +610,31 @@ fn test_opcode_table_full_coverage() {
             mcu.step();
         }
         // 此时处于 Timer0 ISR 填充体中：P2 尚未写入，低优先级 ISR 活跃
-        assert_eq!(mcu.ports[2].latch, 0xFF, "抢占前 Timer0 ISR 仍在填充体中，P2 未写入");
-        assert_eq!(mcu.irq_active_mask, 0x01, "Timer0 低优先级 ISR 应处于活跃状态");
+        assert_eq!(
+            mcu.ports[2].latch, 0xFF,
+            "抢占前 Timer0 ISR 仍在填充体中，P2 未写入"
+        );
+        assert_eq!(
+            mcu.irq_active_mask, 0x01,
+            "Timer0 低优先级 ISR 应处于活跃状态"
+        );
 
         // 在 Timer0 ISR 运行期间外部拉低 P3.2 -> 高优先级 INT0 抢占（边沿模式单次触发）
-        mcu.set_port_external_in(3, 0xFF & !0x04);
+        mcu.set_port_external_in(3, !0x04u8);
         // INT0 ISR 执行（写 P1）+ RETI，Timer0 ISR 续接剩余填充体与 RETI
         for _ in 0..6 {
             mcu.step();
         }
         // 抢占证据：P1 被 INT0 ISR 写入（发生在 Timer0 ISR 运行期间）
-        assert_eq!(mcu.ports[1].latch, 0xC7, "高优先级 INT0 应抢占低优先级 Timer0 ISR");
+        assert_eq!(
+            mcu.ports[1].latch, 0xC7,
+            "高优先级 INT0 应抢占低优先级 Timer0 ISR"
+        );
         // 嵌套返回证据：Timer0 ISR 续接完成后写 P2，且全部 RETI 后活跃掩码清零
-        assert_eq!(mcu.ports[2].latch, 0xD8, "Timer0 ISR 应在被抢占后续接完成并写 P2");
+        assert_eq!(
+            mcu.ports[2].latch, 0xD8,
+            "Timer0 ISR 应在被抢占后续接完成并写 P2"
+        );
         assert_eq!(mcu.irq_active_mask, 0, "嵌套中断全部 RETI 后活跃掩码应清零");
     }
 
@@ -593,14 +646,16 @@ fn test_opcode_table_full_coverage() {
         use crate::memory::PSW;
         let mut mcu = Mcu::new();
         // P3.2 外部拉低，锁存器仍为 1
-        mcu.set_port_external_in(3, 0xFF & !0x04);
+        mcu.set_port_external_in(3, !0x04u8);
 
         // 0000: JB P3.2, +2   (20 B2 02)  -> 引脚为 0，不跳转
         // 0003: MOV C, P3.2   (A2 B2)     -> CY = 0
         // 0005: JNB P3.2, +1  (30 B2 01)  -> 引脚为 0，跳转到 0009
         // 0008: NOP
         // 0009: JBC P3.2, +1  (10 B2 01)  -> 锁存器为 1，跳转并清锁存器
-        let prog = [0x20, 0xB2, 0x02, 0xA2, 0xB2, 0x30, 0xB2, 0x01, 0x00, 0x10, 0xB2, 0x01];
+        let prog = [
+            0x20, 0xB2, 0x02, 0xA2, 0xB2, 0x30, 0xB2, 0x01, 0x00, 0x10, 0xB2, 0x01,
+        ];
         mcu.rom[..prog.len()].copy_from_slice(&prog);
         mcu.write_sfr(PSW, 0x80); // CY = 1
 
@@ -617,7 +672,8 @@ fn test_opcode_table_full_coverage() {
         // CPL P1.0 在引脚被拉低时仍基于锁存器翻转（1 -> 0）
         let mut mcu = Mcu::new();
         mcu.set_port_external_in(1, 0xFE);
-        mcu.rom[0] = 0xB2; mcu.rom[1] = 0x90;
+        mcu.rom[0] = 0xB2;
+        mcu.rom[1] = 0x90;
         mcu.step();
         assert_eq!(mcu.ports[1].latch, 0xFE);
     }
@@ -725,7 +781,7 @@ fn test_opcode_table_full_coverage() {
         assert_eq!(&p1[..3], &[0xFE, 0xFD, 0xFB]);
 
         // 按住 P3.2：P1 不再变化
-        mcu.set_port_external_in(3, 0xFF & !0x04);
+        mcu.set_port_external_in(3, !0x04u8);
         mcu.run_cycles(150_000); // 让当前延时走完
         let held = mcu.ports[1].latch;
         mcu.run_cycles(300_000);
@@ -769,7 +825,10 @@ fn test_opcode_table_full_coverage() {
 
         // 跳出：LCALL 返回后立即停下，仍处于第 19 行（尚未执行调用后的 pop ar7）
         mcu.step_source(&dbg, SourceStepMode::Out, 100_000);
-        assert!(mcu.sfr[(SP - 0x80) as usize] < sp_delay, "跳出后 SP 应低于函数内");
+        assert!(
+            mcu.sfr[(SP - 0x80) as usize] < sp_delay,
+            "跳出后 SP 应低于函数内"
+        );
         assert_eq!(line(&mcu), Some(19), "应回到 main 的调用行");
 
         // 第二轮：从第 19 行行首步过，整个延时被执行完而不进入函数
@@ -781,7 +840,10 @@ fn test_opcode_table_full_coverage() {
         let cycles_before = mcu.total_cycles;
         mcu.step_source(&dbg, SourceStepMode::Over, 100_000);
         assert_eq!(mcu.sfr[(SP - 0x80) as usize], sp_main);
-        assert!(mcu.total_cycles - cycles_before > 500, "delay(100) 应被完整执行");
+        assert!(
+            mcu.total_cycles - cycles_before > 500,
+            "delay(100) 应被完整执行"
+        );
         assert_ne!(line(&mcu), Some(19));
 
         // 源码断点：第 18 行（counter++）
@@ -803,11 +865,15 @@ fn test_opcode_table_full_coverage() {
         // P1 锁存器初始 0xFF，外部将 P1.0..3 拉低（引脚读出 0xF0）
         mcu.set_port_external_in(1, 0xF0);
         // INC P1 (05 90): 基于锁存器 0xFF + 1 = 0x00（若误读引脚会变成 0xF1）
-        mcu.rom[0] = 0x05; mcu.rom[1] = P1;
+        mcu.rom[0] = 0x05;
+        mcu.rom[1] = P1;
         // DEC P1 (15 90): 0x00 - 1 = 0xFF
-        mcu.rom[2] = 0x15; mcu.rom[3] = P1;
+        mcu.rom[2] = 0x15;
+        mcu.rom[3] = P1;
         // DJNZ P1, +0 (D5 90 00): 0xFF - 1 = 0xFE
-        mcu.rom[4] = 0xD5; mcu.rom[5] = P1; mcu.rom[6] = 0x00;
+        mcu.rom[4] = 0xD5;
+        mcu.rom[5] = P1;
+        mcu.rom[6] = 0x00;
         mcu.step();
         assert_eq!(mcu.ports[1].latch, 0x00);
         mcu.step();
