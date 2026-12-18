@@ -108,13 +108,15 @@ export default function TopToolbar({
           value={exampleId}
           onChange={onSelectExample}
           disabled={!backendReady}
-          width={182}
+          width={204}
           title="加载内置经典 C 示例固件（含源码与 .cdb）"
           options={[
-            { value: "", label: "选择示例固件…" },
+            { value: "", label: "选择示例固件 (10)…" },
             ...EXAMPLE_FIRMWARE.map((ex) => ({
               value: ex.id,
               label: ex.name,
+              group: ex.category,
+              subtitle: ex.description,
               title: ex.description,
             })),
           ]}
