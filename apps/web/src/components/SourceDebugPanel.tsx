@@ -22,8 +22,18 @@ interface WatchVar {
   name: string;
   space: "iram" | "xram" | "rom";
   addr: number;
-  /** 实时值（iram 每帧刷新；xram/rom 按需拉取） */
+  size: number;
+  /** 实时值（按 size 字节小端无符号拼接） */
   value: number | null;
+}
+
+function readLittleEndian(bytes: Uint8Array, offset: number, size: number): number {
+  let val = 0;
+  const count = Math.min(4, Math.max(1, size));
+  for (let i = 0; i < count && offset + i < bytes.length; i++) {
+    val |= bytes[offset + i] << (i * 8);
+  }
+  return val >>> 0;
 }
 
 interface Props {
@@ -36,6 +46,8 @@ interface Props {
   cFile: string;
   /** 是否已加载 .cdb 调试映射（用于提示"缺少调试信息"） */
   cdbLoaded: boolean;
+  /** 与反汇编面板同步 ROM 断点集合 */
+  onSyncBreakpoint?: (addr: number, enabled: boolean) => void;
 }
 
 export default function SourceDebugPanel({
@@ -45,6 +57,7 @@ export default function SourceDebugPanel({
   cSource,
   cFile,
   cdbLoaded,
+  onSyncBreakpoint,
 }: Props) {
   const lines = cSource.length > 0 ? cSource.split("\n") : [];
 
@@ -62,23 +75,39 @@ export default function SourceDebugPanel({
 
   const scrollRef = useRef<HTMLDivElement>(null);
 
-  /** 拉取当前 PC 对应的 C 行（snapshot 变化时） */
+  /** 切换文件或重置调试映射时清空过期行高亮与行断点镜像 */
   useEffect(() => {
-    if (!snapshot || !cdbLoaded) return;
+    setBpLines(new Set());
+    setCurLine(0);
+    setSelLine(0);
+    if (!cdbLoaded) setWatchVars([]);
+  }, [cFile, cdbLoaded]);
+
+  /** 拉取当前 PC 对应的 C 行（暂停态或 PC 变化时；无映射清零高亮） */
+  useEffect(() => {
+    if (!snapshot || !cdbLoaded) {
+      setCurLine(0);
+      return;
+    }
+    if (running) return;
     let alive = true;
     backend
       .lookupPc(snapshot.pc)
       .then((tsv) => {
-        if (!alive || !tsv) return;
+        if (!alive) return;
+        if (!tsv) {
+          setCurLine(0);
+          return;
+        }
         const [f, ln] = tsv.split("\t");
-        // 仅当属于当前 .c 文件时高亮（多文件场景）
         if (f && f === cFile) setCurLine(parseInt(ln, 10) || 0);
+        else setCurLine(0);
       })
       .catch(() => {});
     return () => {
       alive = false;
     };
-  }, [snapshot?.pc, cdbLoaded, cFile, backend]);
+  }, [snapshot?.pc, running, cdbLoaded, cFile, backend]);
 
   /** 拉取全局变量表（首次挂载 / cdbLoaded 变化时） */
   useEffect(() => {
@@ -91,12 +120,14 @@ export default function SourceDebugPanel({
         const vars: WatchVar[] = [];
         for (const raw of tsv.split("\n")) {
           if (!raw.trim()) continue;
-          const [name, space, addrHex] = raw.split("\t");
+          const [name, space, addrHex, sizeStr] = raw.split("\t");
           if (!name || !space) continue;
+          const parsedSize = sizeStr ? parseInt(sizeStr, 10) : 1;
           vars.push({
             name,
             space: space as WatchVar["space"],
             addr: parseInt(addrHex, 16),
+            size: Number.isFinite(parsedSize) && parsedSize >= 1 ? Math.min(4, parsedSize) : 1,
             value: null,
           });
         }
@@ -108,14 +139,14 @@ export default function SourceDebugPanel({
     };
   }, [cdbLoaded, backend]);
 
-  /** IRAM 变量实时值（每帧随 snapshot 刷新） */
+  /** IRAM 变量实时值（随 snapshot 刷新） */
   useEffect(() => {
     if (!snapshot) return;
     setWatchVars((vars) => {
       let changed = false;
       const next = vars.map((v) => {
         if (v.space === "iram" && v.addr < 256) {
-          const nv = snapshot.iram[v.addr];
+          const nv = readLittleEndian(snapshot.iram, v.addr, v.size);
           if (nv !== v.value) changed = true;
           return { ...v, value: nv };
         }
@@ -125,37 +156,43 @@ export default function SourceDebugPanel({
     });
   }, [snapshot]);
 
-  /** XRAM/ROM 变量按需拉取（暂停时或 snapshot 变化） */
+  /** XRAM/ROM 变量仅在暂停态拉取（避免运行期每帧 60 次 IPC 轮询） */
   useEffect(() => {
-    if (!snapshot) return;
+    if (!snapshot || running) return;
+    const extVars = watchVars.filter((v) => v.space !== "iram");
+    if (extVars.length === 0) return;
     let alive = true;
     const pull = async () => {
+      const updates = new Map<string, number>();
       await Promise.all(
-        watchVars
-          .filter((v) => v.space !== "iram")
-          .map(async (v) => {
-            const data = await backend.readMemory(v.space === "rom" ? 0 : 1, v.addr, 1);
-            if (alive && data.length > 0) {
-              const nv = data[0];
-              setWatchVars((vars) =>
-                vars.map((x) => (x.name === v.name ? { ...x, value: nv } : x)),
-              );
-            }
-          }),
+        extVars.map(async (v) => {
+          const data = await backend.readMemory(v.space === "rom" ? 0 : 1, v.addr, v.size);
+          if (alive && data.length > 0) {
+            updates.set(v.name, readLittleEndian(data, 0, v.size));
+          }
+        }),
       );
+      if (alive && updates.size > 0) {
+        setWatchVars((vars) =>
+          vars.map((x) => {
+            const nv = updates.get(x.name);
+            return nv !== undefined ? { ...x, value: nv } : x;
+          }),
+        );
+      }
     };
     pull().catch(() => {});
     return () => {
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [snapshot, watchVars.length]);
+  }, [snapshot?.totalCycles, running, watchVars.length, backend]);
 
-  /** 源码行自动滚到底部（当前行变化时） */
+  /** 源码行自动滚动居中（当前行变化时） */
   useEffect(() => {
     if (curLine && scrollRef.current) {
       const el = scrollRef.current.querySelector(`[data-line="${curLine}"]`);
-      if (el) (el as HTMLElement).scrollIntoView({ block: "center", behavior: "smooth" });
+      if (el) (el as HTMLElement).scrollIntoView({ block: "center", behavior: "auto" });
     }
   }, [curLine]);
 
@@ -168,32 +205,36 @@ export default function SourceDebugPanel({
         const enabling = !next.has(line);
         if (enabling) next.add(line);
         else next.delete(line);
-        // 同步到后端（file, line, enabled）
         void backend.toggleSourceBreakpoint(cFile, line, enabling).then((addr) => {
-          if (addr === 0xffff && enabling) {
-            // 无映射，回滚前端状态
-            setBpLines((cur) => {
-              const r = new Set(cur);
-              r.delete(line);
-              return r;
-            });
+          if (addr === 0xffff) {
+            if (enabling) {
+              setBpLines((cur) => {
+                const r = new Set(cur);
+                r.delete(line);
+                return r;
+              });
+            }
+          } else {
+            onSyncBreakpoint?.(addr, enabling);
           }
         });
         return next;
       });
     },
-    [backend, cFile],
+    [backend, cFile, onSyncBreakpoint],
   );
 
   /** 清除全部源码断点 */
   const clearAllBps = useCallback(() => {
     setBpLines((prev) => {
       for (const line of prev) {
-        void backend.toggleSourceBreakpoint(cFile, line, false);
+        void backend.toggleSourceBreakpoint(cFile, line, false).then((addr) => {
+          if (addr !== 0xffff) onSyncBreakpoint?.(addr, false);
+        });
       }
       return new Set();
     });
-  }, [backend, cFile]);
+  }, [backend, cFile, onSyncBreakpoint]);
 
   /** 源码单步 */
   const doStep = useCallback(

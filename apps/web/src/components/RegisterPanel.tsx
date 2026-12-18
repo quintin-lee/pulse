@@ -66,63 +66,86 @@ interface Props {
   running: boolean;
   /** 速度倍率变化回调（由父级持有 state 以便 UI 重绘） */
   onSpeedChange?: (v: number) => void;
+  /** 双击改值后将最新快照回写到父级，立即刷新全界面 */
+  onSnapshotRefresh?: (snap: CpuSnapshot) => void;
 }
 
-export default function RegisterPanel({ backend, snapshot, running, onSpeedChange }: Props) {
+export default function RegisterPanel({
+  backend,
+  snapshot,
+  running,
+  onSpeedChange,
+  onSnapshotRefresh,
+}: Props) {
   const [changed, setChanged] = useState<Set<string>>(new Set());
-  const [editing, setEditing] = useState<{ label: string; write: (v: number) => void } | null>(null);
+  const [editing, setEditing] = useState<{
+    label: string;
+    maxVal: number;
+    write: (v: number) => void;
+  } | null>(null);
   const [editText, setEditText] = useState("");
   const [fps, setFps] = useState(0);
 
   const prevRef = useRef<Record<string, number> | null>(null);
   const fpsRef = useRef({ frames: 0, t0: performance.now() });
 
-  // FPS 统计（每秒采样一次）
-  if (snapshot) fpsRef.current.frames++;
   useEffect(() => {
     const id = setInterval(() => {
       const now = performance.now();
-      setFps(Math.round((fpsRef.current.frames * 1000) / (now - fpsRef.current.t0)));
+      const dt = Math.max(1, now - fpsRef.current.t0);
+      setFps(Math.round((fpsRef.current.frames * 1000) / dt));
       fpsRef.current = { frames: 0, t0: now };
     }, 1000);
     return () => clearInterval(id);
   }, []);
 
-  // 变化高亮（与上一帧快照对比）
-  const curKeys = snapshot ? flattenKeys(snapshot) : {};
-  const prev = prevRef.current;
-  if (prev && snapshot) {
-    const next = new Set<string>();
-    for (const k of Object.keys(curKeys)) {
-      if (prev[k] !== undefined && prev[k] !== curKeys[k]) next.add(k);
+  // 仅在 snapshot 引用变化时计数与对比高低亮，禁止在渲染体中调用 setState
+  useEffect(() => {
+    if (!snapshot) {
+      prevRef.current = null;
+      setChanged((prev) => (prev.size > 0 ? new Set() : prev));
+      return;
     }
-    if (next.size > 0) setChanged(next);
-    else setChanged(new Set());
-  }
-  if (snapshot) prevRef.current = curKeys;
+    fpsRef.current.frames++;
+    const curKeys = flattenKeys(snapshot);
+    const prev = prevRef.current;
+    if (prev) {
+      const next = new Set<string>();
+      for (const k of Object.keys(curKeys)) {
+        if (prev[k] !== undefined && prev[k] !== curKeys[k]) next.add(k);
+      }
+      setChanged((old) => (next.size === 0 && old.size === 0 ? old : next));
+    }
+    prevRef.current = curKeys;
+  }, [snapshot]);
 
   /** 双击改值入口：仅暂停态允许 */
-  const startEdit = useCallback((label: string, write: (v: number) => void) => {
-    if (running) return;
-    setEditing({ label, write });
-    setEditText("");
-  }, [running]);
+  const startEdit = useCallback(
+    (label: string, write: (v: number) => void, maxVal = 0xff) => {
+      if (running) return;
+      setEditing({ label, maxVal, write });
+      setEditText("");
+    },
+    [running],
+  );
 
-  /** 确认编辑：解析 hex 并写入，随后拉取快照局部刷新 */
+  /** 确认编辑：解析 hex 并写入，随后拉取快照回写父级状态 */
   const confirmEdit = useCallback(() => {
     if (!editing) return;
     const raw = editText.trim().replace(/^0[xX]/i, "");
     const v = raw === "" ? 0 : parseInt(raw, 16);
-    if (!Number.isNaN(v) && v >= 0 && v <= 0xff) {
-      editing.write(v & 0xff);
-      void backend.fetchSnapshot().then((snap) => {
-        // 触发一次重渲染（父级 onFrame 会持续更新；此处仅保证改值后立即显示）
-        if (snap) setChanged(new Set());
-      });
+    if (!Number.isNaN(v) && v >= 0 && v <= editing.maxVal) {
+      editing.write(v & editing.maxVal);
+      void backend
+        .fetchSnapshot()
+        .then((snap) => {
+          onSnapshotRefresh?.(snap);
+        })
+        .catch(() => {});
     }
     setEditing(null);
     setEditText("");
-  }, [editing, editText, backend]);
+  }, [editing, editText, backend, onSnapshotRefresh]);
 
   if (!snapshot) {
     return (
@@ -148,7 +171,7 @@ export default function RegisterPanel({ backend, snapshot, running, onSpeedChang
   const totalCycles = Number(snapshot.totalCycles);
   const clockHz = backend.clockHz;
   const speed = backend.speedMultiplier;
-  const equivMs = clockHz > 0 ? totalCycles * (12_000 / clockHz) * speed : 0;
+  const equivMs = clockHz > 0 ? totalCycles * ((backend.cyclesPerMachine * 1000) / clockHz) : 0;
   const equivStr =
     equivMs < 1000 ? `${equivMs.toFixed(2)} ms` : `${(equivMs / 1000).toFixed(3)} s`;
 
@@ -207,21 +230,37 @@ export default function RegisterPanel({ backend, snapshot, running, onSpeedChang
 
       {/* ===== 核心寄存器 ===== */}
       <div>
-        <div style={{ fontSize: 11, color: "#64748b", marginBottom: 6, textTransform: "uppercase", letterSpacing: 1 }}>核心寄存器</div>
+        <div style={{ fontSize: 11, color: "#64748b", marginBottom: 6, textTransform: "uppercase", letterSpacing: 1 }}>核心寄存器（暂停态双击改值）</div>
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6, fontSize: 13 }}>
-          <div style={{ display: "flex", justifyContent: "space-between" }}>
+          <div
+            onDblClick={() => startEdit("PC", (v) => backend.writeRegisterOrMem(3, 0, v), 0xffff)}
+            style={{ display: "flex", justifyContent: "space-between", cursor: running ? "default" : "pointer" }}
+            title="双击编辑 PC (0000–FFFF)"
+          >
             <span style={{ color: "#94a3b8" }}>PC</span>
             {regFlash("PC", hex(snapshot.pc, 4))}
           </div>
-          <div style={{ display: "flex", justifyContent: "space-between" }}>
+          <div
+            onDblClick={() => startEdit("A", (v) => backend.writeRegisterOrMem(1, 0xe0, v))}
+            style={{ display: "flex", justifyContent: "space-between", cursor: running ? "default" : "pointer" }}
+            title="双击编辑 A"
+          >
             <span style={{ color: "#94a3b8" }}>A (ACC)</span>
             {regFlash("A", hex(snapshot.sfr[SFR.ACC]))}
           </div>
-          <div style={{ display: "flex", justifyContent: "space-between" }}>
+          <div
+            onDblClick={() => startEdit("B", (v) => backend.writeRegisterOrMem(1, 0xf0, v))}
+            style={{ display: "flex", justifyContent: "space-between", cursor: running ? "default" : "pointer" }}
+            title="双击编辑 B"
+          >
             <span style={{ color: "#94a3b8" }}>B</span>
             {regFlash("B", hex(snapshot.sfr[SFR.B]))}
           </div>
-          <div style={{ display: "flex", justifyContent: "space-between" }}>
+          <div
+            onDblClick={() => startEdit("SP", (v) => backend.writeRegisterOrMem(1, 0x81, v))}
+            style={{ display: "flex", justifyContent: "space-between", cursor: running ? "default" : "pointer" }}
+            title="双击编辑 SP"
+          >
             <span style={{ color: "#94a3b8" }}>SP</span>
             {regFlash("SP", hex(snapshot.sfr[SFR.SP]))}
           </div>
@@ -264,13 +303,19 @@ export default function RegisterPanel({ backend, snapshot, running, onSpeedChang
             const v = snapshot.iram[rs * 8 + i];
             const key = `R${i}`;
             return (
-              <div key={i} style={{
-                padding: "4px 6px",
-                borderRadius: 4,
-                fontSize: 12,
-                background: "#161b22",
-                border: changed.has(key) ? "1px solid #facc15" : "1px solid #334155",
-              }}>
+              <div
+                key={i}
+                onDblClick={() => startEdit(`R${i}`, (nv) => backend.writeRegisterOrMem(0, rs * 8 + i, nv))}
+                title="双击编辑（暂停态）"
+                style={{
+                  padding: "4px 6px",
+                  borderRadius: 4,
+                  fontSize: 12,
+                  background: "#161b22",
+                  border: changed.has(key) ? "1px solid #facc15" : "1px solid #334155",
+                  cursor: running ? "default" : "pointer",
+                }}
+              >
                 <span style={{ color: "#64748b", marginRight: 6 }}>R{i}</span>
                 {regFlash(key, hex(v))}
               </div>
@@ -358,7 +403,7 @@ export default function RegisterPanel({ backend, snapshot, running, onSpeedChang
               if (e.key === "Enter") confirmEdit();
               if (e.key === "Escape") setEditing(null);
             }}
-            placeholder="hex (0–FF)"
+            placeholder={editing.maxVal > 0xff ? "hex (0–FFFF)" : "hex (0–FF)"}
             style={{
               flex: 1,
               padding: "4px 8px",
