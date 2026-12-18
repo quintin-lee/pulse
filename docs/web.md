@@ -12,20 +12,28 @@ apps/web/
 ├── vite.config.ts        # 构建输出 apps/web/dist
 └── src/
     ├── main.tsx          # Preact 渲染入口
-    ├── App.tsx           # 主应用：后端初始化、画布、控制按钮、寄存器面板、固件/示例加载
+    ├── styles.css        # CSS 变量设计令牌与可拖拽工作台分栏样式
+    ├── App.tsx           # 工作台主壳：TopToolbar / 可拖拽分栏 / StatusBar / 模态弹窗
     ├── examples/
     │   ├── firmware.ts   # 5 个内置示例固件（内嵌 .ihx + .c + .cdb 调试映射）
     │   ├── src/          # 示例 C 源文件（sdcc --debug 编译）
     │   └── bin/          # 编译产物 .ihx + .cdb（由 C 源重新生成）
     ├── backend/
     │   ├── index.ts      # 后端工厂 (Wasm vs Tauri 自动选择) + SimulatorBackend 统一接口
+    │   ├── mcu.ts        # McuProfileInfo / McuFeatures / 内存格式工具
+    │   ├── sfrBits.ts    # 核心与扩展 SFR 位域定义与人类可读解码器
     │   ├── protocol.ts   # 二进制协议 TS 类型 + 解码器
     │   ├── wasmBackend.ts # WASM 后端实现 (Web Worker)
     │   ├── tauriBackend.ts # Tauri 后端实现 (桌面共用代码)
     │   └── sim.worker.ts  # Web Worker：承载 WasmSimulator，处理帧循环与 fetchFrame 请求
-    ├── board/              # board.json 声明式板卡（schema / loader / presets）
+    ├── board/              # board.json 声明式板卡（schema / loader / presets / pinMap）
     ├── components/
-    │   ├── RegisterPanel.tsx # 寄存器/PSW/SFR/端口实时监视 + 变化高亮 + 速度倍率 + 双击改值
+    │   ├── Icons.tsx        # 统一内联 SVG 图标库
+    │   ├── TopToolbar.tsx   # 分组顶栏（固件加载 / 板卡与 MCU / 晶振频率 / 仿真控制与倍速）
+    │   ├── StatusBar.tsx    # 底部状态栏（运行态 / PC / 周期与单步增量 / FPS / 芯片入口）
+    │   ├── McuPickerModal.tsx # 按厂商分组的 MCU 选择与硬件规格对比弹窗
+    │   ├── PinoutPanel.tsx  # 交互式 DIP-40 引脚实时电平与板卡外设连线检查器
+    │   ├── RegisterPanel.tsx # 寄存器/PSW/SFR/端口监视 + SFR 位域解码器 + 双击改值
     │   ├── DisasmPanel.tsx  # 反汇编 + 断点管理 + 跳转定位 + 快捷键
     │   ├── MemoryPanel.tsx  # IRAM/SFR/XRAM/ROM 4 空间查看器 + 暂停态编辑
     │   ├── UartPanel.tsx    # 串口终端：实时收发监视 + 波特率推断 + 双向交互
@@ -112,9 +120,9 @@ budget = floor(dtMs × (clockHz / 12) / 1000 × speedMultiplier)
 send runFrame(budget) → 收到二进制帧 → 解码 → 渲染
 ```
 
-- 默认 `clockHz = 11_059_200`（11.0592 MHz，常见 8051 晶振）。
-- 8051 每条指令最少 12 个时钟周期，故 `machine_cycles_per_sec = clockHz / 12 = 921,600`。
-- `speedMultiplier` 由工具栏速度下拉框动态调节（0.01× ～ 10×，默认 1×）。
+- 默认 `clockHz = 11_059_200`（11.0592 MHz，常见 8051 晶振），可在顶部工具栏或 MCU 规格弹窗中在线调节常用晶振频率。
+- 8051 每条指令按所属 MCU `cyclesPerMachine`（12T / 6T / 1T）换算等效真实时间。
+- `speedMultiplier` 由顶部工具栏全局倍速下拉框动态调节（0.1× ～ 5×，默认 1×，持久化到 `localStorage`）。
 - `inFlight` 标志保证同一时刻只有一个帧请求在飞行。
 
 ## 3. 二进制协议 (Wire)
@@ -195,29 +203,42 @@ export interface VirtualDevice {
 - `ledArray.ts`：LED 阵列，根据端口引脚电平点亮/熄灭。
 - `sevenSeg4.ts`：4 位七段数码管，显示端口数值。
 
-## 5. 主应用 (`App.tsx`)
+## 5. 工作台布局与主应用 (`App.tsx`)
 
-`App.tsx` 负责：
+`App.tsx` 采用桌面 IDE 风格的三段式工作台布局（`TopToolbar` + 可拖拽双分栏工作区 + `StatusBar`）：
 
-1. 在挂载时**仅创建一次**后端（`useEffect(..., [])`），板卡 / 后端实例存放在 `ref` 中，帧回调始终读取最新板卡，切换板卡不会重建 Worker。
-2. 创建 `BoardRenderer` 画布（760×480），挂载外设（LED、数码管、LCD1602、矩阵键盘、独立按键、拨码开关、蜂鸣器、逻辑分析仪）。
-3. 绑定后端回调：`onReady` / `onFrame` / `onBreakpoint` / `onError` / `onUartTx`。
-4. 工具栏：内置示例固件下拉（自动切换推荐板卡并同步载入内嵌 C 源码与 `.cdb` 调试映射）、板卡预设下拉、**MCU 型号下拉**（支持即时切换 STC89C52RC 12T/6T、AT89C51、AT89C52、STC12C5A60S2 1T 等型号并保留当前固件复位运行）、本地 `.hex`/`.ihx` 文件选择、拖拽导入 `.json`/`.hex`/`.ihx`/`.c`/`.cdb`、运行/暂停/单步按钮随运行状态自动禁用切换、MCU 规格/PC/晶振实时显示，以及桌面端 SDCC 编译诊断日志展示框。
+1. 在挂载时**仅创建一次**后端（`useEffect(..., [])`），板卡 / 后端实例存放在 `ref` 中，帧回调始终读取最新板卡，切换板卡或 MCU 型号不会重建 Worker。
+2. **顶部工具栏 (`TopToolbar.tsx`)**：分为三组——「示例固件 / 加载固件 / 桌面端编译 .c」、「板卡预设 / MCU 型号弹窗按钮 / 晶振频率下拉」、「运行 / 暂停 / 单步 / 复位 / 全局倍速下拉（`0.1x..5x`）」。
+3. **左侧主视口与底部抽屉**：上方固定展示 PCB 网格背景中的虚拟开发板画布（支持 `board.json` / `.hex` / `.ihx` / `.cdb` / `.c` 全窗口拖放导入）；下方为支持上下拖拽调高与一键折叠/展开的**反汇编窗口**。
+4. **右侧多标签检查区（支持左右拖拽宽度并持久化至 `localStorage`）**：包含 **寄存器**、**芯片引脚**、**源码**、**串口**、**说明** 五个标签页，切页时保持组件挂载以保留串口日志、Watch、内存页码与引脚选中状态。
+5. **底部状态栏 (`StatusBar.tsx`)**：常驻显示运行状态指示点、最近事件文本、当前 `PC`、累计周期、**单步周期与微秒增量（`+N cyc (X μs)`）**、等效真实时间、实时 FPS、快捷 MCU 规格按钮及当前后端类型（Tauri / WASM），关键操作与异常通过右下角 Toast 自动提醒。
 
-## 5.5 寄存器面板 (`components/RegisterPanel.tsx`)
+### 5.1 MCU 型号与规格弹窗 (`components/McuPickerModal.tsx`)
 
-右侧（420px 标签页栏中的 **寄存器/内存** 标签）的实时监视面板，与画布并排布局，每帧由 `onFrame` 回调驱动 `lastSnapshot` 状态更新。
+点击顶部芯片按钮或底栏 MCU 标签打开全屏居中的 MCU 选择与规格对比弹窗：
+- 支持关键字搜索与按厂商分组浏览（STC / Atmel / Generic），展示 `12T`/`6T`/`1T` 与容量/外设特性徽标。
+- 右侧详细面板展示 ROM/IRAM/XRAM 容量、端口与中断数量、指令周期模式、硬件特性清单、关键扩展 SFR 列表，以及可选的晶振频率预设覆盖。
+- 确认切换后保留当前已加载固件与 `.cdb` 调试符号，并按新芯片规格复位仿真核。
+
+### 5.2 交互式 DIP-40 引脚图与连线检查器 (`components/PinoutPanel.tsx`)
+
+右侧 **芯片引脚** 标签页基于当前 `McuProfileInfo` 与加载的 `BoardConfig` 实时绘制标准 DIP-40 芯片封装引脚图：
+- 根据当前 MCU 特性动态显示复用功能（如 `hasTimer2` 时标注 `P1.0/T2`、`P1.1/T2EX`，STC12 标注 ADC/CCP 提示）。
+- 实时显示各 GPIO 引脚外部电平（`HIGH`/`LOW`）与内部 Latch 差异提示（外部下拉强拉低时亮橙框）。
+- 解析当前板卡所有外设引脚映射（`board/pinMap.ts`）：悬停或点击图例中的外设可双向高亮该外设连接的全部芯片引脚；暂停态选中 GPIO 引脚可直接一键翻转其端口 Latch 位。
+
+## 5.5 寄存器面板与 SFR 位域解码 (`components/RegisterPanel.tsx`)
+
+右侧 **寄存器** 标签页的实时监视与位域解码面板，每帧由 `onFrame` 回调驱动 `lastSnapshot` 状态更新。
 
 **监视项**（变化时黄闪高亮）：
 - **核心寄存器**：PC、ACC(A)、B、SP、DPTR（DPH:DPL 拼接，暂停态双击可直接写入 16 位地址）
 - **PSW 位拆解**：CY / AC / F0 / RS1 / RS0 / OV / – / P（8 格彩色方块；暂停态点击可翻转可写控制位）
 - **寄存器组**：当前组 R0–R7（IRAM `bank*8..bank*8+7`，bank = `(PSW>>3)&3`）
 - **端口**：按当前 `mcuProfile.portCount` 渲染 P0–P3 Pin / Latch 双行，8 位二进制 + 十六进制
-- **核心 SFR**：根据当前 `mcuProfile.sfrs` 动态筛选监视（如 AT89C51 自动隐藏 Timer 2 SFR，STC89/STC12 自动展示 `AUXR`、`AUXR1`、`IPH`、`WDT_CONTR` 等，双击可改）
+- **核心 SFR**：根据当前 `mcuProfile.sfrs` 动态筛选监视（如 AT89C51 自动隐藏 Timer 2 SFR，STC89/STC12 自动展示 `AUXR`、`AUXR1`、`IPH`、`WDT_CONTR` 等），双击可修改十六进制值
+- **SFR 位域解码器 (`backend/sfrBits.ts`)**：单击核心 SFR 或在解码器标签栏选择 `TMOD` / `TCON` / `IE` / `IP` / `SCON` / `PCON` / `T2CON` / `AUXR` / `AUXR1` / `WDT_CONTR` / `PSW`，展示 8 位逐位功能网格与人类可读配置摘要（如 Timer 工作方式、1T/12T 状态、UART 模式、看门狗分频），暂停态直接点击可写位即可翻转寄存器对应比特。
 - **中断活动掩码**：bit0=INT0, bit1=INT1, bit2=T0, bit3=T1, bit4=UART
-- **统计**：累计机器周期、等效时间（12T 时钟换算）、实际 FPS（每秒采样）
-
-**速度倍率**：`SPEED_STEPS = [0.1, 0.25, 0.5, 1, 2, 5]`，滑块直接写 `backend.speedMultiplier`，无需额外接线；`loop()` 中 `budget = floor(dtMs × cyclesPerMs × speedMultiplier)` 即时生效。
 
 **双击改值**（仅暂停态允许，`running` 由 App.tsx 状态驱动）：
 1. 双击 SFR 单元格 → 弹出输入框（hex 0–FF）
@@ -226,7 +247,7 @@ export interface VirtualDevice {
 
 ## 5.6 反汇编面板 (`components/DisasmPanel.tsx`)
 
-画布下方的实时反汇编视图，位于左侧主区域，每帧围绕当前 PC 自动重新拉取窗口。
+位于左侧画布下方可拖拽/可折叠的底部抽屉内，暂停或单步后围绕当前 PC 自动重新拉取窗口并随抽屉高度自适应伸缩。
 
 **核心行为**：
 - **当前 PC 高亮**：以目标地址为锚点，仅当前导反汇编与目标地址边界精准对齐时保留前置指令，避免变长指令错位；运行态下暂停轮询，暂停/单步/命中时立即重拉并定位。
