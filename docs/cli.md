@@ -21,8 +21,8 @@ sudo pacman -S sdcc ucsim
 | 子命令 | 用途 | 需要外部工具 |
 |--------|------|--------------|
 | `diff` | 与参考模拟器逐指令差分比对 | sdcc / s51 |
-| `run` | 无头运行 Intel HEX 固件至 while(1) 或周期上限（支持 `--mcu`） | 无 |
-| `disasm` | 反汇编 Intel HEX 固件的 ROM 内容 | 无 |
+| `run` | 无头运行 C 源码或 Intel HEX 固件至 while(1) 或周期上限（支持 `--mcu`） | 仅 `.c` 需 sdcc |
+| `disasm` | 按指定 MCU 型号反汇编 Intel HEX 固件的 ROM 内容（支持 `--mcu`） | 无 |
 | `mcus` | 列出所有已注册的内置 MCU 型号与硬件参数 | 无 |
 
 ## 3. diff — 差分测试
@@ -69,12 +69,12 @@ PASS: 1847 条指令寄存器与周期完全一致 (tests/firmware/alu_stress.ih
 ## 4. run — 无头运行
 
 ```bash
-cargo run -p pulse51-cli -- run <fw.ihx> [--mcu ID] [--max-cycles N] [--uart-rx "..."]
+cargo run -p pulse51-cli -- run <fw.c|fw.ihx> [--mcu ID] [--max-cycles N] [--uart-rx "..."]
 ```
 
 | 参数 | 说明 | 默认值 |
 |------|------|--------|
-| `fw.ihx` | Intel HEX 固件文件路径 | 必填 |
+| `fw.c\|fw.ihx` | C 源码（自动调用 `sdcc` 编译）或 Intel HEX 固件路径 | 必填 |
 | `--mcu ID` | 指定 MCU 型号（如 `stc89c52rc`、`at89c51`、`stc12c5a60s2`，见 `mcus`） | `generic-8052` |
 | `--max-cycles N` | 最大机器周期数（分批执行，批大小 100 000） | `10000000` |
 | `--uart-rx "..."` | 注入 UART 接收字节（字符串逐字节写入 RX 缓冲） | 无 |
@@ -85,7 +85,7 @@ cargo run -p pulse51-cli -- run <fw.ihx> [--mcu ID] [--max-cycles N] [--uart-rx 
 2. 可选注入 UART RX 字节。
 3. 分帧执行（每帧 100 000 周期），收集每帧的 UART TX 事件。
 4. 当 PC 落在 `while(1)` 死循环（`80 FE`）或达到周期上限时停止。
-5. 打印 UART TX 数据、最终寄存器（A/B/SP/DPTR/PSW 标志/IE/IP）与端口电平。
+5. 打印 UART TX 数据、最终寄存器（A/B/SP/DPTR/PSW/IE/IP/PCON 以及按型号输出 `IPH`/`WDT_CONTR`）与端口电平。
 
 ### 示例
 
@@ -119,7 +119,7 @@ Loaded 271 bytes, executed 50000 cycles in 0 ms
 ## 5. disasm — 反汇编
 
 ```bash
-cargo run -p pulse51-cli -- disasm <fw.ihx> [start_hex] [count]
+cargo run -p pulse51-cli -- disasm <fw.ihx> [start_hex] [count] [--mcu ID]
 ```
 
 | 参数 | 说明 | 默认值 |
@@ -127,6 +127,7 @@ cargo run -p pulse51-cli -- disasm <fw.ihx> [start_hex] [count]
 | `fw.ihx` | Intel HEX 固件文件路径 | 必填 |
 | `start_hex` | 起始地址（十六进制，如 `004E`） | `0000` |
 | `count` | 反汇编指令条数 | `64` |
+| `--mcu ID` | 按指定 MCU 型号解码扩展 SFR 符号（如 `stc12c5a60s2`） | `generic-8052` |
 
 ### 示例
 
