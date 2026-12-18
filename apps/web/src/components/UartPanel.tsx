@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import type { CpuSnapshot, SimulatorBackend } from "../backend/index";
+import DarkSelect from "./DarkSelect";
 
 /**
  * SFR 偏移 = 地址 - 0x80（见 crates/pulse51-core/src/memory.rs）
@@ -370,24 +371,21 @@ export default function UartPanel({ backend, snapshot, clockHz, onTxBytes }: Pro
             fontFamily: sendHex ? "ui-monospace, monospace" : "inherit",
           }}
         />
-        <select
+        <DarkSelect
           value={newline}
-          onChange={(e) => setNewline(e.currentTarget.value as NewlineMode)}
+          onChange={(v) => setNewline(v as NewlineMode)}
           disabled={sendHex}
+          compact
+          menuPlacement="top"
+          menuAlign="right"
+          minWidth={84}
           title="追加换行（仅文本模式）"
-          style={{
-            padding: "3px 4px",
-            background: "#1e293b",
-            color: sendHex ? "#475569" : "#cbd5e1",
-            border: "1px solid #334155",
-            borderRadius: 4,
-            fontSize: 11,
-          }}
-        >
-          <option value="none">无换行</option>
-          <option value="\n">LF (\n)</option>
-          <option value="\r\n">CRLF (\r\n)</option>
-        </select>
+          options={[
+            { value: "none", label: "无换行" },
+            { value: "\n", label: "LF (\\n)" },
+            { value: "\r\n", label: "CRLF (\\r\\n)" },
+          ]}
+        />
         <button
           onClick={() => input.trim() !== "" && doSend(input)}
           style={{

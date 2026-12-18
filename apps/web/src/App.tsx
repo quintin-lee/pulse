@@ -10,6 +10,7 @@ import DisasmPanel from "./components/DisasmPanel";
 import MemoryPanel from "./components/MemoryPanel";
 import UartPanel from "./components/UartPanel";
 import SourceDebugPanel from "./components/SourceDebugPanel";
+import DarkSelect from "./components/DarkSelect";
 
 const PRESET_IDS = Object.keys(BOARD_PRESETS);
 
@@ -640,18 +641,24 @@ export default function App() {
 
         <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
           {/* 示例固件下拉 */}
-          <select
+          <DarkSelect
             value={exampleId}
-            onChange={(e) => loadExample(e.currentTarget.value)}
+            onChange={(v) => {
+              if (v) void loadExample(v);
+              else setExampleId("");
+            }}
             disabled={!backend}
-            style={{ padding: "6px 10px", borderRadius: 6, border: "1px solid #334155", background: "#161b22", color: "#cbd5e1", width: 180 }}
+            width={190}
             title="内置经典示例固件"
-          >
-            <option value="">📦 示例固件…</option>
-            {EXAMPLE_FIRMWARE.map((ex) => (
-              <option key={ex.id} value={ex.id}>{ex.name}</option>
-            ))}
-          </select>
+            options={[
+              { value: "", label: "📦 示例固件…" },
+              ...EXAMPLE_FIRMWARE.map((ex) => ({
+                value: ex.id,
+                label: ex.name,
+                title: ex.description,
+              })),
+            ]}
+          />
 
           {/* 本地固件文件选择 */}
           <button
@@ -684,16 +691,17 @@ export default function App() {
           <span style={{ color: "#334155", fontSize: 20 }}>│</span>
 
           {/* 板卡下拉 */}
-          <select
+          <DarkSelect
             value={presetId ?? ""}
-            onChange={(e) => loadBoard(e.currentTarget.value)}
+            placeholder="自定义板卡"
+            onChange={(id) => loadBoard(id)}
             disabled={!backend}
-            style={{ padding: "6px 10px", borderRadius: 6, border: "1px solid #334155", background: "#161b22", color: "#cbd5e1" }}
-          >
-            {PRESET_IDS.map((id) => (
-              <option key={id} value={id}>{BOARD_PRESETS[id].name}</option>
-            ))}
-          </select>
+            minWidth={190}
+            options={PRESET_IDS.map((id) => ({
+              value: id,
+              label: BOARD_PRESETS[id].name,
+            }))}
+          />
           <button
             onClick={() => { setJumpAddrBoth(null); backend?.play(); setRunning(true); }}
             disabled={!backend || running}

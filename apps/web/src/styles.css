@@ -1,0 +1,26 @@
+:root {
+  color-scheme: dark;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: #0f1216;
+  color: #cbd5e1;
+  scrollbar-color: #334155 #0b0d11;
+  scrollbar-width: thin;
+}
+
+select,
+option,
+optgroup {
+  background-color: #161b22;
+  color: #e2e8f0;
+  border-color: #334155;
+}
+
+option:checked {
+  background-color: #1d4ed8;
+  color: #ffffff;
+}
