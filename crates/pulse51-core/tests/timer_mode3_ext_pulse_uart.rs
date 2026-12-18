@@ -119,35 +119,32 @@ fn external_pulse_not_active_when_ct_is_0() {
     assert_eq!(mcu.read_sfr(TH0), 0, "TH0 must be 0 when C/T=0");
 }
 
-// ── UART Mode 0 (shift register, 128 machine cycles/byte) ────────────
+// ── UART Mode 0 (shift register, 8 machine cycles/byte) ──────────────
 
-/// UART Mode 0: SCON SM=00, fixed 128 machine cycles per byte.
-/// Writing SBUF must schedule a TX event at total_cycles + 128.
+/// UART Mode 0: SCON SM=00, fixed 8 machine cycles per byte (1 MC/bit).
 #[test]
-fn uart_mode0_tx_128_cycles() {
+fn uart_mode0_tx_8_cycles() {
     let mut mcu = Mcu::new();
     mcu.write_sfr(SCON, 0x00); // Mode 0
     mcu.write_sfr(SBUF, 0x55); // start TX
 
-    // next_event_cycle must be total_cycles + 128 (fixed, no timer)
     let target = mcu.next_event_cycle;
-    assert!(target > 0 && target < u64::MAX, "Mode 0 TX must schedule an event");
+    assert_eq!(target, 8, "Mode 0 TX must schedule at 8 machine cycles");
 
-    // Run to the event
     mcu.run_cycles(target - mcu.total_cycles + 1);
     let scon = mcu.read_sfr(SCON);
     assert_ne!(scon & SCON_TI, 0, "TI must be set after UART Mode 0 TX complete");
 }
 
-/// UART Mode 0 RX: inject a byte, verify RI set after 128 cycles.
+/// UART Mode 0 RX: inject a byte, verify RI set after 8 cycles.
 #[test]
-fn uart_mode0_rx_128_cycles() {
+fn uart_mode0_rx_8_cycles() {
     let mut mcu = Mcu::new();
     mcu.write_sfr(SCON, 0x00 | 0x10); // Mode 0, REN=1
     assert!(mcu.uart_inject_rx(b'A'));
 
     let target = mcu.next_event_cycle;
-    assert!(target > 0 && target < u64::MAX, "Mode 0 RX must schedule an event");
+    assert_eq!(target, 8, "Mode 0 RX must schedule at 8 machine cycles");
 
     mcu.run_cycles(target - mcu.total_cycles + 1);
     let scon = mcu.read_sfr(SCON);
@@ -155,38 +152,59 @@ fn uart_mode0_rx_128_cycles() {
     assert_eq!(mcu.read_sfr(SBUF), b'A', "SBUF must read the received byte");
 }
 
-// ── UART Mode 2 (fixed baud, 11 × (SMOD?16:32) cycles) ───────────────
+// ── UART Mode 2 (fixed baud, ~59 / ~29 machine cycles for 11 bits) ────
 
-/// UART Mode 2 with SMOD=0: 11 × 32 = 352 machine cycles per byte.
+/// UART Mode 2 (SM=10 -> SCON bit7=1) with SMOD=0: ~59 machine cycles per byte.
 #[test]
-fn uart_mode2_tx_smod0_352_cycles() {
+fn uart_mode2_tx_smod0_59_cycles() {
     let mut mcu = Mcu::new();
-    mcu.write_sfr(SCON, 0b00_10_0000); // Mode 2, REN=0
+    mcu.write_sfr(SCON, 0b10_00_0000); // Mode 2 (SM0=1, SM1=0), REN=0
     mcu.write_sfr(PCON, 0x00);          // SMOD=0
     mcu.write_sfr(SBUF, 0xAA);
 
     let target = mcu.next_event_cycle;
-    assert!(target > 0 && target < u64::MAX, "Mode 2 TX must schedule an event");
+    assert_eq!(target, 59, "Mode 2 TX (SMOD=0) must schedule at 59 cycles");
 
     mcu.run_cycles(target - mcu.total_cycles + 1);
     let scon = mcu.read_sfr(SCON);
     assert_ne!(scon & SCON_TI, 0, "TI must be set after UART Mode 2 TX complete");
 }
 
-/// UART Mode 2 with SMOD=1: 11 × 16 = 176 machine cycles per byte.
+/// UART Mode 2 with SMOD=1: ~29 machine cycles per byte.
 #[test]
-fn uart_mode2_tx_smod1_176_cycles() {
+fn uart_mode2_tx_smod1_29_cycles() {
     let mut mcu = Mcu::new();
-    mcu.write_sfr(SCON, 0b00_10_0000);
+    mcu.write_sfr(SCON, 0b10_00_0000);
     mcu.write_sfr(PCON, 0x80); // SMOD=1
     mcu.write_sfr(SBUF, 0xBB);
 
     let target = mcu.next_event_cycle;
-    assert!(target > 0 && target < u64::MAX, "Mode 2 TX (SMOD=1) must schedule an event");
+    assert_eq!(target, 29, "Mode 2 TX (SMOD=1) must schedule at 29 cycles");
 
     mcu.run_cycles(target - mcu.total_cycles + 1);
     let scon = mcu.read_sfr(SCON);
     assert_ne!(scon & SCON_TI, 0, "TI must be set after UART Mode 2 TX (SMOD=1) complete");
+}
+
+#[test]
+fn external_pulse_mode2_reload_and_gate() {
+    let mut mcu = Mcu::new();
+    // T0 Mode 2 (auto-reload), C/T=1, GATE=1 -> TMOD = 0x0E
+    mcu.write_sfr(TMOD, 0x0E);
+    mcu.write_sfr(TH0, 0x80);
+    mcu.write_sfr(TL0, 0xFF);
+    mcu.write_sfr(TCON, TCON_TR0);
+
+    // P3.2 (INT0) = 0 -> GATE blocks counting on P3.4 falling edge
+    mcu.set_port_external_in(3, 0xFB);
+    mcu.set_port_external_in(3, 0xEB);
+    assert_eq!(mcu.read_sfr(TL0), 0xFF, "GATE=1 and INT0=0 must inhibit T0 ext count");
+
+    // Release INT0 (P3.2=1) and trigger P3.4 falling edge -> wraps 0xFF -> reloads TH0(0x80) and sets TF0
+    mcu.set_port_external_in(3, 0xFF);
+    mcu.set_port_external_in(3, 0xEF);
+    assert_eq!(mcu.read_sfr(TL0), 0x80, "Mode 2 ext pulse must reload TL0 from TH0");
+    assert_ne!(mcu.read_sfr(TCON) & TCON_TF0, 0, "Mode 2 ext pulse overflow must set TF0");
 }
 
 // ── UART Mode 3 (11 bits incl. TB8/RB8, Timer-1 or Timer-2 driven) ──

@@ -32,6 +32,15 @@ pub struct GlobalVar {
     pub name: String,
     pub space: MemSpace,
     pub addr: u16,
+    pub size: u8,
+}
+
+/// 从 SDCC .cdb Symbol 记录 `name$0$0({N}...)` 提取字节尺寸（默认 1，限制 1..=4）
+fn parse_cdb_size(rest: &str) -> u8 {
+    let Some(open) = rest.find("({") else { return 1 };
+    let after = &rest[open + 2..];
+    let Some(close) = after.find('}') else { return 1 };
+    after[..close].parse::<u8>().map(|n| n.clamp(1, 4)).unwrap_or(1)
 }
 
 /// SDCC .cdb 调试信息解析后的映射表
@@ -51,7 +60,8 @@ impl DebugMap {
     /// 解析 SDCC --debug 生成的 .cdb 文件文本
     pub fn parse_cdb(cdb: &str) -> Self {
         let mut map = Self::default();
-        let mut sym_space: HashMap<String, MemSpace> = HashMap::new();
+        let mut sym_space: HashMap<String, (MemSpace, u8)> = HashMap::new();
+        let mut global_addrs: Vec<(String, u16)> = Vec::new();
         let mut func_starts: HashMap<String, u16> = HashMap::new();
         let mut func_ends: HashMap<String, u16> = HashMap::new();
 
@@ -82,39 +92,37 @@ impl DebugMap {
                 continue;
             }
 
-            // 2. 变量存储空间: S:G$sink$0$0({...}),D,0,0
+            // 2. 变量存储空间与字节宽度: S:G$sink$0$0({2}SI:U),E,0,0
+            //    排除函数记录 ({N}DF...) 与 SFR 记录 (space == 'I')
             if let Some(rest) = line.strip_prefix("S:G$") {
                 if let Some(name) = rest.split('$').next() {
-                    if let Some((_, after_paren)) = rest.split_once("),") {
+                    if let Some((type_part, after_paren)) = rest.split_once("),") {
+                        if type_part.contains("}DF") {
+                            continue;
+                        }
                         let space = match after_paren.as_bytes().first() {
-                            Some(b'D') | Some(b'E') | Some(b'I') => Some(MemSpace::Iram),
+                            Some(b'D') | Some(b'E') | Some(b'G') => Some(MemSpace::Iram),
                             Some(b'F') => Some(MemSpace::Xram),
                             Some(b'C') => Some(MemSpace::Code),
                             _ => None,
                         };
                         if let Some(sp) = space {
-                            sym_space.insert(name.to_string(), sp);
+                            sym_space.insert(name.to_string(), (sp, parse_cdb_size(rest)));
                         }
                     }
                 }
                 continue;
             }
 
-            // 3. 全局符号/函数起始地址: L:G$main$0$0:0048
+            // 3. 全局与静态函数起止范围 + 全局变量地址（支持乱序出现）
             if let Some(rest) = line.strip_prefix("L:G$") {
                 if let Some((meta, addr_hex)) = rest.split_once(':') {
                     if let (Some(name), Ok(addr)) = (
                         meta.split('$').next(),
                         u16::from_str_radix(addr_hex.trim(), 16),
                     ) {
-                        func_starts.insert(name.to_string(), addr);
-                        if let Some(&space) = sym_space.get(name) {
-                            map.globals.push(GlobalVar {
-                                name: name.to_string(),
-                                space,
-                                addr,
-                            });
-                        }
+                        func_starts.insert(format!("G:{name}"), addr);
+                        global_addrs.push((name.to_string(), addr));
                     }
                 }
             } else if let Some(rest) = line.strip_prefix("L:XG$") {
@@ -123,14 +131,32 @@ impl DebugMap {
                         meta.split('$').next(),
                         u16::from_str_radix(addr_hex.trim(), 16),
                     ) {
-                        func_ends.insert(name.to_string(), addr);
+                        func_ends.insert(format!("G:{name}"), addr);
+                    }
+                }
+            } else if let Some(rest) = line.strip_prefix("L:F") {
+                if let Some((meta, addr_hex)) = rest.split_once(':') {
+                    if let Ok(addr) = u16::from_str_radix(addr_hex.trim(), 16) {
+                        func_starts.insert(format!("F:{meta}"), addr);
+                    }
+                }
+            } else if let Some(rest) = line.strip_prefix("L:XF") {
+                if let Some((meta, addr_hex)) = rest.split_once(':') {
+                    if let Ok(addr) = u16::from_str_radix(addr_hex.trim(), 16) {
+                        func_ends.insert(format!("F:{meta}"), addr);
                     }
                 }
             }
         }
 
-        for (name, start) in func_starts {
-            if let Some(&end) = func_ends.get(&name) {
+        for (name, addr) in global_addrs {
+            if let Some(&(space, size)) = sym_space.get(&name) {
+                map.globals.push(GlobalVar { name, space, addr, size });
+            }
+        }
+
+        for (key, start) in func_starts {
+            if let Some(&end) = func_ends.get(&key) {
                 if end >= start {
                     map.func_ranges.push((start, end));
                 }
@@ -226,6 +252,28 @@ L:C$main.c$12$1_0$5:50
         // CRT0 区域（不在任何函数范围内）无源码位置
         assert_eq!(m.lookup_pc(0x0010), None);
         assert_eq!(m.globals.len(), 1);
+        assert_eq!(m.globals[0].size, 1);
         assert!(DebugMap::default().is_empty());
+    }
+
+    #[test]
+    fn parse_static_functions_out_of_order_globals_and_sizes() {
+        let cdb = "\
+L:G$word_var$0_0$0:20
+S:G$word_var$0_0$0({2}SI:U),E,0,0
+S:G$P1$0_0$0({1}SC:U),I,0,0
+L:G$P1$0_0$0:90
+L:Fmod$helper$0$0:80
+L:XFmod$helper$0$0:8F
+L:C$main.c$3$0_0$1:80
+";
+        let m = DebugMap::parse_cdb(cdb);
+        // SFR (space I) 不计入 Watch 变量；L: 先于 S: 的 2 字节变量可正常解析
+        assert_eq!(m.globals.len(), 1);
+        assert_eq!(m.globals[0].name, "word_var");
+        assert_eq!(m.globals[0].size, 2);
+        // static 函数范围内 PC 可定位源码行
+        assert_eq!(m.lookup_pc(0x84).map(|l| l.line), Some(3));
+        assert_eq!(m.lookup_pc(0x90), None);
     }
 }

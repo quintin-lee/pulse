@@ -34,7 +34,13 @@ pub fn pack_frame(mcu: &mut Mcu, last_status: u8) -> Vec<u8> {
     out.push(last_status);
     out.push(mcu.irq_active_mask);
     out.extend_from_slice(&mcu.iram);
-    out.extend_from_slice(&mcu.sfr);
+    let mut sfr_snap = mcu.sfr;
+    sfr_snap[0x00] = mcu.ports[0].read_pin();
+    sfr_snap[0x10] = mcu.ports[1].read_pin();
+    sfr_snap[0x20] = mcu.ports[2].read_pin();
+    sfr_snap[0x30] = mcu.ports[3].read_pin();
+    sfr_snap[0x19] = mcu.uart.rx_buf;
+    out.extend_from_slice(&sfr_snap);
 
     for ev in events {
         out.extend_from_slice(&ev.cycle_offset.to_le_bytes());

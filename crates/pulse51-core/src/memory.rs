@@ -121,6 +121,7 @@ impl Mcu {
             P1 => self.ports[1].read_pin(),
             P2 => self.ports[2].read_pin(),
             P3 => self.ports[3].read_pin(),
+            SBUF => self.uart.rx_buf,
             _ => self.sfr[(addr - 0x80) as usize],
         }
     }
@@ -169,12 +170,19 @@ impl Mcu {
                     P2 => 2,
                     _ => 3,
                 };
+                if idx == 3 {
+                    self.sync_timers();
+                }
                 let old_pin = self.ports[idx].read_pin();
                 self.ports[idx].latch = val;
                 let new_pin = self.ports[idx].read_pin();
                 if old_pin != new_pin {
                     let offset = (self.total_cycles - self.frame_start_cycle) as u32;
                     self.events.push(offset, EventKind::PinChange, idx as u8, new_pin);
+                    if idx == 3 {
+                        self.update_ext_pulse_counters();
+                        self.recalc_next_event_cycle();
+                    }
                 }
             }
             ACC => {
