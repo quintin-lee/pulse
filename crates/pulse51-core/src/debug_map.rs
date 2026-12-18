@@ -161,4 +161,71 @@ impl DebugMap {
     pub fn addr_for_line(&self, file: &str, line: u32) -> Option<u16> {
         self.line_to_addr.get(&(file.to_string(), line)).copied()
     }
+
+    /// 是否未加载任何源码行映射
+    pub fn is_empty(&self) -> bool {
+        self.addr_lines.is_empty()
+    }
+
+    /// 出现在行号映射中的全部源文件（按名称排序、去重）
+    pub fn files(&self) -> Vec<String> {
+        let mut files: Vec<String> = self.line_to_addr.keys().map(|(f, _)| f.clone()).collect();
+        files.sort();
+        files.dedup();
+        files
+    }
+
+    /// 指定文件中可设断点的行及其首个 ROM 地址（按行号升序）
+    pub fn line_addrs(&self, file: &str) -> Vec<(u32, u16)> {
+        let mut v: Vec<(u32, u16)> = self
+            .line_to_addr
+            .iter()
+            .filter(|((f, _), _)| f == file)
+            .map(|((_, line), &addr)| (*line, addr))
+            .collect();
+        v.sort_unstable();
+        v
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CDB: &str = "\
+M:main
+F:G$main$0_0$0({2}DF,SV:S),Z,0,0,0,0,0
+S:G$counter$0_0$0({1}SC:U),E,0,0
+L:G$counter$0_0$0:8
+L:G$delay$0_0$0:30
+L:XG$delay$0_0$0:3F
+L:G$main$0_0$0:40
+L:XG$main$0_0$0:5F
+L:C$main.c$4$0_0$1:30
+L:C$main.c$5$1_0$2:34
+L:C$main.c$6$1_0$2:3E
+L:C$main.c$10$0_0$4:40
+L:C$main.c$12$1_0$5:43
+L:C$main.c$13$1_0$5:48
+L:C$main.c$12$1_0$5:50
+";
+
+    #[test]
+    fn parse_lines_files_and_lookup() {
+        let m = DebugMap::parse_cdb(CDB);
+        assert!(!m.is_empty());
+        assert_eq!(m.files(), vec!["main.c".to_string()]);
+        // 同一行多段代码取最小地址
+        assert_eq!(
+            m.line_addrs("main.c"),
+            vec![(4, 0x30), (5, 0x34), (6, 0x3E), (10, 0x40), (12, 0x43), (13, 0x48)]
+        );
+        assert_eq!(m.addr_for_line("main.c", 12), Some(0x43));
+        assert_eq!(m.lookup_pc(0x49).map(|l| l.line), Some(13));
+        assert_eq!(m.lookup_pc(0x52).map(|l| l.line), Some(12));
+        // CRT0 区域（不在任何函数范围内）无源码位置
+        assert_eq!(m.lookup_pc(0x0010), None);
+        assert_eq!(m.globals.len(), 1);
+        assert!(DebugMap::default().is_empty());
+    }
 }

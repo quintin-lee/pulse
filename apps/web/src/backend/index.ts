@@ -12,3 +12,10 @@ export function createSimulatorBackend(): SimulatorBackend {
 
 export { TauriSimulatorBackend, WasmSimulatorBackend };
 export type { FramePayload, HexLoadedInfo, SimulatorBackend };
+export type {
+  CompileResult,
+  DebugInfo,
+  SourceFile,
+  SourceLoc,
+  SourceStepMode,
+} from "./tauriBackend";
