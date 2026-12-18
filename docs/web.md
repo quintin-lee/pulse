@@ -14,9 +14,9 @@ apps/web/
     ├── main.tsx          # Preact 渲染入口
     ├── App.tsx           # 主应用：后端初始化、画布、控制按钮、寄存器面板、固件/示例加载
     ├── examples/
-    │   ├── firmware.ts   # 5 个内置示例固件（内嵌 Intel HEX 文本）
-    │   ├── src/          # 示例 C 源文件（sdcc 编译）
-    │   └── bin/          # 编译产物 .ihx（提交前由 C 源重新生成）
+    │   ├── firmware.ts   # 5 个内置示例固件（内嵌 .ihx + .c + .cdb 调试映射）
+    │   ├── src/          # 示例 C 源文件（sdcc --debug 编译）
+    │   └── bin/          # 编译产物 .ihx + .cdb（由 C 源重新生成）
     ├── backend/
     │   ├── index.ts      # 后端工厂 (Wasm vs Tauri 自动选择) + SimulatorBackend 统一接口
     │   ├── protocol.ts   # 二进制协议 TS 类型 + 解码器
@@ -162,7 +162,7 @@ export interface VirtualDevice {
 - 记录 `PinChange` 事件的边沿，按 `cycleOffset` 排序放入滚动时间窗口。
 - 默认窗口 `windowCycles = 10,000` 个机器周期。
 - 支持滚轮缩放时间轴（放大/缩小）。
-- 控制条 UI：通道触发选择（`P?.0..7`）、触发边沿（上升/下降沿）、单次触发 Arm / 冻结 / 恢复、时间窗口缩放按钮、鼠标悬停十字光标显示周期差 `Δcycles / Δms`。
+- 控制条 UI：端口切换按钮（`P0`–`P3` 循环切换监测端口）、通道触发选择（`P?.0..7`）、触发边沿（上升/下降沿）、单次触发 Arm / 冻结 / 恢复、时间窗口缩放按钮、鼠标悬停十字光标显示 `cycles` 与等效毫秒（靠近视口边缘自动翻转防裁切）。
 
 ### 4.3 LCD1602 字符液晶 (`lcd1602.ts`)
 
@@ -201,18 +201,18 @@ export interface VirtualDevice {
 3. 绑定后端回调：`onReady` / `onFrame` / `onBreakpoint` / `onError` / `onUartTx`。
 4. 渲染控制按钮栏（运行 / 暂停 / 单步 / 复位）和 PC / 断点状态栏。
 5. 处理画布指针交互（矩阵键盘/按键/拨码点击）与滚轮缩放（逻辑分析仪）。
-6. 工具栏：内置示例固件下拉（自动切换推荐板卡）、本地 `.hex`/`.ihx` 文件选择、拖拽导入 `.json`/`.hex`/`.ihx`/`.c`/`.cdb`。
+6. 工具栏：内置示例固件下拉（自动切换推荐板卡并同步载入内嵌 C 源码与 `.cdb` 调试映射）、本地 `.hex`/`.ihx` 文件选择、拖拽导入 `.json`/`.hex`/`.ihx`/`.c`/`.cdb`、运行/暂停/单步按钮随运行状态自动禁用切换、PC 与晶振/倍率实时显示，以及桌面端 SDCC 编译诊断日志展示框。
 
 ## 5.5 寄存器面板 (`components/RegisterPanel.tsx`)
 
-右侧固定宽度（340px）的实时监视面板，与画布并排布局，每帧由 `onFrame` 回调驱动 `lastSnapshot` 状态更新。
+右侧（420px 标签页栏中的 **寄存器/内存** 标签）的实时监视面板，与画布并排布局，每帧由 `onFrame` 回调驱动 `lastSnapshot` 状态更新。
 
 **监视项**（变化时黄闪高亮）：
-- **核心寄存器**：PC、ACC(A)、B、SP、DPTR（DPH:DPL 拼接）
-- **PSW 位拆解**：CY / AC / F0 / RS1 / RS0 / OV / – / P（8 格彩色方块）
+- **核心寄存器**：PC、ACC(A)、B、SP、DPTR（DPH:DPL 拼接，暂停态双击可直接写入 16 位地址）
+- **PSW 位拆解**：CY / AC / F0 / RS1 / RS0 / OV / – / P（8 格彩色方块；暂停态点击可翻转可写控制位）
 - **寄存器组**：当前组 R0–R7（IRAM `bank*8..bank*8+7`，bank = `(PSW>>3)&3`）
 - **端口**：P0–P3 Pin / Latch 双行，8 位二进制 + 十六进制
-- **核心 SFR**：SP / PCON / TMOD / TCON / TH0 / TL0 / TH1 / TL1 / SCON / IE / IP（双击可改，暂停态）
+- **核心 SFR**：SP / PCON / TMOD / TCON / TH0 / TL0 / TH1 / TL1 / SCON / IE / IP / T2CON / RCAP2H / RCAP2L / TH2 / TL2（双击可改，暂停态）
 - **中断活动掩码**：bit0=INT0, bit1=INT1, bit2=T0, bit3=T1, bit4=UART
 - **统计**：累计机器周期、等效时间（12T 时钟换算）、实际 FPS（每秒采样）
 
@@ -251,7 +251,7 @@ export interface VirtualDevice {
 
 ## 5.7 内存查看器 (`components/MemoryPanel.tsx`)
 
-右侧固定宽度（340px）列中，位于 RegisterPanel 下方的内存查看面板，支持 4 个内存空间的实时监视与暂停态编辑。
+右侧 **寄存器/内存** 标签页中位于 RegisterPanel 下方的内存查看面板，支持 4 个内存空间的实时监视与暂停态编辑。
 
 **空间 Tab 切换**：
 | Tab | 大小 | 数据来源 | 说明 |
@@ -278,7 +278,7 @@ export interface VirtualDevice {
 
 ## 5.8 串口终端 (`components/UartPanel.tsx`)
 
-右侧固定宽度（340px）列中，位于 MemoryPanel 下方的串口终端面板，支持实时收发监视与双向交互。
+右侧 **串口终端** 标签页中的面板，常驻挂载（CSS 切换显隐）避免切换标签丢失历史日志；非激活标签期间收到新 TX 数据时在标签页头显示未读字节角标，切回后自动清零。
 
 **数据来源与订阅**：
 - 挂载时接管 `backend.onUartTx`（链式保留旧回调），按实际收发时间顺序合并记录到日志列表（上限 500 条滚动窗口），青色 `»` 标注宿主发送（RX），`«` 标注 MCU 发送（TX）。
@@ -310,16 +310,17 @@ export interface VirtualDevice {
 
 ## 5.9 源码调试 + Watch (`components/SourceDebugPanel.tsx`)
 
-右侧固定宽度（340px）列中，位于 UartPanel 下方的 C 源码级调试面板，支持行断点、源码单步、全局变量实时监视。
+右侧 **源码/Watch** 标签页中的 C 源码级调试面板，支持可设断点行圆点提示、行断点、源码单步、全局变量实时监视。
 
 **数据来源与入口**：
-- **C 源码文本**：Web 端拖入 `.c` 文件（`cSource`/`cFile` 由 App.tsx 维护）；Tauri 端通过工具栏 **⚙ 编译 .c** 按钮或直接拖入 `.c` 文件触发 `sim_compile_and_load_c` 并自动读取关联的多个 `.c` 源码文件。
-- **Watch 全局变量**：拉取 `name\tspace\tADDR\tsize`（支持 1–4 字节小端拼值）；运行态不频繁轮询 XRAM/ROM，暂停/单步时即时更新。
-- **`.cdb` 映射**：`backend.loadCdb()` 已加载（Web 端拖入 `.cdb`，Tauri 端 `sim_compile_and_load_c` 自动完成）；`cdbLoaded` 标记驱动行号高亮与断点可用性。
+- **C 源码文本**：内置 5 个示例固件自带源码与 `.cdb` 映射；Web 端支持拖入 `.c` + `.cdb` + `.ihx`；Tauri 端通过工具栏 **⚙ 编译 .c** 按钮或直接拖入 `.c` 文件触发 `sim_compile_and_load_c` 并自动读取关联的多个 `.c` 源码文件。
+- **Watch 全局变量**：拉取 `name\tspace\tADDR\tsize`（支持 1–4 字节小端拼值，十六进制按变量宽度补零显示）；运行态不频繁轮询 XRAM/ROM，暂停/单步时即时更新。
+- **`.cdb` 映射**：`backend.loadCdb()` 已加载（内置示例自动加载、Web 端拖入 `.cdb`、Tauri 端 `sim_compile_and_load_c` 自动完成）；`cdbLoaded` 标记驱动行号高亮与可设断点行提示（`validLines`）。
 - **当前 C 行**：`backend.lookupPc(pc)` 返回 `file\tline`，属于当前 `.c` 文件时高亮并自动 `scrollIntoView`。
 
 **调试交互**：
-- 点击源码行号区调用 `backend.toggleSourceBreakpoint(file, line, enabled)`；返回 `0xFFFF` 表示该行无 ROM 映射，前端自动回滚。
+- 行号区对可设断点的行显示淡灰圆点提示；点击可设断点行调用 `backend.toggleSourceBreakpoint(file, line, enabled)`（不可映射行仅选中查看）。
+- 清空全部断点或重载固件时通过 `bpResetRev` 同步清除行断点红点镜像。
 - 工具栏提供 **Step Into (F11) / Step Over (F10) / Step Out (Shift+F11)** 按钮，调用 `backend.stepSource(0|1|2)`（仅暂停态可用）。
 
 **Watch 全局变量**：
