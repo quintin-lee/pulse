@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
-import type { CpuSnapshot, SimulatorBackend } from "../backend/index";
+import type { CpuSnapshot, McuProfileInfo, SimulatorBackend } from "../backend/index";
 import DarkSelect from "./DarkSelect";
 
 /**
@@ -7,6 +7,7 @@ import DarkSelect from "./DarkSelect";
  * SCON 0x98 → idx 0x18, TH1 0x8D → idx 0x0D, PCON 0x87 → idx 0x07,
  * TMOD 0x89 → idx 0x09, TL1 0x8B → idx 0x0B
  */
+const IDX_AUXR = 0x8e - 0x80;
 const IDX_SCON = 0x98 - 0x80;
 const IDX_TH1 = 0x8d - 0x80;
 const IDX_PCON = 0x87 - 0x80;
@@ -22,18 +23,22 @@ const T2CON_RCLK_TCLK = 0x30;
 const STD_BAUD = [300, 600, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400];
 
 /**
- * 根据 SCON 模式 / Timer1 / Timer2 / PCON.SMOD / 振荡频率推断 UART 波特率。
+ * 根据 SCON 模式 / Timer1 / Timer2 / PCON.SMOD / AUXR / 振荡频率推断 UART 波特率。
  */
 function inferBaudRate(
   snapshot: CpuSnapshot,
   clockHz: number,
   cyclesPerMachine = 12,
+  mcuProfile?: McuProfileInfo | null,
 ): { label: string; value: number | null; mode: string } {
   const scon = snapshot.sfr[IDX_SCON];
   const mode = (scon >> 6) & 3;
   const smod = (snapshot.sfr[IDX_PCON] & PCON_SMOD) !== 0;
   const t1Mode = (snapshot.sfr[IDX_TMOD] >> 4) & 3;
   const t2con = snapshot.sfr[IDX_T2CON];
+  const auxr = snapshot.sfr[IDX_AUXR];
+  const hasTimer2 = mcuProfile?.features.hasTimer2 ?? true;
+  const has1tTimers = mcuProfile?.features.has1tTimers ?? false;
 
   switch (mode) {
     case 2: {
@@ -43,7 +48,7 @@ function inferBaudRate(
     }
     case 1:
     case 3: {
-      if ((t2con & T2CON_RCLK_TCLK) !== 0) {
+      if (hasTimer2 && (t2con & T2CON_RCLK_TCLK) !== 0) {
         const rcap2 = (snapshot.sfr[IDX_RCAP2H] << 8) | snapshot.sfr[IDX_RCAP2L];
         const period = 65536 - rcap2;
         const value = clockHz / (32 * period);
@@ -59,17 +64,20 @@ function inferBaudRate(
       const th1 = snapshot.sfr[IDX_TH1];
       const period = 256 - th1;
       const ovfPerBit = smod ? 16 : 32;
-      const machineHz = clockHz / cyclesPerMachine;
-      const value = machineHz / (period * ovfPerBit);
+      const t1Div = has1tTimers ? ((auxr & 0x40) !== 0 ? 1 : 12) : cyclesPerMachine;
+      const timerHz = clockHz / t1Div;
+      const value = timerHz / (period * ovfPerBit);
+      const t1Tag = has1tTimers && (auxr & 0x40) !== 0 ? ", T1x12=1" : "";
       return {
         label: fmtBps(value),
         value,
-        mode: `Mode ${mode}（T1 Mode 2, TH1=0x${th1.toString(16).toUpperCase().padStart(2, "0")}${smod ? ", SMOD=1" : ""}）`,
+        mode: `Mode ${mode}（T1 Mode 2, TH1=0x${th1.toString(16).toUpperCase().padStart(2, "0")}${smod ? ", SMOD=1" : ""}${t1Tag}）`,
       };
     }
     default: {
-      // Mode 0：同步移位寄存器，固定 fosc / 12
-      const value = clockHz / 12;
+      // Mode 0：同步移位寄存器，默认 fosc/12（STC12 UART_M0x6=1 时为 fosc/2）
+      const m0Div = has1tTimers && (auxr & 0x20) !== 0 ? 2 : 12;
+      const value = clockHz / m0Div;
       return { label: fmtBps(value), value, mode: "Mode 0（同步移位）" };
     }
   }
@@ -107,6 +115,7 @@ interface Props {
   backend: SimulatorBackend;
   snapshot: CpuSnapshot | null;
   clockHz: number;
+  mcuProfile?: McuProfileInfo | null;
   onTxBytes?: (count: number) => void;
 }
 
@@ -117,7 +126,7 @@ interface UartEntry {
   text?: string;
 }
 
-export default function UartPanel({ backend, snapshot, clockHz, onTxBytes }: Props) {
+export default function UartPanel({ backend, snapshot, clockHz, mcuProfile, onTxBytes }: Props) {
   /** 按收发时间顺序合并存储 TX 与 RX 记录 */
   const [entries, setEntries] = useState<UartEntry[]>([]);
   const nextIdRef = useRef(1);
@@ -241,7 +250,7 @@ export default function UartPanel({ backend, snapshot, clockHz, onTxBytes }: Pro
   }, []);
 
   /** 波特率推断（随 snapshot 每帧刷新） */
-  const baud = snapshot ? inferBaudRate(snapshot, clockHz, backend.cyclesPerMachine) : null;
+  const baud = snapshot ? inferBaudRate(snapshot, clockHz, backend.cyclesPerMachine, mcuProfile) : null;
 
   /** TX 日志渲染：按当前视图转换（文本视图使用非 fatal 解码避免半字中断） */
   const renderTxLine = useCallback(

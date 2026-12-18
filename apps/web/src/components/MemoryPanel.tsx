@@ -1,15 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "preact/hooks";
-import type { CpuSnapshot, SimulatorBackend } from "../backend/index";
+import { useCallback, useEffect, useState } from "preact/hooks";
+import type { CpuSnapshot, McuProfileInfo, SimulatorBackend } from "../backend/index";
+import { formatMemorySize } from "../backend/mcu";
 
 type MemSpace = "iram" | "sfr" | "xram" | "rom";
 
 const SPACES: MemSpace[] = ["iram", "sfr", "xram", "rom"];
-const SPACE_LABELS: Record<MemSpace, string> = {
-  iram: "IRAM (256B)",
-  sfr:  "SFR (128B)",
-  xram: "XRAM (64KB)",
-  rom:  "ROM (64KB)",
-};
 const PAGE_SIZE = 256;
 const COLS = 8;
 
@@ -44,6 +39,7 @@ interface Props {
   backend: SimulatorBackend;
   snapshot: CpuSnapshot | null;
   running: boolean;
+  mcuProfile?: McuProfileInfo | null;
   revision?: number;
   onSnapshotRefresh?: (snap: CpuSnapshot) => void;
 }
@@ -52,6 +48,7 @@ export default function MemoryPanel({
   backend,
   snapshot,
   running,
+  mcuProfile,
   revision = 0,
   onSnapshotRefresh,
 }: Props) {
@@ -62,6 +59,31 @@ export default function MemoryPanel({
   const [editingAddr, setEditingAddr] = useState<number | null>(null);
   const [editVal, setEditVal] = useState("");
   const [jumpAddr, setJumpAddr] = useState("");
+
+  const iramSize = mcuProfile?.iramSize ?? 256;
+  const romSize = mcuProfile?.romSize ?? 65536;
+  const xramSize = mcuProfile?.xramSize ?? 65536;
+  const hasExtBus = mcuProfile?.hasExternalBus ?? true;
+  const spaceLabels: Record<MemSpace, string> = {
+    iram: `IRAM (${formatMemorySize(iramSize)})`,
+    sfr: "SFR (128B)",
+    xram: `XRAM (${xramSize > 0 ? formatMemorySize(xramSize) : hasExtBus ? "外部" : "0B"})`,
+    rom: `ROM (${formatMemorySize(romSize)})`,
+  };
+  const maxPage =
+    space === "rom"
+      ? hasExtBus
+        ? 255
+        : Math.max(0, Math.ceil(romSize / PAGE_SIZE) - 1)
+      : space === "xram"
+      ? hasExtBus
+        ? 255
+        : Math.max(0, Math.ceil(xramSize / PAGE_SIZE) - 1)
+      : 0;
+
+  useEffect(() => {
+    setPage((p) => Math.min(p, maxPage));
+  }, [maxPage]);
 
   // IRAM/SFR 直接来自 snapshot（实时，无异步）
   const iramData = snapshot?.iram ?? null;
@@ -144,37 +166,33 @@ export default function MemoryPanel({
     } else if (space === "sfr") {
       setPage(0);
     } else {
-      const pg = Math.min(Math.floor(v / PAGE_SIZE), 255);
+      const pg = Math.min(Math.floor(v / PAGE_SIZE), maxPage);
       setPage(pg);
     }
     setJumpAddr("");
-  }, [jumpAddr, space]);
+  }, [jumpAddr, space, maxPage]);
 
   /** 当前显示数据 */
   let displayData: Uint8Array | null = null;
   let displayBase = 0;
-  let displaySize = 0;
   if (space === "iram") {
     if (!iramData) return <PlaceholderPanel running={running} />;
-    displayData = iramData;
+    displayData = iramData.subarray(0, iramSize);
     displayBase = 0;
-    displaySize = 256;
   } else if (space === "sfr") {
     if (!sfrData) return <PlaceholderPanel running={running} />;
     displayData = sfrData;
     displayBase = 0x80;
-    displaySize = 128;
   } else {
     if (!data) return <PlaceholderPanel running={running} />;
     displayData = data;
     displayBase = page * PAGE_SIZE;
-    displaySize = PAGE_SIZE;
   }
 
   const rows = buildRows(displayData, displayBase);
 
   /** 高亮辅助 */
-  const isSpAddr = (addr: number) => space === "iram" && addr === spActual;
+  const isSpAddr = (addr: number) => space === "iram" && spActual < iramSize && addr === spActual;
   const isRBank = (addr: number) =>
     space === "iram" && addr >= bank * 8 && addr < bank * 8 + 8;
 
@@ -196,7 +214,7 @@ export default function MemoryPanel({
               cursor: "pointer",
             }}
           >
-            {SPACE_LABELS[sp]}
+            {spaceLabels[sp]}
           </button>
         ))}
       </div>
@@ -216,15 +234,15 @@ export default function MemoryPanel({
             ◀ 上页
           </button>
           <span style={{ fontSize: 11, color: "#94a3b8" }}>
-            页 {page} / 255（{fmtAddr4(page * PAGE_SIZE)}–{fmtAddr4(page * PAGE_SIZE + 255)}）
+            页 {page} / {maxPage}（{fmtAddr4(page * PAGE_SIZE)}–{fmtAddr4(page * PAGE_SIZE + 255)}）
           </span>
           <button
-            onClick={() => setPage((p) => Math.min(255, p + 1))}
-            disabled={page === 255}
+            onClick={() => setPage((p) => Math.min(maxPage, p + 1))}
+            disabled={page >= maxPage}
             style={{
               padding: "2px 6px", fontSize: 11, background: "#334155",
-              color: page === 255 ? "#475569" : "#cbd5e1",
-              border: "none", borderRadius: 3, cursor: page === 255 ? "default" : "pointer",
+              color: page >= maxPage ? "#475569" : "#cbd5e1",
+              border: "none", borderRadius: 3, cursor: page >= maxPage ? "default" : "pointer",
             }}
           >
             下页 ▶

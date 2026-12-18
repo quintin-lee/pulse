@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useCallback } from "preact/hooks";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { createSimulatorBackend, isTauriEnv, type SimulatorBackend, type CpuSnapshot, type FramePayload } from "./backend/index";
+import { createSimulatorBackend, isTauriEnv, type SimulatorBackend, type CpuSnapshot, type FramePayload, type McuProfileInfo } from "./backend/index";
+import { formatMemorySize } from "./backend/mcu";
 import { loadBoardFromConfig, type LoadedBoard } from "./board/loader";
 import { BOARD_PRESETS } from "./board/presets";
 import { validateBoardConfig, type BoardConfig } from "./board/schema";
@@ -47,6 +48,8 @@ export default function App() {
   const boardRef = useRef<LoadedBoard | null>(null);
   const boardInitRef = useRef(false);
   const [backend, setBackend] = useState<SimulatorBackend | null>(null);
+  const [mcuProfiles, setMcuProfiles] = useState<McuProfileInfo[]>([]);
+  const [mcuProfile, setMcuProfile] = useState<McuProfileInfo | null>(null);
   const [presetId, setPresetId] = useState<string | null>(null);
   const [exampleId, setExampleId] = useState<string>("");
   const [dragActive, setDragActive] = useState(false);
@@ -89,16 +92,26 @@ export default function App() {
   const [validSourceLines, setValidSourceLines] = useState<Map<string, ReadonlySet<number>>>(new Map());
   const desktopMode = isTauriEnv();
 
-  /** 加载板卡到画布；保留后端实例，仅重建虚拟外设 */
+  /** 加载板卡到画布；保留后端实例，仅重建虚拟外设并切换 MCU 型号 */
   const applyBoardConfig = useCallback(
-    (config: BoardConfig, id: string | null) => {
+    async (config: BoardConfig, id: string | null) => {
       const canvas = canvasRef.current!;
       const sim = simRef.current!;
       if (boardRef.current) boardRef.current.dispose();
 
+      let activeProfile: McuProfileInfo | null = null;
+      let modelWarning = "";
+      try {
+        activeProfile = await sim.setMcuModel(config.mcu.model);
+        setMcuProfile(activeProfile);
+      } catch (err) {
+        modelWarning = err instanceof Error ? err.message : String(err);
+      }
+
       sim.clockHz = config.mcu.clockHz;
-      sim.cyclesPerMachine =
-        config.mcu.clockMode === "1T" ? 1 : config.mcu.clockMode === "6T" ? 6 : 12;
+      sim.cyclesPerMachine = activeProfile
+        ? activeProfile.cyclesPerMachine
+        : config.mcu.clockMode === "1T" ? 1 : config.mcu.clockMode === "6T" ? 6 : 12;
 
       const loaded = loadBoardFromConfig(canvas, config, {
         clockHz: sim.clockHz,
@@ -109,15 +122,21 @@ export default function App() {
       boardRef.current = loaded;
 
       setPresetId(id);
+      setRunning(false);
+      setFirmwareRev((r) => r + 1);
+      const mcuLabel = activeProfile ? activeProfile.name : config.mcu.model;
+      const modeLabel = activeProfile ? activeProfile.clockMode : config.mcu.clockMode;
       setStatus(
-        `已加载板卡: ${config.name} (${config.mcu.clockHz / 1e6}MHz ${config.mcu.clockMode})`,
+        modelWarning
+          ? `已加载板卡: ${config.name}（MCU 提示: ${modelWarning}）`
+          : `已加载板卡: ${config.name} (${mcuLabel} · ${config.mcu.clockHz / 1e6}MHz ${modeLabel})`,
       );
     },
     [],
   );
 
   const loadBoard = useCallback(
-    (id: string) => {
+    async (id: string) => {
       const sim = simRef.current;
       if (!sim || !canvasRef.current) return;
       const config = BOARD_PRESETS[id];
@@ -126,9 +145,35 @@ export default function App() {
         setPresetId(null);
         return;
       }
-      applyBoardConfig(config, id);
+      await applyBoardConfig(config, id);
     },
     [applyBoardConfig],
+  );
+
+  /** 在不更换外设板卡的前提下切换 MCU 型号（保留当前固件并复位） */
+  const handleSelectMcu = useCallback(
+    async (modelId: string) => {
+      const sim = simRef.current;
+      if (!sim || !modelId) return;
+      try {
+        setRunning(false);
+        const profile = await sim.setMcuModel(modelId);
+        sim.clockHz = profile.defaultClockHz;
+        sim.cyclesPerMachine = profile.cyclesPerMachine;
+        boardRef.current?.setClockConfig(sim.clockHz, sim.cyclesPerMachine);
+        boardRef.current?.renderer.reset();
+        boardRef.current?.syncInputs();
+        clearAllBpsOnReload();
+        setMcuProfile(profile);
+        setFirmwareRev((r) => r + 1);
+        setStatus(
+          `已切换 MCU: ${profile.name} (${profile.clockMode}, ${formatMemorySize(profile.romSize)} ROM / ${formatMemorySize(profile.iramSize)} IRAM)`,
+        );
+      } catch (err) {
+        setStatus(`MCU 切换失败: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [clearAllBpsOnReload],
   );
 
   /** 拖拽导入自定义 board.json */
@@ -144,7 +189,7 @@ export default function App() {
         const text = await file.text();
         const config = JSON.parse(text) as BoardConfig;
         const { warnings } = validateBoardConfig(config);
-        applyBoardConfig(config, null);
+        await applyBoardConfig(config, null);
         if (warnings.length > 0) {
           setStatus(
             `已导入板卡: ${config.name}（共享引脚提示：${warnings.join("；")}）`,
@@ -354,7 +399,7 @@ export default function App() {
       const ex = EXAMPLE_FIRMWARE.find((e) => e.id === id);
       if (!ex) return;
       if (ex.recommendedBoard && ex.recommendedBoard !== presetId) {
-        loadBoard(ex.recommendedBoard);
+        await loadBoard(ex.recommendedBoard);
       }
       try {
         setRunning(false);
@@ -516,14 +561,28 @@ export default function App() {
 
     sim.onReady = () => {
       setStatus("就绪");
-      sim.reset();
-      if (!boardInitRef.current && canvasRef.current) {
-        boardInitRef.current = true;
-        const config = BOARD_PRESETS[PRESET_IDS[0]];
-        if (config) {
-          loadBoard(PRESET_IDS[0]);
+      void (async () => {
+        try {
+          const list = await sim.listMcuProfiles();
+          setMcuProfiles(list);
+        } catch {
+          // 忽略列表获取失败，不影响后续初始化
         }
-      }
+        if (!boardInitRef.current && canvasRef.current) {
+          boardInitRef.current = true;
+          const config = BOARD_PRESETS[PRESET_IDS[0]];
+          if (config) {
+            await loadBoard(PRESET_IDS[0]);
+            return;
+          }
+        }
+        sim.reset();
+        try {
+          setMcuProfile(await sim.getMcuProfile());
+        } catch {
+          // ignore
+        }
+      })();
     };
 
     sim.onFrame = (payload: FramePayload) => {
@@ -586,7 +645,7 @@ export default function App() {
                 const jsonText = await sim.readBoardJson(path);
                 const config = JSON.parse(jsonText) as BoardConfig;
                 const { warnings } = validateBoardConfig(config);
-                applyBoardConfig(config, null);
+                await applyBoardConfig(config, null);
                 if (warnings.length > 0) {
                   setStatus(`已导入板卡: ${config.name}（共享引脚提示：${warnings.join("；")}）`);
                 }
@@ -694,12 +753,30 @@ export default function App() {
           <DarkSelect
             value={presetId ?? ""}
             placeholder="自定义板卡"
-            onChange={(id) => loadBoard(id)}
+            onChange={(id) => {
+              void loadBoard(id);
+            }}
             disabled={!backend}
-            minWidth={190}
+            minWidth={185}
             options={PRESET_IDS.map((id) => ({
               value: id,
               label: BOARD_PRESETS[id].name,
+            }))}
+          />
+          {/* MCU 型号下拉 */}
+          <DarkSelect
+            value={mcuProfile?.id ?? ""}
+            placeholder="MCU 型号…"
+            onChange={(modelId) => {
+              void handleSelectMcu(modelId);
+            }}
+            disabled={!backend || mcuProfiles.length === 0}
+            minWidth={185}
+            title="切换目标 MCU 型号（保留当前固件并复位运行）"
+            options={mcuProfiles.map((p) => ({
+              value: p.id,
+              label: `${p.name} · ${p.clockMode}`,
+              title: `${p.vendor} | ${formatMemorySize(p.romSize)} ROM / ${formatMemorySize(p.iramSize)} IRAM / ${formatMemorySize(p.xramSize)} XRAM — ${p.description}`,
             }))}
           />
           <button
@@ -799,9 +876,18 @@ export default function App() {
           </div>
         )}
 
-        <div style={{ marginTop: 4, fontSize: 12, color: "#94a3b8" }}>
-          PC: 0x{pc.toString(16).toUpperCase().padStart(4, "0")}
-          {backend ? ` · ${(backend.clockHz / 1e6).toFixed(4).replace(/\.?0+$/, "")}MHz ${backend.cyclesPerMachine}T · ${speed}x` : ""}
+        <div style={{ marginTop: 4, fontSize: 12, color: "#94a3b8", display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          {mcuProfile && (
+            <span style={{ color: "#38bdf8", fontWeight: 500 }}>
+              MCU: {mcuProfile.name} ({mcuProfile.vendor} · {formatMemorySize(mcuProfile.romSize)} ROM / {formatMemorySize(mcuProfile.iramSize)} IRAM / {formatMemorySize(mcuProfile.xramSize)} XRAM{mcuProfile.features.hasTimer2 ? " · Timer2" : ""})
+            </span>
+          )}
+          <span>PC: 0x{pc.toString(16).toUpperCase().padStart(4, "0")}</span>
+          {backend && (
+            <span>
+              · {(backend.clockHz / 1e6).toFixed(4).replace(/\.?0+$/, "")}MHz {backend.cyclesPerMachine}T · {speed}x
+            </span>
+          )}
         </div>
 
         <canvas
@@ -889,6 +975,7 @@ export default function App() {
               backend={backend}
               snapshot={lastSnapshot}
               running={running}
+              mcuProfile={mcuProfile}
               onSpeedChange={setSpeed}
               onSnapshotRefresh={setLastSnapshot}
             />
@@ -900,6 +987,7 @@ export default function App() {
                 backend={backend}
                 snapshot={lastSnapshot}
                 running={running}
+                mcuProfile={mcuProfile}
                 revision={firmwareRev}
                 onSnapshotRefresh={setLastSnapshot}
               />
@@ -933,6 +1021,7 @@ export default function App() {
               backend={backend}
               snapshot={lastSnapshot}
               clockHz={backend.clockHz}
+              mcuProfile={mcuProfile}
               onTxBytes={handleUartTxBytes}
             />
           )}
@@ -943,6 +1032,7 @@ export default function App() {
           <h2 style={{ fontSize: 14, margin: 0, color: "#38bdf8" }}>使用说明</h2>
           <ul style={{ fontSize: 12, color: "#cbd5e1", lineHeight: "1.65", margin: 0, paddingLeft: 16 }}>
             <li><strong>虚拟外设：</strong> led-array、seven-seg-4、lcd1602、matrix-keypad、push-buttons（INT0/INT1/T0/T1）、dip-switch、buzzer、logic-analyzer（点击控制条 P0–P3 切换监测端口）</li>
+            <li><strong>MCU 型号切换：</strong> 顶部下拉支持实时切换 STC89C52RC（12T/6T）、AT89C51、AT89C52、STC12C5A60S2（1T）等芯片，切换后保留已加载固件并按芯片特性更新 SFR、IRAM、Timer2 与时钟分频</li>
             <li><strong>内置示例：</strong> 5 个经典 C 示例均内嵌源码与 .cdb 调试映射，加载后即可源码单步、设行断点与 Watch</li>
             <li><strong>本地固件：</strong> 拖拽 .hex/.ihx/.cdb/.c/.json 到画布，或点击“加载固件”按钮</li>
             <li><strong>桌面端编译：</strong> 点击“编译 .c”或直接拖入 .c 文件，调用本地 sdcc --debug 编译加载并显示编译诊断日志</li>
