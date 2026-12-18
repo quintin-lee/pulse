@@ -15,6 +15,7 @@ export class TauriSimulatorBackend {
   private prevTotalCycles = 0n;
 
   public clockHz = 11_059_200;
+  public cyclesPerMachine = 12;
   public speedMultiplier = 1.0;
 
   private textEncoder = new TextEncoder();
@@ -29,11 +30,11 @@ export class TauriSimulatorBackend {
 
   constructor() {
     listen<{ path: string; bytes: number }>("pulse51://hex-reloaded", (ev) => {
+      this.prevTotalCycles = 0n;
       this.onHexReloaded?.(ev.payload);
-      // 热重载后若处于暂停状态，立即拉取一帧最新复位快照刷新 UI
+      // 热重载后拉取最新复位快照刷新 UI（无论此前是否运行）
       if (!this.running) {
-        this.prevTotalCycles = 0n;
-        void this.pullFrame("sim_run_frame", { budget: 0 });
+        void this.pullFrame("sim_fetch_snapshot", {});
       }
     }).then((fn) => {
       this.unlistenReload = fn;
@@ -188,11 +189,9 @@ export class TauriSimulatorBackend {
     return invoke<string>("sim_get_globals");
   }
 
-  /** 按需拉取最新 404B 快照（零周期推进），供寄存器面板双击改值后局部刷新 */
+  /** 按需拉取最新 404B 快照（零周期推进，不清除事件） */
   public async fetchSnapshot(): Promise<CpuSnapshot> {
-    // 复用 sim_reset 命令路径会重置 MCU，不可行；这里用 budget=0 的 sim_run_frame
-    // 仅拉取当前快照不推进周期，与 fetchFrame 语义对齐
-    const buf = await invoke<ArrayBuffer>("sim_run_frame", { budget: 0 });
+    const buf = await invoke<ArrayBuffer>("sim_fetch_snapshot", {});
     const raw = new Uint8Array(buf);
     return decodeSnapshot(raw.subarray(0, SNAPSHOT_BYTES));
   }
@@ -203,10 +202,17 @@ export class TauriSimulatorBackend {
     this.lastTs = now;
 
     if (!this.inFlight && dtMs > 0) {
-      const budget = Math.max(1, Math.floor((dtMs * (this.clockHz / 12) / 1000) * this.speedMultiplier));
+      const budget = Math.max(
+        1,
+        Math.floor((dtMs * (this.clockHz / this.cyclesPerMachine) / 1000) * this.speedMultiplier),
+      );
       this.inFlight = true;
       invoke<ArrayBuffer>("sim_run_frame", { budget })
         .then((buf) => this.handleBinaryFrame(buf))
+        .catch((err: unknown) => {
+          this.pause();
+          this.onError?.(`仿真执行失败: ${String(err)}`);
+        })
         .finally(() => {
           this.inFlight = false;
         });

@@ -5,6 +5,7 @@ import type { WorkerCommand, WorkerMessage } from "./protocol";
 const SNAPSHOT_BYTES = 404;
 
 let sim: WasmSimulator | null = null;
+const pendingCommands: WorkerCommand[] = [];
 
 function post(msg: WorkerMessage, transfer: Transferable[] = []) {
   self.postMessage(msg, transfer);
@@ -26,22 +27,18 @@ function sendFrame(deltaCycles: number) {
   );
 }
 
-async function bootstrap() {
-  await init();
-  sim = new WasmSimulator();
-  post({ type: "ready" });
-  sendFrame(0);
-}
-
-self.onmessage = (e: MessageEvent<WorkerCommand>) => {
+function dispatchCommand(cmd: WorkerCommand) {
   if (!sim) return;
-  const cmd = e.data;
   try {
     switch (cmd.type) {
       case "loadHex": {
-        const bytes = sim.load_hex(cmd.hex);
-        post({ type: "loaded", bytes });
-        sendFrame(0);
+        try {
+          const bytes = sim.load_hex(cmd.hex);
+          post({ type: "loaded", reqId: cmd.reqId, bytes });
+          sendFrame(0);
+        } catch (err) {
+          post({ type: "loadError", reqId: cmd.reqId, message: String(err) });
+        }
         break;
       }
       case "reset":
@@ -93,8 +90,8 @@ self.onmessage = (e: MessageEvent<WorkerCommand>) => {
       }
       case "stepSource": {
         const status = sim.step_source(cmd.mode);
-        post({ type: "stepSource", reqId: cmd.reqId, status });
         sendFrame(0);
+        post({ type: "stepSource", reqId: cmd.reqId, status });
         break;
       }
       case "getGlobals": {
@@ -107,7 +104,6 @@ self.onmessage = (e: MessageEvent<WorkerCommand>) => {
         break;
       }
       case "fetchFrame": {
-        // 按需拉取最新快照（零周期推进），供寄存器监视器双击改值后局部刷新
         const frame = sim.take_frame();
         post(
           { type: "fetchFrame", reqId: cmd.reqId, snapshot: frame },
@@ -119,6 +115,24 @@ self.onmessage = (e: MessageEvent<WorkerCommand>) => {
   } catch (err) {
     post({ type: "error", message: String(err) });
   }
+}
+
+async function bootstrap() {
+  await init();
+  sim = new WasmSimulator();
+  post({ type: "ready" });
+  sendFrame(0);
+  while (pendingCommands.length > 0) {
+    dispatchCommand(pendingCommands.shift()!);
+  }
+}
+
+self.onmessage = (e: MessageEvent<WorkerCommand>) => {
+  if (!sim) {
+    pendingCommands.push(e.data);
+    return;
+  }
+  dispatchCommand(e.data);
 };
 
 bootstrap();

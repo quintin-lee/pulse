@@ -115,6 +115,26 @@ struct SourceLocDto {
     line: u32,
 }
 
+/// 加载固件时尝试加载同目录伴随的 .cdb 调试信息与 .c 源码
+fn load_companion_debug_info(inner: &mut SimInner, hex_path: &std::path::Path) {
+    let cdb_path = hex_path.with_extension("cdb");
+    if cdb_path.is_file() {
+        if let Ok(cdb) = std::fs::read_to_string(&cdb_path) {
+            inner.debug_map = DebugMap::parse_cdb(&cdb);
+        }
+    }
+    let same_c = hex_path.with_extension("c");
+    let parent_c = hex_path
+        .parent()
+        .and_then(|p| p.parent())
+        .and_then(|p| hex_path.file_stem().map(|s| p.join(s).with_extension("c")));
+    inner.c_source = if same_c.is_file() {
+        Some(same_c)
+    } else {
+        parent_c.filter(|p| p.is_file())
+    };
+}
+
 /// 加载本地 .hex 文件，并可选开启文件变更自动热重载
 #[tauri::command]
 fn sim_load_hex_file(
@@ -139,6 +159,7 @@ fn sim_load_hex_file(
         guard.rom_bytes = n;
         guard.debug_map = DebugMap::default();
         guard.c_source = None;
+        load_companion_debug_info(&mut guard, &target);
         guard.last_status = 0;
         pack_frame(&mut guard.mcu, 0)
     };
@@ -180,6 +201,7 @@ fn sim_load_hex_file(
                 let mut guard = shared_inner.lock().unwrap();
                 if let Ok(bytes) = guard.mcu.load_hex(&content) {
                     guard.rom_bytes = bytes;
+                    load_companion_debug_info(&mut guard, &target_file);
                     guard.last_status = 0;
                     let _ = app_handle.emit(
                         "pulse51://hex-reloaded",
@@ -462,7 +484,7 @@ fn write_register_or_mem(mcu: &mut Mcu, space: u8, addr: u16, value: u16) {
         }
         1 => {
             if (0x80..0x100).contains(&addr) {
-                mcu.sfr[(addr - 0x80) as usize] = value as u8;
+                mcu.write_sfr(addr as u8, value as u8);
             }
         }
         2 => {
@@ -482,7 +504,15 @@ fn sim_write_register_or_mem(space: u8, addr: u16, value: u16, state: State<'_, 
     write_register_or_mem(&mut guard.mcu, space, addr, value);
 }
 
-/// 获取 .cdb 全局变量表 TSV："name\tspace\taddr"
+/// 按需读取当前完整帧快照（零周期推进，不清除事件状态）
+#[tauri::command]
+fn sim_fetch_snapshot(state: State<'_, SimState>) -> Response {
+    let mut guard = state.inner.lock().unwrap();
+    let status = guard.last_status;
+    Response::new(pack_frame(&mut guard.mcu, status))
+}
+
+/// 获取 .cdb 全局变量表 TSV："name\tspace\taddr\tsize"
 #[tauri::command]
 fn sim_get_globals(state: State<'_, SimState>) -> String {
     let guard = state.inner.lock().unwrap();
@@ -493,7 +523,7 @@ fn sim_get_globals(state: State<'_, SimState>) -> String {
             MemSpace::Xram => "xram",
             MemSpace::Code => "rom",
         };
-        out.push_str(&format!("{}\t{}\t{:04X}\n", g.name, sp, g.addr));
+        out.push_str(&format!("{}\t{}\t{:04X}\t{}\n", g.name, sp, g.addr, g.size));
     }
     out
 }
@@ -530,6 +560,7 @@ pub fn run() {
             sim_debug_info,
             sim_read_memory,
             sim_write_register_or_mem,
+            sim_fetch_snapshot,
             sim_get_globals,
             sim_load_cdb,
         ])
@@ -638,6 +669,11 @@ mod tests {
 
         write_register_or_mem(&mut mcu, 1, 0x81, 0x42);
         assert_eq!(mcu.sfr[1], 0x42);
+        // 写 P1(0x90) 与 ACC(0xE0) 须走 write_sfr 触发锁存器与奇偶标志更新
+        write_register_or_mem(&mut mcu, 1, 0x90, 0x55);
+        assert_eq!(mcu.ports[1].latch, 0x55);
+        write_register_or_mem(&mut mcu, 1, 0xE0, 0x01);
+        assert_eq!(mcu.sfr[(0xD0 - 0x80) as usize] & 0x01, 0x01);
         // 非 SFR 地址应被忽略
         write_register_or_mem(&mut mcu, 1, 0x7F, 0x99);
         write_register_or_mem(&mut mcu, 1, 0x0100, 0x99);

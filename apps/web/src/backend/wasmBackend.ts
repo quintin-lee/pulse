@@ -15,13 +15,14 @@ export interface FramePayload {
 }
 
 type PendingReq =
-  | { kind: "disasm"; resolve: (v: string) => void }
-  | { kind: "readMemory"; resolve: (v: Uint8Array) => void }
-  | { kind: "lookupPc"; resolve: (v: string) => void }
-  | { kind: "toggleSourceBreakpoint"; resolve: (v: number) => void }
-  | { kind: "stepSource"; resolve: () => void }
-  | { kind: "getGlobals"; resolve: (v: string) => void }
-  | { kind: "fetchFrame"; resolve: (v: Uint8Array) => void };
+  | { kind: "loadHex"; resolve: () => void; reject: (err: Error) => void }
+  | { kind: "disasm"; resolve: (v: string) => void; reject?: (err: Error) => void }
+  | { kind: "readMemory"; resolve: (v: Uint8Array) => void; reject?: (err: Error) => void }
+  | { kind: "lookupPc"; resolve: (v: string) => void; reject?: (err: Error) => void }
+  | { kind: "toggleSourceBreakpoint"; resolve: (v: number) => void; reject?: (err: Error) => void }
+  | { kind: "stepSource"; resolve: () => void; reject?: (err: Error) => void }
+  | { kind: "getGlobals"; resolve: (v: string) => void; reject?: (err: Error) => void }
+  | { kind: "fetchFrame"; resolve: (v: Uint8Array) => void; reject?: (err: Error) => void };
 
 export class WasmSimulatorBackend {
   private worker: Worker;
@@ -34,8 +35,9 @@ export class WasmSimulatorBackend {
   /** 上一帧 totalCycles（用于计算真实 deltaCycles，复位时重置为 0） */
   private prevTotalCycles = 0n;
 
-  // 默认 11.0592MHz 12T（921,600 机器周期/秒），支持前端滑块动态变速
+  // 默认 11.0592MHz 12T（921,600 机器周期/秒），支持前端滑块与板卡配置动态变速
   public clockHz = 11_059_200;
+  public cyclesPerMachine = 12;
   public speedMultiplier = 1.0;
 
   private textEncoder = new TextEncoder();
@@ -62,22 +64,28 @@ export class WasmSimulatorBackend {
     kind: PendingReq["kind"],
     build: (reqId: number) => WorkerCommand,
     mapFn: (payload: Raw) => T,
+    timeoutMs = 5000,
   ): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       const reqId = ++this.reqCounter;
-      this.pendingReqs.set(reqId, {
-        kind,
-        resolve: (v: unknown) => {
-          resolve(mapFn(v as Raw));
-        },
-      } as PendingReq);
-      this.send(build(reqId));
-      setTimeout(() => {
+      const timer = setTimeout(() => {
         if (this.pendingReqs.has(reqId)) {
           this.pendingReqs.delete(reqId);
           reject(new Error(`request ${reqId} timeout`));
         }
-      }, 5000);
+      }, timeoutMs);
+      this.pendingReqs.set(reqId, {
+        kind,
+        resolve: (v: unknown) => {
+          clearTimeout(timer);
+          resolve(mapFn(v as Raw));
+        },
+        reject: (err: Error) => {
+          clearTimeout(timer);
+          reject(err);
+        },
+      } as PendingReq);
+      this.send(build(reqId));
     });
   }
 
@@ -86,6 +94,22 @@ export class WasmSimulatorBackend {
       case "ready":
         this.onReady?.();
         break;
+      case "loaded": {
+        const req = this.pendingReqs.get(msg.reqId);
+        if (req && req.kind === "loadHex") {
+          req.resolve();
+          this.pendingReqs.delete(msg.reqId);
+        }
+        break;
+      }
+      case "loadError": {
+        const req = this.pendingReqs.get(msg.reqId);
+        if (req && req.kind === "loadHex") {
+          req.reject?.(new Error(msg.message));
+          this.pendingReqs.delete(msg.reqId);
+        }
+        break;
+      }
       case "error":
         this.running = false;
         this.inFlight = false;
@@ -179,10 +203,14 @@ export class WasmSimulatorBackend {
     }
   }
 
-  public loadHex(hex: string) {
+  public loadHex(hex: string): Promise<void> {
     this.pause();
     this.prevTotalCycles = 0n;
-    this.send({ type: "loadHex", hex });
+    return this.withReq(
+      "loadHex",
+      (reqId) => ({ type: "loadHex", hex, reqId }),
+      () => undefined,
+    );
   }
 
   public play() {
@@ -288,6 +316,7 @@ export class WasmSimulatorBackend {
       "stepSource",
       (reqId) => ({ type: "stepSource", mode, reqId }),
       () => undefined,
+      15000,
     );
   }
 
@@ -316,7 +345,7 @@ export class WasmSimulatorBackend {
     this.lastTs = now;
 
     if (!this.inFlight && dtMs > 0) {
-      const cyclesPerMs = (this.clockHz / 12) / 1000;
+      const cyclesPerMs = (this.clockHz / this.cyclesPerMachine) / 1000;
       const budget = Math.max(1, Math.floor(dtMs * cyclesPerMs * this.speedMultiplier));
       this.inFlight = true;
       this.send({ type: "runFrame", budget });

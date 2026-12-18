@@ -5,6 +5,7 @@ import type { CpuSnapshot } from "./protocol";
 /** 统一前后端调试接口（WASM Worker 与 Tauri invoke 双实现，方法签名完全一致） */
 export interface SimulatorBackend {
   clockHz: number;
+  cyclesPerMachine: number;
   speedMultiplier: number;
 
   onReady?: () => void;

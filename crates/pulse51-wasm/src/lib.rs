@@ -107,8 +107,8 @@ impl WasmSimulator {
                 }
             }
             1 => {
-                if addr >= 0x80 && addr < 0x100 {
-                    self.mcu.sfr[(addr - 0x80) as usize] = value as u8;
+                if (0x80..0x100).contains(&addr) {
+                    self.mcu.write_sfr(addr as u8, value as u8);
                 }
             }
             2 => {
@@ -164,7 +164,7 @@ impl WasmSimulator {
             _ => SourceStepMode::Into,
         };
         let dbg = std::mem::take(&mut self.debug_map);
-        let status = match self.mcu.step_source(&dbg, m, 20_000) {
+        let status = match self.mcu.step_source(&dbg, m, 2_000_000) {
             RunStatus::BudgetReached => 0,
             RunStatus::BreakpointHit(_) => 1,
         };
@@ -173,7 +173,7 @@ impl WasmSimulator {
         status
     }
 
-    /// 返回 .cdb 解析出的全局变量表（TSV：name\tspace\taddr，space: D=iram F=xram C=code）
+    /// 返回 .cdb 解析出的全局变量表（TSV：name\tspace\taddr\tsize）
     pub fn get_globals(&self) -> String {
         let mut out = String::new();
         for g in &self.debug_map.globals {
@@ -182,7 +182,7 @@ impl WasmSimulator {
                 MemSpace::Xram => "xram",
                 MemSpace::Code => "rom",
             };
-            out.push_str(&format!("{}\t{}\t{:04X}\n", g.name, sp, g.addr));
+            out.push_str(&format!("{}\t{}\t{:04X}\t{}\n", g.name, sp, g.addr, g.size));
         }
         out
     }
