@@ -36,11 +36,16 @@ static void lcd_string(const char *s) {
 
 volatile unsigned char tick_100ms = 0;
 volatile unsigned int count = 0;
+static unsigned char t0_div = 0;
 
 void timer0_ISR(void) __interrupt(1) {
-    TH0 = 0x41;
-    TL0 = 0xE8;
-    tick_100ms++;
+    TH0 = 0x4C;   /* 50ms @ 12T/11.0592MHz */
+    TL0 = 0x00;
+    t0_div++;
+    if (t0_div >= 2) {
+        t0_div = 0;
+        tick_100ms++;
+    }
 }
 
 void main(void) {
@@ -61,10 +66,10 @@ void main(void) {
     lcd_command(0xC0);
     lcd_string("Cnt: ");
 
-    /* Timer0 100ms 节拍 */
+    /* Timer0 50ms × 2 = 100ms 节拍 */
     TMOD = 0x01;
-    TH0 = 0x41;
-    TL0 = 0xE8;
+    TH0 = 0x4C;
+    TL0 = 0x00;
     ET0 = 1;
     EA  = 1;
     TR0 = 1;

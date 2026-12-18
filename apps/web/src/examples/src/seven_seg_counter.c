@@ -11,6 +11,8 @@
 
 volatile unsigned int counter = 0;      /* 0..9999 */
 static unsigned char scan_idx = 0;
+static unsigned char t0_div = 0;
+static unsigned char t1_div = 0;
 
 /* 共阴极 7-seg 段码 (a..g,dp) -> bit0..bit7 */
 static const unsigned char SEG[] = {
@@ -25,16 +27,24 @@ static unsigned char digit_of(unsigned int n, unsigned char pos) {
 }
 
 void timer0_ISR(void) __interrupt(1) {
-    TH0 = 0x41;   /* 100ms @ 12T/11.0592MHz: 65536-100000 */
-    TL0 = 0xE8;
-    counter++;
-    if (counter > 9999) counter = 0;
+    TH0 = 0x4C;   /* 50ms @ 12T/11.0592MHz: 65536 - 46080 = 0x4C00 */
+    TL0 = 0x00;
+    t0_div++;
+    if (t0_div >= 2) {
+        t0_div = 0;
+        counter++;
+        if (counter > 9999) counter = 0;
+    }
 }
 
-void timer1_ISR(void) __interrupt(2) {
+void timer1_ISR(void) __interrupt(3) {
+    t1_div++;
+    if (t1_div < 4) return; /* 4 × ~0.27ms ≈ 1.08ms/位 */
+    t1_div = 0;
+
     /* 扫描一位：先灭全部位选与段码，再点亮当前位 */
     P0 = 0x00;
-    P2 = (P2 & 0xF0) | 0x0F;                    /* 位选全灭（低有效 -> 1=灭） */
+    P2 = (P2 & 0xF0) | 0x0F;                      /* 位选全灭（低有效 -> 1=灭） */
     P2 = (P2 & 0xF0) | ((1u << scan_idx) ^ 0x0F); /* 选中第 scan_idx 位 */
     P0 = SEG[digit_of(counter, scan_idx)];
     scan_idx++;
@@ -45,14 +55,16 @@ void main(void) {
     P0 = 0x00;
     P2 = 0xFF;
 
-    /* Timer0 Mode 1: 100ms 计数节拍；Timer1 Mode 2: ~1ms 扫描节拍 */
-    TMOD = 0x12;
-    TH0 = 0x41;
-    TL0 = 0xE8;
-    TH1 = 0xF7;
-    TL1 = 0x00;
+    /* Timer0 Mode 1 (50ms×2=100ms 计数)；Timer1 Mode 2 (~0.27ms×4≈1ms 扫描) */
+    TMOD = 0x21;
+    TH0 = 0x4C;
+    TL0 = 0x00;
+    TH1 = 0x06;
+    TL1 = 0x06;
 
-    IE = 0x98;   /* EA=1, ET1=1, ET0=1 */
+    ET0 = 1;
+    ET1 = 1;
+    EA = 1;
 
     TR0 = 1;
     TR1 = 1;
