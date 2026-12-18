@@ -1,5 +1,5 @@
 use crate::cpu::Mcu;
-use crate::memory::{RCAP2H, RCAP2L, T2CON, TCON, TH0, TH1, TH2, TL0, TL1, TL2, TMOD};
+use crate::memory::{AUXR, RCAP2H, RCAP2L, T2CON, TCON, TH0, TH1, TH2, TL0, TL1, TL2, TMOD};
 
 // TCON 位掩码
 pub const TCON_TF1: u8 = 0x80;
@@ -58,6 +58,9 @@ impl Mcu {
     /// Timer 2（8052）是否由内部机器时钟驱动计数（TR2=1 且 T2C=0）
     #[inline(always)]
     pub(crate) fn is_timer2_running(&self) -> bool {
+        if !self.profile.features.has_timer2 {
+            return false;
+        }
         let t2con = self.sfr[(T2CON - 0x80) as usize];
         if (t2con & T2CON_TR2) == 0 {
             return false;
@@ -69,18 +72,41 @@ impl Mcu {
     /// Timer 2 当前是否作为 UART 波特率发生器（TCLK=1 或 RCLK=1）
     #[inline(always)]
     pub fn is_timer2_baud_gen(&self) -> bool {
+        if !self.profile.features.has_timer2 {
+            return false;
+        }
         let t2con = self.sfr[(T2CON - 0x80) as usize];
         (t2con & (T2CON_TCLK | T2CON_RCLK)) != 0
     }
 
     #[inline(always)]
     pub fn is_timer2_tx_baud(&self) -> bool {
-        (self.sfr[(T2CON - 0x80) as usize] & T2CON_TCLK) != 0
+        self.profile.features.has_timer2 && (self.sfr[(T2CON - 0x80) as usize] & T2CON_TCLK) != 0
     }
 
     #[inline(always)]
     pub fn is_timer2_rx_baud(&self) -> bool {
-        (self.sfr[(T2CON - 0x80) as usize] & T2CON_RCLK) != 0
+        self.profile.features.has_timer2 && (self.sfr[(T2CON - 0x80) as usize] & T2CON_RCLK) != 0
+    }
+
+    /// STC12 等 1T MCU 的定时器 0 时钟分频：AUXR.7 (T0x12)=0 时按传统 12T 计，=1 时 1T 计
+    #[inline(always)]
+    pub(crate) fn timer0_divider(&self) -> u64 {
+        if self.profile.features.has_1t_timers && (self.sfr[(AUXR - 0x80) as usize] & 0x80) == 0 {
+            12
+        } else {
+            1
+        }
+    }
+
+    /// STC12 等 1T MCU 的定时器 1 时钟分频：AUXR.6 (T1x12)=0 时按传统 12T 计，=1 时 1T 计
+    #[inline(always)]
+    pub(crate) fn timer1_divider(&self) -> u64 {
+        if self.profile.features.has_1t_timers && (self.sfr[(AUXR - 0x80) as usize] & 0x40) == 0 {
+            12
+        } else {
+            1
+        }
     }
 
     /// 惰性结算：将 Timer 0/1/2 从 last_timer_sync 推进到当前 total_cycles，并更新 next_event_cycle
@@ -89,22 +115,47 @@ impl Mcu {
         if delta > 0 {
             let tmod = self.sfr[(TMOD - 0x80) as usize];
             let t0_mode3 = (tmod & 0x03) == 3; // Timer 0 处于 Mode 3（TH0 由 TR1 驱动）
+            let tcon = self.sfr[(TCON - 0x80) as usize];
 
-            if self.is_timer_running(0) {
-                // Timer 0 推进（Mode 3 下 TL0 独立计数，TR0 驱动）
-                self.advance_timer(0, delta);
-            }
-            // Mode 3 下 TH0 借用 TR1/TF1：若 T0 处于 Mode 3 且 TR1=1，则推进 TH0
-            if t0_mode3 {
-                let tcon = self.sfr[(TCON - 0x80) as usize];
-                if (tcon & TCON_TR1) != 0 {
-                    self.advance_th0_mode3(delta);
+            let t0_active = self.is_timer_running(0) || (t0_mode3 && (tcon & TCON_TR1) != 0);
+            let t0_ticks = if !t0_active {
+                0
+            } else if self.timer0_divider() == 12 {
+                let sum = delta + self.t0_sub as u64;
+                self.t0_sub = (sum % 12) as u8;
+                sum / 12
+            } else {
+                self.t0_sub = 0;
+                delta
+            };
+
+            if t0_ticks > 0 {
+                if self.is_timer_running(0) {
+                    // Timer 0 推进（Mode 3 下 TL0 独立计数，TR0 驱动）
+                    self.advance_timer(0, t0_ticks);
+                }
+                // Mode 3 下 TH0 借用 TR1/TF1：若 T0 处于 Mode 3 且 TR1=1，则推进 TH0
+                if t0_mode3 && (tcon & TCON_TR1) != 0 {
+                    self.advance_th0_mode3(t0_ticks);
                 }
             }
+
+            let t1_active = !t0_mode3 && self.is_timer_running(1);
+            let t1_ticks = if !t1_active {
+                0
+            } else if self.timer1_divider() == 12 {
+                let sum = delta + self.t1_sub as u64;
+                self.t1_sub = (sum % 12) as u8;
+                sum / 12
+            } else {
+                self.t1_sub = 0;
+                delta
+            };
+
             // 经典路径：Timer 1 非 Mode 3 时由 is_timer_running(1) 控制
             // Mode 3 时 TH0 已在上支推进；TL1/TH1 作为 Timer 1 不计数（硬件空闲）
-            if !t0_mode3 && self.is_timer_running(1) {
-                let t1_ovf = self.advance_timer(1, delta);
+            if t1_ticks > 0 {
+                let t1_ovf = self.advance_timer(1, t1_ticks);
                 if t1_ovf > 0 {
                     self.uart_on_timer1_overflows(t1_ovf);
                 }
@@ -241,8 +292,17 @@ impl Mcu {
 
         if self.is_timer2_baud_gen() {
             // 8052 波特率发生器模式（RCLK=1 或 TCLK=1）：忽略 CP/RL2，
-            // 按 fosc/2 计数（每 12T 机器周期计 6 次），溢出自动重载 RCAP2 且不置位 TF2
-            let ticks = delta.saturating_mul(6);
+            // 按 fosc/2 计数（12T 每机器周期计 6 次；1T 每 2 机器周期计 1 次），溢出自动重载 RCAP2 且不置位 TF2
+            let ticks = if self.profile.features.has_1t_timers {
+                let sum = delta + self.t2_sub as u64;
+                self.t2_sub = (sum % 2) as u8;
+                sum / 2
+            } else {
+                delta.saturating_mul(6)
+            };
+            if ticks == 0 {
+                return 0;
+            }
             let first_ovf = 65536 - cur;
             if ticks < first_ovf {
                 let total = cur + ticks;
@@ -255,30 +315,42 @@ impl Mcu {
                 tl2 = (rem & 0xFF) as u8;
                 th2 = ((rem >> 8) & 0xFF) as u8;
             }
-        } else if t2con & T2CON_CPRL != 0 {
-            // 16 位捕获/计数模式（CP/RL2=1）：连续 16 位向上计数，溢出回绕 0x0000 并置 TF2
-            let total = cur + delta;
-            ovf_count = total / 65536;
-            if ovf_count > 0 {
-                self.sfr[(T2CON - 0x80) as usize] |= T2CON_TF2;
-            }
-            let next = total % 65536;
-            tl2 = (next & 0xFF) as u8;
-            th2 = ((next >> 8) & 0xFF) as u8;
         } else {
-            // 16 位自动重装定时模式（CP/RL2=0 且非波特率发生器）：
-            let first_ovf = 65536 - cur;
-            if delta < first_ovf {
-                let total = cur + delta;
-                tl2 = (total & 0xFF) as u8;
-                th2 = ((total >> 8) & 0xFF) as u8;
+            let ticks = if self.profile.features.has_1t_timers {
+                let sum = delta + self.t2_sub as u64;
+                self.t2_sub = (sum % 12) as u8;
+                sum / 12
             } else {
-                let period = 65536 - rcap2;
-                ovf_count = 1 + (delta - first_ovf) / period;
-                self.sfr[(T2CON - 0x80) as usize] |= T2CON_TF2;
-                let rem = ((delta - first_ovf) % period) + rcap2;
-                tl2 = (rem & 0xFF) as u8;
-                th2 = ((rem >> 8) & 0xFF) as u8;
+                delta
+            };
+            if ticks == 0 {
+                return 0;
+            }
+            if t2con & T2CON_CPRL != 0 {
+                // 16 位捕获/计数模式（CP/RL2=1）：连续 16 位向上计数，溢出回绕 0x0000 并置 TF2
+                let total = cur + ticks;
+                ovf_count = total / 65536;
+                if ovf_count > 0 {
+                    self.sfr[(T2CON - 0x80) as usize] |= T2CON_TF2;
+                }
+                let next = total % 65536;
+                tl2 = (next & 0xFF) as u8;
+                th2 = ((next >> 8) & 0xFF) as u8;
+            } else {
+                // 16 位自动重装定时模式（CP/RL2=0 且非波特率发生器）：
+                let first_ovf = 65536 - cur;
+                if ticks < first_ovf {
+                    let total = cur + ticks;
+                    tl2 = (total & 0xFF) as u8;
+                    th2 = ((total >> 8) & 0xFF) as u8;
+                } else {
+                    let period = 65536 - rcap2;
+                    ovf_count = 1 + (ticks - first_ovf) / period;
+                    self.sfr[(T2CON - 0x80) as usize] |= T2CON_TF2;
+                    let rem = ((ticks - first_ovf) % period) + rcap2;
+                    tl2 = (rem & 0xFF) as u8;
+                    th2 = ((rem >> 8) & 0xFF) as u8;
+                }
             }
         }
 
@@ -300,7 +372,13 @@ impl Mcu {
         }
         if t0_mode3 && (tcon & TCON_TR1) != 0 {
             let th0 = self.sfr[(TH0 - 0x80) as usize] as u64;
-            min_rem = min_rem.min(256 - th0);
+            let ticks = 256 - th0;
+            let rem = if self.timer0_divider() == 12 {
+                (ticks * 12).saturating_sub(self.t0_sub as u64).max(1)
+            } else {
+                ticks
+            };
+            min_rem = min_rem.min(rem);
         }
         // 关键优化：Timer 1 仅在开启中断（ET1=IE bit 3=0x08）时按每次溢出唤醒；
         // 作为波特率发生器（ET1=0）时，由下方 cycles_until_uart_event 接管唤醒！
@@ -311,7 +389,7 @@ impl Mcu {
         }
         // Timer 2 仅在开启中断（ET2=IE bit 5=0x20）且非波特率发生器时按每次溢出唤醒；
         // 作为波特率发生器（TCLK|RCLK=1）时不置 TF2，由 cycles_until_uart_event 接管！
-        if (ie & 0x20) != 0 && !self.is_timer2_baud_gen() {
+        if self.profile.features.has_timer2 && (ie & 0x20) != 0 && !self.is_timer2_baud_gen() {
             if let Some(rem) = self.cycles_until_overflow(2) {
                 min_rem = min_rem.min(rem);
             }
@@ -351,20 +429,38 @@ impl Mcu {
                     )
                 };
 
-                match mode {
+                let ticks = match mode {
                     0 => Some(8192 - (((th as u64) << 5) | ((tl & 0x1F) as u64))),
                     1 => Some(65536 - (((th as u64) << 8) | (tl as u64))),
                     2 => Some(256 - (tl as u64)),
                     3 if idx == 0 => Some(256 - (tl as u64)),
                     _ => None,
+                }?;
+                let (div, sub) = if idx == 0 {
+                    (self.timer0_divider(), self.t0_sub)
+                } else {
+                    (self.timer1_divider(), self.t1_sub)
+                };
+                if div == 12 {
+                    Some((ticks * 12).saturating_sub(sub as u64).max(1))
+                } else {
+                    Some(ticks)
                 }
             }
             _ => {
+                if !self.profile.features.has_timer2 {
+                    return None;
+                }
                 // Timer 2：首次溢出周期 = 65536 - (TH2:TL2)
                 let tl2 = self.sfr[(TL2 - 0x80) as usize];
                 let th2 = self.sfr[(TH2 - 0x80) as usize];
                 let cur = ((th2 as u64) << 8) | (tl2 as u64);
-                Some(65536 - cur)
+                let ticks = 65536 - cur;
+                if self.profile.features.has_1t_timers {
+                    Some((ticks * 12).saturating_sub(self.t2_sub as u64).max(1))
+                } else {
+                    Some(ticks)
+                }
             }
         }
     }

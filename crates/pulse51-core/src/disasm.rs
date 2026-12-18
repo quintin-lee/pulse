@@ -1,4 +1,4 @@
-use crate::memory::*;
+use crate::mcu_profile::{McuProfile, PROFILE_GENERIC_8052};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DisasmLine {
@@ -10,41 +10,19 @@ pub struct DisasmLine {
     pub target: Option<u16>, // 供前端点击跳转或绘制分支箭头
 }
 
-/// 将 0x80..=0xFF 直接地址转为标准 SFR 符号名
-fn fmt_dir(addr: u8) -> String {
-    match addr {
-        P0 => "P0".into(),
-        SP => "SP".into(),
-        DPL => "DPL".into(),
-        DPH => "DPH".into(),
-        PCON => "PCON".into(),
-        TCON => "TCON".into(),
-        TMOD => "TMOD".into(),
-        TL0 => "TL0".into(),
-        TL1 => "TL1".into(),
-        TH0 => "TH0".into(),
-        TH1 => "TH1".into(),
-        P1 => "P1".into(),
-        SCON => "SCON".into(),
-        SBUF => "SBUF".into(),
-        P2 => "P2".into(),
-        IE => "IE".into(),
-        P3 => "P3".into(),
-        IP => "IP".into(),
-        T2CON => "T2CON".into(),
-        RCAP2L => "RCAP2L".into(),
-        RCAP2H => "RCAP2H".into(),
-        TL2 => "TL2".into(),
-        TH2 => "TH2".into(),
-        PSW => "PSW".into(),
-        ACC => "ACC".into(),
-        B => "B".into(),
-        _ => format!("{addr:02X}H"),
+/// 根据 MCU 型号将 0x80..=0xFF 直接地址转为对应 SFR 符号名
+fn fmt_dir_for_profile(addr: u8, profile: &McuProfile) -> String {
+    match profile.sfr_name(addr) {
+        Some(name) => name.into(),
+        None => format!("{addr:02X}H"),
     }
 }
 
-/// 将常见位地址转为可读符号（如 P1.0、TR0、EA、CY）
-fn fmt_bit(bit: u8) -> String {
+/// 根据 MCU 型号将常见位地址转为可读符号（如 P1.0、TR0、EA、CY）
+fn fmt_bit_for_profile(bit: u8, profile: &McuProfile) -> String {
+    if !profile.features.has_timer2 && matches!(bit, 0xAD | 0xBD | 0xC8..=0xCF) {
+        return format!("{bit:02X}H");
+    }
     match bit {
         0x80..=0x87 => format!("P0.{}", bit & 7),
         0x90..=0x97 => format!("P1.{}", bit & 7),
@@ -109,8 +87,15 @@ fn addr11_target(addr: u16, op: u8, lo: u8) -> u16 {
     (addr.wrapping_add(2) & 0xF800) | (((op as u16) >> 5) << 8) | (lo as u16)
 }
 
-/// 反汇编 ROM 中指定地址的一条指令
+/// 按标准 8052 SFR 表反汇编 ROM 中指定地址的一条指令
 pub fn disasm_at(rom: &[u8; 65536], addr: u16) -> DisasmLine {
+    disasm_at_for_profile(rom, addr, &PROFILE_GENERIC_8052)
+}
+
+/// 按指定 MCU 型号 SFR 表反汇编 ROM 中指定地址的一条指令
+pub fn disasm_at_for_profile(rom: &[u8; 65536], addr: u16, profile: &McuProfile) -> DisasmLine {
+    let fmt_dir = |a: u8| fmt_dir_for_profile(a, profile);
+    let fmt_bit = |b: u8| fmt_bit_for_profile(b, profile);
     let b0 = rom[addr as usize];
     let b1 = rom[addr.wrapping_add(1) as usize];
     let b2 = rom[addr.wrapping_add(2) as usize];
@@ -336,10 +321,20 @@ pub fn disasm_at(rom: &[u8; 65536], addr: u16) -> DisasmLine {
 
 /// 从 start_pc 起连续反汇编 count 条指令（供前端调试窗口渲染）
 pub fn disasm_window(rom: &[u8; 65536], start_pc: u16, count: usize) -> Vec<DisasmLine> {
+    disasm_window_for_profile(rom, start_pc, count, &PROFILE_GENERIC_8052)
+}
+
+/// 按指定 MCU 型号连续反汇编 count 条指令
+pub fn disasm_window_for_profile(
+    rom: &[u8; 65536],
+    start_pc: u16,
+    count: usize,
+    profile: &McuProfile,
+) -> Vec<DisasmLine> {
     let mut lines = Vec::with_capacity(count);
     let mut pc = start_pc;
     for _ in 0..count {
-        let line = disasm_at(rom, pc);
+        let line = disasm_at_for_profile(rom, pc, profile);
         let next = pc.wrapping_add(line.len as u16);
         lines.push(line);
         if next < pc {
@@ -352,7 +347,17 @@ pub fn disasm_window(rom: &[u8; 65536], start_pc: u16, count: usize) -> Vec<Disa
 
 /// 将反汇编窗口格式化为 TSV 文本，供 WASM 与 Tauri 前端按 '\t' 分割解析
 pub fn disasm_window_tsv(rom: &[u8; 65536], start_pc: u16, count: usize) -> String {
-    let lines = disasm_window(rom, start_pc, count);
+    disasm_window_tsv_for_profile(rom, start_pc, count, &PROFILE_GENERIC_8052)
+}
+
+/// 按指定 MCU 型号输出 TSV 文本反汇编窗口
+pub fn disasm_window_tsv_for_profile(
+    rom: &[u8; 65536],
+    start_pc: u16,
+    count: usize,
+    profile: &McuProfile,
+) -> String {
+    let lines = disasm_window_for_profile(rom, start_pc, count, profile);
     let mut out = String::with_capacity(lines.len() * 36);
     for l in lines {
         let mut hex_bytes = String::with_capacity(8);
