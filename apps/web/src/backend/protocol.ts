@@ -24,7 +24,7 @@ export interface CpuSnapshot {
 }
 
 export type WorkerCommand =
-  | { type: "loadHex"; hex: string }
+  | { type: "loadHex"; hex: string; reqId: number }
   | { type: "reset" }
   | { type: "step" }
   | { type: "runFrame"; budget: number }
@@ -44,7 +44,8 @@ export type WorkerCommand =
 
 export type WorkerMessage =
   | { type: "ready" }
-  | { type: "loaded"; bytes: number }
+  | { type: "loaded"; reqId: number; bytes: number }
+  | { type: "loadError"; reqId: number; message: string }
   | { type: "error"; message: string }
   | { type: "frame"; frameCycles: number; snapshot: Uint8Array; events: Uint8Array }
   | { type: "disasm"; tsv: string; reqId: number }
