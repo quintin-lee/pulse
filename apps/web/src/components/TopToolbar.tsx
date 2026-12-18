@@ -1,3 +1,4 @@
+import { useEffect, useState } from "preact/hooks";
 import type { McuProfileInfo } from "../backend/index";
 import { BOARD_PRESETS } from "../board/presets";
 import { EXAMPLE_FIRMWARE } from "../examples/firmware";
@@ -32,6 +33,32 @@ export function formatClockMHz(hz: number): string {
 }
 
 const PRESET_IDS = Object.keys(BOARD_PRESETS);
+
+/** 工具栏密度：normal 全文字，compact 按钮仅图标，tight 进一步收窄下拉与 MCU 按钮 */
+type Density = "normal" | "compact" | "tight";
+const COMPACT_QUERY = "(max-width: 1380px)";
+const TIGHT_QUERY = "(max-width: 1100px)";
+
+function readDensity(): Density {
+  if (typeof window === "undefined" || !window.matchMedia) return "normal";
+  if (window.matchMedia(TIGHT_QUERY).matches) return "tight";
+  if (window.matchMedia(COMPACT_QUERY).matches) return "compact";
+  return "normal";
+}
+
+function useToolbarDensity(): Density {
+  const [density, setDensity] = useState<Density>(readDensity);
+  useEffect(() => {
+    if (!window.matchMedia) return;
+    const queries = [window.matchMedia(COMPACT_QUERY), window.matchMedia(TIGHT_QUERY)];
+    const onChange = () => setDensity(readDensity());
+    for (const q of queries) q.addEventListener("change", onChange);
+    return () => {
+      for (const q of queries) q.removeEventListener("change", onChange);
+    };
+  }, []);
+  return density;
+}
 
 interface Props {
   backendReady: boolean;
@@ -93,6 +120,10 @@ export default function TopToolbar({
     }));
   })();
 
+  const density = useToolbarDensity();
+  const compact = density !== "normal";
+  const tight = density === "tight";
+
   const modeColor =
     mcuProfile?.clockMode === "1T"
       ? "#38bdf8"
@@ -101,14 +132,14 @@ export default function TopToolbar({
       : "#94a3b8";
 
   return (
-    <header className="top-toolbar">
+    <header className={`top-toolbar${compact ? " compact" : ""}`}>
       {/* 1. 项目 / 固件加载组 */}
       <div className="toolbar-group">
         <DarkSelect
           value={exampleId}
           onChange={onSelectExample}
           disabled={!backendReady}
-          width={204}
+          width={tight ? 140 : compact ? 176 : 204}
           title="加载内置经典 C 示例固件（含源码与 .cdb）"
           options={[
             { value: "", label: "选择示例固件 (10)…" },
@@ -133,7 +164,7 @@ export default function TopToolbar({
           }
         >
           <IconFolder size={13} />
-          <span>加载固件</span>
+          <span className="btn-label">加载固件</span>
         </button>
         {desktopMode && (
           <button
@@ -144,7 +175,7 @@ export default function TopToolbar({
             title="调用本地 sdcc --debug 编译 .c 并自动加载"
           >
             <IconCompile size={13} />
-            <span>编译 .c</span>
+            <span className="btn-label">编译 .c</span>
           </button>
         )}
       </div>
@@ -158,7 +189,8 @@ export default function TopToolbar({
           placeholder="自定义板卡"
           onChange={onSelectBoard}
           disabled={!backendReady}
-          minWidth={172}
+          width={tight ? 136 : compact ? 156 : undefined}
+          minWidth={tight || compact ? undefined : 172}
           title="切换虚拟外设实验板卡预设"
           options={PRESET_IDS.map((id) => ({
             value: id,
@@ -173,17 +205,17 @@ export default function TopToolbar({
           title="可视化拖拽编排外设、编辑引脚映射与导入导出 board.json"
         >
           <IconSliders size={13} />
-          <span>编辑板卡</span>
+          <span className="btn-label">编辑板卡</span>
         </button>
         <button
           type="button"
           className="btn btn-mcu"
           onClick={onOpenMcuPicker}
           disabled={!backendReady}
-          title="打开 MCU 型号与硬件规格选择面板（保留当前固件）"
+          title={`${mcuProfile ? `${mcuProfile.name} · ` : ""}打开 MCU 型号与硬件规格选择面板（保留当前固件）`}
         >
           <IconChip size={13} />
-          <span>{mcuProfile ? mcuProfile.name : "选择 MCU"}</span>
+          {!tight && <span>{mcuProfile ? mcuProfile.name : "选择 MCU"}</span>}
           {mcuProfile && (
             <span
               style={{
@@ -198,7 +230,7 @@ export default function TopToolbar({
               {mcuProfile.clockMode}
             </span>
           )}
-          <IconChevronDown size={12} />
+          {!compact && <IconChevronDown size={12} />}
         </button>
         <DarkSelect
           value={String(clockHz)}
@@ -207,7 +239,7 @@ export default function TopToolbar({
             if (Number.isFinite(hz) && hz > 0) onClockHzChange(hz);
           }}
           disabled={!backendReady}
-          width={114}
+          width={128}
           title="在线调整系统晶振频率（影响定时时间与 UART 波特率）"
           options={clockOptions}
         />
@@ -225,7 +257,7 @@ export default function TopToolbar({
           title="运行 (F5)"
         >
           <IconPlay size={12} />
-          <span>运行</span>
+          <span className="btn-label">运行</span>
         </button>
         <button
           type="button"
@@ -235,7 +267,7 @@ export default function TopToolbar({
           title="暂停 (F5)"
         >
           <IconPause size={12} />
-          <span>暂停</span>
+          <span className="btn-label">暂停</span>
         </button>
         <button
           type="button"
@@ -245,7 +277,7 @@ export default function TopToolbar({
           title={cdbLoaded ? "源码步过 (F10)" : "单条指令步进 (F10)"}
         >
           <IconStep size={12} />
-          <span>单步</span>
+          <span className="btn-label">单步</span>
         </button>
         <button
           type="button"
@@ -255,7 +287,7 @@ export default function TopToolbar({
           title="复位 MCU 与外设 (Shift+F5)"
         >
           <IconReset size={12} />
-          <span>复位</span>
+          <span className="btn-label">复位</span>
         </button>
         <DarkSelect
           value={String(speed)}
@@ -264,7 +296,7 @@ export default function TopToolbar({
             if (Number.isFinite(next) && next > 0) onSpeedChange(next);
           }}
           disabled={!backendReady}
-          width={78}
+          width={tight ? 64 : 72}
           menuAlign="right"
           title="全局仿真时间倍率（不影响机器周期精度）"
           options={SPEED_STEPS.map((s) => ({

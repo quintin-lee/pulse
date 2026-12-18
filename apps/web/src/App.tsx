@@ -31,6 +31,9 @@ import UartPanel from "./components/UartPanel";
 const PRESET_IDS = Object.keys(BOARD_PRESETS);
 
 type RightTab = "regs" | "pinout" | "source" | "uart" | "help";
+type BottomTab = "disasm" | "logic" | "build";
+/** 板卡画布缩放模式：fit 自适应舞台，actual 固定 1:1 */
+type ZoomMode = "fit" | "actual";
 type ToastKind = "info" | "success" | "warning" | "error";
 
 interface ToastMessage {
@@ -40,11 +43,22 @@ interface ToastMessage {
 }
 
 const STORAGE_KEYS = {
-  rightWidth: "pulse51.layout.rightWidth",
-  bottomHeight: "pulse51.layout.bottomHeight",
+  rightRatio: "pulse51.layout.rightRatio",
+  bottomRatio: "pulse51.layout.bottomRatio",
   bottomCollapsed: "pulse51.layout.bottomCollapsed",
+  boardZoom: "pulse51.layout.boardZoom",
   speed: "pulse51.sim.speed",
 } as const;
+
+/** 分栏按窗口比例自适应；像素级下限由 CSS min/max 兜底 */
+const RIGHT_RATIO = { def: 0.32, min: 0.2, max: 0.6 } as const;
+const BOTTOM_RATIO = { def: 0.3, min: 0.12, max: 0.7 } as const;
+/** 底部抽屉收起后的高度（标签栏 34px + 顶边框 1px） */
+const DRAWER_COLLAPSED_H = 35;
+/** fit 模式缩放范围 */
+const FIT_SCALE = { min: 0.5, max: 2 } as const;
+/** 画布外框占用：frame padding 8×2 + frame border 1×2 + canvas border 1×2 */
+const FRAME_EXTRA = 20;
 
 function readStoredNumber(key: string, fallback: number, min: number, max: number): number {
   try {
@@ -158,19 +172,31 @@ export default function App() {
   const [compileLog, setCompileLog] = useState<{ title: string; ok: boolean; text: string } | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
-  /** 工作台可拖拽分栏尺寸（持久化到 localStorage） */
-  const [rightWidth, setRightWidth] = useState(() =>
-    readStoredNumber(STORAGE_KEYS.rightWidth, 440, 320, 760),
+  /** 工作台可拖拽分栏比例（持久化到 localStorage） */
+  const [rightRatio, setRightRatio] = useState(() =>
+    readStoredNumber(STORAGE_KEYS.rightRatio, RIGHT_RATIO.def, RIGHT_RATIO.min, RIGHT_RATIO.max),
   );
-  const [bottomHeight, setBottomHeight] = useState(() =>
-    readStoredNumber(STORAGE_KEYS.bottomHeight, 240, 140, 520),
+  const [bottomRatio, setBottomRatio] = useState(() =>
+    readStoredNumber(STORAGE_KEYS.bottomRatio, BOTTOM_RATIO.def, BOTTOM_RATIO.min, BOTTOM_RATIO.max),
   );
   const [bottomCollapsed, setBottomCollapsed] = useState(() =>
     readStoredBool(STORAGE_KEYS.bottomCollapsed, false),
   );
-  const [bottomTab, setBottomTab] = useState<"disasm" | "logic">("disasm");
+  const [bottomTab, setBottomTab] = useState<BottomTab>("disasm");
   const [draggingSplit, setDraggingSplit] = useState<"v" | "h" | null>(null);
   const [logicRev, setLogicRev] = useState(0);
+  const [zoomMode, setZoomMode] = useState<ZoomMode>(() => {
+    try {
+      return window.localStorage.getItem(STORAGE_KEYS.boardZoom) === "actual" ? "actual" : "fit";
+    } catch {
+      return "fit";
+    }
+  });
+  const [boardScale, setBoardScale] = useState(1);
+  /** 每次重建板卡渲染器自增，用于触发画布缩放重算 */
+  const [boardRev, setBoardRev] = useState(0);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const paneLeftRef = useRef<HTMLElement>(null);
 
   /** 启用中的断点地址集合 */
   const [breakpoints, setBreakpoints] = useState<ReadonlySet<number>>(new Set());
@@ -196,7 +222,7 @@ export default function App() {
 
   const desktopMode = isTauriEnv();
   const logicCaptureRef = useRef(new LogicCaptureBuffer());
-  const bottomTabRef = useRef<"disasm" | "logic">(bottomTab);
+  const bottomTabRef = useRef<BottomTab>(bottomTab);
   const bottomCollapsedRef = useRef<boolean>(bottomCollapsed);
   bottomTabRef.current = bottomTab;
   bottomCollapsedRef.current = bottomCollapsed;
@@ -234,14 +260,19 @@ export default function App() {
 
     const onMove = (e: PointerEvent) => {
       if (draggingSplit === "v") {
-        const nextW = Math.min(760, Math.max(320, window.innerWidth - e.clientX));
-        setRightWidth(nextW);
-        writeStored(STORAGE_KEYS.rightWidth, String(Math.round(nextW)));
+        const w = window.innerWidth || 1;
+        const next = Math.min(RIGHT_RATIO.max, Math.max(RIGHT_RATIO.min, (w - e.clientX) / w));
+        setRightRatio(next);
+        writeStored(STORAGE_KEYS.rightRatio, next.toFixed(4));
       } else {
-        // 底部状态栏占 28px
-        const nextH = Math.min(520, Math.max(140, window.innerHeight - 28 - e.clientY));
-        setBottomHeight(nextH);
-        writeStored(STORAGE_KEYS.bottomHeight, String(Math.round(nextH)));
+        const rect = paneLeftRef.current?.getBoundingClientRect();
+        if (!rect || rect.height <= 0) return;
+        const next = Math.min(
+          BOTTOM_RATIO.max,
+          Math.max(BOTTOM_RATIO.min, (rect.bottom - e.clientY) / rect.height),
+        );
+        setBottomRatio(next);
+        writeStored(STORAGE_KEYS.bottomRatio, next.toFixed(4));
       }
     };
 
@@ -257,6 +288,48 @@ export default function App() {
       window.removeEventListener("pointerup", onUp);
     };
   }, [draggingSplit]);
+
+  /** 板卡画布缩放：fit 模式随舞台尺寸（分栏拖拽 / 窗口缩放 / 切换板卡）自动适配 */
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage || boardRev === 0) return;
+    const apply = () => {
+      const renderer = boardRef.current?.renderer;
+      if (!renderer) return;
+      let scale = 1;
+      if (zoomMode === "fit") {
+        const { width, height } = renderer.logicalSize;
+        const cs = window.getComputedStyle(stage);
+        const padX = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight);
+        const padY = parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom);
+        const availW = stage.clientWidth - padX - FRAME_EXTRA;
+        const availH = stage.clientHeight - padY - FRAME_EXTRA;
+        const raw = Math.min(availW / width, availH / height);
+        scale = Math.min(FIT_SCALE.max, Math.max(FIT_SCALE.min, Math.floor(raw * 100) / 100));
+      }
+      renderer.setDisplayScale(scale);
+      setBoardScale(scale);
+    };
+    apply();
+    const ro = new ResizeObserver(() => apply());
+    ro.observe(stage);
+    return () => ro.disconnect();
+  }, [zoomMode, boardRev]);
+
+  /** 编译失败时自动展开底部抽屉并切到“编译输出” */
+  useEffect(() => {
+    if (!compileLog || compileLog.ok) return;
+    setBottomTab("build");
+    setBottomCollapsed((cur) => {
+      if (cur) writeStored(STORAGE_KEYS.bottomCollapsed, "false");
+      return false;
+    });
+  }, [compileLog]);
+
+  const changeZoomMode = useCallback((mode: ZoomMode) => {
+    setZoomMode(mode);
+    writeStored(STORAGE_KEYS.boardZoom, mode);
+  }, []);
 
   /** 固件/板卡重载时清除全部断点与跳转 */
   const clearAllBpsOnReload = useCallback(() => {
@@ -307,6 +380,7 @@ export default function App() {
         setPortIn: (port, value) => sim.setPortIn(port, value),
       });
       boardRef.current = loaded;
+      setBoardRev((r) => r + 1);
 
       setActiveBoardConfig(config);
       setPresetId(id);
@@ -1168,6 +1242,10 @@ export default function App() {
     };
   }, [desktopMode, compileDesktopCPath, loadDesktopHexPath, applyBoardConfig, pushToast]);
 
+  /** 编译输出标签：桌面端常驻，Web 端仅在有日志时出现 */
+  const showBuildTab = desktopMode || compileLog !== null;
+  const activeBottomTab: BottomTab = bottomTab === "build" && !showBuildTab ? "disasm" : bottomTab;
+
   const activePcHex = (jumpAddr ?? lastSnapshot?.pc ?? 0)
     .toString(16)
     .toUpperCase()
@@ -1250,112 +1328,85 @@ export default function App() {
           </div>
         )}
 
-        {/* 左侧主区：固定虚拟开发板视口 + 底部可缩放反汇编抽屉 */}
-        <section className="pane-left">
-          <div className="board-stage">
-            {compileLog && (
-              <div
-                style={{
-                  width: "100%",
-                  background: compileLog.ok ? "rgba(245,158,11,0.08)" : "rgba(239,68,68,0.12)",
-                  border: `1px solid ${compileLog.ok ? "#f59e0b" : "#ef4444"}`,
-                  borderRadius: 6,
-                  padding: "8px 10px",
-                  fontSize: 12,
-                }}
-              >
-                <div
-                  style={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                    marginBottom: 4,
-                  }}
+        {/* 左侧主区：自适应缩放的虚拟开发板舞台 + 底部可缩放抽屉 */}
+        <section className="pane-left" ref={paneLeftRef}>
+          <div className="board-stage-wrap">
+            <div className="board-stage" ref={stageRef}>
+              <div className="board-canvas-frame">
+                <canvas ref={canvasRef} className="board-canvas" />
+              </div>
+            </div>
+            {activeBoardConfig && (
+              <div className="zoom-control" title="板卡画布缩放">
+                <span className="zoom-value">{Math.round(boardScale * 100)}%</span>
+                <button
+                  type="button"
+                  className={`zoom-btn${zoomMode === "fit" ? " active" : ""}`}
+                  onClick={() => changeZoomMode("fit")}
+                  title="按可用空间自动缩放板卡"
                 >
-                  <strong style={{ color: compileLog.ok ? "#fbbf24" : "#f87171" }}>
-                    {compileLog.title}
-                  </strong>
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm"
-                    onClick={() => setCompileLog(null)}
-                  >
-                    关闭
-                  </button>
-                </div>
-                <pre
-                  style={{
-                    margin: 0,
-                    maxHeight: 140,
-                    overflow: "auto",
-                    color: "var(--text-primary)",
-                    fontFamily: "var(--font-mono)",
-                    fontSize: 11,
-                    whiteSpace: "pre-wrap",
-                  }}
+                  适应
+                </button>
+                <button
+                  type="button"
+                  className={`zoom-btn${zoomMode === "actual" ? " active" : ""}`}
+                  onClick={() => changeZoomMode("actual")}
+                  title="按 board.json 原始尺寸 1:1 显示"
                 >
-                  {compileLog.text}
-                </pre>
+                  1:1
+                </button>
               </div>
             )}
-
-            <div className="board-canvas-frame">
-              <canvas ref={canvasRef} className="board-canvas" />
-            </div>
           </div>
 
           {!bottomCollapsed && (
             <div
               className={`split-handle-h${draggingSplit === "h" ? " dragging" : ""}`}
               onPointerDown={() => setDraggingSplit("h")}
-              title="上下拖拽调整反汇编面板高度"
+              title="上下拖拽调整底部面板高度"
             />
           )}
 
           <div
-            className="bottom-drawer"
-            style={{ height: bottomCollapsed ? 30 : bottomHeight }}
+            className={`bottom-drawer${bottomCollapsed ? "" : " expanded"}`}
+            style={{ height: bottomCollapsed ? DRAWER_COLLAPSED_H : `${bottomRatio * 100}%` }}
           >
             <div className="bottom-drawer-header">
-              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => {
-                    setBottomTab("disasm");
-                    if (bottomCollapsed) toggleBottomCollapsed();
-                  }}
-                  style={{
-                    background: bottomTab === "disasm" ? "var(--accent)" : "var(--bg-elevated)",
-                    color: bottomTab === "disasm" ? "#fff" : "var(--text-secondary)",
-                    border: "1px solid transparent",
-                  }}
-                >
-                  反汇编窗口
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => {
-                    setBottomTab("logic");
-                    if (bottomCollapsed) toggleBottomCollapsed();
-                  }}
-                  style={{
-                    background: bottomTab === "logic" ? "var(--accent)" : "var(--bg-elevated)",
-                    color: bottomTab === "logic" ? "#fff" : "var(--text-secondary)",
-                    border: "1px solid transparent",
-                  }}
-                >
-                  多通道逻辑分析仪
-                </button>
-                {bottomTab === "disasm" ? (
+              <div className="tab-bar">
+                {(
+                  [
+                    { id: "disasm", label: "反汇编" },
+                    { id: "logic", label: "逻辑分析仪" },
+                    ...(showBuildTab ? [{ id: "build", label: "编译输出" }] : []),
+                  ] as Array<{ id: BottomTab; label: string }>
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    className={`tab-btn${activeBottomTab === tab.id && !bottomCollapsed ? " active" : ""}`}
+                    onClick={() => {
+                      setBottomTab(tab.id);
+                      if (bottomCollapsed) toggleBottomCollapsed();
+                    }}
+                  >
+                    <span>{tab.label}</span>
+                    {tab.id === "build" && compileLog && (
+                      <span
+                        className="tab-dot"
+                        style={{ background: compileLog.ok ? "var(--warning)" : "var(--danger)" }}
+                      />
+                    )}
+                  </button>
+                ))}
+              </div>
+              <div className="drawer-meta">
+                {activeBottomTab === "disasm" && (
                   <>
                     <span
                       style={{
                         fontFamily: "var(--font-mono)",
                         fontSize: 11,
                         color: jumpAddr !== null ? "#fbbf24" : "var(--text-secondary)",
-                        marginLeft: 4,
                       }}
                     >
                       {jumpAddr !== null ? `查看 0x${activePcHex}` : `PC 0x${activePcHex}`}
@@ -1374,26 +1425,60 @@ export default function App() {
                       </span>
                     )}
                   </>
-                ) : (
-                  <span style={{ fontSize: 11, color: "var(--text-muted)", marginLeft: 4 }}>
+                )}
+                {activeBottomTab === "logic" && (
+                  <span
+                    style={{
+                      fontSize: 11,
+                      color: "var(--text-muted)",
+                      whiteSpace: "nowrap",
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                    }}
+                  >
                     P0–P3 全端口边沿采样 · 滚轮缩放 · 左键设 A/B 游标测频
                   </span>
                 )}
+                {activeBottomTab === "build" && compileLog && (
+                  <strong
+                    style={{
+                      fontSize: 11,
+                      color: compileLog.ok ? "#fbbf24" : "#f87171",
+                      whiteSpace: "nowrap",
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                    }}
+                  >
+                    {compileLog.title}
+                  </strong>
+                )}
               </div>
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                onClick={toggleBottomCollapsed}
-                title={bottomCollapsed ? "展开底部面板" : "收起底部面板"}
-              >
-                {bottomCollapsed ? <IconChevronUp size={12} /> : <IconChevronDown size={12} />}
-                <span>{bottomCollapsed ? "展开" : "收起"}</span>
-              </button>
+              <div className="drawer-actions">
+                {activeBottomTab === "build" && compileLog && !bottomCollapsed && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => setCompileLog(null)}
+                    title="清除编译输出"
+                  >
+                    清除
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={toggleBottomCollapsed}
+                  title={bottomCollapsed ? "展开底部面板" : "收起底部面板"}
+                >
+                  {bottomCollapsed ? <IconChevronUp size={12} /> : <IconChevronDown size={12} />}
+                  <span>{bottomCollapsed ? "展开" : "收起"}</span>
+                </button>
+              </div>
             </div>
 
             {!bottomCollapsed && backend && (
               <div className="bottom-drawer-body">
-                {bottomTab === "disasm" ? (
+                {activeBottomTab === "disasm" && (
                   <DisasmPanel
                     backend={backend}
                     snapshot={lastSnapshot}
@@ -1409,7 +1494,8 @@ export default function App() {
                     addrToLoc={addrToLoc}
                     onJumpToSource={handleJumpToSource}
                   />
-                ) : (
+                )}
+                {activeBottomTab === "logic" && (
                   <LogicAnalyzerDrawer
                     capture={logicCaptureRef.current}
                     revision={logicRev}
@@ -1419,6 +1505,14 @@ export default function App() {
                     mcuProfile={mcuProfile}
                   />
                 )}
+                {activeBottomTab === "build" &&
+                  (compileLog ? (
+                    <pre className="build-log">{compileLog.text}</pre>
+                  ) : (
+                    <div style={{ fontSize: 12, color: "var(--text-muted)", padding: "6px 2px" }}>
+                      暂无编译输出。使用顶部“编译 .c”或在源码页 Ctrl+S 保存编译后，SDCC 日志会显示在这里。
+                    </div>
+                  ))}
               </div>
             )}
           </div>
@@ -1432,8 +1526,8 @@ export default function App() {
         />
 
         {/* 右侧检查工作区 */}
-        <aside className="pane-right" style={{ width: rightWidth }}>
-          <div className="right-tabs">
+        <aside className="pane-right" style={{ width: `${rightRatio * 100}%` }}>
+          <div className="tab-bar tab-bar-top tab-bar-fill">
             {(
               [
                 { id: "regs", label: "寄存器" },
@@ -1442,49 +1536,22 @@ export default function App() {
                 { id: "uart", label: "串口", badge: unreadUart },
                 { id: "help", label: "说明" },
               ] as const
-            ).map((tab) => {
-              const active = rightTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  className="right-tab-btn"
-                  onClick={() => selectRightTab(tab.id)}
-                  style={{
-                    fontWeight: active ? 600 : 400,
-                    background: active ? "var(--accent)" : "var(--bg-elevated)",
-                    borderColor: active ? "var(--accent)" : "transparent",
-                    color: active ? "#fff" : "var(--text-secondary)",
-                  }}
-                >
-                  <span>{tab.label}</span>
-                  {"dot" in tab && tab.dot && (
-                    <span
-                      style={{
-                        width: 6,
-                        height: 6,
-                        borderRadius: "50%",
-                        background: active ? "#bbf7d0" : "#22c55e",
-                      }}
-                    />
-                  )}
-                  {"badge" in tab && tab.badge > 0 && (
-                    <span
-                      style={{
-                        padding: "0 5px",
-                        borderRadius: 9,
-                        background: "#ef4444",
-                        color: "#fff",
-                        fontSize: 10,
-                        lineHeight: "15px",
-                      }}
-                    >
-                      {tab.badge > 99 ? "99+" : tab.badge}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                className={`tab-btn${rightTab === tab.id ? " active" : ""}`}
+                onClick={() => selectRightTab(tab.id)}
+              >
+                <span>{tab.label}</span>
+                {"dot" in tab && tab.dot && (
+                  <span className="tab-dot" style={{ background: "var(--success)" }} title="已加载 .cdb 调试信息" />
+                )}
+                {"badge" in tab && tab.badge > 0 && (
+                  <span className="tab-badge">{tab.badge > 99 ? "99+" : tab.badge}</span>
+                )}
+              </button>
+            ))}
           </div>
 
           <div className="right-tab-body">
@@ -1618,7 +1685,7 @@ export default function App() {
                 }}
               >
                 <li>
-                  <strong>工作台布局：</strong> 左右/上下分割线支持拖拽调整尺寸并自动保存，顶部工具栏集中管理固件、MCU、晶振频率与全局仿真倍速
+                  <strong>工作台布局：</strong> 左右/上下分割线可拖拽，尺寸按窗口比例自动保存；板卡画布居中显示，右下角可在“适应”（自动缩放）和“1:1”之间切换；顶部工具栏集中管理固件、MCU、晶振频率与全局仿真倍速，窄屏时按钮只显示图标
                 </li>
                 <li>
                   <strong>MCU 与晶振配置：</strong> 点击顶部芯片按钮（或底栏型号标签）打开 MCU 规格弹窗；支持在线调整晶振频率并保留已加载固件
@@ -1633,7 +1700,7 @@ export default function App() {
                   <strong>C 源码编辑与双向联动：</strong> “源码”页支持语法高亮、内置编辑器（桌面端 Ctrl+S 保存并用 sdcc 编译重载、Web 端应用/导出 .c），点击行末地址可跳反汇编，点击反汇编行源码标签可跳回 C 行
                 </li>
                 <li>
-                  <strong>多通道逻辑分析仪与板卡编辑器：</strong> 底部抽屉可切换跨端口多通道波形采集（支持边沿触发与 A/B 游标测频）；顶部“编辑板卡”支持可视化拖拽编排外设并导出 board.json
+                  <strong>多通道逻辑分析仪与板卡编辑器：</strong> 底部抽屉可在反汇编、跨端口多通道波形采集（支持边沿触发与 A/B 游标测频）与 SDCC 编译输出之间切换；顶部“编辑板卡”支持可视化拖拽编排外设并导出 board.json
                 </li>
                 <li>
                   <strong>虚拟外设：</strong> led-array、seven-seg-4、lcd1602、matrix-keypad、push-buttons、dip-switch、buzzer、logic-analyzer（滚轮缩放时间轴）
