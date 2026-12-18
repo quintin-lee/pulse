@@ -14,29 +14,29 @@
 
 ## 任务进度清单
 
-- [ ] **M1：8051 内核完整性与正确性**
-  - [ ] Task 1.1：补齐剩余 105 条 8051 操作码（达到 255/255 全覆盖）
-  - [ ] Task 1.2：补齐反汇编器全指令集解码
-  - [ ] Task 1.3：修复核心硬件语义 Bug（RMW / 唤醒 / 标志位 / 外部引脚事件）
-  - [ ] Task 1.4：实现外部中断 `INT0` / `INT1` 触发机制
-  - [ ] Task 1.5：建立全指令单元测试与 `pulse51-cli` 差分测试闭环
-- [ ] **M2：Web/Desktop 架构统一与后端通信闭环**
-  - [ ] Task 2.1：统一 Web 与 Desktop 共享前端，修复构建配置
-  - [ ] Task 2.2：修复前端生命周期、Tauri 初始化及帧周期计算 Bug
-  - [ ] Task 2.3：完善 WASM & Tauri 后端统一接口与协议优化
-- [ ] **M3：可用仿真工作台 UI（开箱即用闭环）**
-  - [ ] Task 3.1：固件加载入口与内置经典示例库
-  - [ ] Task 3.2：CPU 寄存器 / SFR / 端口监视器与速度控制
-  - [ ] Task 3.3：反汇编视图与断点管理器
-  - [ ] Task 3.4：内存查看器（IRAM / SFR / XRAM / ROM）
-  - [ ] Task 3.5：串口终端（UART Terminal）面板
-  - [ ] Task 3.6：C 源码级调试与 Watch 面板
-- [ ] **M4：8052 外设完整度与虚拟硬件升级**
+- [x] **M1：8051 内核完整性与正确性**
+  - [x] Task 1.1：补齐剩余 105 条 8051 操作码（达到 255/255 全覆盖）
+  - [x] Task 1.2：补齐反汇编器全指令集解码
+  - [x] Task 1.3：修复核心硬件语义 Bug（RMW / 唤醒 / 标志位 / 外部引脚事件）
+  - [x] Task 1.4：实现外部中断 `INT0` / `INT1` 触发机制
+  - [x] Task 1.5：建立全指令单元测试与 `pulse51-cli` 差分测试闭环
+- [x] **M2：Web/Desktop 架构统一与后端通信闭环**
+  - [x] Task 2.1：统一 Web 与 Desktop 共享前端，修复构建配置
+  - [x] Task 2.2：修复前端生命周期、Tauri 初始化及帧周期计算 Bug
+  - [x] Task 2.3：完善 WASM & Tauri 后端统一接口与协议优化
+- [x] **M3：可用仿真工作台 UI（开箱即用闭环）**
+  - [x] Task 3.1：固件加载入口与内置经典示例库
+  - [x] Task 3.2：CPU 寄存器 / SFR / 端口监视器与速度控制
+  - [x] Task 3.3：反汇编视图与断点管理器
+  - [x] Task 3.4：内存查看器（IRAM / SFR / XRAM / ROM）
+  - [x] Task 3.5：串口终端（UART Terminal）面板
+  - [x] Task 3.6：C 源码级调试与 Watch 面板
+- [x] **M4：8052 外设完整度与虚拟硬件升级**
   - [x] Task 4.1：实现 8052 Timer 2 及其中断与波特率模式
   - [x] Task 4.2：补齐定时器与 UART 剩余硬件模式
   - [x] Task 4.3：升级虚拟 LCD1602 与逻辑分析仪控制能力
   - [x] Task 4.4：扩展 `board.json` 常用 51 交互外设
-- [ ] **M5：CLI 扩展、工程 CI 与文档对齐**
+- [x] **M5：CLI 扩展、工程 CI 与文档对齐**
   - [x] Task 5.1：增强 `pulse51-cli` 无头运行能力与 HEX 加载器
   - [x] Task 5.2：补齐 GitHub Actions CI 并同步全部文档
 
@@ -44,7 +44,7 @@
 
 ## M1：8051 内核完整性与正确性
 
-### - [ ] Task 1.1：补齐剩余 105 条 8051 操作码（达到 255/255 全覆盖）
+### - [x] Task 1.1：补齐剩余 105 条 8051 操作码（达到 255/255 全覆盖）
 - **依赖**：无
 - **涉及文件**：[opcodes.rs](../crates/pulse51-core/src/opcodes.rs)
 - **具体内容**：
@@ -60,7 +60,7 @@
   - 单元测试断言 `OPCODE_TABLE` 中仅有索引 `0xA5` 为未定义操作码，其余 255 项全部绑定。
   - `cargo check -p pulse51-core` 零警告。
 
-### - [ ] Task 1.2：补齐反汇编器全指令集解码
+### - [x] Task 1.2：补齐反汇编器全指令集解码
 - **依赖**：无（可与 Task 1.1 并行）
 - **涉及文件**：[disasm.rs](../crates/pulse51-core/src/disasm.rs)
 - **具体内容**：
@@ -69,7 +69,7 @@
 - **验收标准**：
   - 编写遍历 `0x00..=0xFF` 的反汇编测试：除 `0xA5` 返回 `DB A5H` 外，其余 255 个操作码均返回合法助记符与正确指令长度（1/2/3）。
 
-### - [ ] Task 1.3：修复核心硬件语义 Bug（RMW / 唤醒 / 标志位 / 外部引脚事件）
+### - [x] Task 1.3：修复核心硬件语义 Bug（RMW / 唤醒 / 标志位 / 外部引脚事件）
 - **依赖**：Task 1.1
 - **涉及文件**：[memory.rs](../crates/pulse51-core/src/memory.rs)、[opcodes.rs](../crates/pulse51-core/src/opcodes.rs)、[timers.rs](../crates/pulse51-core/src/timers.rs)
 - **具体内容**：
@@ -81,7 +81,7 @@
 - **验收标准**：
   - 补充对应回归单元测试：验证 `CLR TR0` 不丢失并发 `TF0`、`CPL P1.0` 在引脚被外部拉低时翻转锁存器、先开 `TR1` 后开 `ET1` 正常触发 Timer 1 中断。
 
-### - [ ] Task 1.4：实现外部中断 `INT0` / `INT1` 触发机制
+### - [x] Task 1.4：实现外部中断 `INT0` / `INT1` 触发机制
 - **依赖**：Task 1.3
 - **涉及文件**：[interrupt.rs](../crates/pulse51-core/src/interrupt.rs)、[memory.rs](../crates/pulse51-core/src/memory.rs)、[cpu.rs](../crates/pulse51-core/src/cpu.rs)
 - **具体内容**：
@@ -93,7 +93,7 @@
 - **验收标准**：
   - 单元测试覆盖 `INT0`/`INT1` 的下降沿触发、低电平触发、以及高优先级 `INT0` 抢占低优先级 `Timer0` ISR 嵌套返回。
 
-### - [ ] Task 1.5：建立全指令单元测试与 `pulse51-cli` 差分测试闭环
+### - [x] Task 1.5：建立全指令单元测试与 `pulse51-cli` 差分测试闭环
 - **依赖**：Task 1.1, Task 1.2, Task 1.3, Task 1.4
 - **涉及文件**：[lib.rs](../crates/pulse51-core/src/lib.rs)、[s51_runner.rs](../crates/pulse51-cli/src/s51_runner.rs)、[tests/firmware/](../tests/firmware/)
 - **具体内容**：
@@ -111,7 +111,7 @@
 
 ## M2：Web/Desktop 架构统一与后端通信闭环
 
-### - [ ] Task 2.1：统一 Web 与 Desktop 共享前端，修复构建配置
+### - [x] Task 2.1：统一 Web 与 Desktop 共享前端，修复构建配置
 - **依赖**：无（可与 M1 并行）
 - **涉及文件**：[package.json](../package.json)、[apps/web/vite.config.ts](../apps/web/vite.config.ts)、[apps/desktop/src-tauri/tauri.conf.json](../apps/desktop/src-tauri/tauri.conf.json)、[apps/desktop/](../apps/desktop/)
 - **具体内容**：
@@ -124,7 +124,7 @@
   - `pnpm --filter @pulse51/web build` 生成 `apps/web/dist/index.html`。
   - `cd apps/desktop/src-tauri && cargo check` 通过，且 `tauri.conf.json` 引用的 `frontendDist` 路径真实存在。
 
-### - [ ] Task 2.2：修复前端生命周期、Tauri 初始化及帧周期计算 Bug
+### - [x] Task 2.2：修复前端生命周期、Tauri 初始化及帧周期计算 Bug
 - **依赖**：Task 2.1
 - **涉及文件**：[App.tsx](../apps/web/src/App.tsx)、[wasmBackend.ts](../apps/web/src/backend/wasmBackend.ts)、[tauriBackend.ts](../apps/web/src/backend/tauriBackend.ts)、[boardRenderer.ts](../apps/web/src/devices/boardRenderer.ts)、[loader.ts](../apps/web/src/board/loader.ts)
 - **具体内容**：
@@ -136,7 +136,7 @@
   - 切换预设板卡多次，浏览器 DevTools 中 Worker 数量始终为 1，已加载固件状态不丢失。
   - `reset()` 后画布立即刷新为初始状态；单步一条 2 周期指令后，逻辑分析仪前进精确 2 周期。
 
-### - [ ] Task 2.3：完善 WASM & Tauri 后端统一接口与协议优化
+### - [x] Task 2.3：完善 WASM & Tauri 后端统一接口与协议优化
 - **依赖**：Task 1.3, Task 2.2
 - **涉及文件**：[crates/pulse51-wasm/src/lib.rs](../crates/pulse51-wasm/src/lib.rs)、[apps/desktop/src-tauri/src/lib.rs](../apps/desktop/src-tauri/src/lib.rs)、[protocol.ts](../apps/web/src/backend/protocol.ts)、[sim.worker.ts](../apps/web/src/backend/sim.worker.ts)、[wasmBackend.ts](../apps/web/src/backend/wasmBackend.ts)、[tauriBackend.ts](../apps/web/src/backend/tauriBackend.ts)
 - **具体内容**：
@@ -158,7 +158,7 @@
 
 ## M3：可用仿真工作台 UI（开箱即用闭环）
 
-### - [ ] Task 3.1：固件加载入口与内置经典示例库
+### - [x] Task 3.1：固件加载入口与内置经典示例库
 - **依赖**：Task 1.5, Task 2.3
 - **涉及文件**：`apps/web/src/examples/`（新建）、`apps/web/src/components/Toolbar.tsx`（新建）、[App.tsx](../apps/web/src/App.tsx)
 - **具体内容**：
@@ -175,7 +175,7 @@
   - 打开 Web 页面后点击任意内置示例 + 点击运行，LED/数码管/LCD/串口立即产生真实可见的动态效果。
   - 拖入外部 `.hex` 文件后状态栏显示加载字节数并自动复位到 `0x0000`。
 
-### - [ ] Task 3.2：CPU 寄存器 / SFR / 端口监视器与速度控制
+### - [x] Task 3.2：CPU 寄存器 / SFR / 端口监视器与速度控制
 - **依赖**：Task 2.3
 - **涉及文件**：`apps/web/src/components/RegisterPanel.tsx`（新建）、`apps/web/src/components/Toolbar.tsx`
 - **具体内容**：
@@ -186,7 +186,7 @@
 - **验收标准**：
   - 单步执行指令时，`PC`、`A`、`PSW`、周期数与高亮状态准确同步；变速滑块显著改变流水灯/计时速率。
 
-### - [ ] Task 3.3：反汇编视图与断点管理器
+### - [x] Task 3.3：反汇编视图与断点管理器
 - **依赖**：Task 2.3
 - **涉及文件**：`apps/web/src/components/DisasmPanel.tsx`（新建）
 - **具体内容**：
@@ -197,7 +197,7 @@
 - **验收标准**：
   - 在反汇编面板设置断点后点击运行，命中时自动暂停并滚动高亮到该行，状态栏提示命中断点地址。
 
-### - [ ] Task 3.4：内存查看器（IRAM / SFR / XRAM / ROM）
+### - [x] Task 3.4：内存查看器（IRAM / SFR / XRAM / ROM）
 - **依赖**：Task 2.3
 - **涉及文件**：`apps/web/src/components/MemoryPanel.tsx`（新建）
 - **具体内容**：
@@ -207,7 +207,7 @@
 - **验收标准**：
   - 执行 `PUSH` 后在 `IRAM` 视图中可见栈区字节变化且 `SP` 标记同步右移；执行 `MOVX` 后在 `XRAM` 视图可见对应地址更新。
 
-### - [ ] Task 3.5：串口终端（UART Terminal）面板
+### - [x] Task 3.5：串口终端（UART Terminal）面板
 - **依赖**：Task 2.3
 - **涉及文件**：`apps/web/src/components/UartPanel.tsx`（新建）
 - **具体内容**：
@@ -217,7 +217,7 @@
 - **验收标准**：
   - 运行 `uart_echo_keypad` 示例，在串口终端输入字符串发送，单片机精确回显相同字符，且波特率显示 `9600 bps`。
 
-### - [ ] Task 3.6：C 源码级调试与 Watch 面板
+### - [x] Task 3.6：C 源码级调试与 Watch 面板
 - **依赖**：Task 2.3, Task 3.3
 - **涉及文件**：`apps/web/src/components/SourceDebugPanel.tsx`（新建）
 - **具体内容**：
