@@ -182,6 +182,32 @@ export interface VirtualDevice {
 2. 确认 → `backend.writeRegisterOrMem(1, addr, value)`
 3. `backend.fetchSnapshot()` 局部刷新（零周期推进，不触发帧循环副作用）
 
+## 5.6 反汇编面板 (`components/DisasmPanel.tsx`)
+
+画布下方的实时反汇编视图，位于左侧主区域，每帧围绕当前 PC 自动重新拉取窗口。
+
+**核心行为**：
+- **自动居中**：每帧 `onFrame` 后以 `snapshot.pc` 为中心，调用 `backend.disassemble(start, 24)` 拉取 TSV 窗口（`BEFORE=6` 行前置 + `AFTER=18` 行后置）。
+- **PC 高亮**：当前 PC 行蓝色背景 + 加粗地址，渲染后自动 `scrollIntoView({ block: "center" })`。
+- **跳转定位**（`jumpAddr`）：手动跳转（点击目标地址链接、输入框 Go、断点命中）时传入 `jumpAddr`，面板围绕该地址渲染而非跟随 PC；`jumpAddr` 为 `null` 时恢复跟随 PC。
+
+**断点管理**：
+- 点击行首红点调用 `backend.setBreakpoint(addr, enabled)`，前端 `breakpoints: Set<number>` 同步维护。
+- 工具栏显示断点计数 + “清除全部”按钮（批量禁用所有已启用断点）。
+- 命中断点时（`snapshot.status === 1`）自动暂停，状态栏显示 `断点命中 PC=0x…`，`jumpAddr` 定位到命中行。
+- 加载新固件 / 切换示例 / `Shift+F5` 复位时自动调用 `clearAllBpsOnReload()` 清除全部断点。
+
+**跳转目标链接**：含 `target` 的指令（跳转/调用/返回地址）显示蓝色下划线 `→XXXX`，点击触发 `onJumpTo(target)` 重新居中窗口。
+
+**地址跳转输入框**：底部 `跳转:` 输入框接受 0–FFFF 十六进制，回车或 Go 按钮触发 `onJumpTo`。
+
+**键盘快捷键**（全局 `keydown`，焦点在输入框时不拦截）：
+| 按键 | 功能 |
+|------|------|
+| `F5` | 运行 / 暂停切换 |
+| `F10` | 单步（`backend.step()`） |
+| `Shift+F5` | 复位 + 清除全部断点 |
+
 ## 6. 使用方法
 
 ```bash

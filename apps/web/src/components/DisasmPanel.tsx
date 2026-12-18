@@ -1,0 +1,288 @@
+import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import type { CpuSnapshot, SimulatorBackend } from "../backend/index";
+
+/** 反汇编窗口中显示在 PC 之前的行数（让 PC 居中偏上） */
+const BEFORE = 6;
+const AFTER = 18;
+
+/** 从 TSV 文本解析的一行指令 */
+interface DisasmRow {
+  addr: number;
+  bytes: string;
+  mnemonic: string;
+  operands: string;
+  target: number; // 0 表示无跳转目标
+  hasTarget: boolean;
+}
+
+function parseTsv(tsv: string): DisasmRow[] {
+  const rows: DisasmRow[] = [];
+  for (const line of tsv.split("\n")) {
+    if (line === "") continue;
+    const [addr, bytes, mnemonic, operands, tgt] = line.split("\t");
+    const target = tgt && tgt.length > 0 ? parseInt(tgt, 16) : 0;
+    rows.push({
+      addr: parseInt(addr, 16),
+      bytes,
+      mnemonic,
+      operands,
+      target,
+      hasTarget: target !== 0 && tgt !== undefined && tgt !== "",
+    });
+  }
+  return rows;
+}
+
+/** 把地址格式化为 4 位大写十六进制 */
+const fmtAddr = (a: number) => a.toString(16).toUpperCase().padStart(4, "0");
+
+interface Props {
+  backend: SimulatorBackend;
+  snapshot: CpuSnapshot | null;
+  /** 前端维护的断点地址集合（启用中） */
+  breakpoints: ReadonlySet<number>;
+  onToggleBreakpoint: (addr: number) => void;
+  onClearBreakpoints: () => void;
+  /** 跳转到指定地址（重新反汇编并滚动） */
+  onJumpTo: (addr: number) => void;
+  /** 手动跳转目标地址（非 null 时围绕该地址渲染而非当前 PC） */
+  jumpAddr?: number | null;
+}
+
+export default function DisasmPanel({
+  backend,
+  snapshot,
+  breakpoints,
+  onToggleBreakpoint,
+  onClearBreakpoints,
+  onJumpTo,
+  jumpAddr,
+}: Props) {
+  const [rows, setRows] = useState<DisasmRow[]>([]);
+  const [loading, setLoading] = useState(false);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const pcRef = useRef<HTMLDivElement>(null);
+
+  // 当前反汇编窗口围绕的地址：手动跳转时优先用 jumpAddr，否则跟随实际 PC
+  const centerAddr = jumpAddr ?? (snapshot?.pc ?? 0);
+  const pc = snapshot?.pc ?? 0;
+
+  /** 围绕 centerAddr（jumpAddr 或 PC）拉取反汇编窗口 */
+  const fetchWindow = useCallback(async () => {
+    if (!snapshot) return;
+    setLoading(true);
+    try {
+      // 3 是最大指令字节数，保守估计 centerAddr 之前需要的前置行数
+      const start = Math.max(0, centerAddr - BEFORE * 3);
+      const tsv = await backend.disassemble(start, BEFORE + AFTER);
+      const parsed = parseTsv(tsv);
+      setRows(parsed.filter((r) => r.addr >= start));
+    } catch {
+      /* Worker 尚未就绪或 ROM 为空时静默忽略 */
+    } finally {
+      setLoading(false);
+    }
+  }, [backend, centerAddr, snapshot]);
+
+  useEffect(() => {
+    void fetchWindow();
+  }, [fetchWindow]);
+
+  // 渲染完成后滚动到当前 PC 行
+  useEffect(() => {
+    const el = pcRef.current;
+    if (el && scrollRef.current) {
+      el.scrollIntoView({ block: "center", behavior: "smooth" });
+    }
+  }, [rows]);
+
+  const handleToggleBp = (addr: number) => {
+    onToggleBreakpoint(addr);
+  };
+
+  const handleTargetClick = (target: number) => {
+    onJumpTo(target);
+  };
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 6, flex: 1, minHeight: 0 }}>
+      {/* 标题 + 断点管理工具栏 */}
+      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <span style={{ fontSize: 13, color: "#94a3b8", flex: 1 }}>
+          断点: {breakpoints.size}
+        </span>
+        <button
+          onClick={onClearBreakpoints}
+          disabled={breakpoints.size === 0}
+          style={{
+            padding: "3px 8px",
+            fontSize: 11,
+            background: "#334155",
+            color: breakpoints.size > 0 ? "#cbd5e1" : "#475569",
+            border: "none",
+            borderRadius: 4,
+            cursor: breakpoints.size > 0 ? "pointer" : "default",
+          }}
+        >
+          清除全部
+        </button>
+      </div>
+
+      {/* 反汇编列表（可滚动） */}
+      <div
+        ref={scrollRef}
+        style={{
+          flex: 1,
+          minHeight: 200,
+          maxHeight: 400,
+          overflowY: "auto",
+          background: "#0b0d11",
+          border: "1px solid #334155",
+          borderRadius: 6,
+          fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+          fontSize: 12,
+        }}
+      >
+        {loading && rows.length === 0 ? (
+          <div style={{ padding: 12, color: "#475569" }}>正在反汇编…</div>
+        ) : rows.length === 0 ? (
+          <div style={{ padding: 12, color: "#475569" }}>
+            暂无指令（请加载固件）
+          </div>
+        ) : (
+          <table style={{ width: "100%", borderCollapse: "collapse" }}>
+            <thead>
+              <tr style={{ color: "#475569", fontSize: 11 }}>
+                <th style={{ textAlign: "left", padding: "2px 4px" }}></th>
+                <th style={{ textAlign: "left", padding: "2px 4px" }}>地址</th>
+                <th style={{ textAlign: "left", padding: "2px 4px" }}>机器码</th>
+                <th style={{ textAlign: "left", padding: "2px 4px" }}>指令</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row) => {
+                const isCenter = row.addr === centerAddr;
+                const hasBp = breakpoints.has(row.addr);
+                return (
+                  <tr
+                    key={row.addr}
+                    ref={isCenter ? (el) => (pcRef.current = el) : undefined}
+                    style={{
+                      background: isCenter ? "rgba(59,130,246,0.18)" : "transparent",
+                      borderLeft: hasBp ? "3px solid #ef4444" : "3px solid transparent",
+                    }}
+                  >
+                    {/* 断点红点 */}
+                    <td
+                      style={{ width: 16, padding: 0, cursor: "pointer", userSelect: "none" }}
+                      onClick={() => handleToggleBp(row.addr)}
+                      title={hasBp ? "点击取消断点" : "点击设置断点"}
+                    >
+                      <span
+                        style={{
+                          display: "inline-block",
+                          width: 8,
+                          height: 8,
+                          borderRadius: "50%",
+                          background: hasBp ? "#ef4444" : "transparent",
+                          border: hasBp ? "none" : "1px solid #475569",
+                        }}
+                      />
+                    </td>
+                    <td
+                      style={{
+                        color: isCenter ? "#60a5fa" : "#94a3b8",
+                        padding: "1px 4px",
+                        fontWeight: isCenter ? 600 : 400,
+                      }}
+                    >
+                      {fmtAddr(row.addr)}
+                    </td>
+                    <td style={{ color: "#64748b", padding: "1px 4px", letterSpacing: 1 }}>
+                      {row.bytes}
+                    </td>
+                    <td style={{ padding: "1px 4px", whiteSpace: "nowrap" }}>
+                      <span style={{ color: "#c084fc", display: "inline-block", width: 56 }}>
+                        {row.mnemonic}
+                      </span>{" "}
+                      {row.hasTarget ? (
+                        <>
+                          <span style={{ color: "#94a3b8" }}>{row.operands}</span>{" "}
+                          <span
+                            style={{ color: "#38bdf8", cursor: "pointer", textDecoration: "underline" }}
+                            title={`跳转到 0x${fmtAddr(row.target)}`}
+                            onClick={() => handleTargetClick(row.target)}
+                          >
+                            →{fmtAddr(row.target)}
+                          </span>
+                        </>
+                      ) : (
+                        <span style={{ color: "#94a3b8" }}>{row.operands}</span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
+      </div>
+
+      {/* 地址跳转输入框 */}
+      <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+        <JumpInput onJump={onJumpTo} />
+        <span style={{ fontSize: 11, color: "#475569" }}>
+          F5 运行/暂停 · F10 单步 · Shift+F5 复位
+        </span>
+      </div>
+    </div>
+  );
+}
+
+/** 地址跳转输入框子组件 */
+function JumpInput({ onJump }: { onJump: (addr: number) => void }) {
+  const [text, setText] = useState("");
+  const handleConfirm = () => {
+    const raw = text.trim().replace(/^0[xX]/i, "");
+    const v = raw === "" ? 0 : parseInt(raw, 16);
+    if (!Number.isNaN(v) && v >= 0 && v <= 0xffff) {
+      onJump(v & 0xffff);
+      setText("");
+    }
+  };
+  return (
+    <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
+      <span style={{ fontSize: 12, color: "#64748b" }}>跳转:</span>
+      <input
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => e.key === "Enter" && handleConfirm()}
+        placeholder="hex (0-FFFF)"
+        style={{
+          width: 80,
+          padding: "3px 6px",
+          background: "#0b0d11",
+          border: "1px solid #334155",
+          borderRadius: 4,
+          color: "#e2e8f0",
+          fontSize: 12,
+          fontFamily: "inherit",
+        }}
+      />
+      <button
+        onClick={handleConfirm}
+        style={{
+          padding: "3px 8px",
+          background: "#3b82f6",
+          color: "#fff",
+          border: "none",
+          borderRadius: 4,
+          fontSize: 12,
+          cursor: "pointer",
+        }}
+      >
+        Go
+      </button>
+    </div>
+  );
+}
