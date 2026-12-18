@@ -150,12 +150,13 @@ pnpm install
 # 开发模式（启动 Vite dev server + Tauri 窗口）
 pnpm dev:desktop
 
-# 生产打包
-pnpm --filter @pulse51/desktop tauri build
+# 生产打包（构建前端并启用 custom-protocol 内嵌静态资源）
+pnpm build:desktop
+# 等价于：pnpm --filter @pulse51/desktop tauri build
 
-# 或单独构建 Rust 后端
-cd apps/desktop/src-tauri
-cargo build --release
+# 若手动分步构建，须先构建前端并显式启用 custom-protocol（否则会以 dev 模式连接 http://localhost:5173）
+pnpm --filter @pulse51/desktop build
+cargo build --release -p pulse51-desktop --features custom-protocol
 ```
 
 桌面端构建**不需要**先执行 `pnpm build:wasm`。

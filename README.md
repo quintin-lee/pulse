@@ -108,14 +108,18 @@ cargo run -p pulse51-cli -- disasm /path/to/fw.ihx 004E 32
 ### 5. Tauri 桌面应用
 
 ```bash
-cd apps/desktop/src-tauri
-cargo build --release
+# 开发模式
+pnpm dev:desktop
+
+# 生产打包（构建前端并启用 custom-protocol 内嵌资源）
+pnpm build:desktop
 ```
 
-或通过 Tauri CLI 运行：
+如手动分步构建，须先构建前端再启用 `custom-protocol`（否则 Release 二进制仍会尝试连接 `localhost:5173`）：
 
 ```bash
-pnpm dev:desktop
+pnpm --filter @pulse51/desktop build
+cargo build --release -p pulse51-desktop --features custom-protocol
 ```
 
 ## 文档索引
