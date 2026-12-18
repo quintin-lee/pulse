@@ -10,7 +10,9 @@
 #include <stdint.h>
 
 volatile unsigned char rx_flag = 0;
+volatile unsigned char rx_char = 0;
 volatile unsigned char timer_tick = 0;
+static unsigned char t0_div = 0;
 
 static const unsigned char KEY_VAL[16] = {
     '1', '2', '3', 'A',
@@ -20,24 +22,27 @@ static const unsigned char KEY_VAL[16] = {
 };
 
 static unsigned char scan_keypad(void) {
-    unsigned char row, key = 0;
+    unsigned char row, col;
     for (row = 0; row < 4; row++) {
-        /* 列全 1，行选拉低当前行后读列 */
+        /* 仅拉低第 row 行 (P3.row = 0)，随后直接读取高 4 位列线 (P3.4..P3.7) */
+        P3 = (unsigned char)(0xFF & ~(1u << row));
+        unsigned char cols = (P3 >> 4) & 0x0F;
         P3 = 0xFF;
-        P3 = (P3 & 0xF0) | (row & 0x0F);
-        unsigned char i;
-        for (i = 0; i < 5; i++) i++;
-        P3 = 0xFF;
-        unsigned char cols = P3 & 0x0F;
         if (cols != 0x0F) {
-            unsigned char col = 0;
-            unsigned char mask = cols;
-            while ((mask & 1) == 0 && mask) { mask >>= 1; col++; }
-            key = KEY_VAL[row * 4 + col];
-            return key;
+            for (col = 0; col < 4; col++) {
+                if ((cols & (1u << col)) == 0) {
+                    return KEY_VAL[row * 4 + col];
+                }
+            }
         }
     }
     return 0;
+}
+
+static void uart_putc(unsigned char c) {
+    while (!TI);
+    TI = 0;
+    SBUF = c;
 }
 
 static void uart_init(void) {
@@ -47,22 +52,27 @@ static void uart_init(void) {
     SCON = 0x50;                 /* Mode 1, REN=1 */
     PCON = 0x00;                 /* SMOD=0 */
     RI = 0;
-    TI = 0;
-    IE |= 0x48;                  /* EA=1, ES=1 */
+    TI = 1;                      /* 发送空闲就绪 */
+    ES = 1;
     TR1 = 1;
 }
 
 void serial_ISR(void) __interrupt(4) {
     if (RI) {
         RI = 0;
+        rx_char = SBUF;
         rx_flag = 1;
     }
 }
 
 void timer0_ISR(void) __interrupt(1) {
-    TH0 = 0x41;
-    TL0 = 0xE8;
-    timer_tick++;
+    TH0 = 0x4C;
+    TL0 = 0x00;
+    t0_div++;
+    if (t0_div >= 2) {
+        t0_div = 0;
+        timer_tick++;
+    }
 }
 
 static unsigned char last_key = 0;
@@ -72,23 +82,22 @@ void main(void) {
     P3 = 0xFF;
     uart_init();
 
-    /* Timer0 100ms 节拍作为键盘扫描分频 */
+    /* Timer0 50ms × 2 = 100ms 节拍作为键盘扫描分频 */
     TMOD = (TMOD & 0xF0) | 0x01;
-    TH0 = 0x41;
-    TL0 = 0xE8;
-    IE |= 0x88;                  /* EA=1, ET0=1 */
+    TH0 = 0x4C;
+    TL0 = 0x00;
+    ET0 = 1;
+    EA = 1;
     TR0 = 1;
 
-    SBUF = '>';
-    TI = 0;
+    uart_putc('>');
 
     while (1) {
         if (rx_flag) {
             rx_flag = 0;
-            unsigned char c = SBUF;
+            unsigned char c = rx_char;
             if (c >= 0x20 && c <= 0x7E) {
-                SBUF = c;        /* 回显 */
-                TI = 0;
+                uart_putc(c);    /* 回显 */
             }
         }
 
@@ -98,8 +107,7 @@ void main(void) {
             last_tick = tick;
             unsigned char k = scan_keypad();
             if (k && k != last_key) {
-                SBUF = k;
-                TI = 0;
+                uart_putc(k);
                 last_key = k;
             } else if (k == 0) {
                 last_key = 0;
