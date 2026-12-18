@@ -133,6 +133,7 @@ cargo build --release -p pulse51-desktop --features custom-protocol
 | [docs/cli.md](docs/cli.md) | pulse51-cli 差分测试 / 无头运行 / 反汇编 |
 | [docs/web.md](docs/web.md) | Web 前端集成与虚拟外设 |
 | [docs/desktop.md](docs/desktop.md) | Tauri 桌面应用集成 |
+| [docs/multi-arch-design.md](docs/multi-arch-design.md) | 多架构扩展方案（STM32 / ESP32 / QEMU Wi-Fi） |
 
 ## 贡献
 

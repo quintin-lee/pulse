@@ -1,0 +1,672 @@
+# Pulse 多架构 MCU 仿真扩展技术方案（STM32 + ESP32 + QEMU Wi-Fi）
+
+## 1. 总体架构：双引擎混合仿真架构
+
+### 1.1 设计概述
+
+本方案将 Pulse 从单一 8051 仿真器升级为**双引擎混合仿真平台**：轻量级 8/32 位芯片（8051、STM32、ESP32-C3）采用纯 Rust 内核，同时编译至 WASM 与桌面原生端，实现浏览器零安装、60Hz 帧同步仿真；重型芯片（经典 ESP32 / ESP32-S3 双核 Xtensa 及 Wi-Fi/TCP-IP）在 Tauri 桌面端通过 `QemuBridge` 托管 Espressif 官方定制 QEMU 子进程，并经统一 **Wire v2 二进制帧协议**与 **SimSession** 门面无缝接入同一套前端 UI 与虚拟开发板。
+
+### 1.2 系统总架构图
+
+```mermaid
+%%{init: {
+  'theme': 'base',
+  'themeVariables': {
+    'background': '#2E3440',
+    'primaryColor': '#81A1C1',
+    'primaryBorderColor': '#4C566A',
+    'primaryTextColor': '#ECEFF4',
+    'secondaryColor': '#3B4252',
+    'secondaryBorderColor': '#434C5E',
+    'secondaryTextColor': '#D8DEE9',
+    'lineColor': '#81A1C1',
+    'textColor': '#ECEFF4',
+    'mainBkg': '#3B4252',
+    'nodeBorder': '#4C566A',
+    'clusterBkg': '#2E3440',
+    'clusterBorder': '#4C566A',
+    'titleColor': '#ECEFF4',
+    'edgeLabelBackground': '#3B4252',
+    'nodeTextColor': '#ECEFF4'
+  },
+  'flowchart': {'htmlLabels': true, 'curve': 'basis'}
+}}%%
+graph TB
+    subgraph frontend["fa:fa-globe 前端展示层 (Preact + TS)"]
+        board_ui["fa:fa-desktop 虚拟开发板与外设 Canvas"]
+        debug_ui["fa:fa-cogs 寄存器/反汇编/DWARF 源码调试"]
+        uart_net_ui["fa:fa-server 串口终端与虚拟 Wi-Fi/网络面板"]
+        sim_backend_ts["fa:fa-code-branch 统一 SimulatorBackend (Wire v2)"]
+        board_ui --> sim_backend_ts
+        debug_ui --> sim_backend_ts
+        uart_net_ui --> sim_backend_ts
+    end
+
+    subgraph web_runtime["fa:fa-rocket Web 运行时 (WASM Worker)"]
+        wasm_sim["fa:fa-bolt pulse-wasm (Transferable ArrayBuffer)"]
+    end
+
+    subgraph desktop_runtime["fa:fa-desktop 桌面运行时 (Tauri v2 Rust 后端)"]
+        session_mgr["fa:fa-traffic-light SimSession 调度器"]
+        toolchain_mgr["fa:fa-play-circle 工具链管理器 (sdcc/gcc/idf.py/cargo)"]
+        qemu_bridge["fa:fa-server QemuBridge (QMP + GDB RSP + Chardev + SLiRP)"]
+        session_mgr --> qemu_bridge
+    end
+
+    subgraph rust_engines["fa:fa-cogs 自研纯 Rust 仿真核 (pulse-core)"]
+        core_mcs51["fa:fa-bolt pulse-mcs51 (8051/STC12)"]
+        core_stm32["fa:fa-bolt pulse-arm-cm (STM32F0/F1)"]
+        core_esp32c3["fa:fa-bolt pulse-riscv (ESP32-C3 / CH32V)"]
+    end
+
+    subgraph qemu_proc["fa:fa-hdd 外部 QEMU 沙箱进程 (仅桌面端)"]
+        qemu_esp32["fa:fa-server qemu-system-xtensa (ESP32 / ESP32-S3)"]
+        qemu_net["fa:fa-globe OpenETH + User SLiRP NAT / 虚拟 AP"]
+        qemu_esp32 --- qemu_net
+    end
+
+    sim_backend_ts -->|"Web Worker postMessage"| wasm_sim
+    sim_backend_ts -->|"Tauri IPC ArrayBuffer"| session_mgr
+    wasm_sim --> core_mcs51
+    wasm_sim --> core_stm32
+    wasm_sim --> core_esp32c3
+    session_mgr --> core_mcs51
+    session_mgr --> core_stm32
+    session_mgr --> core_esp32c3
+    qemu_bridge -->|"QMP / GDB / UART / GPIO Socket"| qemu_esp32
+
+    style core_mcs51 fill:#A3BE8C,stroke:#4C566A,color:#2E3440
+    style core_stm32 fill:#A3BE8C,stroke:#4C566A,color:#2E3440
+    style core_esp32c3 fill:#A3BE8C,stroke:#4C566A,color:#2E3440
+    style qemu_esp32 fill:#EBCB8B,stroke:#4C566A,color:#2E3440
+    style qemu_net fill:#EBCB8B,stroke:#4C566A,color:#2E3440
+```
+
+### 1.3 分层拆解与芯片支持矩阵
+
+**前端展示层（Web / Desktop 共享）：**
+- **`SimulatorBackend`**：屏蔽 WASM Worker 与 Tauri IPC 差异，通过 Wire v2 `ArrayBuffer` 零拷贝解包，维持 **60Hz（16.6ms/帧）** 渲染节奏。
+- **能力感知 UI**：读取 `McuProfile.capabilities` 与 `runtime_engine` 字段；在纯 Web 环境下，标记为 `engine: "qemu"` 的经典 ESP32 型号自动显示“需使用桌面端”提示，禁止误启动。
+
+**仿真引擎矩阵：**
+
+| 目标芯片 | 指令集架构 | 仿真引擎 | 运行环境 | Wi-Fi / TCP-IP | 目标吞吐量 |
+| :--- | :--- | :--- | :--- | :---: | :--- |
+| STC89C52 / STC12 等 | MCS-51 (8-bit) | 自研 `pulse-mcs51` | Web WASM + 桌面 | 不适用 | 100% 实时（1–24 MIPS） |
+| **STM32F030 / F103C8T6** | ARM Cortex-M0/M3 (Thumb/Thumb-2) | 自研 `pulse-arm-cm` | Web WASM + 桌面 | 外接虚拟模块（可选） | WASM 15–35 MIPS / Native 60+ MIPS |
+| **ESP32-C3** | RISC-V RV32IMC (32-bit) | 自研 `pulse-riscv`（轻量）/ QEMU（完整 Wi-Fi） | Web WASM（外设）/ 桌面（全栈） | 桌面 QEMU 模式支持 | WASM 20–40 MIPS / QEMU 100+ MIPS |
+| **经典 ESP32 / ESP32-S3** | Xtensa LX6/LX7 (双核) | **桌面 `QemuBridge`（Espressif QEMU）** | 仅 Tauri 桌面端 | **完整支持（OpenETH + 虚拟 Wi-Fi 垫片）** | QEMU TCG 80–200 MIPS |
+
+### 1.4 架构路线选型对比
+
+| 维度 | 方案 A：全自研纯 Rust | 方案 B：全量依赖 QEMU | **方案 C：双引擎混合（选定）** | 说明 |
+| :--- | :---: | :---: | :---: | :--- |
+| **系统复杂度** | ⭐⭐⭐⭐⭐ 5/5（Xtensa+Wi-Fi 不可控） | ⭐⭐ 2/5 | ⭐⭐⭐ 3/5 | 避开手写 Xtensa 双核与闭源射频协议栈 |
+| **运维与分发成本** | ⭐ 1/5（单包 < 5MB） | ⭐⭐⭐⭐ 4/5（全平台捆绑 ~120MB） | ⭐⭐ 2/5 | Web 端保持 < 3MB WASM；桌面端按需下载 QEMU |
+| **吞吐量与启动延迟** | WASM 15–40 MIPS，启动 ≤ 50ms | TCG 80–200 MIPS，启动 400–1200ms | **按芯片取最优** | 教学/裸机毫秒级秒开；ESP-IDF 重型应用满速运行 |
+| **仿真保真度与一致性** | 8051/STM32/C3 周期与外设精确可控 | 经典 ESP32/ESP-IDF 官方级兼容 | **双端均达生产/教学级** | 自研核提供 μs 级逻辑分析仪；QEMU 跑通完整 ESP-IDF |
+
+---
+
+## 2. Workspace 拆分与核心抽象重构（Phase 0）
+
+### 2.1 设计概述
+
+为避免多架构代码膨胀破坏 [pulse51-core](../crates/pulse51-core) 的零外部依赖与 WASM 体积优势，Workspace **MUST** 按“协议抽象层 + 独立架构内核 + 可选调试/桥接层”拆分。所有后端交互收敛到升级后的 32 位 `McuCore` trait 与统一 `SimSession` 门面，确保现有 8051 测试套件与 UI 零回归。
+
+### 2.2 Crate 依赖拓扑图
+
+```mermaid
+%%{init: {
+  'theme': 'base',
+  'themeVariables': {
+    'background': '#2E3440',
+    'primaryColor': '#81A1C1',
+    'primaryBorderColor': '#4C566A',
+    'primaryTextColor': '#ECEFF4',
+    'secondaryColor': '#3B4252',
+    'secondaryBorderColor': '#434C5E',
+    'secondaryTextColor': '#D8DEE9',
+    'lineColor': '#81A1C1',
+    'textColor': '#ECEFF4',
+    'mainBkg': '#3B4252',
+    'nodeBorder': '#4C566A',
+    'clusterBkg': '#2E3440',
+    'clusterBorder': '#4C566A',
+    'titleColor': '#ECEFF4',
+    'edgeLabelBackground': '#3B4252',
+    'nodeTextColor': '#ECEFF4'
+  },
+  'flowchart': {'htmlLabels': true, 'curve': 'basis'}
+}}%%
+graph LR
+    subgraph base_layer["fa:fa-database 公共抽象层 (no_std / 零依赖)"]
+        pulse_core["fa:fa-cogs pulse-core (McuCore v2 / Wire v2 / EventScheduler / Bus)"]
+    end
+
+    subgraph engine_layer["fa:fa-bolt 仿真引擎实现层"]
+        pulse_mcs51["fa:fa-bolt pulse-mcs51 (原 pulse51-core 内核)"]
+        pulse_arm_cm["fa:fa-bolt pulse-arm-cm (Cortex-M0/M3 + STM32)"]
+        pulse_riscv["fa:fa-bolt pulse-riscv (RV32IMC + ESP32-C3)"]
+        pulse_debug["fa:fa-code-branch pulse-debug (ELF / DWARF / CDB)"]
+        pulse_qemu["fa:fa-server pulse-qemu-bridge (仅 std/Desktop)"]
+    end
+
+    subgraph app_layer["fa:fa-desktop 宿主集成层"]
+        pulse_wasm["fa:fa-globe pulse51-wasm"]
+        pulse_cli["fa:fa-play-circle pulse51-cli"]
+        pulse_tauri["fa:fa-desktop apps/desktop/src-tauri"]
+    end
+
+    pulse_mcs51 --> pulse_core
+    pulse_arm_cm --> pulse_core
+    pulse_riscv --> pulse_core
+    pulse_debug --> pulse_core
+    pulse_qemu --> pulse_core
+
+    pulse_wasm --> pulse_mcs51
+    pulse_wasm --> pulse_arm_cm
+    pulse_wasm --> pulse_riscv
+    pulse_wasm --> pulse_debug
+
+    pulse_cli --> pulse_mcs51
+    pulse_cli --> pulse_arm_cm
+    pulse_cli --> pulse_riscv
+    pulse_cli --> pulse_debug
+
+    pulse_tauri --> pulse_mcs51
+    pulse_tauri --> pulse_arm_cm
+    pulse_tauri --> pulse_riscv
+    pulse_tauri --> pulse_debug
+    pulse_tauri --> pulse_qemu
+```
+
+### 2.3 核心 Trait 升级要点
+
+- **地址与寄存器统一 32 位**：升级 [machine.rs](../crates/pulse51-core/src/machine.rs) 中的 `McuCore`：
+  - `pc(&self) -> u32`
+  - `set_breakpoint(&mut self, addr: u32, enabled: bool)`（内部由 `[bool; 65536]` 改为 `bp_count: usize` 快路径守卫 + 架构自选位图或 `HashSet<u32>`，无断点时热路径仅 1 次整数判零，开销 < 1ns）
+  - `read_memory(&self, space: u8, addr: u32, len: u32) -> Vec<u8>`
+  - `write_register_or_mem(&mut self, space: u8, addr: u32, value: u32)`
+- **统一固件载荷枚举**：替代单一 `load_hex(&str)`：
+  ```rust
+  pub enum FirmwareImage<'a> {
+      IntelHex(&'a str),
+      Elf(&'a [u8]),
+      RawBin { data: &'a [u8], base_addr: u32 },
+      EspFlashImage(&'a [u8]), // 4MB 完整 Flash 镜像或分区打包流
+  }
+  ```
+- **通用 GPIO 与外设总线接口**：
+  - 保留 `set_port_external_in(port: u8, value: u8)` 兼容 8051；
+  - 新增 `set_pin_input(&mut self, pin_id: u16, level: PinLevel)`（`Low | High | Floating | Analog(u16)`），支持 STM32（`port*16 + bit`）与 ESP32（`0..=48`）及 ADC 模拟输入。
+- **异步与同步会话统一 (`SimSession`)**：
+  - 自研核采用 **Pull 模式**（前端 `rAF` 传 `budget` 同步推进）；
+  - QEMU 采用 **Push/Poll 混合模式**（后台 I/O 线程持续收集 UART/GPIO/网络事件，前端 `rAF` 仅从无锁队列/短锁快照拉取当前帧）；
+  - 两者对外均实现 `SimSession` trait，[lib.rs](../apps/desktop/src-tauri/src/lib.rs) 中 `SimInner.sim` 替换为 `Box<dyn SimSession + Send>`，IPC 命令层无需分支重写。
+
+---
+
+## 3. 二进制帧协议升级：Wire v2
+
+### 3.1 设计概述
+
+现有 [wire.md](wire.md) 写死 404B 布局，无法容纳 32 位寄存器组、16-bit 宽端口与多通道串行事件。Wire v2 采用 **“32B 固定公共头 + TLV 可变状态段 + 12B/条紧凑事件流”**，保留零 JSON 与 `Transferable ArrayBuffer` 零拷贝优势，单帧体积控制在 **≤ 2KB（典型 200B–800B）**，60Hz 传输带宽 ≤ 120KB/s。
+
+### 3.2 帧格式布局图
+
+```mermaid
+%%{init: {
+  'theme': 'base',
+  'themeVariables': {
+    'background': '#2E3440',
+    'primaryColor': '#81A1C1',
+    'primaryBorderColor': '#4C566A',
+    'primaryTextColor': '#ECEFF4',
+    'secondaryColor': '#3B4252',
+    'secondaryBorderColor': '#434C5E',
+    'secondaryTextColor': '#D8DEE9',
+    'lineColor': '#81A1C1',
+    'textColor': '#ECEFF4',
+    'mainBkg': '#3B4252',
+    'nodeBorder': '#4C566A',
+    'clusterBkg': '#2E3440',
+    'clusterBorder': '#4C566A',
+    'titleColor': '#ECEFF4',
+    'edgeLabelBackground': '#3B4252',
+    'nodeTextColor': '#ECEFF4'
+  },
+  'flowchart': {'htmlLabels': true, 'curve': 'basis'}
+}}%%
+graph LR
+    subgraph wire_frame["fa:fa-envelope Wire v2 单帧二进制布局 (小端序 LE)"]
+        hdr["fa:fa-key 32B 公共头 (Magic 'P2' / Arch / PC u32 / Cycles u64 / Status / Offsets)"]
+        tlv_reg["fa:fa-cogs TLV: CoreRegs (R0-R15+xPSR / x0-x31 / 8051 IRAM+SFR)"]
+        tlv_gpio["fa:fa-bolt TLV: GpioSnapshot (PinCount + Level/Dir/Mode 位图)"]
+        tlv_net["fa:fa-globe TLV: NetStatus (可选: Wi-Fi 状态/IP/收发包计数)"]
+        evt_stream["fa:fa-tasks EventV2 流 (N × 12B: CycleOffset/Kind/Channel/Data32)"]
+        hdr --> tlv_reg --> tlv_gpio --> tlv_net --> evt_stream
+    end
+```
+
+### 3.3 字段与兼容规范
+
+- **版本探测与向后兼容**：前端 [protocol.ts](../apps/web/src/backend/protocol.ts) 检查前 2 字节是否为 `0x50, 0x32`（`"P2"`）。若是则走 Wire v2 解码器；否则自动回退 Wire v1（404B），确保迁移期 8051 零中断。
+- **32B 公共头**：
+  - `[0..2]` `magic = "P2"`、`[2]` `version = 2`、`[3]` `arch_id`（`1=MCS51, 2=ARM_CM, 3=RISCV32, 4=XTENSA`）
+  - `[4..8]` `pc: u32`、`[8..16]` `total_cycles: u64`
+  - `[16]` `run_status`（`0=Running/Budget, 1=Breakpoint, 2=Fault, 3=Halted/Sleep, 4=QemuDisconnected`）
+  - `[17]` `irq_active_mask`、`[18..20]` `tlv_count: u16`
+  - `[20..24]` `events_offset: u32`、`[24..28]` `event_count: u32`、`[28..32]` `flags: u32`
+- **12B 事件 `EventV2`**（每帧上限 8192 条）：
+  - `[0..4]` `cycle_offset: u32`（相对于帧起点周期，QEMU 模式下折算为虚拟 μs/周期）
+  - `[4]` `kind: u8`（`1=PinChange, 2=UartTx, 3=BreakpointHit, 4=I2cTx, 5=SpiXfer, 6=PwmDuty, 7=WifiEvent, 8=Fault`）
+  - `[5]` `channel: u8`（UART0/1/2、I2C0/1、GPIO Bank 等）
+  - `[6..8]` `pin_or_sub: u16`（通用 `PinId` 或子事件码）
+  - `[8..12]` `value: u32`（引脚电平/字节/占空比/错误码）
+
+---
+
+## 4. 自研纯 Rust 核设计（STM32 与 ESP32-C3）
+
+### 4.1 设计概述
+
+自研引擎延续 Pulse51 的**零外部依赖、单态化查表分派、`next_event_cycle` 惰性外设同步**三大核心基因，覆盖浏览器 WASM 与桌面原生两端的快速仿真。首发聚焦 **STM32F103C8T6 / STM32F030（Cortex-M0/M3）** 与 **ESP32-C3（RISC-V RV32IMC）**，两者的内存总线与定时事件调度器复用自 `pulse-core`。
+
+### 4.2 自研 32-bit 核内部架构图
+
+```mermaid
+%%{init: {
+  'theme': 'base',
+  'themeVariables': {
+    'background': '#2E3440',
+    'primaryColor': '#81A1C1',
+    'primaryBorderColor': '#4C566A',
+    'primaryTextColor': '#ECEFF4',
+    'secondaryColor': '#3B4252',
+    'secondaryBorderColor': '#434C5E',
+    'secondaryTextColor': '#D8DEE9',
+    'lineColor': '#81A1C1',
+    'textColor': '#ECEFF4',
+    'mainBkg': '#3B4252',
+    'nodeBorder': '#4C566A',
+    'clusterBkg': '#2E3440',
+    'clusterBorder': '#4C566A',
+    'titleColor': '#ECEFF4',
+    'edgeLabelBackground': '#3B4252',
+    'nodeTextColor': '#ECEFF4'
+  },
+  'flowchart': {'htmlLabels': true, 'curve': 'basis'}
+}}%%
+graph TB
+    subgraph cpu_core["fa:fa-bolt CPU 核心执行层"]
+        decoder["fa:fa-cogs Thumb-1/2 或 RV32IMC 分派引擎"]
+        wfi_skip["fa:fa-rocket WFI/WFE 休眠周期快进"]
+        irq_ctrl["fa:fa-shield-alt NVIC (STM32) / Interrupt Matrix (ESP32-C3)"]
+        decoder --> wfi_skip
+        irq_ctrl --> decoder
+    end
+
+    subgraph bus_layer["fa:fa-traffic-light 32-bit 平坦内存总线 (MemoryBus)"]
+        flash_mem["fa:fa-hdd Flash / IROM (0x0800_0000 / 0x4200_0000)"]
+        sram_mem["fa:fa-database SRAM / DRAM (0x2000_0000 / 0x3FC8_0000)"]
+        mmio_router["fa:fa-server MMIO 外设路由表 (按页 O(1) 映射)"]
+        decoder --> flash_mem
+        decoder --> sram_mem
+        decoder --> mmio_router
+    end
+
+    subgraph periph_layer["fa:fa-cogs 惰性同步外设组 (EventScheduler)"]
+        rcc_sys["fa:fa-cogs RCC / SYSTEM_CNTL (时钟就绪位与门控)"]
+        gpio_sub["fa:fa-bolt GPIO / IO_MUX / GPIO Matrix"]
+        timer_sub["fa:fa-tasks SysTick / TIM2-4 / SYSTIMER / WDT"]
+        serial_sub["fa:fa-envelope USART / UART0 / USB-Serial-JTAG / I2C / SPI"]
+        mmio_router --> rcc_sys
+        mmio_router --> gpio_sub
+        mmio_router --> timer_sub
+        mmio_router --> serial_sub
+        timer_sub -->|"IRQ 触发"| irq_ctrl
+        serial_sub -->|"IRQ 触发"| irq_ctrl
+    end
+```
+
+### 4.3 关键子系统拆解
+
+**STM32 内核（`crates/pulse-arm-cm`）：**
+- **CPU**：实现 ARMv6-M（Cortex-M0）完整 16-bit Thumb + 少量 32-bit 指令作为 Milestone 1A，随后扩展至 ARMv7-M（Cortex-M3 Thumb-2，支持 `STM32F103C8T6`），使用 10-bit/16-bit 前缀查找表减少分支预测失败。
+- **启动与异常**：复位自动读取 `0x0800_0000`（`MSP`）与 `0x0800_0004`（`PC | 1`），完整实现异常进栈（`R0-R3, R12, LR, PC, xPSR` 8 字压栈）与 `EXC_RETURN`（`0xFFFF_FFF1/9/D`）返回，确保 FreeRTOS / RT-Thread / Rust Embassy 上下文切换正常跑通。
+- **最小 HAL 可运行外设集**：
+  - `RCC` + `FLASH_ACR`：**MUST** 自动置位 `HSIRDY` / `HSERDY` / `PLLRDY` / `SWS` 并响应外设时钟门控，避免 STM32Cube HAL `SystemClock_Config()` 死等；
+  - `GPIOA–E`（支持 `CRL/CRH` 与 `MODER` 双变体、`IDR`/`ODR`/`BSRR`/`BRR`）+ `EXTI`；
+  - `SysTick`、`TIM2–TIM4`（计数/重装/PWM 占空比事件）、`USART1–3`；
+  - **二期外设**：`I2C1`、`SPI1`、`ADC1`、`DMA1`（内存到外设搬运）。
+
+**ESP32-C3 内核（`crates/pulse-riscv`）：**
+- **CPU**：实现 `RV32IMC` + 机器态 CSR（`mstatus`/`mtvec`/`mepc`/`mcause`/`mie`/`mip`），支持压缩指令 `C` 扩展，同时预留 `McuProfile` 扩展给 CH32V003 / GD32VF103。
+- **固件加载**：支持直接加载 **ELF**（按 `PT_LOAD` 映射至 IRAM/DRAM/IROM/DROM，跳过二级 Bootloader，适合教学与 Rust `esp-hal` 秒启），并支持标准 ESP32 `0xE9` image header 解析。
+- **最小外设集**：`GPIO` + `IO_MUX` + `GPIO Matrix`（输入/输出信号矩阵路由）、`INTERRUPT_MATRIX`、`SYSTIMER`、`TIMG0`（含 WDT 写保护寄存器 `WDTWPROTECT = 0x50D83AA1` 解锁）、`UART0` 与 **`USB-Serial/JTAG`（`0x6004_3000`）**（C3 开发板大量固件默认控制台输出走此接口）。
+
+**性能与休眠快进保障：**
+- `EventScheduler` 维护所有定时器、UART 波特率、PWM 边沿的最近唤醒点 `next_event_cycle`；
+- 当固件执行 `WFI` / `WFE` 时，CPU **SHOULD** 直接将 `total_cycles` 快进至 `min(next_event_cycle, frame_budget_end)`，使 RTOS Idle 任务与延时循环在 60Hz 下近乎零 CPU 消耗。
+
+---
+
+## 5. 桌面端 QEMU 集成方案：经典 ESP32 / ESP32-S3 + Wi-Fi
+
+### 5.1 设计概述
+
+桌面端通过 `crates/pulse-qemu-bridge` 托管 Espressif 官方维护的 QEMU（`qemu-system-xtensa` / `qemu-system-riscv32`），以 **四通道复用（QMP + GDB RSP + UART Chardev + GPIO/MMIO 通道）** 实现与自研核一致的调试与引脚交互体验。网络层采用 **OpenCores Ethernet (`open_eth`) + QEMU User-mode SLiRP NAT** 为零特权底座，并叠加 **Virtual Wi-Fi 垫片组件（`pulse_wifi_shim`）**，在不依赖宿主机 root/TAP 驱动的前提下完整跑通 ESP-IDF Wi-Fi + LwIP + HTTP/HTTPS/MQTT 协议栈。
+
+### 5.2 QEMU 桥接与 Wi-Fi 仿真架构图
+
+```mermaid
+%%{init: {
+  'theme': 'base',
+  'themeVariables': {
+    'background': '#2E3440',
+    'primaryColor': '#81A1C1',
+    'primaryBorderColor': '#4C566A',
+    'primaryTextColor': '#ECEFF4',
+    'secondaryColor': '#3B4252',
+    'secondaryBorderColor': '#434C5E',
+    'secondaryTextColor': '#D8DEE9',
+    'lineColor': '#81A1C1',
+    'textColor': '#ECEFF4',
+    'mainBkg': '#3B4252',
+    'nodeBorder': '#4C566A',
+    'clusterBkg': '#2E3440',
+    'clusterBorder': '#4C566A',
+    'titleColor': '#ECEFF4',
+    'edgeLabelBackground': '#3B4252',
+    'nodeTextColor': '#ECEFF4'
+  },
+  'flowchart': {'htmlLabels': true, 'curve': 'basis'}
+}}%%
+graph TB
+    subgraph tauri_bridge["fa:fa-cogs Tauri QemuBridge (crates/pulse-qemu-bridge)"]
+        proc_sup["fa:fa-shield-alt 进程监管与 Flash 镜像合成器"]
+        qmp_cli["fa:fa-cogs QMP 控制客户端 (Unix Socket / Pipe)"]
+        gdb_cli["fa:fa-code-branch GDB RSP 客户端 (断点/单步/寄存器/内存)"]
+        uart_pump["fa:fa-envelope UART0/1 异步流泵"]
+        gpio_sync["fa:fa-bolt GPIO 电平桥接器 (轮询 / 补丁事件流)"]
+        net_ctrl["fa:fa-globe 虚拟 AP 状态与端口转发控制器"]
+        frame_agg["fa:fa-tasks Wire v2 帧聚合器 (60Hz 供前端拉取)"]
+
+        qmp_cli --> frame_agg
+        gdb_cli --> frame_agg
+        uart_pump --> frame_agg
+        gpio_sync --> frame_agg
+        net_ctrl --> frame_agg
+    end
+
+    subgraph qemu_sandbox["fa:fa-server Espressif QEMU 子进程 (-M esp32 / esp32s3)"]
+        xtensa_cpu["fa:fa-bolt Xtensa LX6/LX7 双核 TCG"]
+        flash_img["fa:fa-hdd 4MB SPI Flash (Bootloader + Partition + App)"]
+        esp_uart["fa:fa-envelope UART0 / UART1 Chardev"]
+        esp_gpio["fa:fa-bolt GPIO MMIO / Pulse-GPIO-Bridge"]
+        open_eth["fa:fa-globe OpenETH 虚拟网卡 + User SLiRP NAT"]
+        pcap_dump["fa:fa-database Filter Dump (实时抓包流)"]
+
+        xtensa_cpu --- flash_img
+        xtensa_cpu --- esp_uart
+        xtensa_cpu --- esp_gpio
+        xtensa_cpu --- open_eth
+        open_eth --- pcap_dump
+    end
+
+    subgraph host_net["fa:fa-cloud 宿主机网络与服务"]
+        host_loopback["fa:fa-desktop 宿主机 localhost 端口转发 (hostfwd)"]
+        ext_internet["fa:fa-globe 互联网 / 本地 MQTT / HTTP Server"]
+    end
+
+    proc_sup -->|"spawn / kill / watch"| qemu_sandbox
+    qmp_cli <-->|"JSON-RPC"| qemu_sandbox
+    gdb_cli <-->|"TCP 127.0.0.1:ephemeral"| xtensa_cpu
+    uart_pump <-->|"Socket / Pipe"| esp_uart
+    gpio_sync <-->|"MMIO / Socket"| esp_gpio
+    open_eth <-->|"NAT / hostfwd"| host_loopback
+    open_eth <-->|"受控出口 (可选隔离)"| ext_internet
+```
+
+### 5.3 核心机制详细拆解
+
+#### (1) QEMU 二进制管理与 Flash 镜像自动化
+- **按需分发（MUST NOT 入库）**：QEMU 二进制体积约 60–120MB，**MUST NOT** 提交至 Git 仓库。桌面端提供 `QemuRuntimeManager`：
+  1. 优先探测系统 PATH 或用户指定路径；
+  2. 支持一键下载 Espressif 官方 Release（`esp-develop-*`）至应用数据目录 `<appDataDir>/runtimes/qemu/`，**MUST** 校验 SHA-256 签名后解压。
+- **4MB Flash 镜像自动合成**：
+  - Espressif QEMU 要求完整的 SPI Flash 镜像（如 4MB，偏移 `0x1000` Bootloader、`0x8000` 分区表、`0x10000` App）+ eFuse 二进制；
+  - 若用户直接拖入单个 `.elf` 或 `app.bin`，`FlashImageBuilder` 自动用内置通用 Bootloader + 默认分区表合成临时 4MB `flash.bin`（耗时 ≤ 80ms）；若检测到 ESP-IDF `build/flasher_args.json`，则按原项目布局精确合成。
+
+#### (2) 四通道通信协议与延迟指标
+- **QMP 通道**：采用本地随机临时 Unix Domain Socket（Linux/macOS）或本地 `127.0.0.1` 随机空闲端口（Windows），负责 `stop`、`cont`、`system_reset`、`quit`、动态增删 `hostfwd` 规则；P99 命令延迟 ≤ 5ms。
+- **GDB RSP 通道**：启动时附带 `-S -gdb tcp:127.0.0.1:<port>`（`-S` 冻结在复位点，待前端点 Play 或断点配置就绪再放行）。
+  - 暂停态通过 `g`/`G` 读写 Xtensa/RISC-V 寄存器、`m`/`M` 读写内存、`Z0`/`z0` 管理软件断点、`s` 单步；
+  - 运行态 **MUST NOT** 频繁发送中断打断 TCG 执行，避免吞吐量骤降。
+- **UART Chardev 通道**：`-serial tcp:127.0.0.1:<port>,server,nowait` 独立异步读线程收字节，实时写入 `EventRingBuffer`（`EventKind::UartTx`），端到端显示延迟 ≤ 20ms。
+- **GPIO 与虚拟外设桥接（两级演进）**：
+  - **Level 1（零改造官方 QEMU，立即落地）**：利用 QEMU QMP/GDB 在暂停态与受控采样周期查询 GPIO 寄存器，实现 30–60Hz 电平采样，满足 LED、按键、继电器、串口屏交互。
+  - **Level 2（高精度时序，支撑 LCD1602/逻辑分析仪/I2C/SPI）**：维护一份极小（< 500 行 C）的 Espressif QEMU 增量补丁，挂载 `pulse-io-bridge` chardev：拦截 ESP32 `GPIO_OUT_W1TS/W1TC/ENABLE` 及 `I2C/SPI` MMIO 写操作，直接推送带 QEMU `icount`/虚拟纳秒时间戳的 12B `EventV2` 到 Rust 侧，外部按键输入则反写 `GPIO_IN` 寄存器并触发 GPIO 中断，精度达 **≤ 10μs**。
+
+#### (3) Wi-Fi 与 TCP/IP 仿真方案（开箱即用、零 Root 权限）
+经典 ESP32 闭源 Wi-Fi PHY 无法在 QEMU 中直接发射 802.11 射频帧，因此采用**“OpenETH + SLiRP 底层通路 + `pulse_wifi_shim` 上层 API 兼容”**组合方案：
+
+1. **底层网络通路（OpenETH + User SLiRP NAT）**：
+   - 启动参数挂载：`-nic user,model=open_eth,id=net0,net=10.0.2.0/24,dhcpstart=10.0.2.15`；
+   - **出站（ESP32 → 外部）**：ESP32 内 LwIP 通过 DHCP 自动获取 `10.0.2.15`，可直接发起真实 HTTP/HTTPS（mbedTLS）、MQTT、WebSocket、DNS 请求；
+   - **入站（宿主机 → ESP32）**：支持在 Pulse 前端“网络面板”动态配置端口映射（如宿主机 `127.0.0.1:8080 → ESP32:80`），用户在宿主机浏览器打开 `http://localhost:8080` 即可直接访问仿真 ESP32 上运行的 Web 配网页面；
+   - **流量抓包**：挂载 `-object filter-dump,id=pcap0,netdev=net0,file=<fifo_or_pcap>`，前端网络面板实时展示 TCP/UDP/HTTP/MQTT 帧并支持导出 `.pcap` 用 Wireshark 分析。
+2. **上层 Wi-Fi API 无缝兼容（`pulse_wifi_shim`）**：
+   - 提供轻量 ESP-IDF 组件 / Arduino 适配库 `pulse_wifi_shim`（通过 `CONFIG_PULSE_VIRTUAL_WIFI` 启用，或编译时自动注入）：
+     - 实现标准 `esp_wifi_init` / `esp_wifi_set_config` / `esp_wifi_start` / `esp_wifi_scan_start` / `esp_wifi_connect` 符号；
+     - 内部通过一条保留的虚拟串口/控制通道（如 UART2 或专用 MMIO 邮箱）与 Pulse 桌面端“虚拟路由器”交互：
+       - 用户可在 Pulse 界面配置**虚拟 SSID、密码、信号强度 RSSI、手动断开/重连、丢包率/延迟模拟**；
+       - 密码校验通过后，`pulse_wifi_shim` 触发真实的 `WIFI_EVENT_STA_CONNECTED` 与 `IP_EVENT_STA_GOT_IP` 事件，并将 LwIP 网卡绑定至 `open_eth`。
+   - **效果**：业务层 100% 标准 ESP-IDF Wi-Fi + HTTP/MQTT 示例代码无需改写业务逻辑即可在 Pulse 桌面端完整跑通“扫描 Wi-Fi → 连接虚拟 AP → 获取 IP → 访问真实云端/本地 API → 断网重连测试”全链路。
+
+### 5.4 QEMU 启动、调试与异常处理时序图
+
+```mermaid
+%%{init: {
+  'theme': 'base',
+  'themeVariables': {
+    'background': '#2E3440',
+    'primaryColor': '#81A1C1',
+    'primaryBorderColor': '#4C566A',
+    'primaryTextColor': '#ECEFF4',
+    'secondaryColor': '#3B4252',
+    'secondaryBorderColor': '#434C5E',
+    'secondaryTextColor': '#D8DEE9',
+    'lineColor': '#81A1C1',
+    'textColor': '#ECEFF4',
+    'mainBkg': '#3B4252',
+    'nodeBorder': '#4C566A',
+    'clusterBkg': '#2E3440',
+    'clusterBorder': '#4C566A',
+    'titleColor': '#ECEFF4',
+    'edgeLabelBackground': '#3B4252',
+    'nodeTextColor': '#ECEFF4'
+  },
+  'flowchart': {'htmlLabels': true, 'curve': 'basis'}
+}}%%
+sequenceDiagram
+    participant UI as Web/Desktop UI
+    participant Tauri as Tauri SimSession
+    participant Bridge as QemuBridge
+    participant Qemu as Espressif QEMU
+
+    UI->>Tauri: sim_load_firmware(esp32, elf_or_bin, wifi_cfg)
+    Tauri->>Bridge: prepare_and_spawn(profile, image, wifi_cfg)
+    alt QEMU 二进制存在且校验通过
+        Bridge->>Bridge: 合成 4MB flash.bin + 分配临时端口
+        Bridge->>Qemu: spawn(-M esp32 -S -qmp -gdb -serial -nic open_eth)
+        alt QMP 与 GDB 握手在 3000ms 内成功
+            Qemu-->>Bridge: QMP greeting + GDB stopped at reset
+            Bridge-->>Tauri: SessionReady (初始 Wire v2 帧)
+            Tauri-->>UI: 200 ArrayBuffer (Wire v2)
+            UI->>Tauri: sim_run_frame() / play()
+            Tauri->>Bridge: QMP cont / GDB c
+            loop 60Hz 帧循环
+                Qemu-->>Bridge: UART/GPIO/Wi-Fi 异步事件流
+                UI->>Tauri: sim_pull_frame()
+                Tauri-->>UI: ArrayBuffer (Wire v2 聚合帧)
+            end
+        else 握手超时 (> 3000ms) 或子进程异常退出
+            Bridge->>Qemu: SIGKILL 强制清理并回收端口
+            Bridge-->>Tauri: Err(QEMU_BOOT_TIMEOUT / QEMU_CRASHED + stderr)
+            Tauri-->>UI: Error 5003 + 日志诊断弹窗
+        end
+    else 未检测到 QEMU 运行时
+        Bridge-->>Tauri: Err(QEMU_NOT_INSTALLED)
+        Tauri-->>UI: Error 4041 (引导一键下载或指定路径)
+    end
+```
+
+---
+
+## 6. 前端板卡、外设与工具链升级设计
+
+### 6.1 设计概述
+
+前端将 8051 专属的 `P0..P3` 引脚模型和固定寄存器面板解耦为**元数据驱动渲染**。借助现有的 `board.json` 与 `DeviceConfig` 体系，仅需升级引脚解析器与新增 32-bit 常用外设模块，即可同时渲染 8051、STM32 Blue Pill 与 ESP32 DevKitC 虚拟开发板。
+
+### 6.2 关键前端改造点
+
+- **Board Schema v2**（[schema.ts](../apps/web/src/board/schema.ts)）：
+  - `version` 兼容 `"1.0"`（自动映射 `P0.0..P3.7`）与 `"2.0"`；
+  - 新增通用引脚语法：`PA0..PE15`（STM32）、`GPIO0..GPIO48`（ESP32）、`P0.0..P3.7`（8051），解析为 `{ bank: number, bit: number, pinId: number }`；
+  - 新增板卡级 `network` 与 `buses` 字段（声明 I2C/SPI 总线挂载关系与默认虚拟 Wi-Fi SSID/端口转发规则）。
+- **动态寄存器与反汇编面板**（[RegisterPanel.tsx](../apps/web/src/components/RegisterPanel.tsx) / [DisasmPanel.tsx](../apps/web/src/components/DisasmPanel.tsx)）：
+  - 不再硬编码读取 `snapshot.sfr[0xE0]`，改为按 `McuProfile.arch` 选择视图适配器：8051 视图、ARM Cortex-M 视图（`R0–R12, SP, LR, PC, xPSR, PRIMASK` + 外设寄存器分组）、RISC-V 视图（`x0–x31, pc, mstatus, mcause`）、Xtensa 视图（`A0–A15, PC, PS, SAR`）。
+- **新增 32-bit 虚拟外设**：
+  1. **SSD1306 I2C OLED（128×64）**：消费 `EventKind::I2cTx` 事件渲染像素点阵；
+  2. **WS2812 RGB 灯带 / PWM 舵机 / LED 亮度**：消费 `EventKind::PwmDuty` 或 SPI/RMT 脉冲事件；
+  3. **ADC 电位器 / 温湿度传感器滑块**：通过 `set_pin_input(pinId, Analog(mv))` 注入模拟电压；
+  4. **虚拟 Wi-Fi 与网络面板（`WifiNetworkPanel.tsx`）**：提供虚拟路由器开关、SSID/密码配置、模拟断网/延迟、宿主机端口转发列表（点击一键在浏览器打开）与实时网络报文日志。
+- **桌面端多工具链自动路由**：扩展 [lib.rs](../apps/desktop/src-tauri/src/lib.rs) 中现有的 `sdcc` 编译命令为 `ToolchainAdapter`：
+  - `mcs51` → `sdcc --debug`
+  - `arm-cm` → `arm-none-eabi-gcc -g` 或 `cargo build --target thumbv7m-none-eabi`
+  - `esp32*` → `idf.py build` / `arduino-cli compile` / `cargo build`
+
+---
+
+## 7. API / IPC 契约与安全隔离规范
+
+### 7.1 核心 Tauri IPC 契约定义
+
+#### 1) `sim_load_firmware`（统一多架构固件加载）
+
+| 要素 | 值 |
+| :--- | :--- |
+| Method | Tauri Command (`invoke`) |
+| Path | `sim_load_firmware` |
+| Auth | 本地桌面 WebView Origin（Tauri Capability 白名单限定） |
+| Idempotency | 幂等（重复加载同一路径重置仿真状态并覆盖旧镜像） |
+
+```json
+// Request
+{
+  "modelId": "esp32-devkitc-v4",       // String | 必填 | McuProfile.id
+  "format": "elf",                     // String | 必填 | 枚举: "ihx" | "elf" | "bin" | "esp-flash"
+  "path": "/abs/path/to/firmware.elf", // String | 必填 | 规范化本地绝对路径
+  "baseAddr": 134217728,               // Number(u32) | 可选 | format="bin" 时必填，如 STM32 0x08000000
+  "autoReload": true,                  // Boolean | 可选 | 默认 true，启用 150ms 防抖热重载
+  "qemuOptions": {                     // Object | 可选 | 仅 engine="qemu" 时生效
+    "enableWifiShim": true,            // Boolean | 默认 true | 启用 OpenETH + 虚拟 Wi-Fi 控制通道
+    "allowInternet": false,            // Boolean | 默认 false | 是否允许 SLiRP 访问外网（默认仅本机隔离）
+    "portForwards": [                  // Array | 可选 | 宿主机到仿真器端口映射
+      { "protocol": "tcp", "hostPort": 8080, "guestPort": 80 }
+    ]
+  }
+}
+
+// Response (Ok): 返回 Wire v2 二进制 ArrayBuffer（初始复位快照）
+// 同时通过 Tauri Event `pulse://session-meta` 推送元数据：
+{
+  "engine": "qemu",                    // String | 必填 | "rust-native" | "qemu"
+  "imageBytes": 524288,                // Number | 必填 | 已加载字节数
+  "debugFormat": "dwarf",              // String | 必填 | "none" | "cdb" | "dwarf"
+  "guestIp": "10.0.2.15"               // String | 可选 | 启用网络时返回虚拟 IP
+}
+```
+
+#### 2) `sim_wifi_control`（虚拟 Wi-Fi 与网络运行时控制）
+
+| 要素 | 值 |
+| :--- | :--- |
+| Method | Tauri Command (`invoke`) |
+| Path | `sim_wifi_control` |
+| Auth | 本地桌面 WebView Origin（仅 `engine="qemu"` 会话允许） |
+| Idempotency | 幂等（按当前提交配置覆盖虚拟路由器状态） |
+
+```json
+// Request
+{
+  "action": "configure_ap",            // String | 必填 | "configure_ap" | "toggle_link" | "add_hostfwd" | "remove_hostfwd"
+  "ssid": "PulseLab-2.4G",             // String | 可选 | 1-32 UTF-8 字符
+  "password": "********",              // String | 可选 | 虚拟 AP 认证测试密码（不落明文日志）
+  "linkUp": true,                      // Boolean | 可选 | 模拟 Wi-Fi 断线/恢复
+  "latencyMs": 20,                     // Number | 可选 | 0-5000ms 模拟弱网延迟
+  "hostfwd": {                         // Object | 可选 | 动态端口映射
+    "protocol": "tcp",
+    "hostPort": 8080,
+    "guestPort": 80
+  }
+}
+
+// Response (Ok)
+{
+  "connected": true,                   // Boolean | 必填 | 当前 STA 连接态
+  "guestIp": "10.0.2.15",              // String | 必填 | 分配的虚拟 IP
+  "activeForwards": ["tcp:127.0.0.1:8080->80"] // Array<String> | 必填
+}
+```
+
+### 7.2 全局错误码与恢复策略表
+
+| Code | 名称 | 含义 | 重试与恢复策略 |
+| :---: | :--- | :--- | :--- |
+| `4001` | `UNSUPPORTED_IN_WEB` | 在浏览器 WASM 环境下选择了需 QEMU 的型号 | 立刻报错不重试，提示切换至桌面端或改选 `ESP32-C3` 轻量模式 |
+| `4002` | `INVALID_FIRMWARE_FMT` | ELF/HEX/BIN 魔数或架构不匹配（如将 ARM ELF 载入 ESP32） | 立刻报错不重试，返回检测到的 ELF `e_machine` 提示用户切型号 |
+| `4041` | `QEMU_NOT_INSTALLED` | 未找到 `qemu-system-xtensa` / `riscv32` 运行时 | 暂停启动，引导用户一键下载或手动选择路径 |
+| `4091` | `HOST_PORT_IN_USE` | `hostfwd` 指定的宿主机端口被占用 | 自动递增尝试 `+1`（最多 3 次）或报错提示修改端口 |
+| `5003` | `QEMU_BOOT_TIMEOUT` | QEMU 进程启动后 3000ms 内未完成 QMP/GDB 握手 | 强制 `SIGKILL` 清理进程，收集 `stderr` 尾部 4KB 报错，允许用户手动重试 |
+| `5004` | `QEMU_CRASHED` | 运行中 QEMU 进程异常退出 | 推送 `run_status=4`，清理资源；自动退避重试最多 1 次（500ms 后），仍失败则停机报告 |
+| `5005` | `GDB_SYNC_ERROR` | GDB RSP 报文校验失败或超时（> 1000ms） | 重发单包最多 2 次；失败则通过 QMP `stop` 重新同步状态 |
+
+### 7.3 安全、资源与流量边界
+
+- **命令注入防护（MUST）**：启动 QEMU 与编译器时 **MUST** 使用 `std::process::Command::args(&[...])` 参数数组，严禁经由 `sh -c` / `cmd /C` 拼接用户输入路径或 SSID。
+- **二进制完整性校验（MUST）**：自动下载的 QEMU 归档包 **MUST** 通过 HTTPS（TLS 1.3）拉取并校验预置 SHA-256 哈希，校验不通过立即删除临时文件。
+- **网络沙箱默认最小权限（MUST）**：
+  - `hostfwd` 默认 **MUST** 仅绑定 `127.0.0.1`（禁止暴露 `0.0.0.0` 至局域网）；
+  - SLiRP 默认 `restrict=on`（`allowInternet: false`），仅允许访问用户显式放行的本地服务或手动开启“允许仿真设备访问互联网”开关，防止未知固件在仿真中发起恶意扫描；
+  - 虚拟 AP 密码与抓包数据仅存于内存/临时目录，会话结束自动清理，严禁写入明文诊断日志。
+- **进程与流量限流（MUST）**：
+  - Tauri 主进程退出或切换 MCU 型号时 **MUST** 通过进程组/Job Object（Windows）保证 QEMU 子进程 100% 回收，零孤儿进程；
+  - 单台 QEMU 进程内存上限默认锁定（ESP32 ≤ 256MB 宿主 RSS），UART/GPIO 事件流每帧上限 **8192 条**（超限累加 `dropped` 计数防 WebView OOM），IPC 帧拉取受前端 `inFlight` 锁限流在 **≤ 60 req/s**。
+
+---
+
+## 8. 分阶段实施路线图与验收标准
+
+| 阶段 | 目标与核心交付物 | 涉及主要路径 | 量化验收标准 |
+| :--- | :--- | :--- | :--- |
+| **Milestone 0：架构无关化**（1–2 周） | Workspace 拆分；`McuCore` 升格 `u32`；Wire v2 编解码（兼容 v1）；Board Schema v2 与通用 `PinId`；`SimSession` 抽象 | [machine.rs](../crates/pulse51-core/src/machine.rs)、[protocol.ts](../apps/web/src/backend/protocol.ts)、[schema.ts](../apps/web/src/board/schema.ts) | 现有 127+ 个 8051 单测与 SDCC 差分测试 100% 通过；WASM 体积增长 ≤ 15KB；60Hz 帧率无退化 |
+| **Milestone 1：STM32 落地**（3–4 周） | `pulse-arm-cm`（先 Cortex-M0 `STM32F030`，再扩展 Cortex-M3 `STM32F103C8T6`）；ELF + DWARF 源码单步；Blue Pill 预设开发板 | `crates/pulse-arm-cm/`、`crates/pulse-debug/`、`apps/web/src/board/` | 跑通 STM32Cube HAL & Rust `stm32f1xx-hal` 的 LED 闪烁 + USART 终端 + TIM 中断固件；`pulse-cli diff` 对照 `qemu-system-arm` 关键测试集 0 差异 |
+| **Milestone 2：桌面端 QEMU + 经典 ESP32 + Wi-Fi**（3–4 周） | `pulse-qemu-bridge`（QMP + GDB + UART + Level-1 GPIO + Flash 合成器）；OpenETH + SLiRP + `pulse_wifi_shim`；前端 `WifiNetworkPanel` 与端口转发 | `crates/pulse-qemu-bridge/`、[lib.rs](../apps/desktop/src-tauri/src/lib.rs)、`apps/web/src/components/` | 桌面端 3 秒内启动 ESP32 DevKitC 固件；完整跑通 ESP-IDF HTTP Server（宿主机 `localhost:8080` 可访问）与 MQTT Client 示例；支持断点、寄存器查看与串口双向收发 |
+| **Milestone 3：ESP32-C3 自研核 & 高级外设**（3–4 周） | `pulse-riscv`（RV32IMC + ESP32-C3 最小外设集，支持浏览器直跑）；QEMU Level-2 高精度 GPIO 补丁；前端 I2C OLED / WS2812 / ADC 电位器 | `crates/pulse-riscv/`、`apps/web/src/devices/` | 浏览器 WASM 直跑 `esp-hal` / Arduino ESP32-C3 固件（≥ 20 MIPS）；SSD1306 OLED 与逻辑分析仪在 STM32 / ESP32-C3 上正常显示波形与图像 |
+
+---
+
+## 9. 开放设计决策（ADR 待定项）
+
+在进入代码实施前，以下两项架构优先级与产品定位决策待最终敲定：
+
+1. **Milestone 实施顺序**：
+   - **选项 A（顺序推进）**：`Milestone 0 → Milestone 1 (STM32) → Milestone 2 (桌面 QEMU ESP32+Wi-Fi) → Milestone 3 (ESP32-C3)`，先在纯 Rust + WASM 跑通首个 32-bit 架构验证 `McuCore v2` 与 `Wire v2` 抽象；
+   - **选项 B（优先 Wi-Fi 能力）**：`Milestone 0 → Milestone 2 → Milestone 1 → Milestone 3`，尽早打通桌面端经典 ESP32 + Wi-Fi/TCP-IP 全栈演示。
+2. **STM32 首发型号策略**：
+   - **选项 A（先 M0 后 M3）**：以 `STM32F030`（Cortex-M0，~60 条核心指令）快速跑通全链路闭环，再扩展 Thumb-2 至 `STM32F103C8T6`；
+   - **选项 B（直接 M3）**：直接实现 Cortex-M3（`STM32F103C8T6` Blue Pill），一步到位兼容主流 HAL/LL 与 Rust `stm32f1xx-hal` 生态。

@@ -36,6 +36,7 @@ cargo run -p pulse51-cli -- diff tests/firmware/alu_stress.c 5000 # 差分测试
 - Web 前端与虚拟外设 → `docs/web.md`
 - Tauri 桌面应用 → `docs/desktop.md`
 - 示例代码 → `docs/examples.md`
+- 多架构扩展（STM32 / ESP32 / QEMU 桥接） → `docs/multi-arch-design.md`
 
 ## Git 与提交规范
 
