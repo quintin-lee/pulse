@@ -58,6 +58,8 @@ pub struct PortState {
     pub latch: u8,
     pub external_in: u8,
     pub keypad_mask: u16, // bit (r*4 + c) == 1: 第 r 行第 c 列按键按下 (r,c in 0..4)
+    /// 外部总线器件（DS18B20 / AT24C02 / DS1302）线与拉低掩码：bit = 0 表示被器件拉低
+    pub bus_in: u8,
 }
 
 impl PortState {
@@ -66,6 +68,7 @@ impl PortState {
             latch: 0xFF,
             external_in: 0xFF,
             keypad_mask: 0,
+            bus_in: 0xFF,
         }
     }
 
@@ -78,7 +81,7 @@ impl PortState {
     /// 无按键时（keypad_mask == 0）直接返回 latch & external_in，热路径零开销。
     #[inline(always)]
     pub fn read_pin(&self) -> u8 {
-        let mut pin = self.latch & self.external_in;
+        let mut pin = self.latch & self.external_in & self.bus_in;
         if self.keypad_mask == 0 {
             return pin;
         }
@@ -114,13 +117,22 @@ impl Default for PortState {
 }
 
 impl Mcu {
+    /// 读端口引脚：若该端口挂有外部总线器件，先把器件推进到当前周期（惰性求值）
+    #[inline(always)]
+    fn read_port_pin(&mut self, idx: usize) -> u8 {
+        if self.bus_port_mask & (1 << idx) != 0 {
+            self.bus_sync();
+        }
+        self.ports[idx].read_pin()
+    }
+
     #[inline(always)]
     pub fn read_sfr(&mut self, addr: u8) -> u8 {
         match addr {
-            P0 => self.ports[0].read_pin(),
-            P1 => self.ports[1].read_pin(),
-            P2 => self.ports[2].read_pin(),
-            P3 => self.ports[3].read_pin(),
+            P0 => self.read_port_pin(0),
+            P1 => self.read_port_pin(1),
+            P2 => self.read_port_pin(2),
+            P3 => self.read_port_pin(3),
             SBUF => {
                 self.sync_timers();
                 self.uart.rx_buf
@@ -215,6 +227,10 @@ impl Mcu {
                 }
                 let old_pin = self.ports[idx].read_pin();
                 self.ports[idx].latch = val;
+                if self.bus_port_mask & (1 << idx) != 0 {
+                    // 总线器件在锁存器写入瞬间观察主机驱动电平（周期精确）
+                    self.bus_sync();
+                }
                 let new_pin = self.ports[idx].read_pin();
                 if old_pin != new_pin {
                     let offset = (self.total_cycles - self.frame_start_cycle) as u32;

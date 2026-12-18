@@ -420,11 +420,13 @@ impl Mcu {
             min_rem = min_rem.min(rem);
         }
 
-        self.next_event_cycle = if min_rem == u64::MAX {
+        let timer_next = if min_rem == u64::MAX {
             u64::MAX
         } else {
             self.total_cycles.saturating_add(min_rem)
         };
+        // 外部总线器件的自发电平变化截止点（如 DS18B20 存在脉冲），未挂载时为 u64::MAX
+        self.next_event_cycle = timer_next.min(self.bus_deadline);
     }
 
     fn cycles_until_overflow(&self, idx: usize) -> Option<u64> {
