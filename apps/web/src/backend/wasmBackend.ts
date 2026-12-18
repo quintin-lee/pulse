@@ -227,6 +227,11 @@ export class WasmSimulatorBackend {
     this.send({ type: "uartRx", bytes }, [bytes.buffer]);
   }
 
+  /** 注入原始字节流到 8051 串口 RX FIFO（HEX 发送模式） */
+  public sendUartBytes(bytes: Uint8Array) {
+    this.send({ type: "uartRx", bytes }, [bytes.buffer]);
+  }
+
   /** 反汇编从 start_pc 开始的 count 条指令，返回 TSV 文本（reqId 并发安全） */
   public disassemble(startPc: number, count: number): Promise<string> {
     return this.withReq(

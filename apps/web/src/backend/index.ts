@@ -21,6 +21,8 @@ export interface SimulatorBackend {
   setPortIn(port: number, value: number): void;
   setPortKeypadMask(port: number, mask: number): void;
   sendUartText(text: string): void;
+  /** 注入原始字节流到 8051 串口 RX FIFO（HEX 发送模式） */
+  sendUartBytes(bytes: Uint8Array): void;
   loadHex(hex: string): void | Promise<void>;
   /** 反汇编 start_pc 开始的 count 条指令，返回 TSV 文本（reqId 并发安全） */
   disassemble(startPc: number, count: number): Promise<string>;

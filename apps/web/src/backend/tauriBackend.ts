@@ -125,6 +125,11 @@ export class TauriSimulatorBackend {
     void invoke("sim_uart_rx", { bytes });
   }
 
+  /** 注入原始字节流到 8051 串口 RX FIFO（HEX 发送模式） */
+  public sendUartBytes(bytes: Uint8Array) {
+    void invoke("sim_uart_rx", { bytes: Array.from(bytes) });
+  }
+
   /** 加载 hex 文本（Web 端 loadHex 对齐；Tauri 桌面端通常走 loadHexFile） */
   public async loadHex(hex: string) {
     this.pause();

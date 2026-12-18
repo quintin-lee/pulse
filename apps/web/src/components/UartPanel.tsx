@@ -1,0 +1,387 @@
+import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import type { CpuSnapshot, SimulatorBackend } from "../backend/index";
+
+/**
+ * SFR 偏移 = 地址 - 0x80（见 crates/pulse51-core/src/memory.rs）
+ * SCON 0x98 → idx 0x18, TH1 0x8D → idx 0x0D, PCON 0x87 → idx 0x07,
+ * TMOD 0x89 → idx 0x09, TL1 0x8B → idx 0x0B
+ */
+const IDX_SCON = 0x98 - 0x80;
+const IDX_TH1 = 0x8d - 0x80;
+const IDX_PCON = 0x87 - 0x80;
+const IDX_TMOD = 0x89 - 0x80;
+const IDX_TL1 = 0x8b - 0x80;
+
+const PCON_SMOD = 0x80;
+
+/** 常见波特率（用于就近标注） */
+const STD_BAUD = [300, 600, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400];
+
+/**
+ * 根据 SCON 模式 / TH1 / PCON.SMOD / 振荡频率推断 UART 波特率。
+ * - Mode 2 (SM1SM0=10): 固定 fosc/64（SMOD=1 时 fosc/32）
+ * - Mode 1/3 (01/11): 由 Timer1 Mode 2 自动重装驱动，
+ *   baud = (fosc/12) / ((256-TH1) × (SMOD ? 16 : 32))
+ * - Mode 0 (00): 移位寄存器，bit 时间 = 12 个机器周期（8 bit 字节）
+ */
+function inferBaudRate(
+  snapshot: CpuSnapshot,
+  clockHz: number,
+): { label: string; value: number | null; mode: string } {
+  const scon = snapshot.sfr[IDX_SCON];
+  const mode = (scon >> 6) & 3;
+  const smod = (snapshot.sfr[IDX_PCON] & PCON_SMOD) !== 0;
+  const t1Mode = (snapshot.sfr[IDX_TMOD] >> 4) & 3;
+
+  switch (mode) {
+    case 2: {
+      const div = smod ? 32 : 64;
+      const value = clockHz / div;
+      return { label: fmtBps(value), value, mode: "Mode 2（固定波特率）" };
+    }
+    case 1:
+    case 3: {
+      if (t1Mode !== 2) {
+        return { label: "—", value: null, mode: "Mode 1/3（T1 非 Mode 2，无法推断）" };
+      }
+      const th1 = snapshot.sfr[IDX_TH1];
+      const period = 256 - th1; // 机器周期 / T1 溢出
+      if (period <= 0) return { label: "—", value: null, mode: "Mode 1/3（TH1=0xFF 无效）" };
+      const ovfPerBit = smod ? 16 : 32;
+      const machineHz = clockHz / 12;
+      const value = machineHz / (period * ovfPerBit);
+      return { label: fmtBps(value), value, mode: `Mode ${mode}（T1 Mode 2, TH1=0x${th1.toString(16).toUpperCase().padStart(2, "0")}${smod ? ", SMOD=1" : ""}）` };
+    }
+    default: {
+      // Mode 0：移位寄存器，每 bit = 12 机器周期（固定，不随 T1）
+      const value = (clockHz / 12) / 12;
+      return { label: fmtBps(value), value, mode: "Mode 0（移位寄存器）" };
+    }
+  }
+}
+
+function fmtBps(v: number): string {
+  const rounded = Math.round(v);
+  // 就近匹配标准波特率（误差 < 2%）
+  for (const s of STD_BAUD) {
+    if (Math.abs(rounded - s) / s < 0.02) return `${s} bps`;
+  }
+  return `${rounded} bps`;
+}
+
+/** 解析 hex 输入（如 "0A FF 10"）为字节数组；非法字符返回 null */
+function parseHexBytes(input: string): Uint8Array | null {
+  const tokens = input.trim().split(/[\s,]+/).filter(Boolean);
+  if (tokens.length === 0) return new Uint8Array(0);
+  const out = new Uint8Array(tokens.length);
+  for (let i = 0; i < tokens.length; i++) {
+    let t = tokens[i].replace(/^0[xX]/, "");
+    if (t.length === 1) t = "0" + t;
+    if (!/^[0-9a-fA-F]{2}$/.test(t)) return null;
+    const v = parseInt(t, 16);
+    if (v > 0xff) return null;
+    out[i] = v;
+  }
+  return out;
+}
+
+type NewlineMode = "none" | "\n" | "\r\n";
+type ViewMode = "text" | "hex";
+
+interface Props {
+  backend: SimulatorBackend;
+  snapshot: CpuSnapshot | null;
+  clockHz: number;
+}
+
+export default function UartPanel({ backend, snapshot, clockHz }: Props) {
+  /** 单片机 -> 用户 的 TX 日志（按事件累积，存原始字节；渲染时按当前视图转换） */
+  const [txLog, setTxLog] = useState<Uint8Array[]>([]);
+  /** 用户 -> 单片机 的 RX 发送记录（镜像到同屏日志上方标注） */
+  const [rxSent, setRxSent] = useState<string[]>([]);
+  /** 累计字节计数 */
+  const [txBytes, setTxBytes] = useState(0);
+  const [rxBytes, setRxBytes] = useState(0);
+
+  const [view, setView] = useState<ViewMode>("text");
+  const [input, setInput] = useState("");
+  const [newline, setNewline] = useState<NewlineMode>("\n");
+  const [sendHex, setSendHex] = useState(false);
+  const [history, setHistory] = useState<string[]>([]);
+  const [histIdx, setHistIdx] = useState(-1);
+
+  const logRef = useRef<HTMLDivElement>(null);
+  const [autoScroll, setAutoScroll] = useState(true);
+  const autoScrollRef = useRef(true);
+  autoScrollRef.current = autoScroll;
+
+  /** 接入 backend.onUartTx（挂载时注册，卸载时注销） */
+  useEffect(() => {
+    const prev = backend.onUartTx;
+    backend.onUartTx = (_text: string, rawBytes: Uint8Array) => {
+      setTxLog((log) => {
+        const next = [...log, new Uint8Array(rawBytes)];
+        return next.length > 500 ? next.slice(-500) : next;
+      });
+      setTxBytes((n) => n + rawBytes.length);
+      // 旧回调可能已有（未来多面板场景），保持链式调用
+      prev?.(_text, rawBytes);
+    };
+    return () => {
+      backend.onUartTx = prev;
+    };
+  }, [backend]);
+
+  /** 新数据到达时自动滚底 */
+  useEffect(() => {
+    if (autoScrollRef.current && logRef.current) {
+      logRef.current.scrollTop = logRef.current.scrollHeight;
+    }
+  }, [txLog, rxSent]);
+
+  /** 滚动手势检测：滚到非底部则关闭自动滚底 */
+  const handleScroll = useCallback(() => {
+    const el = logRef.current;
+    if (!el) return;
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+    setAutoScroll(atBottom);
+  }, []);
+
+  /** 发送一行 */
+  const doSend = useCallback(
+    (text: string) => {
+      if (sendHex) {
+        const bytes = parseHexBytes(text);
+        if (bytes === null) {
+          setRxSent((l) => [...l, `⚠ 非法 HEX: "${text}"`]);
+          return;
+        }
+        if (bytes.length === 0) return;
+        backend.sendUartBytes(bytes);
+        setRxSent((l) => [...l, `[HEX] ${bytesToHex(bytes)}`]);
+        setRxBytes((n) => n + bytes.length);
+      } else {
+        const payload = text + newline;
+        backend.sendUartText(payload);
+        setRxSent((l) => [...l, `[TXT] ${text}${newline === "\n" ? "⏎" : newline === "\r\n" ? "⏎⌫" : ""}`]);
+        setRxBytes((n) => n + new TextEncoder().encode(payload).length);
+      }
+      setHistory((h) => [...h, text]);
+      setHistIdx(-1);
+      setInput("");
+    },
+    [sendHex, newline, backend],
+  );
+
+  /** 输入栏键盘：Enter 发送，Up/Down 浏览历史 */
+  const handleInputKey = useCallback(
+    (e: KeyboardEvent<HTMLInputElement>) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        if (input.trim() !== "") doSend(input);
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        if (history.length === 0) return;
+        const next = histIdx < 0 ? history.length - 1 : Math.max(0, histIdx - 1);
+        setHistIdx(next);
+        setInput(history[next]);
+      } else if (e.key === "ArrowDown") {
+        e.preventDefault();
+        if (histIdx < 0) return;
+        const next = histIdx + 1;
+        if (next >= history.length) {
+          setHistIdx(-1);
+          setInput("");
+        } else {
+          setHistIdx(next);
+          setInput(history[next]);
+        }
+      }
+    },
+    [input, history, histIdx, doSend],
+  );
+
+  const clearAll = useCallback(() => {
+    setTxLog([]);
+    setRxSent([]);
+    setTxBytes(0);
+    setRxBytes(0);
+    // 保留发送历史（用户可能继续用 ↑↓ 引用）
+  }, []);
+
+  /** 波特率推断（随 snapshot 每帧刷新） */
+  const baud = snapshot ? inferBaudRate(snapshot, clockHz) : null;
+
+  /** TX 日志渲染：按当前视图转换（文本视图使用非 fatal 解码避免半字中断） */
+  const renderTxLine = useCallback(
+    (raw: Uint8Array): string => {
+      if (view === "hex") return bytesToHex(raw);
+      return new TextDecoder("utf-8", { fatal: false }).decode(raw);
+    },
+    [view],
+  );
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+      {/* 顶部工具栏：视图切换 + 计数 + 清空 */}
+      <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+        <button
+          onClick={() => setView("text")}
+          style={{
+            padding: "2px 8px", fontSize: 11,
+            background: view === "text" ? "#3b82f6" : "#334155",
+            color: view === "text" ? "#fff" : "#94a3b8",
+            border: "none", borderRadius: 4, cursor: "pointer",
+          }}
+        >
+          文本
+        </button>
+        <button
+          onClick={() => setView("hex")}
+          style={{
+            padding: "2px 8px", fontSize: 11,
+            background: view === "hex" ? "#3b82f6" : "#334155",
+            color: view === "hex" ? "#fff" : "#94a3b8",
+            border: "none", borderRadius: 4, cursor: "pointer",
+          }}
+        >
+          HEX
+        </button>
+        <span style={{ fontSize: 11, color: "#64748b" }}>
+          TX {txBytes}B · RX {rxBytes}B
+        </span>
+        <span style={{ marginLeft: "auto" }} />
+        <button
+          onClick={clearAll}
+          style={{
+            padding: "2px 8px", fontSize: 11, background: "#334155",
+            color: "#cbd5e1", border: "none", borderRadius: 4, cursor: "pointer",
+          }}
+        >
+          清空
+        </button>
+      </div>
+
+      {/* 波特率推断栏 */}
+      {baud && (
+        <div style={{ fontSize: 11, color: "#94a3b8" }}>
+          推断波特率：<span style={{ color: "#f59e0b", fontWeight: 600 }}>{baud.label}</span>
+          <span style={{ color: "#475569" }}>（{baud.mode}）</span>
+        </div>
+      )}
+
+      {/* 日志区 */}
+      <div
+        ref={logRef}
+        onScroll={handleScroll}
+        style={{
+          height: 200,
+          overflowY: "auto",
+          background: "#0b0d11",
+          border: "1px solid #334155",
+          borderRadius: 6,
+          padding: "4px 8px",
+          fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+          fontSize: 12,
+          lineHeight: 1.5,
+        }}
+      >
+        {txLog.length === 0 && rxSent.length === 0 ? (
+          <div style={{ color: "#475569", fontSize: 11 }}>
+            {view === "hex" ? "等待串口数据（HEX 视图）…" : "等待串口数据（文本视图）…"}
+            <br />
+            下方输入栏可直接向单片机发送串口数据。
+          </div>
+        ) : (
+          <>
+            {rxSent.map((line, i) => (
+              <div key={`rx-${i}`} style={{ color: "#22d3ee" }}>
+                <span style={{ color: "#64748b", marginRight: 4 }}>»</span>{line}
+              </div>
+            ))}
+            {txLog.map((raw, i) => (
+              <div key={`tx-${i}`} style={{ color: "#e2e8f0", whiteSpace: "pre-wrap", wordBreak: "break-all" }}>
+                <span style={{ color: "#64748b", marginRight: 4 }}>«</span>
+                {renderTxLine(raw)}
+              </div>
+            ))}
+          </>
+        )}
+      </div>
+
+      {/* HEX 发送开关 */}
+      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+        <input
+          type="checkbox"
+          id="uart-send-hex"
+          checked={sendHex}
+          onChange={(e) => setSendHex(e.target.checked)}
+        />
+        <label htmlFor="uart-send-hex" style={{ fontSize: 11, color: "#94a3b8" }}>
+          HEX 发送模式（输入如 <code style={{ color: "#e2e8f0" }}>0A FF 10</code>）
+        </label>
+      </div>
+
+      {/* 输入栏 */}
+      <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+        <input
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          onKeyDown={handleInputKey}
+          placeholder={sendHex ? "hex bytes, e.g. 48 49" : "向单片机发送（Enter 发送，↑↓ 历史）"}
+          style={{
+            flex: 1,
+            padding: "4px 8px",
+            background: "#0b0d11",
+            border: "1px solid #334155",
+            borderRadius: 4,
+            color: "#e2e8f0",
+            fontSize: 12,
+            fontFamily: sendHex ? "ui-monospace, monospace" : "inherit",
+          }}
+        />
+        <select
+          value={newline}
+          onChange={(e) => setNewline(e.target.value as NewlineMode)}
+          disabled={sendHex}
+          title="追加换行（仅文本模式）"
+          style={{
+            padding: "3px 4px",
+            background: "#1e293b",
+            color: sendHex ? "#475569" : "#cbd5e1",
+            border: "1px solid #334155",
+            borderRadius: 4,
+            fontSize: 11,
+          }}
+        >
+          <option value="none">无换行</option>
+          <option value="\n">LF (\n)</option>
+          <option value="\r\n">CRLF (\r\n)</option>
+        </select>
+        <button
+          onClick={() => input.trim() !== "" && doSend(input)}
+          style={{
+            padding: "4px 10px",
+            background: "#22c55e",
+            color: "#fff",
+            border: "none",
+            borderRadius: 4,
+            fontSize: 12,
+            cursor: "pointer",
+          }}
+        >
+          发送
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** 字节流 → "0A FF 10" 风格 hex 字符串 */
+function bytesToHex(bytes: Uint8Array): string {
+  const parts: string[] = new Array(bytes.length);
+  for (let i = 0; i < bytes.length; i++) {
+    parts[i] = bytes[i].toString(16).toUpperCase().padStart(2, "0");
+  }
+  return parts.join(" ");
+}
