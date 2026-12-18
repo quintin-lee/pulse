@@ -38,6 +38,14 @@ export class BoardRenderer {
     ctx.restore();
   }
 
+  /** 仅重绘画布（用于暂停态用户点击虚拟按键/开关/逻辑分析仪控制条后的即时反馈） */
+  public renderOnly() {
+    this.clearCanvas();
+    for (const dev of this.devices) {
+      dev.render(this.ctx);
+    }
+  }
+
   public onFrame({ snapshot, events, frameCycles }: FramePayload) {
     // 1. 依次更新所有虚拟外设状态
     for (const dev of this.devices) {

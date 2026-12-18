@@ -9,7 +9,7 @@
   },
   "canvas": {
     "width": 560,
-    "height": 600
+    "height": 572
   },
   "devices": [
     {
@@ -23,7 +23,7 @@
     {
       "id": "seg4",
       "type": "seven-seg-4",
-      "x": 304,
+      "x": 312,
       "y": 16,
       "pins": { "segments": "P0", "digits": "P2.0..3" },
       "props": { "segActiveHigh": true, "digActiveLow": true }
@@ -38,7 +38,7 @@
     {
       "id": "keypad",
       "type": "matrix-keypad",
-      "x": 344,
+      "x": 350,
       "y": 112,
       "pins": { "port": "P3" },
       "props": { "labels": ["1","2","3","A","4","5","6","B","7","8","9","C","*","0","#","D"] }
@@ -47,31 +47,31 @@
       "id": "push-buttons",
       "type": "push-buttons",
       "x": 16,
-      "y": 216,
+      "y": 222,
       "pins": { "buttons": ["P3.2", "P3.3", "P3.4", "P3.5"] },
       "props": { "labels": ["K1(INT0)", "K2(INT1)", "K3(T0)", "K4(T1)"], "activeLow": true }
     },
     {
-      "id": "dip-switch",
-      "type": "dip-switch",
-      "x": 232,
-      "y": 216,
-      "pins": { "switches": ["P1.4", "P1.5", "P1.6", "P1.7"] },
-      "props": { "initialState": [1, 1, 1, 1] }
-    },
-    {
       "id": "buzzer",
       "type": "buzzer",
-      "x": 420,
-      "y": 216,
+      "x": 262,
+      "y": 220,
       "pins": { "pin": "P1.0" },
       "props": { "type": "passive", "muted": true, "maxFreq": 5000 }
+    },
+    {
+      "id": "dip-switch",
+      "type": "dip-switch",
+      "x": 16,
+      "y": 296,
+      "pins": { "switches": ["P1.4", "P1.5", "P1.6", "P1.7"] },
+      "props": { "initialState": [1, 1, 1, 1] }
     },
     {
       "id": "la-p1",
       "type": "logic-analyzer",
       "x": 16,
-      "y": 296,
+      "y": 360,
       "pins": { "port": "P1" },
       "props": { "width": 520, "height": 192, "windowCycles": 10000 }
     }
