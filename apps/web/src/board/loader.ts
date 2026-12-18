@@ -126,6 +126,8 @@ export function loadBoardFromConfig(
           width: dev.props?.width,
           height: dev.props?.height,
           windowCycles: dev.props?.windowCycles,
+          clockHz: config.mcu.clockHz,
+          cyclesPerMachine,
         });
         analyzers.push(la);
         renderer.addDevice(la);

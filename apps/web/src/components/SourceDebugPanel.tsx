@@ -11,11 +11,9 @@ import type { CpuSnapshot, SimulatorBackend } from "../backend/index";
  * - 当前 C 行：backend.lookupPc(pc)（TSV "file\tline"，无映射为空串）
  * - 行断点：backend.toggleSourceBreakpoint(file, line, enabled)（返回 ROM 地址，0xFFFF 表示无映射）
  * - 源码单步：backend.stepSource(mode: 0 into / 1 over / 2 out)
- * - Watch：backend.getGlobals()（TSV "name\tspace\tADDR"，space: iram/xram/rom）
- *   实时值：iram 直接读 snapshot.iram[addr]；xram/rom 用 backend.readMemory(1|0, addr, size)
- *
- * 设计取舍：C 变量尺寸需类型信息，getGlobals() 仅给出单字节地址，故 Watch 按 1 字节（char）
- * 显示十进制/十六进制（与 .cdb 全局变量最小地址语义一致，sink 等计数器首字节可见实时变化）。
+ * - Watch：backend.getGlobals()（TSV "name\tspace\tADDR\tSIZE"，space: iram/xram/rom）
+ *   实时值：iram 直接读 snapshot.iram[addr..addr+size]；xram/rom 用 backend.readMemory(1|0, addr, size)
+ *   按 .cdb 记录的字节宽度（1–4 字节）小端无符号拼接，支持十进制与定宽十六进制切换。
  */
 
 interface WatchVar {
@@ -50,6 +48,10 @@ interface Props {
   onSelectFile?: (name: string) => void;
   /** 是否已加载 .cdb 调试映射（用于提示"缺少调试信息"） */
   cdbLoaded: boolean;
+  /** 当前文件可设断点的行号集合（可选；传入时行号区显示可设断点指示） */
+  validLines?: ReadonlySet<number>;
+  /** 父级清空全部断点或重载固件时递增，重置行断点镜像 */
+  bpResetRev?: number;
   /** 与反汇编面板同步 ROM 断点集合 */
   onSyncBreakpoint?: (addr: number, enabled: boolean) => void;
 }
@@ -63,6 +65,8 @@ export default function SourceDebugPanel({
   sourceFiles,
   onSelectFile,
   cdbLoaded,
+  validLines,
+  bpResetRev = 0,
   onSyncBreakpoint,
 }: Props) {
   const lines = cSource.length > 0 ? cSource.split("\n") : [];
@@ -81,13 +85,13 @@ export default function SourceDebugPanel({
 
   const scrollRef = useRef<HTMLDivElement>(null);
 
-  /** 切换文件或重置调试映射时清空过期行高亮与行断点镜像 */
+  /** 切换文件、重置调试映射或父级清空全部断点时清空过期行高亮与行断点镜像 */
   useEffect(() => {
     setBpLines(new Set());
     setCurLine(0);
     setSelLine(0);
     if (!cdbLoaded) setWatchVars([]);
-  }, [cFile, cdbLoaded]);
+  }, [cFile, cdbLoaded, bpResetRev]);
 
   /** 拉取当前 PC 对应的 C 行（暂停态或 PC 变化时；无映射清零高亮） */
   useEffect(() => {
@@ -212,6 +216,7 @@ export default function SourceDebugPanel({
   const toggleLineBp = useCallback(
     (line: number) => {
       setSelLine(line);
+      if (validLines && !validLines.has(line)) return;
       setBpLines((prev) => {
         const next = new Set(prev);
         const enabling = !next.has(line);
@@ -233,7 +238,7 @@ export default function SourceDebugPanel({
         return next;
       });
     },
-    [backend, cFile, onSyncBreakpoint],
+    [backend, cFile, validLines, onSyncBreakpoint],
   );
 
   /** 清除全部源码断点 */
@@ -273,9 +278,9 @@ export default function SourceDebugPanel({
     );
   }
 
-  const fmtVal = (v: number | null): string => {
+  const fmtVal = (v: number | null, size: number): string => {
     if (v === null) return "…";
-    return base === "hex" ? `0x${v.toString(16).toUpperCase().padStart(2, "0")}` : String(v);
+    return base === "hex" ? `0x${v.toString(16).toUpperCase().padStart(Math.max(1, size) * 2, "0")}` : String(v);
   };
 
   return (
@@ -371,6 +376,7 @@ export default function SourceDebugPanel({
           const isCur = lineNo === curLine;
           const isSel = lineNo === selLine;
           const hasBp = bpLines.has(lineNo);
+          const canBp = !validLines || validLines.has(lineNo);
           return (
             <div
               key={i}
@@ -383,19 +389,19 @@ export default function SourceDebugPanel({
               <div
                 onClick={() => toggleLineBp(lineNo)}
                 onDblClick={() => jumpTo(lineNo)}
-                title="单击设/取消断点 · 双击仅查看"
+                title={canBp ? "单击设/取消断点 · 双击仅查看" : "无可映射指令（双击仅查看）"}
                 style={{
-                  width: 44,
-                  minWidth: 44,
+                  width: 48,
+                  minWidth: 48,
                   textAlign: "right",
                   paddingRight: 6,
                   userSelect: "none",
-                  cursor: "pointer",
-                  color: hasBp ? "#ef4444" : isCur ? "#38bdf8" : "#475569",
+                  cursor: canBp ? "pointer" : "default",
+                  color: hasBp ? "#ef4444" : isCur ? "#38bdf8" : canBp ? "#64748b" : "#334155",
                   borderLeft: isCur ? "2px solid #38bdf8" : "2px solid transparent",
                 }}
               >
-                {hasBp ? "● " : ""}
+                {hasBp ? "● " : validLines && canBp ? "· " : ""}
                 {lineNo}
               </div>
               <pre style={{ margin: 0, color: isCur ? "#e2e8f0" : "#cbd5e1", flex: 1, whiteSpace: "pre", overflow: "hidden" }}>
@@ -432,7 +438,7 @@ export default function SourceDebugPanel({
               <div key={v.name} style={{ display: "flex", justifyContent: "space-between", gap: 8, padding: "1px 0" }}>
                 <span style={{ color: "#e2e8f0" }}>{v.name}</span>
                 <span style={{ color: "#64748b", fontSize: 10 }}>{v.space}</span>
-                <span style={{ color: "#f59e0b" }}>{fmtVal(v.value)}</span>
+                <span style={{ color: "#f59e0b" }}>{fmtVal(v.value, v.size)}</span>
               </div>
             ))}
           </div>
