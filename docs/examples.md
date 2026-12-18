@@ -57,6 +57,10 @@ cargo run --example test_debug
 python3 examples/firmware/gen_marquee_uart.py
 ```
 
+## Web / 桌面端内置示例固件 (`apps/web/src/examples/`)
+
+Web 与桌面应用工具栏的“示例固件”下拉菜单内置了 5 个可直接体验的 C 语言示例（`blink_led.c`、`seven_seg_counter.c`、`lcd1602_hello.c`、`uart_echo_keypad.c`、`int0_button.c`），编译产物包含 `.ihx` 与 `sdcc --debug` 生成的 `.cdb` 调试映射，选中后自动载入固件、推荐板卡、C 源码全文与 Watch 全局变量表，可直接在右侧“源码/Watch”标签页中单步调试与设断点。
+
 ## 编写新示例
 
 新增示例时，请将其放在 `examples/` 目录下，并：

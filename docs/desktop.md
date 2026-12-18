@@ -76,7 +76,7 @@ apps/desktop/
 
 `sim_load_hex_file` 可开启 `auto_reload = true`，使用 `notify` crate 监听固件所在目录（非递归）：
 
-- 编译器（SDCC）重新生成 `.hex` 时，通过原子重命名写入文件，`notify` 捕获 `Modify` / `Create` 事件。
+- 编译器（SDCC）重新生成 `.hex` 时，通过原子重命名写入文件，`notify` 捕获 `Modify` / `Create` 事件（同时匹配规范化完整路径与文件名兜底，兼容符号链接差异）。
 - 加入 **150ms 防抖**，避免编译器连续写盘触发多次重载。
 - 文件落盘后轻微等待 30ms，再重新 `load_hex`，并向前端发送 Tauri 事件 `pulse51://hex-reloaded`，携带 `{ path, bytes }`。
 - 前端收到事件后，若处于暂停状态则立即拉取一帧复位快照刷新 UI。
@@ -124,8 +124,8 @@ apps/desktop/
 
 ### 4.1 界面操作
 
-1. 点击工具栏 **⚙ 编译 .c** 按钮或直接把 `.c` 文件拖进桌面窗口，桌面后端自动调用 `sdcc -mmcs51 --debug` 编译到源文件同目录的 `.pulse51-build/` 并载入 `.ihx` 与 `.cdb`。
-2. 右侧 **源码调试 + Watch** 面板支持多文件页签、点击行号设源码断点、Step Into/Over/Out 与全局 Watch。
+1. 点击工具栏 **⚙ 编译 .c** 按钮或直接把 `.c` 文件拖进桌面窗口，桌面后端自动调用 `sdcc -mmcs51 --debug` 编译到源文件同目录的 `.pulse51-build/` 并载入 `.ihx` 与 `.cdb`；若编译失败或产生编译器警告，主界面画布工具栏下方会弹出可关闭的诊断日志面板展示 `sdcc` 输出。
+2. 右侧 **源码/Watch** 标签页支持多文件页签、可设断点行指示、点击行号设源码断点、Step Into/Over/Out 与全局 Watch。
 3. 工具栏 / 快捷键：
 
 | 操作 | 按钮 | 快捷键 |

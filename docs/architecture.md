@@ -64,7 +64,7 @@ bind_page_ops!  (8× AJMP/ACALL 页码跳转)
 ### 2.3 惰性同步定时器 (`timers.rs`)
 
 - **Timer 0 / Timer 1** 支持 4 种工作模式 (Mode 0–3)
-- **Timer 2（8052）** 支持 16 位自动重装（`CP/RL=0`，`RCAP2` 重装值）与 16 位计数（`CP/RL=1`）两种模式，可作为 UART 波特率发生器（`TCLK`/`RCLK`，16 位 12 分频）
+- **Timer 2（8052）** 支持 16 位自动重装（`CP/RL=0`，`RCAP2` 重装值）与 16 位连续计数/捕获（`CP/RL=1`）模式，支持 `P1.0 (T2)` 外部脉冲计数（`C/T2=1`）和 `P1.1 (T2EX)` 下降沿捕获/重载（`EXEN2=1`，置 `EXF2`），并可作为 UART 波特率发生器（`TCLK`/`RCLK`）
 - **惰性同步**：`sync_timers()` 仅在溢出、SFR 读写或 `next_event_cycle` 到达时调用
 - Timer 1 可作为 UART 波特率发生器 (ET1=0 时跳过逐溢出唤醒，直接批量推进到字节完成点)
 - Timer 2 溢出仅在 ET2=1 时按逐次唤醒；作为波特率发生器（TCLK|RCLK=1 且 ET2=0）时由 `cycles_until_uart_event` 接管
@@ -95,7 +95,7 @@ bind_page_ops!  (8× AJMP/ACALL 页码跳转)
 - **Timer 0/1**：`is_timer_running` 检查 TR/TMOD；`is_timer2_running` 检查 TR2/T2C
 - **Timer 0 Mode 3**（双 8 位拆分）：TL0 由 TR0/TF0 驱动（独立 8 位）；TH0 借用 TR1/TF1 作为独立 8 位定时器；`sync_timers` 中 TH0 推进逻辑独立于 T0 的 TR0 门控
 - **外部脉冲计数（C/T=1）**：P3.4 下降沿递增 T0，P3.5 下降沿递增 T1；按模式宽度处理溢出（13-bit Mode 0，16-bit Mode 1，8-bit Mode 3 仅 T0）；`update_ext_pulse_counters` 只读取 `prev_int_pins`，不提交（提交由 `update_ext_interrupts` 统一负责）
-- **Timer 2（8052）**：16 位自动重装（CP/RL=0）或 16 位计数（CP/RL=1）；T2 波特率发生器模式（TCLK/RCLK=1）由 `is_timer2_baud_gen` 判断
+- **Timer 2（8052）**：16 位自动重装（CP/RL=0）、16 位连续计数/捕获（CP/RL=1）、`P1.0 (T2)` 外部计数（`C/T2=1`）与 `P1.1 (T2EX)` 下降沿捕获/重载（`EXEN2=1`）；T2 波特率发生器模式（TCLK/RCLK=1）由 `is_timer2_baud_gen` 判断
 - **`recalc_next_event_cycle`**：取所有定时器溢出与 UART 事件的最近唤醒点，避免无谓唤醒
 
 ### 2.7 内存与端口 (`memory.rs`)
