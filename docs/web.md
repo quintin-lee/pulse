@@ -40,7 +40,15 @@ apps/web/
     │   ├── DisasmPanel.tsx  # 反汇编 + 断点管理 + 跳转定位 + 源码行联动
     │   ├── MemoryPanel.tsx  # IRAM/SFR/XRAM/ROM 4 空间查看器 + 暂停态编辑
     │   ├── UartPanel.tsx    # 串口终端：实时收发监视 + 波特率推断 + 双向交互
-    │   └── SourceDebugPanel.tsx # C 源码语法高亮、内置编辑器、行断点与 Watch 全局变量实时监视
+    │   ├── SourceDebugPanel.tsx # C 源码语法高亮、内置编辑器、行断点与 Watch 全局变量实时监视
+    │   └── Board3DCanvas.tsx # 按需懒加载 Three.js 3D 视图容器（斜视/俯视视角切换、WebGL 异常兜底）
+    ├── scene3d/            # Three.js 3D 场景引擎（仅在切入 3D 模式时动态加载为独立 chunk）
+    │   ├── types.ts        # 2D 逻辑坐标→3D 世界坐标映射、Interactable3D / Device3DWidget 接口
+    │   ├── materials.ts    # 共享 PBR 材质库、发光精灵贴图、程序化 DIP IC 构建器
+    │   ├── pcbBuilder.ts   # 绿油阻焊 PCB + FR-4 芯层 + 铜柱 + 后方 DIP-40 MCU / 晶振 / USB-C
+    │   ├── widgetsBasic.ts # LED 阵列 / 数码管 / LCD1602 / 矩阵键盘 / 按键 / 拨码 / 蜂鸣器 / 逻辑分析仪 3D 模型
+    │   ├── widgetsExtended.ts # 8×8 点阵 / 74HC595 / 步进电机 / RGB / 直流电机 / 编码器 / DS18B20 / AT24C02 / DS1302 3D 模型
+    │   └── Board3DScene.ts # WebGLRenderer / RoomEnvironment / OrbitControls / Raycaster 交互与销毁管理
     ├── devices/
     │   ├── types.ts        # VirtualDevice 接口定义
     │   ├── boardRenderer.ts # 画布底板与设备容器
@@ -259,6 +267,15 @@ export interface VirtualDevice {
 - AT24C02：显示 I2C 地址、当前地址指针和前 32 字节内容，“清空”按钮把 256 字节全部填为 0xFF（`clear`）。
 - DS1302：显示日期时间、停振（CH）与写保护状态；默认加载时同步电脑本地时间（`props.syncHostTime`），“同步时间”按钮可随时重新同步（`epoch`）。
 - EEPROM 内容和 RTC 时间属于外部芯片，MCU 复位或重新加载固件都不会清除；只有重新加载板卡才会重建器件。
+
+### 4.15 3D 交互开发板视图 (`scene3d/` & `components/Board3DCanvas.tsx`)
+
+- **按需懒加载**：全部 `three` 依赖封装在 `apps/web/src/scene3d/`，由 `Board3DCanvas.tsx` 通过动态 `import("../scene3d/Board3DScene")` 延迟加载，Vite 自动将其拆分为独立异步 chunk，不增加默认 2D 首屏体积；环境光采用离线 `RoomEnvironment` + `PMREMGenerator`，无需联网加载外部 HDR。
+- **2D / 3D 一键切换与共享状态**：舞台右下角悬浮控制栏支持在 `2D`（默认，适配 / 1:1 缩放）与 `3D`（`斜视` / `俯视` 视角预设）之间切换并持久化到 `localStorage`（`pulse51.layout.viewMode`）。切入 3D 时设置 `BoardRenderer.skip2dPaint = true` 跳过主 2D 画布绘制，3D Widget 直接从各 `VirtualDevice` 实例的 `getSnapshot()` / `renderScreenTo()` 读取实时状态并在 60fps WebGL 循环中同步发光、指针旋转、叶片动画及 LCD/分析仪实时纹理。
+- **立体建模与直接交互**：
+  - **底板与主控区**：`pcbBuilder.ts` 为每块板卡生成带铜箔走线与板卡名称丝印的绿油阻焊 PCB、FR-4 边层、四角黄铜铜柱与 M3 螺丝，并在后方独立条带预留 **DIP-40 8051 MCU 芯片**（激光丝印型号名）、HC-49S 晶振、USB-C 接口与电源指示灯。
+  - **全部 17 种外设**：涵盖 3D 穹顶 LED 与辉光、立体七段码、LCD1602 实时背光屏与电位器、可按压的 4×4 键帽/微动开关/红壳拨码滑块、发声波纹蜂鸣器、8×8 1088AS 点阵、DIP-16 74HC595、28BYJ-48 步进电机及 3D 指针臂、10mm 磨砂混色 RGB LED、三叶直流风扇、EC11 滚花旋转编码器、TO-92 封装 DS18B20、DIP-8 AT24C02、带 CR2032 纽扣电池座的 DS1302 及桌面示波仪造型的逻辑分析仪。
+  - **3D 交互**：通过 `Raycaster` 实现左键直接点击 3D 按键/拨码/矩阵键盘/蜂鸣器/编码器旋钮/总线器件控制按钮及逻辑分析仪屏幕（按下器件时自动锁定 `OrbitControls` 避免误转视角）；在编码器、DS18B20 或逻辑分析仪上滚动滚轮会在 capture 阶段拦截事件，直接调节数值或缩放波形而不缩放相机。
 
 ## 5. 工作台布局与主应用 (`App.tsx`)
 
