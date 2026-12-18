@@ -23,7 +23,11 @@ apps/web/
     │   ├── tauriBackend.ts # Tauri 后端实现 (桌面共用代码)
     │   └── sim.worker.ts  # Web Worker：承载 WasmSimulator，处理帧循环与 fetchFrame 请求
     ├── components/
-    │   └── RegisterPanel.tsx # 寄存器/PSW/SFR/端口实时监视 + 变化高亮 + 速度倍率 + 双击改值
+    │   ├── RegisterPanel.tsx # 寄存器/PSW/SFR/端口实时监视 + 变化高亮 + 速度倍率 + 双击改值
+    │   ├── DisasmPanel.tsx  # 反汇编 + 断点管理 + 跳转定位 + 快捷键
+    │   ├── MemoryPanel.tsx  # IRAM/SFR/XRAM/ROM 4 空间查看器 + 暂停态编辑
+    │   ├── UartPanel.tsx    # 串口终端：实时收发监视 + 波特率推断 + 双向交互
+    │   └── SourceDebugPanel.tsx # C 源码级调试 + Watch 全局变量实时监视
     ├── devices/
     │   ├── types.ts        # VirtualDevice 接口定义
     │   ├── boardRenderer.ts # 画布底板与设备容器
@@ -77,6 +81,11 @@ WASM 后端运行在专属 Web Worker 中，避免阻塞主线程渲染：
 | `setPortKeypadMask(port, mask)` | 设置矩阵键盘按键掩码 |
 | `sendUartText(text)` | 向串口 RX FIFO 注入文本 |
 | `sendUartBytes(bytes)` | 向串口 RX FIFO 注入原始字节流（HEX 发送模式） |
+| `loadCdb?(cdb)` | 加载 .cdb 调试信息（Tauri 端由 `sim_compile_and_load_c` 自动完成） |
+| `lookupPc(pc)` | 查询 PC 对应的 C 源码位置 `file\tline`（无映射则空串） |
+| `toggleSourceBreakpoint(file, line, enabled)` | C 源码行设/取消断点，返回绑定 ROM 地址（0xFFFF 表示无映射） |
+| `stepSource(mode)` | C 源码级单步：0 into / 1 over / 2 out |
+| `getGlobals()` | 获取 .cdb 全局变量表 TSV：`name\tspace\taddr` |
 | `disassemble(startPc, count)` | 反汇编指定范围指令，返回 TSV |
 | `fetchSnapshot()` | 按需拉取最新 404B 快照（零周期推进），用于双击改值后局部刷新 |
 | `dispose()` | 释放 Worker / 后端资源 |
@@ -268,6 +277,26 @@ export interface VirtualDevice {
 - 结果就近匹配标准波特率表（300–230400，误差 < 2% 时显示标准值），例如 11.0592 MHz 晶振 + TH1=0xFD + SMOD=0 → `9600 bps`。
 
 **验收**：运行 `uart_echo_keypad` 示例后，在串口终端输入任意字符串，MCU 回显相同内容，且波特率栏显示 `9600 bps`。
+
+## 5.9 源码调试 + Watch (`components/SourceDebugPanel.tsx`)
+
+右侧固定宽度（340px）列中，位于 UartPanel 下方的 C 源码级调试面板，支持行断点、源码单步、全局变量实时监视。
+
+**数据来源与入口**：
+- **C 源码文本**：Web 端拖入 `.c` 文件（`cSource`/`cFile` 由 App.tsx 维护）；Tauri 端由“编译并加载 .c”按钮调用 `sim_compile_and_load_c` 后自动读取原 `.c` 源码。
+- **`.cdb` 映射**：`backend.loadCdb()` 已加载（Web 端拖入 `.cdb`，Tauri 端 `sim_compile_and_load_c` 自动完成）；`cdbLoaded` 标记驱动行号高亮与断点可用性。
+- **当前 C 行**：`backend.lookupPc(pc)` 返回 `file\tline`，属于当前 `.c` 文件时高亮并自动 `scrollIntoView`。
+
+**调试交互**：
+- 点击源码行号区调用 `backend.toggleSourceBreakpoint(file, line, enabled)`；返回 `0xFFFF` 表示该行无 ROM 映射，前端自动回滚。
+- 工具栏提供 **Step Into (F11) / Step Over (F10) / Step Out (Shift+F11)** 按钮，调用 `backend.stepSource(0|1|2)`（仅暂停态可用）。
+
+**Watch 全局变量**：
+- 首次挂载 / `cdbLoaded` 变化时拉取 `backend.getGlobals()` TSV（`name\tspace\tADDR`）。
+- `iram` 空间变量每帧从 `snapshot.iram[addr]` 实时读取；`xram`/`rom` 空间变量通过 `backend.readMemory(1|0, addr, 1)` 按需拉取。
+- 十进制/十六进制切换（`base` 状态），按单字节（char）显示值。
+
+**固件切换时**：加载新 `.ihx`/`.hex` 或示例固件时重置 `cdbLoaded`，避免过期映射误导。
 
 ## 6. 使用方法
 

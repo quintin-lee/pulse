@@ -3,3 +3,4 @@ target/
 node_modules/
 
 apps/dist/
+apps/web/dist/

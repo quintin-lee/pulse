@@ -8,6 +8,7 @@ import RegisterPanel from "./components/RegisterPanel";
 import DisasmPanel from "./components/DisasmPanel";
 import MemoryPanel from "./components/MemoryPanel";
 import UartPanel from "./components/UartPanel";
+import SourceDebugPanel from "./components/SourceDebugPanel";
 
 const PRESET_IDS = Object.keys(BOARD_PRESETS);
 
@@ -35,6 +36,11 @@ export default function App() {
     jumpAddrRef.current = v;
     setJumpAddr(v);
   }, []);
+
+  /** C 源码调试状态：导入的 .c 全文、文件名、是否已加载 .cdb 映射 */
+  const [cSource, setCSource] = useState("");
+  const [cFile, setCFile] = useState("");
+  const [cdbLoaded, setCdbLoaded] = useState(false);
 
   /** 加载板卡到画布；保留后端实例，仅重建虚拟外设 */
   const applyBoardConfig = useCallback(
@@ -118,6 +124,8 @@ export default function App() {
           sim.loadHex(hexText);
           sim.reset();
           clearAllBpsOnReload();
+          // 固件切换后 .cdb 与 C 源码映射失效，重置
+          setCdbLoaded(false);
           setStatus(`已加载固件: ${file.name}`);
         } catch (err) {
           setStatus(`固件加载失败: ${err instanceof Error ? err.message : String(err)}`);
@@ -130,13 +138,25 @@ export default function App() {
         try {
           const cdbText = await file.text();
           sim.loadCdb(cdbText);
+          setCdbLoaded(true);
           setStatus(`已加载调试信息: ${file.name}`);
         } catch (err) {
           setStatus(`调试信息加载失败: ${err instanceof Error ? err.message : String(err)}`);
         }
         return;
       }
-      setStatus("不支持的文件类型：仅支持 .json / .hex / .ihx / .cdb");
+      if (name.endsWith(".c")) {
+        try {
+          const cText = await file.text();
+          setCSource(cText);
+          setCFile(file.name);
+          setStatus(`已导入 C 源码: ${file.name}`);
+        } catch (err) {
+          setStatus(`C 源码导入失败: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        return;
+      }
+      setStatus("不支持的文件类型：仅支持 .json / .hex / .ihx / .cdb / .c");
     },
     [importBoardFromFile, clearAllBpsOnReload],
   );
@@ -156,6 +176,8 @@ export default function App() {
       sim.loadHex(ex.hexText);
       sim.reset();
       clearAllBpsOnReload();
+      // 示例固件无 .cdb，重置源码调试映射状态
+      setCdbLoaded(false);
       setStatus(`已加载示例: ${ex.name}`);
     },
     [loadBoard, presetId, clearAllBpsOnReload],
@@ -171,6 +193,7 @@ export default function App() {
         sim.loadHex(hexText);
         sim.reset();
         clearAllBpsOnReload();
+        setCdbLoaded(false);
         setStatus(`已加载固件: ${file.name}`);
       } catch (err) {
         setStatus(`固件加载失败: ${err instanceof Error ? err.message : String(err)}`);
@@ -347,7 +370,7 @@ export default function App() {
               marginBottom: 8,
             }}
           >
-            松手以导入 board.json / .hex / .ihx / .cdb
+            setStatus(`松手以导入 board.json / .hex / .ihx / .cdb / .c`)
           </div>
         )}
 
@@ -378,7 +401,7 @@ export default function App() {
           <input
             ref={fileInputRef}
             type="file"
-            accept=".hex,.ihx,.cdb"
+            accept=".hex,.ihx,.cdb,.c"
             style={{ display: "none" }}
             onChange={handleFileInput}
           />
@@ -484,12 +507,25 @@ export default function App() {
           )}
         </div>
         <div style={{ borderTop: "1px solid #334155", paddingTop: 12 }}>
+          <h2 style={{ fontSize: 14, margin: "0 0 8px", color: "#38bdf8" }}>源码调试 + Watch</h2>
+          {backend && (
+            <SourceDebugPanel
+              backend={backend}
+              snapshot={lastSnapshot}
+              running={running}
+              cSource={cSource}
+              cFile={cFile}
+              cdbLoaded={cdbLoaded}
+            />
+          )}
+        </div>
+        <div style={{ borderTop: "1px solid #334155", paddingTop: 12 }}>
           <h2 style={{ fontSize: 14, margin: "0 0 8px", color: "#38bdf8" }}>说明</h2>
           <ul style={{ fontSize: 12, color: "#cbd5e1", lineHeight: "1.6", margin: 0, paddingLeft: 16 }}>
             <li><strong>外设类型：</strong> led-array、seven-seg-4、lcd1602、matrix-keypad、logic-analyzer</li>
             <li><strong>示例固件：</strong> P1 流水灯、4 位数码管计数器、LCD1602 文字、UART 回显 + 键盘扫描</li>
             <li><strong>本地固件：</strong> 拖拽 .hex/.ihx 文件到画布，或点击"加载固件"按钮</li>
-            <li><strong>调试信息：</strong> 拖拽 .cdb 文件加载 C 源码映射（Tauri 端由编译器生成）</li>
+            <li><strong>源码调试：</strong> 拖入 .ihx + .cdb + .c 三个文件，右侧"源码调试 + Watch"面板支持行断点、源码单步、全局变量实时监视</li>
             <li><strong>双击改值：</strong> 暂停态下双击 SFR 可编辑，修改立即写入并刷新</li>
             <li><strong>串口终端：</strong> 右侧 UartPanel 实时回显 MCU TX，底部输入栏发送（支持 HEX 与发送历史），自动推断波特率</li>
             <li><strong>快捷键：</strong> F5 运行/暂停 · F10 单步 · Shift+F5 复位</li>
