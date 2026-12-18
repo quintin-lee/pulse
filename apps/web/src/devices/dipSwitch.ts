@@ -35,6 +35,10 @@ export class DipSwitchDevice implements VirtualDevice {
     this.state = this.cfg.initialState.map((v) => v !== 0);
   }
 
+  public getSnapshot(): { state: readonly boolean[]; pins: readonly string[] } {
+    return { state: this.state, pins: this.cfg.pins };
+  }
+
   public update() {
     // 纯输入设备，无需每帧更新
   }

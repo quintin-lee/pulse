@@ -63,6 +63,20 @@ export class StepperDevice implements VirtualDevice {
     this.missed = 0;
   }
 
+  public getSnapshot(): {
+    angle: number;
+    coilMask: number;
+    rpm: number;
+    halfSteps: number;
+  } {
+    return {
+      angle: (this.halfSteps / (this.cfg.stepsPerRev * 2)) * Math.PI * 2,
+      coilMask: this.coilMask,
+      rpm: this.rpm,
+      halfSteps: this.halfSteps,
+    };
+  }
+
   private readMask(pins: ArrayLike<number>): number {
     let m = 0;
     for (let i = 0; i < 4; i++) {

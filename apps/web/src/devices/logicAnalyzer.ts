@@ -274,6 +274,17 @@ export class LogicAnalyzerDevice implements VirtualDevice {
     }
   }
 
+  public getBounds(): { x: number; y: number; width: number; height: number } {
+    return { x: this.cfg.x, y: this.cfg.y, width: this.cfg.width, height: this.cfg.height };
+  }
+
+  public renderToOffscreen(ctx: CanvasRenderingContext2D) {
+    ctx.save();
+    ctx.translate(-this.cfg.x, -this.cfg.y);
+    this.render(ctx);
+    ctx.restore();
+  }
+
   public render(ctx: CanvasRenderingContext2D) {
     const { x, y, width, height, port } = this.cfg;
     const labelW = 46;

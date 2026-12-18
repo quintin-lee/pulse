@@ -33,6 +33,10 @@ export class SevenSeg4Device implements VirtualDevice {
     for (const row of this.segBright) row.fill(0);
   }
 
+  public getSnapshot(): { segBright: Float32Array[] } {
+    return { segBright: this.segBright };
+  }
+
   public update(
     events: readonly SimEvent[],
     prevPins: Uint8Array,

@@ -7,6 +7,9 @@ export class BoardRenderer {
   public onFramePayload?: (payload: FramePayload) => void;
 
   private displayScale = 1;
+  /** 3D 视图开启时跳过 2D 主画布绘制，仅更新各外设内部状态并触发回调 */
+  public skip2dPaint = false;
+  public onAfterRender?: () => void;
 
   constructor(
     private canvas: HTMLCanvasElement,
@@ -68,10 +71,13 @@ export class BoardRenderer {
 
   /** 仅重绘画布（用于暂停态用户点击虚拟按键/开关/逻辑分析仪控制条后的即时反馈） */
   public renderOnly() {
-    this.clearCanvas();
-    for (const dev of this.devices) {
-      dev.render(this.ctx);
+    if (!this.skip2dPaint) {
+      this.clearCanvas();
+      for (const dev of this.devices) {
+        dev.render(this.ctx);
+      }
     }
+    this.onAfterRender?.();
   }
 
   public onFrame({ snapshot, events, frameCycles }: FramePayload) {
@@ -83,10 +89,13 @@ export class BoardRenderer {
     this.prevPins.set(snapshot.pins);
 
     // 3. 绘制虚拟开发板画布
-    this.clearCanvas();
-    for (const dev of this.devices) {
-      dev.render(this.ctx);
+    if (!this.skip2dPaint) {
+      this.clearCanvas();
+      for (const dev of this.devices) {
+        dev.render(this.ctx);
+      }
     }
+    this.onAfterRender?.();
 
     // 4. 向外部回调汇报本帧（供 App 层同步 PC 等状态）
     this.onFramePayload?.({ snapshot, events, frameCycles });

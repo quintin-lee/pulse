@@ -58,6 +58,20 @@ export class Shift595Device implements VirtualDevice {
     this.brightness.fill(0);
   }
 
+  public getSnapshot(): {
+    brightness: Float32Array;
+    shiftReg: number;
+    latch: number;
+    color: string;
+  } {
+    return {
+      brightness: this.brightness,
+      shiftReg: this.shiftReg,
+      latch: this.latch,
+      color: this.cfg.color,
+    };
+  }
+
   private isLit(latch: number, bit: number): boolean {
     const q = (latch >> bit) & 1;
     return this.cfg.activeLow ? q === 0 : q === 1;
