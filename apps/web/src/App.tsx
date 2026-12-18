@@ -7,6 +7,7 @@ import { EXAMPLE_FIRMWARE, type ExampleFirmware } from "./examples/firmware";
 import RegisterPanel from "./components/RegisterPanel";
 import DisasmPanel from "./components/DisasmPanel";
 import MemoryPanel from "./components/MemoryPanel";
+import UartPanel from "./components/UartPanel";
 
 const PRESET_IDS = Object.keys(BOARD_PRESETS);
 
@@ -473,6 +474,16 @@ export default function App() {
           )}
         </div>
         <div style={{ borderTop: "1px solid #334155", paddingTop: 12 }}>
+          <h2 style={{ fontSize: 14, margin: "0 0 8px", color: "#38bdf8" }}>串口终端</h2>
+          {backend && (
+            <UartPanel
+              backend={backend}
+              snapshot={lastSnapshot}
+              clockHz={backend.clockHz}
+            />
+          )}
+        </div>
+        <div style={{ borderTop: "1px solid #334155", paddingTop: 12 }}>
           <h2 style={{ fontSize: 14, margin: "0 0 8px", color: "#38bdf8" }}>说明</h2>
           <ul style={{ fontSize: 12, color: "#cbd5e1", lineHeight: "1.6", margin: 0, paddingLeft: 16 }}>
             <li><strong>外设类型：</strong> led-array、seven-seg-4、lcd1602、matrix-keypad、logic-analyzer</li>
@@ -480,6 +491,7 @@ export default function App() {
             <li><strong>本地固件：</strong> 拖拽 .hex/.ihx 文件到画布，或点击"加载固件"按钮</li>
             <li><strong>调试信息：</strong> 拖拽 .cdb 文件加载 C 源码映射（Tauri 端由编译器生成）</li>
             <li><strong>双击改值：</strong> 暂停态下双击 SFR 可编辑，修改立即写入并刷新</li>
+            <li><strong>串口终端：</strong> 右侧 UartPanel 实时回显 MCU TX，底部输入栏发送（支持 HEX 与发送历史），自动推断波特率</li>
             <li><strong>快捷键：</strong> F5 运行/暂停 · F10 单步 · Shift+F5 复位</li>
             <li><strong>断点：</strong> 点击反汇编面板行首红点设/取消断点，命中时自动暂停并定位</li>
           </ul>

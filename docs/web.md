@@ -76,6 +76,7 @@ WASM 后端运行在专属 Web Worker 中，避免阻塞主线程渲染：
 | `setPortIn(port, value)` | 设置端口外部输入电平 |
 | `setPortKeypadMask(port, mask)` | 设置矩阵键盘按键掩码 |
 | `sendUartText(text)` | 向串口 RX FIFO 注入文本 |
+| `sendUartBytes(bytes)` | 向串口 RX FIFO 注入原始字节流（HEX 发送模式） |
 | `disassemble(startPc, count)` | 反汇编指定范围指令，返回 TSV |
 | `fetchSnapshot()` | 按需拉取最新 404B 快照（零周期推进），用于双击改值后局部刷新 |
 | `dispose()` | 释放 Worker / 后端资源 |
@@ -234,6 +235,39 @@ export interface VirtualDevice {
 **IRAM 高亮规则**：
 - 栈顶 `SP`（SFR 0x81）：橙色背景 + 加粗
 - 当前寄存器组 `R0-R7`（地址 `bank*8` 至 `bank*8+7`，`bank = (PSW>>3)&3`）：蓝色背景
+
+## 5.8 串口终端 (`components/UartPanel.tsx`)
+
+右侧固定宽度（340px）列中，位于 MemoryPanel 下方的串口终端面板，支持实时收发监视与双向交互。
+
+**数据来源与订阅**：
+- 挂载时接管 `backend.onUartTx`（链式保留旧回调），每次 MCU 发出 UART TX 事件时，将原始字节以 `Uint8Array` 追加到日志（上限 500 条滚动窗口），并累计 TX 字节数；卸载时恢复旧回调。
+- 用户发送记录（RX 方向，宿主 → MCU）镜像显示在日志区上方，青色 `»` 前缀；MCU 回显使用 `«` 前缀。
+
+**视图切换**：
+| 模式 | 显示 |
+|------|------|
+| 文本 | `TextDecoder` UTF-8 非 fatal 解码，`pre-wrap` 保留换行 |
+| HEX | 字节流转 `0A FF 10` 风格大写 hex 空格分隔 |
+
+**自动滚底**：新日志到达时若用户处于底部则自动 `scrollTop = scrollHeight`；向上滚动后自动关闭，回到底部重新开启（阈值 24px）。
+
+**收发字节计数器**：顶部显示 `TX {n}B · RX {n}B` 累计值，"清空"按钮归零并清除日志（保留发送历史）。
+
+**底部输入栏**：
+1. **文本模式**：调用 `backend.sendUartText(text)`，支持追加 `\n` / `\r\n` / 无换行三选项（下拉选择）。
+2. **HEX 发送模式**：勾选后输入 `0A FF 10` 风格字节串，经 `parseHexBytes()` 校验后调用 `backend.sendUartBytes(bytes)` 注入原始字节流（非法输入在日志区标注 `⚠ 非法 HEX`）。
+3. **发送历史**：`↑`/`↓` 键在输入栏内导航历史记录，`Enter` 发送。
+
+**波特率推断**：
+- 每帧基于 `snapshot.sfr` 与 `backend.clockHz` 重算，显示在日志区上方（橙色数值 + 灰色模式说明）。
+- 计算依据 SCON 模式位、TMOD.T1M1/T1M0、TH1、PCON.SMOD：
+  - **Mode 2**（SCON 模式 = 10）：固定 `clockHz/64`（SMOD=1 时 `clockHz/32`）
+  - **Mode 1/3**（01/11）：要求 Timer1 运行于 Mode 2，`baud = (clockHz/12) / ((256-TH1) × (SMOD ? 16 : 32))`；T1 非 Mode 2 时显示 "无法推断"
+  - **Mode 0**（00）：移位寄存器，`baud = clockHz/144`
+- 结果就近匹配标准波特率表（300–230400，误差 < 2% 时显示标准值），例如 11.0592 MHz 晶振 + TH1=0xFD + SMOD=0 → `9600 bps`。
+
+**验收**：运行 `uart_echo_keypad` 示例后，在串口终端输入任意字符串，MCU 回显相同内容，且波特率栏显示 `9600 bps`。
 
 ## 6. 使用方法
 
