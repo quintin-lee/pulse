@@ -1,5 +1,5 @@
-// 自动生成：10 个经典示例固件（sdcc -mmcs51 --debug --model-small --out-fmt-ihx 编译产物）
-// 重新生成: mkdir -p /tmp/pulse51-examples-build && for f in blink_led seven_seg_counter lcd1602_hello uart_echo_keypad int0_button buzzer_melody dip_switch_logic lcd1602_marquee_cgram timer2_uart_idle stc12_1t_pwm_wdt; do sdcc -mmcs51 --debug --model-small --out-fmt-ihx -o /tmp/pulse51-examples-build/${f}.ihx apps/web/src/examples/src/${f}.c && cp /tmp/pulse51-examples-build/${f}.ihx /tmp/pulse51-examples-build/${f}.cdb apps/web/src/examples/bin/; done
+// 自动生成：18 个经典示例固件（sdcc -mmcs51 --debug --model-small --out-fmt-ihx 编译产物）
+// 重新生成: mkdir -p /tmp/pulse51-examples-build && for f in blink_led seven_seg_counter lcd1602_hello uart_echo_keypad int0_button buzzer_melody dip_switch_logic lcd1602_marquee_cgram timer2_uart_idle stc12_1t_pwm_wdt led_matrix_scroll hc595_marquee stepper_control rgb_motor_pwm encoder_counter ds18b20_thermometer at24c02_boot_counter ds1302_clock; do sdcc -mmcs51 --debug --model-small --out-fmt-ihx -o /tmp/pulse51-examples-build/${f}.ihx apps/web/src/examples/src/${f}.c && cp /tmp/pulse51-examples-build/${f}.ihx /tmp/pulse51-examples-build/${f}.cdb apps/web/src/examples/bin/; done
 
 import blinkLedHex from "./bin/blink_led.ihx?raw";
 import blinkLedCdb from "./bin/blink_led.cdb?raw";
@@ -41,7 +41,39 @@ import stc12PwmWdtHex from "./bin/stc12_1t_pwm_wdt.ihx?raw";
 import stc12PwmWdtCdb from "./bin/stc12_1t_pwm_wdt.cdb?raw";
 import stc12PwmWdtSrc from "./src/stc12_1t_pwm_wdt.c?raw";
 
-export type ExampleCategory = "基础入门" | "外设交互" | "进阶硬件";
+import ledMatrixScrollHex from "./bin/led_matrix_scroll.ihx?raw";
+import ledMatrixScrollCdb from "./bin/led_matrix_scroll.cdb?raw";
+import ledMatrixScrollSrc from "./src/led_matrix_scroll.c?raw";
+
+import hc595MarqueeHex from "./bin/hc595_marquee.ihx?raw";
+import hc595MarqueeCdb from "./bin/hc595_marquee.cdb?raw";
+import hc595MarqueeSrc from "./src/hc595_marquee.c?raw";
+
+import stepperControlHex from "./bin/stepper_control.ihx?raw";
+import stepperControlCdb from "./bin/stepper_control.cdb?raw";
+import stepperControlSrc from "./src/stepper_control.c?raw";
+
+import rgbMotorPwmHex from "./bin/rgb_motor_pwm.ihx?raw";
+import rgbMotorPwmCdb from "./bin/rgb_motor_pwm.cdb?raw";
+import rgbMotorPwmSrc from "./src/rgb_motor_pwm.c?raw";
+
+import encoderCounterHex from "./bin/encoder_counter.ihx?raw";
+import encoderCounterCdb from "./bin/encoder_counter.cdb?raw";
+import encoderCounterSrc from "./src/encoder_counter.c?raw";
+
+import ds18b20ThermometerHex from "./bin/ds18b20_thermometer.ihx?raw";
+import ds18b20ThermometerCdb from "./bin/ds18b20_thermometer.cdb?raw";
+import ds18b20ThermometerSrc from "./src/ds18b20_thermometer.c?raw";
+
+import at24c02BootCounterHex from "./bin/at24c02_boot_counter.ihx?raw";
+import at24c02BootCounterCdb from "./bin/at24c02_boot_counter.cdb?raw";
+import at24c02BootCounterSrc from "./src/at24c02_boot_counter.c?raw";
+
+import ds1302ClockHex from "./bin/ds1302_clock.ihx?raw";
+import ds1302ClockCdb from "./bin/ds1302_clock.cdb?raw";
+import ds1302ClockSrc from "./src/ds1302_clock.c?raw";
+
+export type ExampleCategory = "基础入门" | "外设交互" | "进阶硬件" | "显示与电机" | "总线传感器";
 
 export interface ExampleFirmware {
   id: string;
@@ -166,5 +198,93 @@ export const EXAMPLE_FIRMWARE: ExampleFirmware[] = [
     sourceFile: "stc12_1t_pwm_wdt.c",
     sourceCode: stc12PwmWdtSrc,
     cdbText: stc12PwmWdtCdb,
+  },
+  {
+    id: "led-matrix-scroll",
+    name: "8×8 点阵滚动字幕 + 心跳动画",
+    category: "显示与电机",
+    description: "Timer0 1ms 逐行动态扫描（行 P2 / 列 P0），滚动显示“8051♥”；K1 切换心跳动画，K2 调速",
+    recommendedBoard: "display-lab",
+    hexText: ledMatrixScrollHex,
+    sourceFile: "led_matrix_scroll.c",
+    sourceCode: ledMatrixScrollSrc,
+    cdbText: ledMatrixScrollCdb,
+  },
+  {
+    id: "hc595-marquee",
+    name: "74HC595 三线扩展流水灯",
+    category: "显示与电机",
+    description: "SER/SRCLK/RCLK 三根 I/O 驱动 8 路 LED，4 种花样（K1 切换）与 3 档速度（K2），逻辑分析仪可观察移位时序",
+    recommendedBoard: "display-lab",
+    hexText: hc595MarqueeHex,
+    sourceFile: "hc595_marquee.c",
+    sourceCode: hc595MarqueeSrc,
+    cdbText: hc595MarqueeCdb,
+  },
+  {
+    id: "stepper-control",
+    name: "步进电机正反转与调速",
+    category: "显示与电机",
+    description: "28BYJ-48 + ULN2003 8 拍半步驱动（P1.0..3），K1 正反转、K2 调速、编码器按压启停，数码管显示方向与步距",
+    recommendedBoard: "motor-lab",
+    hexText: stepperControlHex,
+    sourceFile: "stepper_control.c",
+    sourceCode: stepperControlSrc,
+    cdbText: stepperControlCdb,
+  },
+  {
+    id: "rgb-motor-pwm",
+    name: "软件 PWM：RGB 色环 + 直流电机调速",
+    category: "显示与电机",
+    description: "Timer0 100µs 中断 32 级 PWM，RGB LED 色环渐变，直流电机 5 档调速（K2）与正反转（K1），数码管显示占空比",
+    recommendedBoard: "motor-lab",
+    hexText: rgbMotorPwmHex,
+    sourceFile: "rgb_motor_pwm.c",
+    sourceCode: rgbMotorPwmSrc,
+    cdbText: rgbMotorPwmCdb,
+  },
+  {
+    id: "encoder-counter",
+    name: "旋转编码器计数器",
+    category: "显示与电机",
+    description: "INT0 捕获 A 相下降沿判断方向，INT1 按压清零，数码管显示计数；在编码器上滚动鼠标滚轮即可旋转",
+    recommendedBoard: "motor-lab",
+    hexText: encoderCounterHex,
+    sourceFile: "encoder_counter.c",
+    sourceCode: encoderCounterSrc,
+    cdbText: encoderCounterCdb,
+  },
+  {
+    id: "ds18b20-thermometer",
+    name: "DS18B20 单总线温度计",
+    category: "总线传感器",
+    description: "1-Wire 读取 64 位 ROM + CRC8，周期触发 CONVERT T (0x44) 并在 LCD 与串口显示摄氏温度（支持正负温）",
+    recommendedBoard: "sensor-lab",
+    hexText: ds18b20ThermometerHex,
+    sourceFile: "ds18b20_thermometer.c",
+    sourceCode: ds18b20ThermometerSrc,
+    cdbText: ds18b20ThermometerCdb,
+  },
+  {
+    id: "at24c02-boot-counter",
+    name: "AT24C02 I2C EEPROM 开机计数与页写",
+    category: "总线传感器",
+    description: "软件 I2C 读写 0x00 开机计数器（复位不丢失），按 K1 向 0x10 页写 8 字节并顺序读回校验",
+    recommendedBoard: "sensor-lab",
+    hexText: at24c02BootCounterHex,
+    sourceFile: "at24c02_boot_counter.c",
+    sourceCode: at24c02BootCounterSrc,
+    cdbText: at24c02BootCounterCdb,
+  },
+  {
+    id: "ds1302-clock",
+    name: "DS1302 实时时钟与 12/24 小时制",
+    category: "总线传感器",
+    description: "三线突发读时钟寄存器并在 LCD/串口输出日期时间，RAM[0] 记录复位次数，按 K1 切换 12/24 小时制",
+    recommendedBoard: "sensor-lab",
+    hexText: ds1302ClockHex,
+    sourceFile: "ds1302_clock.c",
+    sourceCode: ds1302ClockSrc,
+    cdbText: ds1302ClockCdb,
   },
 ];
