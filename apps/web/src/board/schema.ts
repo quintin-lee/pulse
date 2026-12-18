@@ -54,6 +54,30 @@ export type DeviceConfig =
       y: number;
       pins: { port: PortName };
       props?: { width?: number; height?: number; windowCycles?: number };
+    }
+  | {
+      id: string;
+      type: "push-buttons";
+      x: number;
+      y: number;
+      pins: { buttons: PinName[] };
+      props?: { labels?: string[]; activeLow?: boolean };
+    }
+  | {
+      id: string;
+      type: "dip-switch";
+      x: number;
+      y: number;
+      pins: { switches: PinName[] };
+      props?: { initialState?: number[] };
+    }
+  | {
+      id: string;
+      type: "buzzer";
+      x: number;
+      y: number;
+      pins: { pin: PinName };
+      props?: { type?: "passive" | "active"; muted?: boolean; maxFreq?: number };
     };
 
 export function parsePort(name: string): number {
@@ -112,6 +136,18 @@ export function validateBoardConfig(cfg: BoardConfig): ValidationResult {
         track(rs.port, `${dev.id}(RS)`);
         track(rw.port, `${dev.id}(RW)`);
         track(e.port, `${dev.id}(E)`);
+        break;
+      }
+      case "push-buttons": {
+        for (const p of dev.pins.buttons) track(parsePin(p).port, `${dev.id}(按键)`);
+        break;
+      }
+      case "dip-switch": {
+        for (const p of dev.pins.switches) track(parsePin(p).port, `${dev.id}(拨杆)`);
+        break;
+      }
+      case "buzzer": {
+        parsePin(dev.pins.pin); // 纯输出外设，不计入端口冲突
         break;
       }
     }

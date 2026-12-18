@@ -1,8 +1,11 @@
 import { BoardRenderer } from "../devices/boardRenderer";
+import { BuzzerDevice } from "../devices/buzzer";
+import { DipSwitchDevice } from "../devices/dipSwitch";
 import { Lcd1602Device } from "../devices/lcd1602";
 import { LedArrayDevice } from "../devices/ledArray";
 import { LogicAnalyzerDevice } from "../devices/logicAnalyzer";
 import { MatrixKeypadDevice } from "../devices/matrixKeypad";
+import { PushButtonsDevice } from "../devices/pushButtons";
 import { SevenSeg4Device } from "../devices/sevenSeg4";
 import {
   parsePin,
@@ -38,6 +41,9 @@ export function loadBoardFromConfig(
   const renderer = new BoardRenderer(canvas, config.canvas.width, config.canvas.height);
   const keypads: MatrixKeypadDevice[] = [];
   const analyzers: LogicAnalyzerDevice[] = [];
+  const pushButtons: PushButtonsDevice[] = [];
+  const dipSwitches: DipSwitchDevice[] = [];
+  const buzzers: BuzzerDevice[] = [];
 
   for (const dev of config.devices) {
     switch (dev.type) {
@@ -123,6 +129,49 @@ export function loadBoardFromConfig(
         renderer.addDevice(la);
         break;
       }
+
+      case "push-buttons": {
+        const pb = new PushButtonsDevice({
+          id: dev.id,
+          pins: dev.pins.buttons,
+          x: dev.x,
+          y: dev.y,
+          labels: dev.props?.labels,
+          activeLow: dev.props?.activeLow,
+        });
+        pushButtons.push(pb);
+        renderer.addDevice(pb);
+        break;
+      }
+
+      case "dip-switch": {
+        const ds = new DipSwitchDevice({
+          id: dev.id,
+          pins: dev.pins.switches,
+          x: dev.x,
+          y: dev.y,
+          initialState: dev.props?.initialState,
+        });
+        dipSwitches.push(ds);
+        renderer.addDevice(ds);
+        break;
+      }
+
+      case "buzzer": {
+        const buzz = new BuzzerDevice({
+          id: dev.id,
+          pin: dev.pins.pin,
+          x: dev.x,
+          y: dev.y,
+          type: dev.props?.type,
+          muted: dev.props?.muted,
+          maxFreq: dev.props?.maxFreq,
+          clockHz: config.mcu.clockHz,
+        });
+        buzzers.push(buzz);
+        renderer.addDevice(buzz);
+        break;
+      }
     }
   }
 
@@ -146,6 +195,24 @@ export function loadBoardFromConfig(
     for (const kp of keypads) {
       if (kp.onPointerDown(px, py)) break;
     }
+    // 独立按键组：按下后立即写入 external_in（低电平有效）
+    for (const pb of pushButtons) {
+      if (pb.onPointerDown(px, py)) {
+        syncPortInputs();
+        break;
+      }
+    }
+    // 拨码开关：点击切换位置并写入 external_in
+    for (const ds of dipSwitches) {
+      if (ds.onPointerDown(px, py)) {
+        syncPortInputs();
+        break;
+      }
+    }
+    // 蜂鸣器静音按钮
+    for (const bz of buzzers) {
+      if (bz.handlePointerDown(px, py)) break;
+    }
   };
   const onPointerMove = (e: PointerEvent) => {
     const { px, py } = toCanvasCoords(e);
@@ -158,6 +225,10 @@ export function loadBoardFromConfig(
   };
   const onPointerUp = () => {
     for (const kp of keypads) kp.onPointerUp();
+    // 按键松开：全部释放并同步 external_in（引脚回拉高）
+    for (const pb of pushButtons) {
+      if (pb.onPointerUp()) syncPortInputs();
+    }
   };
   const onWheel = (e: WheelEvent) => {
     if (analyzers.length === 0) return;
@@ -165,6 +236,35 @@ export function loadBoardFromConfig(
     const factor = e.deltaY > 0 ? 1.25 : 0.8;
     for (const la of analyzers) la.zoom(factor);
   };
+
+  /**
+   * 按键组 / 拨码开关对同一端口的 external_in 按位合并（AND），避免互相覆盖。
+   * 仅对声明了输入设备贡献的端口写回 MCU，不干扰 LCD 忙标志回写等其他 external_in 来源。
+   * 每个输入源贡献一个 8 位掩码值：未声明控制的位保持 1（拉高，上拉默认）。
+   */
+  function syncPortInputs(): void {
+    // 收集 P0..P3 的 external_in 贡献（仅包含有输入设备的端口）
+    const contributions = new Map<number, number>();
+    for (const pb of pushButtons) {
+      for (let port = 0; port <= 3; port++) {
+        const contrib = pb.portContribution(port);
+        if (contrib !== 0xFF) {
+          contributions.set(port, (contributions.get(port) ?? 0xFF) & contrib);
+        }
+      }
+    }
+    for (const ds of dipSwitches) {
+      for (let port = 0; port <= 3; port++) {
+        const contrib = ds.portContribution(port);
+        if (contrib !== 0xFF) {
+          contributions.set(port, (contributions.get(port) ?? 0xFF) & contrib);
+        }
+      }
+    }
+    for (const [port, merged] of contributions) {
+      backend.setPortIn(port, merged);
+    }
+  }
 
   canvas.addEventListener("pointerdown", onPointerDown);
   canvas.addEventListener("pointermove", onPointerMove);
@@ -186,6 +286,9 @@ export function loadBoardFromConfig(
       canvas.removeEventListener("wheel", onWheel);
       for (const kp of keypads) kp.reset();
       for (const la of analyzers) la.reset();
+      for (const pb of pushButtons) pb.reset();
+      for (const ds of dipSwitches) ds.reset();
+      for (const bz of buzzers) bz.reset();
     },
   };
 }
