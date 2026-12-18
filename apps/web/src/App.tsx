@@ -1,21 +1,76 @@
 import { useEffect, useRef, useState, useCallback } from "preact/hooks";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { createSimulatorBackend, isTauriEnv, type SimulatorBackend, type CpuSnapshot, type FramePayload, type McuProfileInfo } from "./backend/index";
+import {
+  createSimulatorBackend,
+  isTauriEnv,
+  type SimulatorBackend,
+  type CpuSnapshot,
+  type FramePayload,
+  type McuProfileInfo,
+} from "./backend/index";
 import { formatMemorySize } from "./backend/mcu";
 import { loadBoardFromConfig, type LoadedBoard } from "./board/loader";
 import { BOARD_PRESETS } from "./board/presets";
 import { validateBoardConfig, type BoardConfig } from "./board/schema";
-import { EXAMPLE_FIRMWARE, type ExampleFirmware } from "./examples/firmware";
-import RegisterPanel from "./components/RegisterPanel";
+import { EXAMPLE_FIRMWARE } from "./examples/firmware";
 import DisasmPanel from "./components/DisasmPanel";
+import { IconChevronDown, IconChevronUp, IconClose } from "./components/Icons";
+import McuPickerModal from "./components/McuPickerModal";
 import MemoryPanel from "./components/MemoryPanel";
-import UartPanel from "./components/UartPanel";
+import PinoutPanel from "./components/PinoutPanel";
+import RegisterPanel from "./components/RegisterPanel";
 import SourceDebugPanel from "./components/SourceDebugPanel";
-import DarkSelect from "./components/DarkSelect";
+import StatusBar from "./components/StatusBar";
+import TopToolbar, { formatClockMHz } from "./components/TopToolbar";
+import UartPanel from "./components/UartPanel";
 
 const PRESET_IDS = Object.keys(BOARD_PRESETS);
 
-type RightTab = "regs" | "source" | "uart" | "help";
+type RightTab = "regs" | "pinout" | "source" | "uart" | "help";
+type ToastKind = "info" | "success" | "warning" | "error";
+
+interface ToastMessage {
+  id: number;
+  kind: ToastKind;
+  text: string;
+}
+
+const STORAGE_KEYS = {
+  rightWidth: "pulse51.layout.rightWidth",
+  bottomHeight: "pulse51.layout.bottomHeight",
+  bottomCollapsed: "pulse51.layout.bottomCollapsed",
+  speed: "pulse51.sim.speed",
+} as const;
+
+function readStoredNumber(key: string, fallback: number, min: number, max: number): number {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return fallback;
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.min(max, Math.max(min, n));
+  } catch {
+    return fallback;
+  }
+}
+
+function readStoredBool(key: string, fallback: boolean): boolean {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (raw === null) return fallback;
+    return raw === "true";
+  } catch {
+    return fallback;
+  }
+}
+
+function writeStored(key: string, value: string): void {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // 忽略禁用 localStorage 的环境
+  }
+}
 
 /** 从 SDCC .cdb 文本提取各源码文件可设断点的行号集合 */
 function parseCdbValidLines(cdb: string): Map<string, ReadonlySet<number>> {
@@ -47,22 +102,45 @@ export default function App() {
   const simRef = useRef<SimulatorBackend | null>(null);
   const boardRef = useRef<LoadedBoard | null>(null);
   const boardInitRef = useRef(false);
+
   const [backend, setBackend] = useState<SimulatorBackend | null>(null);
   const [mcuProfiles, setMcuProfiles] = useState<McuProfileInfo[]>([]);
   const [mcuProfile, setMcuProfile] = useState<McuProfileInfo | null>(null);
+  const [mcuModalOpen, setMcuModalOpen] = useState(false);
+
   const [presetId, setPresetId] = useState<string | null>(null);
+  const [activeBoardConfig, setActiveBoardConfig] = useState<BoardConfig | null>(null);
   const [exampleId, setExampleId] = useState<string>("");
   const [dragActive, setDragActive] = useState(false);
+
   const [status, setStatus] = useState("初始化…");
-  const [pc, setPc] = useState(0);
   const [running, setRunning] = useState(false);
   const [lastSnapshot, setLastSnapshot] = useState<CpuSnapshot | null>(null);
-  const [speed, setSpeed] = useState(1);
+  const [clockHz, setClockHz] = useState(11_059_200);
+  const [cyclesPerMachine, setCyclesPerMachine] = useState(12);
+  const [speed, setSpeed] = useState(() => readStoredNumber(STORAGE_KEYS.speed, 1, 0.1, 5));
+  const [fps, setFps] = useState(0);
+  const [stepDeltaCycles, setStepDeltaCycles] = useState(0);
+
   const [firmwareRev, setFirmwareRev] = useState(0);
   const [rightTab, setRightTab] = useState<RightTab>("regs");
   const [unreadUart, setUnreadUart] = useState(0);
   const [bpResetRev, setBpResetRev] = useState(0);
   const [compileLog, setCompileLog] = useState<{ title: string; ok: boolean; text: string } | null>(null);
+  const [toast, setToast] = useState<ToastMessage | null>(null);
+
+  /** 工作台可拖拽分栏尺寸（持久化到 localStorage） */
+  const [rightWidth, setRightWidth] = useState(() =>
+    readStoredNumber(STORAGE_KEYS.rightWidth, 440, 320, 760),
+  );
+  const [bottomHeight, setBottomHeight] = useState(() =>
+    readStoredNumber(STORAGE_KEYS.bottomHeight, 240, 140, 520),
+  );
+  const [bottomCollapsed, setBottomCollapsed] = useState(() =>
+    readStoredBool(STORAGE_KEYS.bottomCollapsed, false),
+  );
+  const [draggingSplit, setDraggingSplit] = useState<"v" | "h" | null>(null);
+
   /** 启用中的断点地址集合 */
   const [breakpoints, setBreakpoints] = useState<ReadonlySet<number>>(new Set());
   /** 手动跳转目标地址（非 null 时 DisasmPanel 围绕该地址渲染而非 PC） */
@@ -72,6 +150,72 @@ export default function App() {
     jumpAddrRef.current = v;
     setJumpAddr(v);
   }, []);
+
+  /** C 源码调试状态 */
+  const [cSource, setCSource] = useState("");
+  const [cFile, setCFile] = useState("");
+  const [sourceFiles, setSourceFiles] = useState<Array<{ name: string; text: string }>>([]);
+  const [cdbLoaded, setCdbLoaded] = useState(false);
+  const [validSourceLines, setValidSourceLines] = useState<Map<string, ReadonlySet<number>>>(new Map());
+
+  const desktopMode = isTauriEnv();
+  const prevStepCyclesRef = useRef<number | null>(null);
+  const lastCyclesRef = useRef<number>(0);
+  const frameCountRef = useRef(0);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const pushToast = useCallback((kind: ToastKind, text: string) => {
+    const id = Date.now() + Math.random();
+    setToast({ id, kind, text });
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast((cur) => (cur?.id === id ? null : cur));
+      toastTimerRef.current = null;
+    }, 3500);
+  }, []);
+
+  /** 1 秒定时器更新状态栏实时 FPS */
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setFps(frameCountRef.current);
+      frameCountRef.current = 0;
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  /** 拖拽左右/上下分栏交互 */
+  useEffect(() => {
+    if (!draggingSplit) return;
+    const prevUserSelect = document.body.style.userSelect;
+    document.body.style.userSelect = "none";
+
+    const onMove = (e: PointerEvent) => {
+      if (draggingSplit === "v") {
+        const nextW = Math.min(760, Math.max(320, window.innerWidth - e.clientX));
+        setRightWidth(nextW);
+        writeStored(STORAGE_KEYS.rightWidth, String(Math.round(nextW)));
+      } else {
+        // 底部状态栏占 28px
+        const nextH = Math.min(520, Math.max(140, window.innerHeight - 28 - e.clientY));
+        setBottomHeight(nextH);
+        writeStored(STORAGE_KEYS.bottomHeight, String(Math.round(nextH)));
+      }
+    };
+
+    const onUp = () => {
+      setDraggingSplit(null);
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    return () => {
+      document.body.style.userSelect = prevUserSelect;
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+  }, [draggingSplit]);
 
   /** 固件/板卡重载时清除全部断点与跳转 */
   const clearAllBpsOnReload = useCallback(() => {
@@ -83,14 +227,6 @@ export default function App() {
     setBpResetRev((r) => r + 1);
     setJumpAddrBoth(null);
   }, [setJumpAddrBoth]);
-
-  /** C 源码调试状态：导入的 .c 全文、文件名、多文件列表、是否已加载 .cdb 映射、可设断点行 */
-  const [cSource, setCSource] = useState("");
-  const [cFile, setCFile] = useState("");
-  const [sourceFiles, setSourceFiles] = useState<Array<{ name: string; text: string }>>([]);
-  const [cdbLoaded, setCdbLoaded] = useState(false);
-  const [validSourceLines, setValidSourceLines] = useState<Map<string, ReadonlySet<number>>>(new Map());
-  const desktopMode = isTauriEnv();
 
   /** 加载板卡到画布；保留后端实例，仅重建虚拟外设并切换 MCU 型号 */
   const applyBoardConfig = useCallback(
@@ -108,31 +244,43 @@ export default function App() {
         modelWarning = err instanceof Error ? err.message : String(err);
       }
 
-      sim.clockHz = config.mcu.clockHz;
-      sim.cyclesPerMachine = activeProfile
+      const cpm = activeProfile
         ? activeProfile.cyclesPerMachine
-        : config.mcu.clockMode === "1T" ? 1 : config.mcu.clockMode === "6T" ? 6 : 12;
+        : config.mcu.clockMode === "1T"
+        ? 1
+        : config.mcu.clockMode === "6T"
+        ? 6
+        : 12;
+
+      sim.clockHz = config.mcu.clockHz;
+      sim.cyclesPerMachine = cpm;
+      setClockHz(config.mcu.clockHz);
+      setCyclesPerMachine(cpm);
+      setStepDeltaCycles(0);
+      prevStepCyclesRef.current = null;
 
       const loaded = loadBoardFromConfig(canvas, config, {
         clockHz: sim.clockHz,
-        cyclesPerMachine: sim.cyclesPerMachine,
+        cyclesPerMachine: cpm,
         setPortKeypadMask: (port, mask) => sim.setPortKeypadMask(port, mask),
         setPortIn: (port, value) => sim.setPortIn(port, value),
       });
       boardRef.current = loaded;
 
+      setActiveBoardConfig(config);
       setPresetId(id);
       setRunning(false);
       setFirmwareRev((r) => r + 1);
+
       const mcuLabel = activeProfile ? activeProfile.name : config.mcu.model;
       const modeLabel = activeProfile ? activeProfile.clockMode : config.mcu.clockMode;
-      setStatus(
-        modelWarning
-          ? `已加载板卡: ${config.name}（MCU 提示: ${modelWarning}）`
-          : `已加载板卡: ${config.name} (${mcuLabel} · ${config.mcu.clockHz / 1e6}MHz ${modeLabel})`,
-      );
+      const msg = modelWarning
+        ? `已加载板卡: ${config.name}（MCU 提示: ${modelWarning}）`
+        : `已加载板卡: ${config.name} (${mcuLabel} · ${formatClockMHz(config.mcu.clockHz)} ${modeLabel})`;
+      setStatus(msg);
+      if (modelWarning) pushToast("warning", msg);
     },
-    [],
+    [pushToast],
   );
 
   const loadBoard = useCallback(
@@ -141,40 +289,79 @@ export default function App() {
       if (!sim || !canvasRef.current) return;
       const config = BOARD_PRESETS[id];
       if (!config) {
-        setStatus(`未知板卡预设: ${id}`);
+        const msg = `未知板卡预设: ${id}`;
+        setStatus(msg);
+        pushToast("error", msg);
         setPresetId(null);
         return;
       }
       await applyBoardConfig(config, id);
     },
-    [applyBoardConfig],
+    [applyBoardConfig, pushToast],
   );
 
   /** 在不更换外设板卡的前提下切换 MCU 型号（保留当前固件并复位） */
   const handleSelectMcu = useCallback(
-    async (modelId: string) => {
+    async (modelId: string, customClockHz?: number) => {
       const sim = simRef.current;
       if (!sim || !modelId) return;
       try {
         setRunning(false);
         const profile = await sim.setMcuModel(modelId);
-        sim.clockHz = profile.defaultClockHz;
+        const targetClock =
+          customClockHz && Number.isFinite(customClockHz) && customClockHz > 0
+            ? customClockHz
+            : profile.defaultClockHz;
+
+        sim.clockHz = targetClock;
         sim.cyclesPerMachine = profile.cyclesPerMachine;
-        boardRef.current?.setClockConfig(sim.clockHz, sim.cyclesPerMachine);
+        setClockHz(targetClock);
+        setCyclesPerMachine(profile.cyclesPerMachine);
+        setStepDeltaCycles(0);
+        prevStepCyclesRef.current = null;
+
+        boardRef.current?.setClockConfig(targetClock, profile.cyclesPerMachine);
         boardRef.current?.renderer.reset();
         boardRef.current?.syncInputs();
         clearAllBpsOnReload();
         setMcuProfile(profile);
+        setMcuModalOpen(false);
         setFirmwareRev((r) => r + 1);
-        setStatus(
-          `已切换 MCU: ${profile.name} (${profile.clockMode}, ${formatMemorySize(profile.romSize)} ROM / ${formatMemorySize(profile.iramSize)} IRAM)`,
-        );
+
+        const msg = `已切换 MCU: ${profile.name} (${profile.clockMode}, ${formatClockMHz(targetClock)}, ${formatMemorySize(profile.romSize)} ROM / ${formatMemorySize(profile.iramSize)} IRAM)`;
+        setStatus(msg);
+        pushToast("success", msg);
       } catch (err) {
-        setStatus(`MCU 切换失败: ${err instanceof Error ? err.message : String(err)}`);
+        const msg = `MCU 切换失败: ${err instanceof Error ? err.message : String(err)}`;
+        setStatus(msg);
+        pushToast("error", msg);
       }
     },
-    [clearAllBpsOnReload],
+    [clearAllBpsOnReload, pushToast],
   );
+
+  /** 在线调节系统晶振频率 */
+  const handleClockHzChange = useCallback(
+    (nextHz: number) => {
+      const sim = simRef.current;
+      if (!sim || !Number.isFinite(nextHz) || nextHz <= 0) return;
+      sim.clockHz = nextHz;
+      setClockHz(nextHz);
+      boardRef.current?.setClockConfig(nextHz, sim.cyclesPerMachine);
+      const msg = `系统晶振已设为 ${formatClockMHz(nextHz)} (${sim.cyclesPerMachine}T)`;
+      setStatus(msg);
+      pushToast("info", msg);
+    },
+    [pushToast],
+  );
+
+  /** 全局仿真倍速调节 */
+  const handleSpeedChange = useCallback((nextSpeed: number) => {
+    const sim = simRef.current;
+    if (sim) sim.speedMultiplier = nextSpeed;
+    setSpeed(nextSpeed);
+    writeStored(STORAGE_KEYS.speed, String(nextSpeed));
+  }, []);
 
   /** 拖拽导入自定义 board.json */
   const importBoardFromFile = useCallback(
@@ -182,7 +369,9 @@ export default function App() {
       const sim = simRef.current;
       if (!sim || !canvasRef.current) return;
       if (!file.name.toLowerCase().endsWith(".json")) {
-        setStatus("仅支持 .json 板卡配置文件");
+        const msg = "仅支持 .json 板卡配置文件";
+        setStatus(msg);
+        pushToast("warning", msg);
         return;
       }
       try {
@@ -191,15 +380,19 @@ export default function App() {
         const { warnings } = validateBoardConfig(config);
         await applyBoardConfig(config, null);
         if (warnings.length > 0) {
-          setStatus(
-            `已导入板卡: ${config.name}（共享引脚提示：${warnings.join("；")}）`,
-          );
+          const msg = `已导入板卡: ${config.name}（共享引脚提示：${warnings.join("；")}）`;
+          setStatus(msg);
+          pushToast("warning", msg);
+        } else {
+          pushToast("success", `已导入自定义板卡: ${config.name}`);
         }
       } catch (err) {
-        setStatus(`导入失败: ${err instanceof Error ? err.message : String(err)}`);
+        const msg = `导入失败: ${err instanceof Error ? err.message : String(err)}`;
+        setStatus(msg);
+        pushToast("error", msg);
       }
     },
-    [applyBoardConfig],
+    [applyBoardConfig, pushToast],
   );
 
   /** 桌面端：同步后端 .cdb 解析出的多文件源码列表 */
@@ -208,7 +401,10 @@ export default function App() {
     try {
       const info = await sim.getDebugInfo();
       const loadedFiles = info.files
-        .filter((f): f is { name: string; path: string | null; text: string; lines: [number, number][] } => Boolean(f.text))
+        .filter(
+          (f): f is { name: string; path: string | null; text: string; lines: [number, number][] } =>
+            Boolean(f.text),
+        )
         .map((f) => ({ name: f.name, text: f.text }));
       setSourceFiles(loadedFiles);
       const validMap = new Map<string, ReadonlySet<number>>();
@@ -228,7 +424,7 @@ export default function App() {
     }
   }, []);
 
-  /** 桌面端：通过本地路径加载固件（开启编译器变更热重载 + 自动加载伴随 .cdb/.c） */
+  /** 桌面端：通过本地路径加载固件 */
   const loadDesktopHexPath = useCallback(
     async (path: string) => {
       const sim = simRef.current;
@@ -244,15 +440,21 @@ export default function App() {
         setCSource("");
         setCFile("");
         setCompileLog(null);
+        setStepDeltaCycles(0);
+        prevStepCyclesRef.current = null;
         const hasCdb = await refreshDesktopDebugInfo(sim);
         setFirmwareRev((r) => r + 1);
         const fileName = path.split(/[\\/]/).pop() ?? path;
-        setStatus(`已加载固件 (热重载已开启): ${fileName}${hasCdb ? " + .cdb" : ""}`);
+        const msg = `已加载固件 (热重载已开启): ${fileName}${hasCdb ? " + .cdb" : ""}`;
+        setStatus(msg);
+        pushToast("success", msg);
       } catch (err) {
-        setStatus(`固件加载失败: ${err instanceof Error ? err.message : String(err)}`);
+        const msg = `固件加载失败: ${err instanceof Error ? err.message : String(err)}`;
+        setStatus(msg);
+        pushToast("error", msg);
       }
     },
-    [clearAllBpsOnReload, refreshDesktopDebugInfo],
+    [clearAllBpsOnReload, refreshDesktopDebugInfo, pushToast],
   );
 
   /** 桌面端：调用本地 SDCC 编译 .c 并自动加载 .ihx / .cdb / 源码 */
@@ -271,20 +473,23 @@ export default function App() {
         clearAllBpsOnReload();
         await refreshDesktopDebugInfo(sim);
         setCdbLoaded(res.cdb_loaded);
+        setStepDeltaCycles(0);
+        prevStepCyclesRef.current = null;
         setFirmwareRev((r) => r + 1);
         if (res.log.trim().length > 0) {
           setCompileLog({ title: `SDCC 编译输出 (${fileName})`, ok: true, text: res.log });
         }
-        setStatus(
-          `编译并加载成功: ${fileName}${res.cdb_loaded ? " (已加载 .cdb 源码调试)" : ""}`,
-        );
+        const msg = `编译并加载成功: ${fileName}${res.cdb_loaded ? " (已加载 .cdb 源码调试)" : ""}`;
+        setStatus(msg);
+        pushToast("success", msg);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         setCompileLog({ title: `SDCC 编译失败 (${fileName})`, ok: false, text: msg });
         setStatus(`SDCC 编译失败: ${fileName}（详见编译日志）`);
+        pushToast("error", `SDCC 编译失败: ${fileName}`);
       }
     },
-    [clearAllBpsOnReload, refreshDesktopDebugInfo],
+    [clearAllBpsOnReload, refreshDesktopDebugInfo, pushToast],
   );
 
   const handleOpenFirmwareClick = useCallback(async () => {
@@ -304,7 +509,6 @@ export default function App() {
     if (path) await compileDesktopCPath(path);
   }, [compileDesktopCPath]);
 
-  /** 切换当前查看的多文件源码页签 */
   const handleSelectSourceFile = useCallback(
     (name: string) => {
       const found = sourceFiles.find((f) => f.name === name);
@@ -316,7 +520,7 @@ export default function App() {
     [sourceFiles],
   );
 
-  /** 统一导入浏览器文件（拖拽与按钮选择共用），支持 .json / .hex / .ihx / .cdb / .c */
+  /** 统一导入浏览器文件（拖拽与按钮选择共用） */
   const importBrowserFile = useCallback(
     async (file: File) => {
       const sim = simRef.current;
@@ -340,10 +544,16 @@ export default function App() {
           setCFile("");
           setCdbLoaded(false);
           setCompileLog(null);
+          setStepDeltaCycles(0);
+          prevStepCyclesRef.current = null;
           setFirmwareRev((r) => r + 1);
-          setStatus(`已加载固件: ${file.name}`);
+          const msg = `已加载固件: ${file.name}`;
+          setStatus(msg);
+          pushToast("success", msg);
         } catch (err) {
-          setStatus(`固件加载失败: ${err instanceof Error ? err.message : String(err)}`);
+          const msg = `固件加载失败: ${err instanceof Error ? err.message : String(err)}`;
+          setStatus(msg);
+          pushToast("error", msg);
         }
         return;
       }
@@ -354,9 +564,13 @@ export default function App() {
           sim.loadCdb(cdbText);
           setValidSourceLines(parseCdbValidLines(cdbText));
           setCdbLoaded(true);
-          setStatus(`已加载调试信息: ${file.name}`);
+          const msg = `已加载调试信息: ${file.name}`;
+          setStatus(msg);
+          pushToast("success", msg);
         } catch (err) {
-          setStatus(`调试信息加载失败: ${err instanceof Error ? err.message : String(err)}`);
+          const msg = `调试信息加载失败: ${err instanceof Error ? err.message : String(err)}`;
+          setStatus(msg);
+          pushToast("error", msg);
         }
         return;
       }
@@ -366,15 +580,22 @@ export default function App() {
           setCSource(cText);
           setCFile(file.name);
           setSourceFiles([{ name: file.name, text: cText }]);
-          setStatus(`已导入 C 源码: ${file.name}`);
+          setRightTab("source");
+          const msg = `已导入 C 源码: ${file.name}`;
+          setStatus(msg);
+          pushToast("info", msg);
         } catch (err) {
-          setStatus(`C 源码导入失败: ${err instanceof Error ? err.message : String(err)}`);
+          const msg = `C 源码导入失败: ${err instanceof Error ? err.message : String(err)}`;
+          setStatus(msg);
+          pushToast("error", msg);
         }
         return;
       }
-      setStatus("不支持的文件类型：仅支持 .json / .hex / .ihx / .cdb / .c");
+      const msg = "不支持的文件类型：仅支持 .json / .hex / .ihx / .cdb / .c";
+      setStatus(msg);
+      pushToast("warning", msg);
     },
-    [importBoardFromFile, clearAllBpsOnReload],
+    [importBoardFromFile, clearAllBpsOnReload, pushToast],
   );
 
   const handleDrop = useCallback(
@@ -419,13 +640,19 @@ export default function App() {
         setCSource(ex.sourceCode);
         setSourceFiles([{ name: ex.sourceFile, text: ex.sourceCode }]);
         setCompileLog(null);
+        setStepDeltaCycles(0);
+        prevStepCyclesRef.current = null;
         setFirmwareRev((r) => r + 1);
-        setStatus(`已加载示例: ${ex.name} (含 C 源码与 .cdb)`);
+        const msg = `已加载示例: ${ex.name} (含 C 源码与 .cdb)`;
+        setStatus(msg);
+        pushToast("success", msg);
       } catch (err) {
-        setStatus(`示例加载失败: ${err instanceof Error ? err.message : String(err)}`);
+        const msg = `示例加载失败: ${err instanceof Error ? err.message : String(err)}`;
+        setStatus(msg);
+        pushToast("error", msg);
       }
     },
-    [loadBoard, presetId, clearAllBpsOnReload],
+    [loadBoard, presetId, clearAllBpsOnReload, pushToast],
   );
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -454,25 +681,70 @@ export default function App() {
     setDragActive(false);
   }, []);
 
-  /** 切换某地址断点（前端状态 + 后端同步） */
-  const toggleBreakpoint = useCallback((addr: number) => {
+  /** 仿真控制动作（按钮与快捷键共用） */
+  const handlePlay = useCallback(() => {
     const sim = simRef.current;
-    setBreakpoints((prev) => {
-      const next = new Set(prev);
-      if (next.has(addr)) {
-        next.delete(addr);
-        sim?.setBreakpoint(addr, false);
-      } else {
-        next.add(addr);
-        sim?.setBreakpoint(addr, true);
-      }
-      return next;
-    });
-    // 断点变化后清除手动跳转，让面板回到当前 PC
+    if (!sim) return;
+    prevStepCyclesRef.current = null;
+    setStepDeltaCycles(0);
     setJumpAddrBoth(null);
+    sim.play();
+    setRunning(true);
+  }, [setJumpAddrBoth]);
+
+  const handlePause = useCallback(() => {
+    const sim = simRef.current;
+    if (!sim) return;
+    sim.pause();
+    setRunning(false);
   }, []);
 
-  /** 一键清除全部断点 */
+  const handleStep = useCallback(
+    (useSourceStep = false) => {
+      const sim = simRef.current;
+      if (!sim) return;
+      prevStepCyclesRef.current = lastCyclesRef.current;
+      setJumpAddrBoth(null);
+      setRunning(false);
+      if (useSourceStep && cdbLoaded) void sim.stepSource(1);
+      else sim.step();
+    },
+    [cdbLoaded, setJumpAddrBoth],
+  );
+
+  const handleReset = useCallback(() => {
+    const sim = simRef.current;
+    if (!sim) return;
+    prevStepCyclesRef.current = null;
+    setStepDeltaCycles(0);
+    sim.reset();
+    boardRef.current?.renderer.reset();
+    boardRef.current?.syncInputs();
+    setRunning(false);
+    setJumpAddrBoth(null);
+    setFirmwareRev((r) => r + 1);
+  }, [setJumpAddrBoth]);
+
+  /** 切换某地址断点 */
+  const toggleBreakpoint = useCallback(
+    (addr: number) => {
+      const sim = simRef.current;
+      setBreakpoints((prev) => {
+        const next = new Set(prev);
+        if (next.has(addr)) {
+          next.delete(addr);
+          sim?.setBreakpoint(addr, false);
+        } else {
+          next.add(addr);
+          sim?.setBreakpoint(addr, true);
+        }
+        return next;
+      });
+      setJumpAddrBoth(null);
+    },
+    [setJumpAddrBoth],
+  );
+
   const clearBreakpoints = useCallback(() => {
     const sim = simRef.current;
     setBreakpoints((prev) => {
@@ -483,7 +755,6 @@ export default function App() {
     setJumpAddrBoth(null);
   }, [setJumpAddrBoth]);
 
-  /** 与源码断点同步断点集合（不清除 jumpAddr） */
   const syncBreakpointSet = useCallback((addr: number, enabled: boolean) => {
     setBreakpoints((prev) => {
       const next = new Set(prev);
@@ -493,10 +764,16 @@ export default function App() {
     });
   }, []);
 
-  /** 跳转到指定地址重新渲染反汇编窗口 */
-  const handleJumpTo = useCallback((addr: number) => {
-    setJumpAddrBoth(addr);
-  }, [setJumpAddrBoth]);
+  const handleJumpTo = useCallback(
+    (addr: number) => {
+      setJumpAddrBoth(addr);
+      if (bottomCollapsed) {
+        setBottomCollapsed(false);
+        writeStored(STORAGE_KEYS.bottomCollapsed, "false");
+      }
+    },
+    [setJumpAddrBoth, bottomCollapsed],
+  );
 
   const handleUartTxBytes = useCallback(
     (count: number) => {
@@ -512,32 +789,34 @@ export default function App() {
     if (tab === "uart") setUnreadUart(0);
   }, []);
 
-  /** F5 运行/暂停、Shift+F5 复位（保留断点）、F10 单步/步过、F11 步入、Shift+F11 跳出 */
+  const toggleBottomCollapsed = useCallback(() => {
+    setBottomCollapsed((cur) => {
+      const next = !cur;
+      writeStored(STORAGE_KEYS.bottomCollapsed, String(next));
+      return next;
+    });
+  }, []);
+
+  /** 键盘快捷键（模态窗打开时交由模态窗自行处理 Escape） */
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
+      if (mcuModalOpen) return;
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       const sim = simRef.current;
       if (!sim) return;
       if (e.key === "F5" && !e.shiftKey) {
         e.preventDefault();
-        if (running) { sim.pause(); setRunning(false); }
-        else { setJumpAddrBoth(null); sim.play(); setRunning(true); }
+        if (running) handlePause();
+        else handlePlay();
       } else if (e.key === "F5" && e.shiftKey) {
         e.preventDefault();
-        sim.reset();
-        boardRef.current?.renderer.reset();
-        boardRef.current?.syncInputs();
-        setRunning(false);
-        setJumpAddrBoth(null);
-        setFirmwareRev((r) => r + 1);
+        handleReset();
       } else if (e.key === "F10") {
         e.preventDefault();
-        setJumpAddrBoth(null);
-        setRunning(false);
-        if (cdbLoaded) void sim.stepSource(1);
-        else sim.step();
+        handleStep(cdbLoaded);
       } else if (e.key === "F11" && cdbLoaded) {
         e.preventDefault();
+        prevStepCyclesRef.current = lastCyclesRef.current;
         setJumpAddrBoth(null);
         setRunning(false);
         void sim.stepSource(e.shiftKey ? 2 : 0);
@@ -545,19 +824,29 @@ export default function App() {
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [running, cdbLoaded, setJumpAddrBoth]);
+  }, [running, cdbLoaded, mcuModalOpen, handlePlay, handlePause, handleReset, handleStep, setJumpAddrBoth]);
 
-  /** 断点命中后自动定位反汇编面板到命中 PC */
-  const onBreakpointHit = useCallback((bpPc: number) => {
-    setStatus(`断点命中 PC=0x${bpPc.toString(16).padStart(4, "0")}`);
-    setRunning(false);
-    setJumpAddrBoth(bpPc);
-  }, [setJumpAddrBoth]);
+  /** 断点命中后自动定位反汇编面板 */
+  const onBreakpointHit = useCallback(
+    (bpPc: number) => {
+      const msg = `断点命中 PC=0x${bpPc.toString(16).toUpperCase().padStart(4, "0")}`;
+      setStatus(msg);
+      pushToast("warning", msg);
+      setRunning(false);
+      setJumpAddrBoth(bpPc);
+      if (bottomCollapsed) {
+        setBottomCollapsed(false);
+        writeStored(STORAGE_KEYS.bottomCollapsed, "false");
+      }
+    },
+    [setJumpAddrBoth, pushToast, bottomCollapsed],
+  );
 
-  // 后端仅在首次挂载时创建一次；cleanup 只销毁后端，板卡清理在卸载时单独处理
+  // 后端初始化
   useEffect(() => {
     const sim = createSimulatorBackend();
     simRef.current = sim;
+    sim.speedMultiplier = speed;
 
     sim.onReady = () => {
       setStatus("就绪");
@@ -566,7 +855,7 @@ export default function App() {
           const list = await sim.listMcuProfiles();
           setMcuProfiles(list);
         } catch {
-          // 忽略列表获取失败，不影响后续初始化
+          // 忽略列表获取失败
         }
         if (!boardInitRef.current && canvasRef.current) {
           boardInitRef.current = true;
@@ -578,7 +867,9 @@ export default function App() {
         }
         sim.reset();
         try {
-          setMcuProfile(await sim.getMcuProfile());
+          const prof = await sim.getMcuProfile();
+          setMcuProfile(prof);
+          setCyclesPerMachine(prof.cyclesPerMachine);
         } catch {
           // ignore
         }
@@ -586,7 +877,14 @@ export default function App() {
     };
 
     sim.onFrame = (payload: FramePayload) => {
-      setPc(payload.snapshot.pc);
+      frameCountRef.current++;
+      const totalCyc = Number(payload.snapshot.totalCycles);
+      lastCyclesRef.current = totalCyc;
+      if (prevStepCyclesRef.current !== null) {
+        const delta = totalCyc - prevStepCyclesRef.current;
+        setStepDeltaCycles(delta > 0 ? delta : 0);
+        prevStepCyclesRef.current = null;
+      }
       setLastSnapshot(payload.snapshot);
       if (boardRef.current) {
         boardRef.current.renderer.onFrame(payload);
@@ -597,6 +895,7 @@ export default function App() {
 
     sim.onError = (msg: string) => {
       setStatus(`错误: ${msg}`);
+      pushToast("error", `错误: ${msg}`);
       sim.pause();
       setRunning(false);
     };
@@ -606,13 +905,18 @@ export default function App() {
       boardRef.current?.renderer.reset();
       boardRef.current?.syncInputs();
       void refreshDesktopDebugInfo(sim);
+      setStepDeltaCycles(0);
+      prevStepCyclesRef.current = null;
       setFirmwareRev((r) => r + 1);
-      setStatus(`已热重载固件: ${fileName} (${bytes} B)`);
+      const msg = `已热重载固件: ${fileName} (${bytes} B)`;
+      setStatus(msg);
+      pushToast("info", msg);
     };
 
     setBackend(sim);
 
     return () => {
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
       sim.dispose();
       simRef.current = null;
       boardRef.current?.dispose();
@@ -621,7 +925,7 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [onBreakpointHit]);
 
-  /** 桌面端原生文件拖拽支持（Tauri v2 window drag-drop） */
+  /** 桌面端原生文件拖拽支持 */
   useEffect(() => {
     if (!desktopMode) return;
     let unlisten: (() => void) | undefined;
@@ -647,10 +951,16 @@ export default function App() {
                 const { warnings } = validateBoardConfig(config);
                 await applyBoardConfig(config, null);
                 if (warnings.length > 0) {
-                  setStatus(`已导入板卡: ${config.name}（共享引脚提示：${warnings.join("；")}）`);
+                  const msg = `已导入板卡: ${config.name}（共享引脚提示：${warnings.join("；")}）`;
+                  setStatus(msg);
+                  pushToast("warning", msg);
+                } else {
+                  pushToast("success", `已导入板卡: ${config.name}`);
                 }
               } catch (err) {
-                setStatus(`板卡导入失败: ${err instanceof Error ? err.message : String(err)}`);
+                const msg = `板卡导入失败: ${err instanceof Error ? err.message : String(err)}`;
+                setStatus(msg);
+                pushToast("error", msg);
               }
             }
           }
@@ -663,20 +973,63 @@ export default function App() {
     return () => {
       unlisten?.();
     };
-  }, [desktopMode, compileDesktopCPath, loadDesktopHexPath, applyBoardConfig]);
+  }, [desktopMode, compileDesktopCPath, loadDesktopHexPath, applyBoardConfig, pushToast]);
+
+  const activePcHex = (jumpAddr ?? lastSnapshot?.pc ?? 0)
+    .toString(16)
+    .toUpperCase()
+    .padStart(4, "0");
+
+  const toastStyle = (() => {
+    if (!toast) return null;
+    if (toast.kind === "success")
+      return { bg: "rgba(22, 163, 74, 0.22)", border: "#22c55e", color: "#bbf7d0" };
+    if (toast.kind === "warning")
+      return { bg: "rgba(245, 158, 11, 0.22)", border: "#f59e0b", color: "#fde68a" };
+    if (toast.kind === "error")
+      return { bg: "rgba(220, 38, 38, 0.24)", border: "#ef4444", color: "#fecaca" };
+    return { bg: "rgba(59, 130, 246, 0.2)", border: "#3b82f6", color: "#bfdbfe" };
+  })();
 
   return (
-    <div style={{ display: "flex", height: "100vh", background: "#0f1216", color: "#cbd5e1", fontFamily: "ui-sans-serif, system-ui, sans-serif" }}>
-      {/* 左侧：画布与控制 */}
-      <div
-        style={{
-          flex: 1,
-          padding: 16,
-          display: "flex",
-          flexDirection: "column",
-          gap: 12,
-          overflow: "auto",
+    <div className="app-shell">
+      <TopToolbar
+        backendReady={backend !== null}
+        desktopMode={desktopMode}
+        running={running}
+        exampleId={exampleId}
+        presetId={presetId}
+        mcuProfile={mcuProfile}
+        clockHz={clockHz}
+        speed={speed}
+        cdbLoaded={cdbLoaded}
+        onSelectExample={(v) => {
+          if (v) void loadExample(v);
+          else setExampleId("");
         }}
+        onOpenFirmware={() => void handleOpenFirmwareClick()}
+        onCompileC={() => void handleCompileCClick()}
+        onSelectBoard={(id) => void loadBoard(id)}
+        onOpenMcuPicker={() => setMcuModalOpen(true)}
+        onClockHzChange={handleClockHzChange}
+        onPlay={handlePlay}
+        onPause={handlePause}
+        onStep={() => handleStep(false)}
+        onReset={handleReset}
+        onSpeedChange={handleSpeedChange}
+      />
+
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        accept=".json,.hex,.ihx,.cdb,.c"
+        style={{ display: "none" }}
+        onChange={handleFileInput}
+      />
+
+      <main
+        className="workspace-main"
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
@@ -684,368 +1037,409 @@ export default function App() {
         {dragActive && (
           <div
             style={{
-              padding: 8,
-              border: "2px dashed #3b82f6",
-              borderRadius: 6,
-              background: "rgba(59,130,246,0.1)",
-              color: "#3b82f6",
-              fontSize: 12,
-              textAlign: "center",
-              marginBottom: 8,
+              position: "absolute",
+              inset: 12,
+              zIndex: 900,
+              border: "2px dashed var(--accent)",
+              borderRadius: 10,
+              background: "rgba(11, 14, 20, 0.86)",
+              color: "#60a5fa",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              fontSize: 15,
+              fontWeight: 600,
+              pointerEvents: "none",
             }}
           >
             松手以导入 board.json / .hex / .ihx / .cdb / .c
           </div>
         )}
 
-        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-          {/* 示例固件下拉 */}
-          <DarkSelect
-            value={exampleId}
-            onChange={(v) => {
-              if (v) void loadExample(v);
-              else setExampleId("");
-            }}
-            disabled={!backend}
-            width={190}
-            title="内置经典示例固件"
-            options={[
-              { value: "", label: "📦 示例固件…" },
-              ...EXAMPLE_FIRMWARE.map((ex) => ({
-                value: ex.id,
-                label: ex.name,
-                title: ex.description,
-              })),
-            ]}
-          />
-
-          {/* 本地固件文件选择 */}
-          <button
-            onClick={() => void handleOpenFirmwareClick()}
-            disabled={!backend}
-            style={{ padding: "6px 12px", background: "#8b5cf6", border: "none", borderRadius: 6, color: "#fff", cursor: "pointer", fontSize: 13 }}
-            title={desktopMode ? "选择本地 .hex/.ihx 固件（开启变更热重载）" : "选择本地 .hex/.ihx/.cdb/.c/.json 文件"}
-          >
-            📂 加载固件
-          </button>
-          {desktopMode && (
-            <button
-              onClick={() => void handleCompileCClick()}
-              disabled={!backend}
-              style={{ padding: "6px 12px", background: "#0ea5e9", border: "none", borderRadius: 6, color: "#fff", cursor: "pointer", fontSize: 13 }}
-              title="调用本地 sdcc --debug 编译 .c 并自动加载 .ihx / .cdb"
-            >
-              ⚙ 编译 .c
-            </button>
-          )}
-          <input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            accept=".json,.hex,.ihx,.cdb,.c"
-            style={{ display: "none" }}
-            onChange={handleFileInput}
-          />
-
-          <span style={{ color: "#334155", fontSize: 20 }}>│</span>
-
-          {/* 板卡下拉 */}
-          <DarkSelect
-            value={presetId ?? ""}
-            placeholder="自定义板卡"
-            onChange={(id) => {
-              void loadBoard(id);
-            }}
-            disabled={!backend}
-            minWidth={185}
-            options={PRESET_IDS.map((id) => ({
-              value: id,
-              label: BOARD_PRESETS[id].name,
-            }))}
-          />
-          {/* MCU 型号下拉 */}
-          <DarkSelect
-            value={mcuProfile?.id ?? ""}
-            placeholder="MCU 型号…"
-            onChange={(modelId) => {
-              void handleSelectMcu(modelId);
-            }}
-            disabled={!backend || mcuProfiles.length === 0}
-            minWidth={185}
-            title="切换目标 MCU 型号（保留当前固件并复位运行）"
-            options={mcuProfiles.map((p) => ({
-              value: p.id,
-              label: `${p.name} · ${p.clockMode}`,
-              title: `${p.vendor} | ${formatMemorySize(p.romSize)} ROM / ${formatMemorySize(p.iramSize)} IRAM / ${formatMemorySize(p.xramSize)} XRAM — ${p.description}`,
-            }))}
-          />
-          <button
-            onClick={() => { setJumpAddrBoth(null); backend?.play(); setRunning(true); }}
-            disabled={!backend || running}
-            style={{
-              padding: "6px 14px",
-              background: "#22c55e",
-              border: "none",
-              borderRadius: 6,
-              color: "#fff",
-              cursor: !backend || running ? "not-allowed" : "pointer",
-              opacity: !backend || running ? 0.5 : 1,
-            }}
-          >
-            ▶ 运行
-          </button>
-          <button
-            onClick={() => { backend?.pause(); setRunning(false); }}
-            disabled={!backend || !running}
-            style={{
-              padding: "6px 14px",
-              background: "#ef4444",
-              border: "none",
-              borderRadius: 6,
-              color: "#fff",
-              cursor: !backend || !running ? "not-allowed" : "pointer",
-              opacity: !backend || !running ? 0.5 : 1,
-            }}
-          >
-            ■ 暂停
-          </button>
-          <button
-            onClick={() => { setJumpAddrBoth(null); backend?.step(); setRunning(false); }}
-            disabled={!backend || running}
-            style={{
-              padding: "6px 14px",
-              background: "#3b82f6",
-              border: "none",
-              borderRadius: 6,
-              color: "#fff",
-              cursor: !backend || running ? "not-allowed" : "pointer",
-              opacity: !backend || running ? 0.5 : 1,
-            }}
-          >
-            ‣ 单步
-          </button>
-          <button
-            onClick={() => {
-              backend?.reset();
-              boardRef.current?.renderer.reset();
-              boardRef.current?.syncInputs();
-              setRunning(false);
-              setJumpAddrBoth(null);
-              setFirmwareRev((r) => r + 1);
-            }}
-            disabled={!backend}
-            style={{ padding: "6px 14px", background: "#64748b", border: "none", borderRadius: 6, color: "#fff", cursor: "pointer" }}
-          >
-            ↺ 复位
-          </button>
-          <span style={{ marginLeft: 12, fontSize: 12, color: "#94a3b8" }}>{status}</span>
-        </div>
-
-        {compileLog && (
-          <div
-            style={{
-              background: compileLog.ok ? "rgba(245,158,11,0.08)" : "rgba(239,68,68,0.12)",
-              border: `1px solid ${compileLog.ok ? "#f59e0b" : "#ef4444"}`,
-              borderRadius: 6,
-              padding: "8px 10px",
-              fontSize: 12,
-            }}
-          >
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
-              <strong style={{ color: compileLog.ok ? "#fbbf24" : "#f87171" }}>{compileLog.title}</strong>
-              <button
-                onClick={() => setCompileLog(null)}
-                style={{ padding: "2px 8px", background: "#334155", color: "#cbd5e1", border: "none", borderRadius: 4, cursor: "pointer", fontSize: 11 }}
-              >
-                关闭
-              </button>
-            </div>
-            <pre
-              style={{
-                margin: 0,
-                maxHeight: 140,
-                overflow: "auto",
-                color: "#e2e8f0",
-                fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
-                fontSize: 11,
-                whiteSpace: "pre-wrap",
-              }}
-            >
-              {compileLog.text}
-            </pre>
-          </div>
-        )}
-
-        <div style={{ marginTop: 4, fontSize: 12, color: "#94a3b8", display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-          {mcuProfile && (
-            <span style={{ color: "#38bdf8", fontWeight: 500 }}>
-              MCU: {mcuProfile.name} ({mcuProfile.vendor} · {formatMemorySize(mcuProfile.romSize)} ROM / {formatMemorySize(mcuProfile.iramSize)} IRAM / {formatMemorySize(mcuProfile.xramSize)} XRAM{mcuProfile.features.hasTimer2 ? " · Timer2" : ""})
-            </span>
-          )}
-          <span>PC: 0x{pc.toString(16).toUpperCase().padStart(4, "0")}</span>
-          {backend && (
-            <span>
-              · {(backend.clockHz / 1e6).toFixed(4).replace(/\.?0+$/, "")}MHz {backend.cyclesPerMachine}T · {speed}x
-            </span>
-          )}
-        </div>
-
-        <canvas
-          ref={canvasRef}
-          style={{ border: "1px solid #334155", borderRadius: 8, background: "#0b0d11", display: "block", flex: "0 1 auto" }}
-        />
-
-        {/* 反汇编面板：画布下方 */}
-        {backend && (
-          <div style={{ marginTop: 8 }}>
-            <DisasmPanel
-              backend={backend}
-              snapshot={lastSnapshot}
-              running={running}
-              revision={firmwareRev}
-              breakpoints={breakpoints}
-              onToggleBreakpoint={toggleBreakpoint}
-              onClearBreakpoints={clearBreakpoints}
-              onJumpTo={handleJumpTo}
-              jumpAddr={jumpAddr}
-            />
-          </div>
-        )}
-      </div>
-
-      {/* 右侧：标签页切换区（寄存器/内存 · 源码/Watch · 串口终端 · 说明） */}
-      <div style={{ width: 420, minWidth: 380, padding: 14, borderLeft: "1px solid #334155", background: "#161b22", overflow: "auto", display: "flex", flexDirection: "column", gap: 12 }}>
-        <div style={{ display: "flex", gap: 6, borderBottom: "1px solid #334155", paddingBottom: 10 }}>
-          {(
-            [
-              { id: "regs", label: "寄存器/内存" },
-              { id: "source", label: "源码/Watch", dot: cdbLoaded },
-              { id: "uart", label: "串口终端", badge: unreadUart },
-              { id: "help", label: "说明" },
-            ] as const
-          ).map((tab) => {
-            const active = rightTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                onClick={() => selectRightTab(tab.id)}
+        {/* 左侧主区：固定虚拟开发板视口 + 底部可缩放反汇编抽屉 */}
+        <section className="pane-left">
+          <div className="board-stage">
+            {compileLog && (
+              <div
                 style={{
-                  flex: 1,
-                  padding: "6px 8px",
-                  fontSize: 12,
-                  fontWeight: active ? 600 : 400,
-                  border: "none",
+                  width: "100%",
+                  background: compileLog.ok ? "rgba(245,158,11,0.08)" : "rgba(239,68,68,0.12)",
+                  border: `1px solid ${compileLog.ok ? "#f59e0b" : "#ef4444"}`,
                   borderRadius: 6,
-                  cursor: "pointer",
-                  background: active ? "#3b82f6" : "#0f172a",
-                  color: active ? "#fff" : "#94a3b8",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  gap: 5,
+                  padding: "8px 10px",
+                  fontSize: 12,
                 }}
               >
-                <span>{tab.label}</span>
-                {"dot" in tab && tab.dot && (
-                  <span style={{ width: 6, height: 6, borderRadius: "50%", background: active ? "#bbf7d0" : "#22c55e" }} />
-                )}
-                {"badge" in tab && tab.badge > 0 && (
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    marginBottom: 4,
+                  }}
+                >
+                  <strong style={{ color: compileLog.ok ? "#fbbf24" : "#f87171" }}>
+                    {compileLog.title}
+                  </strong>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => setCompileLog(null)}
+                  >
+                    关闭
+                  </button>
+                </div>
+                <pre
+                  style={{
+                    margin: 0,
+                    maxHeight: 140,
+                    overflow: "auto",
+                    color: "var(--text-primary)",
+                    fontFamily: "var(--font-mono)",
+                    fontSize: 11,
+                    whiteSpace: "pre-wrap",
+                  }}
+                >
+                  {compileLog.text}
+                </pre>
+              </div>
+            )}
+
+            <div className="board-canvas-frame">
+              <canvas ref={canvasRef} className="board-canvas" />
+            </div>
+          </div>
+
+          {!bottomCollapsed && (
+            <div
+              className={`split-handle-h${draggingSplit === "h" ? " dragging" : ""}`}
+              onPointerDown={() => setDraggingSplit("h")}
+              title="上下拖拽调整反汇编面板高度"
+            />
+          )}
+
+          <div
+            className="bottom-drawer"
+            style={{ height: bottomCollapsed ? 30 : bottomHeight }}
+          >
+            <div className="bottom-drawer-header">
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <strong style={{ color: "var(--cyan)", fontSize: 12 }}>反汇编窗口</strong>
+                <span
+                  style={{
+                    fontFamily: "var(--font-mono)",
+                    fontSize: 11,
+                    color: jumpAddr !== null ? "#fbbf24" : "var(--text-secondary)",
+                  }}
+                >
+                  {jumpAddr !== null ? `查看 0x${activePcHex}` : `PC 0x${activePcHex}`}
+                </span>
+                {breakpoints.size > 0 && (
                   <span
                     style={{
-                      padding: "0 5px",
+                      padding: "0 6px",
                       borderRadius: 9,
-                      background: "#ef4444",
-                      color: "#fff",
+                      background: "rgba(239,68,68,0.18)",
+                      color: "#f87171",
                       fontSize: 10,
-                      lineHeight: "15px",
                     }}
                   >
-                    {tab.badge > 99 ? "99+" : tab.badge}
+                    {breakpoints.size} 断点
                   </span>
                 )}
+              </div>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={toggleBottomCollapsed}
+                title={bottomCollapsed ? "展开反汇编" : "收起反汇编"}
+              >
+                {bottomCollapsed ? <IconChevronUp size={12} /> : <IconChevronDown size={12} />}
+                <span>{bottomCollapsed ? "展开" : "收起"}</span>
               </button>
-            );
-          })}
-        </div>
+            </div>
 
-        {/* 寄存器 + 内存（常驻挂载保持状态） */}
-        <div style={{ display: rightTab === "regs" ? "flex" : "none", flexDirection: "column", gap: 14 }}>
-          {backend && (
-            <RegisterPanel
-              backend={backend}
-              snapshot={lastSnapshot}
-              running={running}
-              mcuProfile={mcuProfile}
-              onSpeedChange={setSpeed}
-              onSnapshotRefresh={setLastSnapshot}
-            />
-          )}
-          <div style={{ borderTop: "1px solid #334155", paddingTop: 12 }}>
-            <h2 style={{ fontSize: 14, margin: "0 0 8px", color: "#38bdf8" }}>内存查看器</h2>
-            {backend && (
-              <MemoryPanel
-                backend={backend}
-                snapshot={lastSnapshot}
-                running={running}
-                mcuProfile={mcuProfile}
-                revision={firmwareRev}
-                onSnapshotRefresh={setLastSnapshot}
-              />
+            {!bottomCollapsed && backend && (
+              <div className="bottom-drawer-body">
+                <DisasmPanel
+                  backend={backend}
+                  snapshot={lastSnapshot}
+                  running={running}
+                  revision={firmwareRev}
+                  breakpoints={breakpoints}
+                  onToggleBreakpoint={toggleBreakpoint}
+                  onClearBreakpoints={clearBreakpoints}
+                  onJumpTo={handleJumpTo}
+                  jumpAddr={jumpAddr}
+                />
+              </div>
             )}
           </div>
-        </div>
+        </section>
 
-        {/* 源码调试 + Watch（常驻挂载保持状态） */}
-        <div style={{ display: rightTab === "source" ? "flex" : "none", flexDirection: "column", gap: 10 }}>
-          {backend && (
-            <SourceDebugPanel
-              backend={backend}
-              snapshot={lastSnapshot}
-              running={running}
-              cSource={cSource}
-              cFile={cFile}
-              sourceFiles={sourceFiles}
-              onSelectFile={handleSelectSourceFile}
-              cdbLoaded={cdbLoaded}
-              validLines={validSourceLines.get(cFile)}
-              bpResetRev={bpResetRev}
-              onSyncBreakpoint={syncBreakpointSet}
-            />
-          )}
-        </div>
+        {/* 左右分栏拖拽条 */}
+        <div
+          className={`split-handle-v${draggingSplit === "v" ? " dragging" : ""}`}
+          onPointerDown={() => setDraggingSplit("v")}
+          title="左右拖拽调整检查面板宽度"
+        />
 
-        {/* 串口终端（常驻挂载避免切页丢失收发日志） */}
-        <div style={{ display: rightTab === "uart" ? "flex" : "none", flexDirection: "column", gap: 10 }}>
-          {backend && (
-            <UartPanel
-              backend={backend}
-              snapshot={lastSnapshot}
-              clockHz={backend.clockHz}
-              mcuProfile={mcuProfile}
-              onTxBytes={handleUartTxBytes}
-            />
-          )}
-        </div>
+        {/* 右侧检查工作区 */}
+        <aside className="pane-right" style={{ width: rightWidth }}>
+          <div className="right-tabs">
+            {(
+              [
+                { id: "regs", label: "寄存器" },
+                { id: "pinout", label: "芯片引脚" },
+                { id: "source", label: "源码", dot: cdbLoaded },
+                { id: "uart", label: "串口", badge: unreadUart },
+                { id: "help", label: "说明" },
+              ] as const
+            ).map((tab) => {
+              const active = rightTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  className="right-tab-btn"
+                  onClick={() => selectRightTab(tab.id)}
+                  style={{
+                    fontWeight: active ? 600 : 400,
+                    background: active ? "var(--accent)" : "var(--bg-elevated)",
+                    borderColor: active ? "var(--accent)" : "transparent",
+                    color: active ? "#fff" : "var(--text-secondary)",
+                  }}
+                >
+                  <span>{tab.label}</span>
+                  {"dot" in tab && tab.dot && (
+                    <span
+                      style={{
+                        width: 6,
+                        height: 6,
+                        borderRadius: "50%",
+                        background: active ? "#bbf7d0" : "#22c55e",
+                      }}
+                    />
+                  )}
+                  {"badge" in tab && tab.badge > 0 && (
+                    <span
+                      style={{
+                        padding: "0 5px",
+                        borderRadius: 9,
+                        background: "#ef4444",
+                        color: "#fff",
+                        fontSize: 10,
+                        lineHeight: "15px",
+                      }}
+                    >
+                      {tab.badge > 99 ? "99+" : tab.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
 
-        {/* 说明 */}
-        <div style={{ display: rightTab === "help" ? "flex" : "none", flexDirection: "column", gap: 10 }}>
-          <h2 style={{ fontSize: 14, margin: 0, color: "#38bdf8" }}>使用说明</h2>
-          <ul style={{ fontSize: 12, color: "#cbd5e1", lineHeight: "1.65", margin: 0, paddingLeft: 16 }}>
-            <li><strong>虚拟外设：</strong> led-array、seven-seg-4、lcd1602、matrix-keypad、push-buttons（INT0/INT1/T0/T1）、dip-switch、buzzer、logic-analyzer（点击控制条 P0–P3 切换监测端口）</li>
-            <li><strong>MCU 型号切换：</strong> 顶部下拉支持实时切换 STC89C52RC（12T/6T）、AT89C51、AT89C52、STC12C5A60S2（1T）等芯片，切换后保留已加载固件并按芯片特性更新 SFR、IRAM、Timer2 与时钟分频</li>
-            <li><strong>内置示例：</strong> 5 个经典 C 示例均内嵌源码与 .cdb 调试映射，加载后即可源码单步、设行断点与 Watch</li>
-            <li><strong>本地固件：</strong> 拖拽 .hex/.ihx/.cdb/.c/.json 到画布，或点击“加载固件”按钮</li>
-            <li><strong>桌面端编译：</strong> 点击“编译 .c”或直接拖入 .c 文件，调用本地 sdcc --debug 编译加载并显示编译诊断日志</li>
-            <li><strong>暂停态编辑：</strong> 双击核心寄存器（含 DPTR）/ SFR（含 Timer 2）或点击 PSW 标志位可即时修改并刷新</li>
-            <li><strong>串口终端：</strong> 支持文本 / HEX 收发视图、换行符选择、输入历史与自动波特率推断</li>
-            <li><strong>快捷键：</strong> F5 运行/暂停 · Shift+F5 复位 · F10 单步/步过 · F11 步入 · Shift+F11 跳出</li>
-            <li><strong>断点：</strong> 点击反汇编行首红点或源码行号区设/取消断点，命中后自动暂停并高亮定位</li>
-          </ul>
-          <p style={{ fontSize: 11, color: "#64748b", marginTop: 4 }}>
-            当前运行后端：{desktopMode ? "Tauri 原生桌面后端" : "WebAssembly (Worker) 后端"}
-          </p>
+          <div className="right-tab-body">
+            {/* 寄存器 + 内存（常驻挂载保持状态） */}
+            <div
+              style={{
+                display: rightTab === "regs" ? "flex" : "none",
+                flexDirection: "column",
+                gap: 14,
+              }}
+            >
+              {backend && (
+                <RegisterPanel
+                  backend={backend}
+                  snapshot={lastSnapshot}
+                  running={running}
+                  mcuProfile={mcuProfile}
+                  onSnapshotRefresh={setLastSnapshot}
+                />
+              )}
+              <div style={{ borderTop: "1px solid var(--border-subtle)", paddingTop: 12 }}>
+                <h2 style={{ fontSize: 14, margin: "0 0 8px", color: "var(--cyan)" }}>
+                  内存查看器
+                </h2>
+                {backend && (
+                  <MemoryPanel
+                    backend={backend}
+                    snapshot={lastSnapshot}
+                    running={running}
+                    mcuProfile={mcuProfile}
+                    revision={firmwareRev}
+                    onSnapshotRefresh={setLastSnapshot}
+                  />
+                )}
+              </div>
+            </div>
+
+            {/* 芯片引脚图 + 板卡连线检查 (P1) */}
+            <div
+              style={{
+                display: rightTab === "pinout" ? "flex" : "none",
+                flexDirection: "column",
+                gap: 10,
+              }}
+            >
+              {backend && (
+                <PinoutPanel
+                  backend={backend}
+                  snapshot={lastSnapshot}
+                  running={running}
+                  mcuProfile={mcuProfile}
+                  boardConfig={activeBoardConfig}
+                  clockHz={clockHz}
+                  onOpenMcuPicker={() => setMcuModalOpen(true)}
+                  onSnapshotRefresh={setLastSnapshot}
+                />
+              )}
+            </div>
+
+            {/* 源码调试 + Watch */}
+            <div
+              style={{
+                display: rightTab === "source" ? "flex" : "none",
+                flexDirection: "column",
+                gap: 10,
+              }}
+            >
+              {backend && (
+                <SourceDebugPanel
+                  backend={backend}
+                  snapshot={lastSnapshot}
+                  running={running}
+                  cSource={cSource}
+                  cFile={cFile}
+                  sourceFiles={sourceFiles}
+                  onSelectFile={handleSelectSourceFile}
+                  cdbLoaded={cdbLoaded}
+                  validLines={validSourceLines.get(cFile)}
+                  bpResetRev={bpResetRev}
+                  onSyncBreakpoint={syncBreakpointSet}
+                />
+              )}
+            </div>
+
+            {/* 串口终端 */}
+            <div
+              style={{
+                display: rightTab === "uart" ? "flex" : "none",
+                flexDirection: "column",
+                gap: 10,
+              }}
+            >
+              {backend && (
+                <UartPanel
+                  backend={backend}
+                  snapshot={lastSnapshot}
+                  clockHz={clockHz}
+                  mcuProfile={mcuProfile}
+                  onTxBytes={handleUartTxBytes}
+                />
+              )}
+            </div>
+
+            {/* 说明 */}
+            <div
+              style={{
+                display: rightTab === "help" ? "flex" : "none",
+                flexDirection: "column",
+                gap: 10,
+              }}
+            >
+              <h2 style={{ fontSize: 14, margin: 0, color: "var(--cyan)" }}>使用说明</h2>
+              <ul
+                style={{
+                  fontSize: 12,
+                  color: "var(--text-primary)",
+                  lineHeight: "1.65",
+                  margin: 0,
+                  paddingLeft: 16,
+                }}
+              >
+                <li>
+                  <strong>工作台布局：</strong> 左右/上下分割线支持拖拽调整尺寸并自动保存，顶部工具栏集中管理固件、MCU、晶振频率与全局仿真倍速
+                </li>
+                <li>
+                  <strong>MCU 与晶振配置：</strong> 点击顶部芯片按钮（或底栏型号标签）打开 MCU 规格弹窗；支持在线调整晶振频率并保留已加载固件
+                </li>
+                <li>
+                  <strong>SFR 位域解码：</strong> 在“寄存器”标签页单击核心 SFR（如 TMOD、IE、SCON、T2CON、AUXR、WDT_CONTR），可查看每位功能及配置摘要，暂停态可直接点击翻转位
+                </li>
+                <li>
+                  <strong>芯片引脚与连线：</strong> 在“芯片引脚”标签页查看实时 DIP-40 电平、板卡外设连线映射，支持悬停外设高亮引脚及暂停态翻转端口 Latch 位
+                </li>
+                <li>
+                  <strong>虚拟外设：</strong> led-array、seven-seg-4、lcd1602、matrix-keypad、push-buttons、dip-switch、buzzer、logic-analyzer（滚轮缩放时间轴）
+                </li>
+                <li>
+                  <strong>本地与桌面编译：</strong> 拖拽 .hex/.ihx/.cdb/.c/.json 到窗口即可导入；桌面端支持 sdcc 一键编译及固件变更热重载
+                </li>
+                <li>
+                  <strong>快捷键：</strong> F5 运行/暂停 · Shift+F5 复位 · F10 单步/步过 · F11 步入 · Shift+F11 跳出
+                </li>
+              </ul>
+              <p style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
+                当前运行后端：{desktopMode ? "Tauri 原生桌面后端" : "WebAssembly (Worker) 后端"}
+              </p>
+            </div>
+          </div>
+        </aside>
+      </main>
+
+      <StatusBar
+        desktopMode={desktopMode}
+        running={running}
+        status={status}
+        snapshot={lastSnapshot}
+        mcuProfile={mcuProfile}
+        clockHz={clockHz}
+        cyclesPerMachine={cyclesPerMachine}
+        speed={speed}
+        fps={fps}
+        stepDeltaCycles={stepDeltaCycles}
+        onOpenMcuPicker={() => setMcuModalOpen(true)}
+      />
+
+      <McuPickerModal
+        open={mcuModalOpen}
+        profiles={mcuProfiles}
+        currentProfile={mcuProfile}
+        currentClockHz={clockHz}
+        onClose={() => setMcuModalOpen(false)}
+        onApply={(modelId, customClockHz) => void handleSelectMcu(modelId, customClockHz)}
+      />
+
+      {toast && toastStyle && (
+        <div
+          className="toast-overlay"
+          style={{
+            background: toastStyle.bg,
+            border: `1px solid ${toastStyle.border}`,
+            color: toastStyle.color,
+          }}
+        >
+          <span style={{ flex: 1 }}>{toast.text}</span>
+          <button
+            type="button"
+            onClick={() => setToast(null)}
+            style={{
+              background: "transparent",
+              border: "none",
+              color: "inherit",
+              cursor: "pointer",
+              padding: 2,
+              display: "flex",
+              alignItems: "center",
+            }}
+            aria-label="关闭通知"
+          >
+            <IconClose size={12} />
+          </button>
         </div>
-      </div>
+      )}
     </div>
   );
 }
