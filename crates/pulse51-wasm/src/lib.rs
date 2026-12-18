@@ -99,16 +99,24 @@ impl WasmSimulator {
 
     /// 暂停态调试改值：写 IRAM / SFR / XRAM / PC 指定地址。
     /// space: 0=iram, 1=sfr, 2=xram, 3=pc
-    pub fn write_register_or_mem(&mut self, space: u8, addr: u16, value: u8) {
+    pub fn write_register_or_mem(&mut self, space: u8, addr: u16, value: u16) {
         match space {
-            0 => self.mcu.iram[addr as usize] = value,
-            1 => {
-                if addr >= 0x80 && addr < 0x100 {
-                    self.mcu.sfr[(addr - 0x80) as usize] = value;
+            0 => {
+                if (addr as usize) < self.mcu.iram.len() {
+                    self.mcu.iram[addr as usize] = value as u8;
                 }
             }
-            2 => self.mcu.xram[addr as usize] = value,
-            3 => self.mcu.pc = value as u16,
+            1 => {
+                if addr >= 0x80 && addr < 0x100 {
+                    self.mcu.sfr[(addr - 0x80) as usize] = value as u8;
+                }
+            }
+            2 => {
+                if (addr as usize) < self.mcu.xram.len() {
+                    self.mcu.xram[addr as usize] = value as u8;
+                }
+            }
+            3 => self.mcu.pc = value,
             _ => {}
         }
     }
