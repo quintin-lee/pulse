@@ -105,6 +105,23 @@ export class TauriSimulatorBackend {
     return res;
   }
 
+  /** 桌面端专属：保存内置编辑器修改并调用本地 sdcc 编译加载 */
+  public async saveAndCompileC(
+    fileName: string,
+    content: string,
+    filePath?: string | null,
+  ): Promise<CompileResult> {
+    this.pause();
+    this.prevTotalCycles = 0n;
+    const res = await invoke<CompileResult>("sim_save_and_compile_c", {
+      fileName,
+      content,
+      filePath: filePath ?? null,
+    });
+    await this.pullFrame("sim_fetch_snapshot", {});
+    return res;
+  }
+
   /** 桌面端专属：读取当前 .cdb 中的所有源文件文本与可设断点行 */
   public async getDebugInfo(): Promise<DebugInfo> {
     return invoke<DebugInfo>("sim_debug_info", {});
