@@ -1,0 +1,182 @@
+import { parsePin, parsePinRange, parsePort, type BoardConfig, type DeviceConfig } from "./schema";
+
+export interface PinAttachment {
+  deviceId: string;
+  deviceType: DeviceConfig["type"];
+  role: string;
+  shortTag: string;
+  color: string;
+}
+
+export interface DeviceWiringSummary {
+  deviceId: string;
+  deviceType: DeviceConfig["type"];
+  label: string;
+  color: string;
+  pins: string[];
+}
+
+export interface BoardPinMap {
+  byPin: Map<string, PinAttachment[]>;
+  devices: DeviceWiringSummary[];
+}
+
+const DEVICE_STYLE: Record<DeviceConfig["type"], { label: string; tag: string; color: string }> = {
+  "led-array": { label: "LED 阵列", tag: "LED", color: "#22c55e" },
+  "seven-seg-4": { label: "4位数码管", tag: "SEG", color: "#f59e0b" },
+  lcd1602: { label: "LCD1602", tag: "LCD", color: "#06b6d4" },
+  "matrix-keypad": { label: "矩阵键盘", tag: "KEY", color: "#a855f7" },
+  "push-buttons": { label: "独立按键", tag: "BTN", color: "#3b82f6" },
+  "dip-switch": { label: "拨码开关", tag: "SW", color: "#6366f1" },
+  buzzer: { label: "蜂鸣器", tag: "BZZ", color: "#f43f5e" },
+  "logic-analyzer": { label: "逻辑分析仪", tag: "LA", color: "#64748b" },
+};
+
+export function extractBoardPinMap(config: BoardConfig | null): BoardPinMap {
+  const byPin = new Map<string, PinAttachment[]>();
+  const devices: DeviceWiringSummary[] = [];
+  if (!config) return { byPin, devices };
+
+  const attach = (
+    pin: string,
+    dev: DeviceConfig,
+    role: string,
+    shortTag: string,
+    color: string,
+    devPins: string[],
+  ) => {
+    const list = byPin.get(pin) ?? [];
+    list.push({
+      deviceId: dev.id,
+      deviceType: dev.type,
+      role,
+      shortTag,
+      color,
+    });
+    byPin.set(pin, list);
+    if (!devPins.includes(pin)) devPins.push(pin);
+  };
+
+  for (const dev of config.devices) {
+    const style = DEVICE_STYLE[dev.type] ?? {
+      label: dev.type,
+      tag: "DEV",
+      color: "#94a3b8",
+    };
+    const devPins: string[] = [];
+
+    try {
+      switch (dev.type) {
+        case "led-array": {
+          const p = parsePort(dev.pins.port);
+          for (let b = 0; b < 8; b++) {
+            attach(`P${p}.${b}`, dev, `D${b}`, style.tag, style.color, devPins);
+          }
+          break;
+        }
+        case "seven-seg-4": {
+          const segP = parsePort(dev.pins.segments);
+          const segNames = ["a", "b", "c", "d", "e", "f", "g", "dp"];
+          for (let b = 0; b < 8; b++) {
+            attach(`P${segP}.${b}`, dev, `SEG.${segNames[b]}`, "SEG", style.color, devPins);
+          }
+          const dig = parsePinRange(dev.pins.digits);
+          for (let i = 0; i < 4; i++) {
+            attach(
+              `P${dig.port}.${dig.startBit + i}`,
+              dev,
+              `DIG${i}`,
+              "DIG",
+              style.color,
+              devPins,
+            );
+          }
+          break;
+        }
+        case "lcd1602": {
+          const dp = parsePort(dev.pins.data);
+          for (let b = 0; b < 8; b++) {
+            attach(`P${dp}.${b}`, dev, `D${b}`, style.tag, style.color, devPins);
+          }
+          const rs = parsePin(dev.pins.rs);
+          const rw = parsePin(dev.pins.rw);
+          const e = parsePin(dev.pins.e);
+          attach(`P${rs.port}.${rs.bit}`, dev, "RS", style.tag, style.color, devPins);
+          attach(`P${rw.port}.${rw.bit}`, dev, "RW", style.tag, style.color, devPins);
+          attach(`P${e.port}.${e.bit}`, dev, "E", style.tag, style.color, devPins);
+          break;
+        }
+        case "matrix-keypad": {
+          const kp = parsePort(dev.pins.port);
+          for (let b = 0; b < 8; b++) {
+            const rc = b < 4 ? `R${b}` : `C${b - 4}`;
+            attach(`P${kp}.${b}`, dev, rc, style.tag, style.color, devPins);
+          }
+          break;
+        }
+        case "push-buttons": {
+          dev.pins.buttons.forEach((pinStr, idx) => {
+            const parsed = parsePin(pinStr);
+            const lbl = dev.props?.labels?.[idx] ?? `BTN${idx}`;
+            attach(
+              `P${parsed.port}.${parsed.bit}`,
+              dev,
+              lbl,
+              style.tag,
+              style.color,
+              devPins,
+            );
+          });
+          break;
+        }
+        case "dip-switch": {
+          dev.pins.switches.forEach((pinStr, idx) => {
+            const parsed = parsePin(pinStr);
+            attach(
+              `P${parsed.port}.${parsed.bit}`,
+              dev,
+              `SW${idx}`,
+              style.tag,
+              style.color,
+              devPins,
+            );
+          });
+          break;
+        }
+        case "buzzer": {
+          const parsed = parsePin(dev.pins.pin);
+          attach(
+            `P${parsed.port}.${parsed.bit}`,
+            dev,
+            "BUZZER",
+            style.tag,
+            style.color,
+            devPins,
+          );
+          break;
+        }
+        case "logic-analyzer": {
+          const lp = parsePort(dev.pins.port);
+          for (let b = 0; b < 8; b++) {
+            attach(`P${lp}.${b}`, dev, `CH${b}`, style.tag, style.color, devPins);
+          }
+          break;
+        }
+      }
+    } catch {
+      // 忽略格式异常的引脚配置，保证引脚图稳定渲染
+    }
+
+    if (devPins.length > 0) {
+      devices.push({
+        deviceId: dev.id,
+        deviceType: dev.type,
+        label: `${style.label} (${dev.id})`,
+        color: style.color,
+        pins: devPins,
+      });
+    }
+  }
+
+  return { byPin, devices };
+}
