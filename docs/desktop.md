@@ -67,6 +67,7 @@ apps/desktop/
 | `sim_uart_rx` | `{ bytes: Vec<u8> }` → `usize` | 成功入队字节数 | 向 UART RX FIFO 注入字节 |
 | `sim_disassemble` | `{ startPc, count }` → `String` | TSV 文本 | 反汇编指定范围指令 |
 | `sim_compile_and_load_c` | `{ cPath }` → `CompileResult` | 编译结果（含 sdcc `log`） | 调用 `sdcc --debug` 编译 C 文件，加载 `.ihx` + `.cdb`；失败时返回 sdcc 诊断输出 |
+| `sim_save_and_compile_c` | `{ fileName, content, filePath }` → `CompileResult` | 编译结果（含 sdcc `log`） | 将内置编辑器中的 C 源码写盘（未传 `filePath` 时安全写入临时 `pulse51-scratch` 目录）并立即 `sdcc` 编译加载 |
 | `sim_toggle_source_breakpoint` | `{ file, line, enabled }` → `Option<u16>` | 实际绑定的 ROM 地址 | 点击 C 源码行号设置/取消源码断点 |
 | `sim_lookup_pc` | `{ pc: u16 }` → `Option<SourceLocDto>` | C 源码位置 | PC 反查 C 源码文件与行号 |
 | `sim_step_source` | `{ mode: String }` → `Response(ArrayBuffer)` | 二进制帧 | C 源码级单步 (into/over/out) |
@@ -98,6 +99,7 @@ apps/desktop/
 - `loadHexText(hex, source)` → `invoke("sim_load_hex_text", ...)`
 - `loadHexFile(path, autoReload)` → `invoke("sim_load_hex_file", ...)`
 - `compileAndLoadC(cPath)` → `invoke("sim_compile_and_load_c", ...)`
+- `saveAndCompileC(fileName, content, filePath)` → `invoke("sim_save_and_compile_c", ...)`
 - `play()` / `pause()` / `step()` / `reset()` → 对应 Tauri 命令
 - `runFrame(budget)` → `invoke("sim_run_frame", { budget })`，返回 `ArrayBuffer`
 - `setBreakpoint` / `setPortIn` / `setPortKeypadMask` / `sendUartText` / `disassemble` → 各自 Tauri 命令
