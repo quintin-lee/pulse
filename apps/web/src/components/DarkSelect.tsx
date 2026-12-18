@@ -4,6 +4,8 @@ export interface DarkSelectOption {
   value: string;
   label: string;
   title?: string;
+  group?: string;
+  subtitle?: string;
 }
 
 interface Props {
@@ -168,8 +170,8 @@ export default function DarkSelect({
             zIndex: 1000,
             minWidth: "100%",
             width: "max-content",
-            maxWidth: 320,
-            maxHeight: 260,
+            maxWidth: 380,
+            maxHeight: 380,
             overflowY: "auto",
             background: "#111827",
             border: "1px solid #334155",
@@ -184,43 +186,79 @@ export default function DarkSelect({
           {options.map((opt, idx) => {
             const isSelected = opt.value === value;
             const isActive = idx === activeIdx;
+            const showGroupHeader = Boolean(opt.group) && (idx === 0 || options[idx - 1]?.group !== opt.group);
             return (
-              <button
-                key={opt.value || "__empty__"}
-                type="button"
-                role="option"
-                aria-selected={isSelected}
-                title={opt.title}
-                onMouseEnter={() => setActiveIdx(idx)}
-                onClick={() => commit(opt)}
-                style={{
-                  width: "100%",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 8,
-                  padding: compact ? "4px 8px" : "6px 10px",
-                  border: "none",
-                  borderRadius: 4,
-                  background: isSelected
-                    ? "rgba(59, 130, 246, 0.22)"
-                    : isActive
-                    ? "#1e293b"
-                    : "transparent",
-                  color: isSelected ? "#93c5fd" : isActive ? "#f8fafc" : "#cbd5e1",
-                  fontSize: compact ? 11 : 13,
-                  fontFamily: "inherit",
-                  textAlign: "left",
-                  cursor: "pointer",
-                }}
-              >
-                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                  {opt.label}
-                </span>
-                {isSelected && (
-                  <span style={{ flexShrink: 0, fontSize: 11, color: "#60a5fa" }}>✓</span>
+              <>
+                {showGroupHeader && (
+                  <div
+                    key={`grp-${opt.group}-${idx}`}
+                    style={{
+                      padding: "4px 8px 2px",
+                      marginTop: idx > 0 ? 4 : 0,
+                      borderTop: idx > 0 ? "1px solid #1e293b" : "none",
+                      fontSize: 10,
+                      fontWeight: 600,
+                      color: "#38bdf8",
+                      letterSpacing: 0.4,
+                      userSelect: "none",
+                    }}
+                  >
+                    {opt.group}
+                  </div>
                 )}
-              </button>
+                <button
+                  key={opt.value || "__empty__"}
+                  type="button"
+                  role="option"
+                  aria-selected={isSelected}
+                  title={opt.title}
+                  onMouseEnter={() => setActiveIdx(idx)}
+                  onClick={() => commit(opt)}
+                  style={{
+                    width: "100%",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    padding: compact ? "4px 8px" : "6px 10px",
+                    border: "none",
+                    borderRadius: 4,
+                    background: isSelected
+                      ? "rgba(59, 130, 246, 0.22)"
+                      : isActive
+                      ? "#1e293b"
+                      : "transparent",
+                    color: isSelected ? "#93c5fd" : isActive ? "#f8fafc" : "#cbd5e1",
+                    fontSize: compact ? 11 : 13,
+                    fontFamily: "inherit",
+                    textAlign: "left",
+                    cursor: "pointer",
+                  }}
+                >
+                  <span style={{ display: "flex", flexDirection: "column", minWidth: 0, flex: 1 }}>
+                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {opt.label}
+                    </span>
+                    {opt.subtitle && (
+                      <span
+                        style={{
+                          fontSize: 10,
+                          color: "#64748b",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                          marginTop: 1,
+                        }}
+                      >
+                        {opt.subtitle}
+                      </span>
+                    )}
+                  </span>
+                  {isSelected && (
+                    <span style={{ flexShrink: 0, fontSize: 11, color: "#60a5fa" }}>✓</span>
+                  )}
+                </button>
+              </>
             );
           })}
         </div>
