@@ -46,14 +46,10 @@ fn timer0_mode3_th0_overflow_sets_tf1() {
     mcu.write_sfr(TMOD, 0x03);
     mcu.write_sfr(TH0, 0xFF); // next cycle wraps to 0 → TF1
     mcu.write_sfr(TL0, 0x00);
-    // TR1=1 drives TH0 in Mode 3
     mcu.write_sfr(TCON, TCON_TR1);
-    mcu.sync_timers();
+    assert_eq!(mcu.next_event_cycle, 1, "Mode 3 TH0 must schedule next_event_cycle");
 
-    for _ in 0..2 {
-        mcu.step();
-    }
-    mcu.sync_timers();
+    mcu.run_cycles(2);
 
     let tcon = mcu.read_sfr(TCON);
     assert_ne!(tcon & TCON_TF1, 0, "TF1 must be set after TH0 overflow in Mode 3");

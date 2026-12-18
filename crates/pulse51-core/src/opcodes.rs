@@ -442,8 +442,8 @@ pub fn op_pop(mcu: &mut Mcu) -> u8 {
 
 // ---- 外部数据存储器（MOVX）----
 
-fn op_movx_a_ri<const I: usize>(mcu: &mut Mcu) -> u8 {
-    let addr = mcu.read_rn(I) as u16;
+pub fn op_movx_a_ri<const I: usize>(mcu: &mut Mcu) -> u8 {
+    let addr = ((mcu.ports[2].latch as u16) << 8) | (mcu.read_rn(I) as u16);
     let val = mcu.xram[addr as usize];
     mcu.write_sfr(ACC, val);
     2
@@ -458,8 +458,8 @@ pub fn op_movx_a_dptr(mcu: &mut Mcu) -> u8 {
     2
 }
 
-fn op_movx_ri_a<const I: usize>(mcu: &mut Mcu) -> u8 {
-    let addr = mcu.read_rn(I) as u16;
+pub fn op_movx_ri_a<const I: usize>(mcu: &mut Mcu) -> u8 {
+    let addr = ((mcu.ports[2].latch as u16) << 8) | (mcu.read_rn(I) as u16);
     let val = mcu.read_sfr(ACC);
     mcu.xram[addr as usize] = val;
     2
@@ -561,7 +561,7 @@ pub fn op_inc_a(mcu: &mut Mcu) -> u8 {
 
 pub fn op_inc_dir(mcu: &mut Mcu) -> u8 {
     let dir = mcu.fetch_u8();
-    let val = mcu.read_direct(dir).wrapping_add(1);
+    let val = mcu.read_direct_rmw(dir).wrapping_add(1);
     mcu.write_direct(dir, val);
     1
 }
@@ -587,7 +587,7 @@ pub fn op_dec_a(mcu: &mut Mcu) -> u8 {
 
 pub fn op_dec_dir(mcu: &mut Mcu) -> u8 {
     let dir = mcu.fetch_u8();
-    let val = mcu.read_direct(dir).wrapping_sub(1);
+    let val = mcu.read_direct_rmw(dir).wrapping_sub(1);
     mcu.write_direct(dir, val);
     1
 }
@@ -620,7 +620,7 @@ pub fn op_inc_dptr(mcu: &mut Mcu) -> u8 {
 pub fn op_djnz_dir_rel(mcu: &mut Mcu) -> u8 {
     let dir = mcu.fetch_u8();
     let rel = mcu.fetch_u8() as i8;
-    let val = mcu.read_direct(dir).wrapping_sub(1);
+    let val = mcu.read_direct_rmw(dir).wrapping_sub(1);
     mcu.write_direct(dir, val);
     if val != 0 {
         mcu.pc = mcu.pc.wrapping_add_signed(rel as i16);
@@ -833,11 +833,12 @@ pub const fn build_opcode_table() -> [OpHandler; 256] {
     t[0xC0] = op_push;  t[0xD0] = op_pop;
 
     // 8. 外部数据存储器（MOVX）与代码查表（MOVC）
-    t[0xE0] = op_movx_a_ri::<0>;
-    t[0xF0] = op_movx_ri_a::<0>;
-    t[0xE2] = op_movx_a_ri::<1>;
-    t[0xF2] = op_movx_ri_a::<1>;
-    t[0xE3] = op_movx_a_dptr;  t[0xF3] = op_movx_dptr_a;
+    t[0xE0] = op_movx_a_dptr;
+    t[0xF0] = op_movx_dptr_a;
+    t[0xE2] = op_movx_a_ri::<0>;
+    t[0xE3] = op_movx_a_ri::<1>;
+    t[0xF2] = op_movx_ri_a::<0>;
+    t[0xF3] = op_movx_ri_a::<1>;
     t[0x93] = op_movc_a_a_dptr;  t[0x83] = op_movc_a_a_pc;
 
     // 9. 内部数据传送（MOV 变体）

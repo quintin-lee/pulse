@@ -73,21 +73,23 @@ impl UartState {
 }
 
 impl Mcu {
-    /// 计算当前串口模式下，收发 1 字节需要多少次 Timer 1 溢出（Mode 1/3）。
-    /// Mode 0 和 Mode 2 不由 Timer 1 驱动，返回 None（由 `cycles_until_uart_event` 处理）。
-    /// - Mode 1 (SM=01): 10 bit (1 起始 + 8 数据 + 1 停止)
-    /// - Mode 3 (SM=11): 11 bit (含 TB8/RB8)
+    /// 计算当前串口模式下，TX 或 RX 收发 1 字节所需的定时器溢出次数（Mode 1/3）。
+    /// Timer 2 波特率发生器固定 16 次溢出/bit（不受 SMOD 影响）；Timer 1 为 32（SMOD=1 时 16）。
     #[inline(always)]
-    fn uart_ovf_per_byte(&self) -> Option<u32> {
+    fn uart_ovf_per_byte_dir(&self, use_timer2: bool) -> Option<u32> {
         let scon = self.sfr[(SCON - 0x80) as usize];
         let mode = scon >> 6;
         let bits = match mode {
             1 => 10u32,
             3 => 11u32,
-            _ => return None, // Mode 0/2 不由 Timer1 驱动
+            _ => return None,
         };
-        let smod = (self.sfr[(PCON - 0x80) as usize] & PCON_SMOD) != 0;
-        let ovf_per_bit = if smod { 16u32 } else { 32u32 };
+        let ovf_per_bit = if use_timer2 {
+            16u32
+        } else {
+            let smod = (self.sfr[(PCON - 0x80) as usize] & PCON_SMOD) != 0;
+            if smod { 16u32 } else { 32u32 }
+        };
         Some(bits * ovf_per_bit)
     }
 
@@ -121,8 +123,8 @@ impl Mcu {
             self.recalc_next_event_cycle();
             return;
         }
-        // Mode 1/3：由 Timer 1（或 8052 Timer 2）驱动
-        if let Some(ovf) = self.uart_ovf_per_byte() {
+        // Mode 1/3：由 Timer 1（或 8052 Timer 2 TCLK=1）驱动
+        if let Some(ovf) = self.uart_ovf_per_byte_dir(self.is_timer2_tx_baud()) {
             self.uart.tx_shift = byte;
             self.uart.tx_ovf_rem = ovf;
             self.uart.tx_fixed_rem = 0;
@@ -157,8 +159,8 @@ impl Mcu {
             }
             return;
         }
-        // Mode 1/3：由 Timer 1（或 8052 Timer 2）驱动
-        if let Some(ovf) = self.uart_ovf_per_byte() {
+        // Mode 1/3：由 Timer 1（或 8052 Timer 2 RCLK=1）驱动
+        if let Some(ovf) = self.uart_ovf_per_byte_dir(self.is_timer2_rx_baud()) {
             if let Some(byte) = self.uart.pop_rx_fifo() {
                 self.uart.rx_shift = byte;
                 self.uart.rx_ovf_rem = ovf;
@@ -206,20 +208,13 @@ impl Mcu {
         }
     }
 
-    /// 由 timers.rs 在结算 Timer 1/2 溢出时回调，传入精确的溢出次数。
-    /// 仅处理 Timer 驱动的 Mode 1/3；Mode 0/2（固定周期）由 `uart_complete_fixed_mode_byte` 处理。
-    pub fn uart_on_timer1_overflows(&mut self, ovf_count: u64) {
+    /// 推进由指定定时器（Timer 1 或 Timer 2）驱动的 TX/RX 通道
+    fn advance_uart_overflows(&mut self, ovf_count: u64, advance_tx: bool, advance_rx: bool) {
         if ovf_count == 0 {
             return;
         }
 
-        // 固定周期模式（Mode 0/2）：tx_ovf_rem/rx_ovf_rem == 0 表示非 Timer 驱动，跳过
-        if self.uart.tx_ovf_rem == 0 && self.uart.rx_ovf_rem == 0 {
-            return;
-        }
-
-        // 1. 推进 TX
-        if self.uart.tx_active && self.uart.tx_ovf_rem > 0 {
+        if advance_tx && self.uart.tx_active && self.uart.tx_ovf_rem > 0 {
             if ovf_count >= self.uart.tx_ovf_rem as u64 {
                 self.uart.tx_active = false;
                 self.uart.tx_ovf_rem = 0;
@@ -231,15 +226,13 @@ impl Mcu {
             }
         }
 
-        // 2. 推进 RX（仅 Timer 驱动模式）
-        if self.uart.rx_active && self.uart.rx_ovf_rem > 0 {
+        if advance_rx && self.uart.rx_active && self.uart.rx_ovf_rem > 0 {
             let mut rem_ovf = ovf_count;
             while self.uart.rx_active && rem_ovf >= self.uart.rx_ovf_rem as u64 {
                 rem_ovf -= self.uart.rx_ovf_rem as u64;
                 self.uart.rx_active = false;
                 self.uart.rx_ovf_rem = 0;
 
-                // 硬件规则：仅当 RI == 0 时才覆盖接收缓冲（简化忽略 SM2）
                 let scon_idx = (SCON - 0x80) as usize;
                 if (self.sfr[scon_idx] & SCON_RI) == 0 {
                     self.uart.rx_buf = self.uart.rx_shift;
@@ -253,84 +246,95 @@ impl Mcu {
         }
     }
 
-    /// 计算下一次 UART TX 或 RX 完成还需多少机器周期（供 next_event_cycle 调度）。
-    /// - Mode 0/2（固定周期）：不依赖定时器，直接返回 tx_fixed_rem/rx_fixed_rem 中较小者。
-    /// - Mode 1/3：可由 Timer 1（Mode 2）或 8052 Timer 2（16 位自动重装）驱动，
-    ///   将溢出次数换算为机器周期。
-    pub fn cycles_until_uart_event(&self) -> Option<u64> {
-        if !self.uart.tx_active && !self.uart.rx_active {
+    /// 由 timers.rs 在结算 Timer 1 溢出时回调（仅推进未切到 Timer 2 的通道）
+    pub fn uart_on_timer1_overflows(&mut self, ovf_count: u64) {
+        self.advance_uart_overflows(
+            ovf_count,
+            !self.is_timer2_tx_baud(),
+            !self.is_timer2_rx_baud(),
+        );
+    }
+
+    /// 由 timers.rs 在结算 Timer 2 溢出时回调（仅推进启用 TCLK/RCLK 的通道）
+    pub fn uart_on_timer2_overflows(&mut self, ovf_count: u64) {
+        self.advance_uart_overflows(
+            ovf_count,
+            self.is_timer2_tx_baud(),
+            self.is_timer2_rx_baud(),
+        );
+    }
+
+    fn cycles_for_uart_ovfs(&self, ovf_rem: u32, use_timer2: bool) -> Option<u64> {
+        if ovf_rem == 0 {
             return None;
         }
-
-        // 固定周期模式（Mode 0/2）：tx_ovf_rem/rx_ovf_rem == 0 且 tx_fixed_rem/rx_fixed_rem > 0
-        // 直接返回剩余机器周期数（min_fixed 是绝对剩余量，不是 0/1 哨兵）
-        let mut min_fixed = u64::MAX;
-        if self.uart.tx_active && self.uart.tx_ovf_rem == 0 {
-            min_fixed = min_fixed.min(self.uart.tx_fixed_rem);
-        }
-        if self.uart.rx_active && self.uart.rx_ovf_rem == 0 {
-            min_fixed = min_fixed.min(self.uart.rx_fixed_rem);
-        }
-        if min_fixed != u64::MAX {
-            return Some(min_fixed.max(1)); // 至少 1 个周期，让 sync_timers 能推进
-        }
-
-        let mut min_ovf = u32::MAX;
-        if self.uart.tx_active {
-            min_ovf = min_ovf.min(self.uart.tx_ovf_rem);
-        }
-        if self.uart.rx_active {
-            min_ovf = min_ovf.min(self.uart.rx_ovf_rem);
-        }
-        if min_ovf == 0 || min_ovf == u32::MAX {
-            return None;
-        }
-
-        // 8052：若 Timer 2 作为波特率发生器（TCLK|RCLK=1），用其 16 位周期计算
-        if self.is_timer2_baud_gen() {
+        if use_timer2 {
+            if !self.is_timer2_running() {
+                return None;
+            }
             let rcap2l = self.sfr[(RCAP2L - 0x80) as usize] as u64;
             let rcap2h = self.sfr[(RCAP2H - 0x80) as usize] as u64;
-            let rcap2 = ((rcap2h as u64) << 8) | rcap2l;
+            let rcap2 = (rcap2h << 8) | rcap2l;
             let tl2 = self.sfr[(crate::memory::TL2 - 0x80) as usize] as u64;
             let th2 = self.sfr[(crate::memory::TH2 - 0x80) as usize] as u64;
-            let cur = ((th2 as u64) << 8) | tl2;
+            let cur = (th2 << 8) | tl2;
             let first_ovf = 65536 - cur;
-            let period = 65536 - rcap2; // 恒在 1..=65536
-            return Some(first_ovf + ((min_ovf - 1) as u64) * period);
+            let period = 65536 - rcap2;
+            let t2_ticks = first_ovf + ((ovf_rem - 1) as u64) * period;
+            // Timer 2 波特率模式每 12T 机器周期走 6 ticks，向上取整为机器周期
+            return Some(((t2_ticks + 5) / 6).max(1));
         }
 
-        // 经典 8051：UART Mode 1/3 依赖 Timer 1
-        // Mode 2（自动重装）：每次溢出周期 = 256 - TH1（固定）
-        // Mode 0/1（非重装）：每次溢出周期不固定，需逐个周期推进
-        if !self.is_timer_running(1) {
+        let tmod = self.sfr[(TMOD - 0x80) as usize];
+        if (tmod & 0x03) == 3 || !self.is_timer_running(1) {
             return None;
         }
-        let t1_mode = (self.sfr[(TMOD - 0x80) as usize] >> 4) & 0x03;
+        let t1_mode = (tmod >> 4) & 0x03;
         let tl1 = self.sfr[(TL1 - 0x80) as usize] as u64;
         let th1 = self.sfr[(TH1 - 0x80) as usize] as u64;
 
         match t1_mode {
             2 => {
-                // Mode 2：16 位自动重装，周期恒定为 256 - TH1
                 let first_ovf = 256 - tl1;
-                let period = 256 - th1; // 恒在 1..=256
-                Some(first_ovf + ((min_ovf - 1) as u64) * period)
+                let period = 256 - th1;
+                Some(first_ovf + ((ovf_rem - 1) as u64) * period)
             }
             0 | 1 => {
-                // Mode 0/1（非自动重装）：首次溢出到 0xFFFF/0x1FFF 后回卷至 0
-                // 每个溢出周期不同，保守返回“至少需要 min_ovf 次溢出”的周期数
                 let cur = if t1_mode == 1 {
-                    ((th1 as u64) << 8) | tl1
+                    (th1 << 8) | tl1
                 } else {
-                    ((th1 as u64) << 5) | (tl1 & 0x1F)
+                    (th1 << 5) | (tl1 & 0x1F)
                 };
                 let limit = if t1_mode == 1 { 65536u64 } else { 8192u64 };
                 let first_ovf = limit - cur;
-                // 非重装模式下后续周期均为完整周期（65536 或 8192）
-                let period = limit;
-                Some(first_ovf + ((min_ovf - 1) as u64) * period)
+                Some(first_ovf + ((ovf_rem - 1) as u64) * limit)
             }
-            _ => None, // Mode 3 下 Timer 1 硬件空闲，不驱动 UART
+            _ => None,
         }
+    }
+
+    /// 计算下一次 UART TX 或 RX 完成还需多少机器周期（供 next_event_cycle 调度）
+    pub fn cycles_until_uart_event(&self) -> Option<u64> {
+        if !self.uart.tx_active && !self.uart.rx_active {
+            return None;
+        }
+
+        let mut min_cycles = u64::MAX;
+        if self.uart.tx_active {
+            if self.uart.tx_ovf_rem == 0 {
+                min_cycles = min_cycles.min(self.uart.tx_fixed_rem.max(1));
+            } else if let Some(c) = self.cycles_for_uart_ovfs(self.uart.tx_ovf_rem, self.is_timer2_tx_baud()) {
+                min_cycles = min_cycles.min(c);
+            }
+        }
+        if self.uart.rx_active {
+            if self.uart.rx_ovf_rem == 0 {
+                min_cycles = min_cycles.min(self.uart.rx_fixed_rem.max(1));
+            } else if let Some(c) = self.cycles_for_uart_ovfs(self.uart.rx_ovf_rem, self.is_timer2_rx_baud()) {
+                min_cycles = min_cycles.min(c);
+            }
+        }
+
+        if min_cycles == u64::MAX { None } else { Some(min_cycles) }
     }
 }

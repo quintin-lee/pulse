@@ -4,7 +4,7 @@
 /* XRAM test buffer at 0x2000 */
 #define XRAM_BASE 0x2000
 
-static unsigned char xram_buf[64];
+__xdata static unsigned char xram_buf[64];
 unsigned char *const xram_ptr = (unsigned char *)XRAM_BASE;
 
 unsigned char bit_test(unsigned char v) {

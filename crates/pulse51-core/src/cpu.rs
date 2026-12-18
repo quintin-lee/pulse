@@ -211,6 +211,7 @@ impl Mcu {
         if !self.irq_delay {
             self.check_interrupts();
         } else {
+            self.update_ext_interrupts();
             self.irq_delay = false;
         }
         cycles
