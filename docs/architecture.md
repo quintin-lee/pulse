@@ -22,7 +22,21 @@ Pulse51 是一个用 Rust 编写的 8051 微控制器循环准确仿真器，采
 
 ## 2. 核心模块
 
-### 2.1 `Mcu` (`cpu.rs`)
+### 2.1 `McuProfile` / `McuCore` / `Simulator` 与 `Mcu` (`mcu_profile.rs`, `machine.rs`, `cpu.rs`)
+
+Pulse51 通过三层解耦支持多 MCU 变体及未来新架构扩展：
+
+- **声明式型号注册表 (`mcu_profile.rs`)**：静态注册表 `MCU_PROFILES` 作为前后端唯一事实来源（Single Source of Truth），描述芯片的架构 (`McuArch`)、时钟分频 (`ClockMode`: `12T`/`6T`/`1T`)、内存容量 (`rom_size` / `iram_size` / `xram_size` / `has_external_bus`)、硬件特性开关 (`McuFeatures`: `has_timer2` / `has_upper_iram` / `has_auxr` / `has_1t_timers` / `has_wdt` / `has_dual_dptr`) 与扩展 SFR 表 (`extra_sfrs`)，并提供零外部依赖的 `to_json()` / `profiles_json()`。
+  - 目前内置 6 款型号：`stc89c52rc`（12T，默认）、`stc89c52rc-6t`（6T）、`at89c51`（4KB ROM / 128B IRAM / 无 Timer2）、`at89c52`（8KB ROM / 256B IRAM / 含 Timer2）、`stc12c5a60s2`（1T，支持 `AUXR.T0x12`/`T1x12` 分频与 STC12 SFR）及 `generic-8052`（64KB 满配，兼容 `Mcu::new()`）。
+  - 兼容旧版 `board.json` 型号别名：`"8051"` → `at89c51`、`"8052"` / `"stc89c52"` → `stc89c52rc`、`"mcs51"` → `generic-8052`。
+- **架构无关抽象 (`machine.rs`)**：
+  - `McuCore` trait 收口了复位、HEX 加载、周期执行、源码单步、断点、端口输入、UART 注入、内存读写、按型号感知的反汇编与二进制帧打包。
+  - `Simulator` 门面持有 `Box<dyn McuCore + Send>` 及调试映射 (`DebugMap`) 与最近加载的 HEX 文本，使 `pulse51-wasm` 与 `apps/desktop/src-tauri` 彻底与具体 CPU 结构体解耦，并支持 `select_mcu(model_id)` 保留当前固件热切换型号。
+- **扩展新 MCU 指南**：
+  - **新增同族 8051 衍生芯片**：仅需在 `mcu_profile.rs` 中追加一个静态 `McuProfile` 并注册进 `MCU_PROFILES`，无需改动 WASM / Tauri / 前端代码即可自动出现在界面下拉与 CLI。
+  - **新增全新架构（如 AVR / STM8 / RISC-V）**：在 `McuArch` 增加枚举分支，为新核结构体实现 `McuCore` trait 并在 `create_mcu_core()` 中分发实例化即可。
+
+### 2.1.1 `Mcu` (`cpu.rs`)
 
 8051 CPU 状态机的核心结构体，持有所有寄存器、内存、SFR 及定时器状态。
 
@@ -45,7 +59,7 @@ Pulse51 是一个用 Rust 编写的 8051 微控制器循环准确仿真器，采
 - `run_cycles(budget: u64) -> RunStatus` — 帧批处理，在周期预算内执行多条指令
 - `step_source(dbg, mode, max_ins) -> RunStatus` — C 源码级单步 (步入/步过/跳出)
 - `load_hex(hex: &str) -> Result<usize, HexError>` — 加载 Intel HEX 固件
-- `read_sfr(addr) -> u8` / `write_sfr(addr, val)` — 带定时器同步的 SFR 访问
+- `read_sfr(addr) -> u8` / `write_sfr(addr, val)` — 带定时器同步与型号特性感知（如 `AT89C51` 禁用 Timer 2、`STC12` 支持 `AUXR` 分频与 `AUXR1.DPS` 双 DPTR 切换）的 SFR 访问
 - `peek_sfr(addr) -> u8` — 无副作用的 SFR 只读 (调试器专用)
 
 ### 2.2 操作码分派表 (`opcodes.rs`)

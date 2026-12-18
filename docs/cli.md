@@ -21,8 +21,9 @@ sudo pacman -S sdcc ucsim
 | 子命令 | 用途 | 需要外部工具 |
 |--------|------|--------------|
 | `diff` | 与参考模拟器逐指令差分比对 | sdcc / s51 |
-| `run` | 无头运行 Intel HEX 固件至 while(1) 或周期上限 | 无 |
+| `run` | 无头运行 Intel HEX 固件至 while(1) 或周期上限（支持 `--mcu`） | 无 |
 | `disasm` | 反汇编 Intel HEX 固件的 ROM 内容 | 无 |
+| `mcus` | 列出所有已注册的内置 MCU 型号与硬件参数 | 无 |
 
 ## 3. diff — 差分测试
 
@@ -68,12 +69,13 @@ PASS: 1847 条指令寄存器与周期完全一致 (tests/firmware/alu_stress.ih
 ## 4. run — 无头运行
 
 ```bash
-cargo run -p pulse51-cli -- run <fw.ihx> [--max-cycles N] [--uart-rx "..."]
+cargo run -p pulse51-cli -- run <fw.ihx> [--mcu ID] [--max-cycles N] [--uart-rx "..."]
 ```
 
 | 参数 | 说明 | 默认值 |
 |------|------|--------|
 | `fw.ihx` | Intel HEX 固件文件路径 | 必填 |
+| `--mcu ID` | 指定 MCU 型号（如 `stc89c52rc`、`at89c51`、`stc12c5a60s2`，见 `mcus`） | `generic-8052` |
 | `--max-cycles N` | 最大机器周期数（分批执行，批大小 100 000） | `10000000` |
 | `--uart-rx "..."` | 注入 UART 接收字节（字符串逐字节写入 RX 缓冲） | 无 |
 
