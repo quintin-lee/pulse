@@ -215,6 +215,8 @@ fn sim_load_hex_file(
             if let Ok(content) = std::fs::read_to_string(&target_file) {
                 let mut guard = shared_inner.lock().unwrap();
                 if let Ok(bytes) = guard.sim.load_hex(&content) {
+                    guard.sim.clear_debug_map();
+                    guard.c_source = None;
                     load_companion_debug_info(&mut guard, &target_file);
                     let _ = app_handle.emit(
                         "pulse51://hex-reloaded",
