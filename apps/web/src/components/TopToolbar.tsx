@@ -1,0 +1,264 @@
+import type { McuProfileInfo } from "../backend/index";
+import { BOARD_PRESETS } from "../board/presets";
+import { EXAMPLE_FIRMWARE } from "../examples/firmware";
+import DarkSelect from "./DarkSelect";
+import {
+  IconChevronDown,
+  IconChip,
+  IconCompile,
+  IconFolder,
+  IconPause,
+  IconPlay,
+  IconReset,
+  IconStep,
+} from "./Icons";
+
+export const SPEED_STEPS = [0.1, 0.25, 0.5, 1, 2, 5] as const;
+
+export const CLOCK_PRESETS_HZ = [
+  6_000_000,
+  11_059_200,
+  12_000_000,
+  18_432_000,
+  22_118_400,
+  24_000_000,
+  33_177_600,
+] as const;
+
+export function formatClockMHz(hz: number): string {
+  const mhz = (hz / 1_000_000).toFixed(4).replace(/\.?0+$/, "");
+  return `${mhz} MHz`;
+}
+
+const PRESET_IDS = Object.keys(BOARD_PRESETS);
+
+interface Props {
+  backendReady: boolean;
+  desktopMode: boolean;
+  running: boolean;
+  exampleId: string;
+  presetId: string | null;
+  mcuProfile: McuProfileInfo | null;
+  clockHz: number;
+  speed: number;
+  cdbLoaded: boolean;
+  onSelectExample: (id: string) => void;
+  onOpenFirmware: () => void;
+  onCompileC: () => void;
+  onSelectBoard: (id: string) => void;
+  onOpenMcuPicker: () => void;
+  onClockHzChange: (hz: number) => void;
+  onPlay: () => void;
+  onPause: () => void;
+  onStep: () => void;
+  onReset: () => void;
+  onSpeedChange: (v: number) => void;
+}
+
+export default function TopToolbar({
+  backendReady,
+  desktopMode,
+  running,
+  exampleId,
+  presetId,
+  mcuProfile,
+  clockHz,
+  speed,
+  cdbLoaded,
+  onSelectExample,
+  onOpenFirmware,
+  onCompileC,
+  onSelectBoard,
+  onOpenMcuPicker,
+  onClockHzChange,
+  onPlay,
+  onPause,
+  onStep,
+  onReset,
+  onSpeedChange,
+}: Props) {
+  const clockOptions = (() => {
+    const list = [...CLOCK_PRESETS_HZ] as number[];
+    if (clockHz > 0 && !list.includes(clockHz)) {
+      list.push(clockHz);
+      list.sort((a, b) => a - b);
+    }
+    return list.map((hz) => ({
+      value: String(hz),
+      label: formatClockMHz(hz),
+      title: `设置系统晶振频率为 ${hz.toLocaleString()} Hz`,
+    }));
+  })();
+
+  const modeColor =
+    mcuProfile?.clockMode === "1T"
+      ? "#38bdf8"
+      : mcuProfile?.clockMode === "6T"
+      ? "#f59e0b"
+      : "#94a3b8";
+
+  return (
+    <header className="top-toolbar">
+      {/* 1. 项目 / 固件加载组 */}
+      <div className="toolbar-group">
+        <DarkSelect
+          value={exampleId}
+          onChange={onSelectExample}
+          disabled={!backendReady}
+          width={182}
+          title="加载内置经典 C 示例固件（含源码与 .cdb）"
+          options={[
+            { value: "", label: "选择示例固件…" },
+            ...EXAMPLE_FIRMWARE.map((ex) => ({
+              value: ex.id,
+              label: ex.name,
+              title: ex.description,
+            })),
+          ]}
+        />
+        <button
+          type="button"
+          className="btn btn-purple"
+          onClick={onOpenFirmware}
+          disabled={!backendReady}
+          title={
+            desktopMode
+              ? "打开本地 .hex/.ihx 固件（开启变更热重载）"
+              : "选择本地 .hex/.ihx/.cdb/.c/.json 文件"
+          }
+        >
+          <IconFolder size={13} />
+          <span>加载固件</span>
+        </button>
+        {desktopMode && (
+          <button
+            type="button"
+            className="btn btn-sky"
+            onClick={onCompileC}
+            disabled={!backendReady}
+            title="调用本地 sdcc --debug 编译 .c 并自动加载"
+          >
+            <IconCompile size={13} />
+            <span>编译 .c</span>
+          </button>
+        )}
+      </div>
+
+      <span className="toolbar-divider" />
+
+      {/* 2. 硬件配置组：板卡 + MCU 弹窗按钮 + 晶振频率 */}
+      <div className="toolbar-group">
+        <DarkSelect
+          value={presetId ?? ""}
+          placeholder="自定义板卡"
+          onChange={onSelectBoard}
+          disabled={!backendReady}
+          minWidth={172}
+          title="切换虚拟外设实验板卡预设"
+          options={PRESET_IDS.map((id) => ({
+            value: id,
+            label: BOARD_PRESETS[id].name,
+          }))}
+        />
+        <button
+          type="button"
+          className="btn btn-mcu"
+          onClick={onOpenMcuPicker}
+          disabled={!backendReady}
+          title="打开 MCU 型号与硬件规格选择面板（保留当前固件）"
+        >
+          <IconChip size={13} />
+          <span>{mcuProfile ? mcuProfile.name : "选择 MCU"}</span>
+          {mcuProfile && (
+            <span
+              style={{
+                padding: "1px 5px",
+                borderRadius: 4,
+                fontSize: 10,
+                fontWeight: 600,
+                background: "rgba(56, 189, 248, 0.14)",
+                color: modeColor,
+              }}
+            >
+              {mcuProfile.clockMode}
+            </span>
+          )}
+          <IconChevronDown size={12} />
+        </button>
+        <DarkSelect
+          value={String(clockHz)}
+          onChange={(v) => {
+            const hz = Number(v);
+            if (Number.isFinite(hz) && hz > 0) onClockHzChange(hz);
+          }}
+          disabled={!backendReady}
+          width={114}
+          title="在线调整系统晶振频率（影响定时时间与 UART 波特率）"
+          options={clockOptions}
+        />
+      </div>
+
+      <div className="toolbar-spacer" />
+
+      {/* 3. 仿真控制与全局倍速 */}
+      <div className="toolbar-group">
+        <button
+          type="button"
+          className="btn btn-success"
+          onClick={onPlay}
+          disabled={!backendReady || running}
+          title="运行 (F5)"
+        >
+          <IconPlay size={12} />
+          <span>运行</span>
+        </button>
+        <button
+          type="button"
+          className="btn btn-danger"
+          onClick={onPause}
+          disabled={!backendReady || !running}
+          title="暂停 (F5)"
+        >
+          <IconPause size={12} />
+          <span>暂停</span>
+        </button>
+        <button
+          type="button"
+          className="btn btn-primary"
+          onClick={onStep}
+          disabled={!backendReady || running}
+          title={cdbLoaded ? "源码步过 (F10)" : "单条指令步进 (F10)"}
+        >
+          <IconStep size={12} />
+          <span>单步</span>
+        </button>
+        <button
+          type="button"
+          className="btn btn-ghost"
+          onClick={onReset}
+          disabled={!backendReady}
+          title="复位 MCU 与外设 (Shift+F5)"
+        >
+          <IconReset size={12} />
+          <span>复位</span>
+        </button>
+        <DarkSelect
+          value={String(speed)}
+          onChange={(v) => {
+            const next = Number(v);
+            if (Number.isFinite(next) && next > 0) onSpeedChange(next);
+          }}
+          disabled={!backendReady}
+          width={78}
+          menuAlign="right"
+          title="全局仿真时间倍率（不影响机器周期精度）"
+          options={SPEED_STEPS.map((s) => ({
+            value: String(s),
+            label: `${s}x`,
+            title: `仿真速度 ${s}x`,
+          }))}
+        />
+      </div>
+    </header>
+  );
+}

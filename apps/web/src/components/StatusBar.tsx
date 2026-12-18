@@ -1,0 +1,162 @@
+import type { CpuSnapshot, McuProfileInfo } from "../backend/index";
+import { formatMemorySize } from "../backend/mcu";
+import { formatClockMHz } from "./TopToolbar";
+
+interface Props {
+  desktopMode: boolean;
+  running: boolean;
+  status: string;
+  snapshot: CpuSnapshot | null;
+  mcuProfile: McuProfileInfo | null;
+  clockHz: number;
+  cyclesPerMachine: number;
+  speed: number;
+  fps: number;
+  stepDeltaCycles: number;
+  onOpenMcuPicker: () => void;
+}
+
+export default function StatusBar({
+  desktopMode,
+  running,
+  status,
+  snapshot,
+  mcuProfile,
+  clockHz,
+  cyclesPerMachine,
+  speed,
+  fps,
+  stepDeltaCycles,
+  onOpenMcuPicker,
+}: Props) {
+  const isBpHit = snapshot?.status === 1 && !running;
+  const dotColor = running ? "#22c55e" : isBpHit ? "#ef4444" : "#f59e0b";
+  const stateLabel = running ? "运行中" : isBpHit ? "断点命中" : "已暂停";
+
+  const pcHex = snapshot
+    ? `0x${snapshot.pc.toString(16).toUpperCase().padStart(4, "0")}`
+    : "0x0000";
+
+  const totalCycles = snapshot ? Number(snapshot.totalCycles) : 0;
+  const equivMs = clockHz > 0 ? totalCycles * ((cyclesPerMachine * 1000) / clockHz) : 0;
+  const equivStr =
+    equivMs < 1000 ? `${equivMs.toFixed(2)} ms` : `${(equivMs / 1000).toFixed(3)} s`;
+
+  const deltaUs =
+    stepDeltaCycles > 0 && clockHz > 0
+      ? (stepDeltaCycles * cyclesPerMachine * 1_000_000) / clockHz
+      : 0;
+  const deltaStr =
+    deltaUs >= 1000 ? `${(deltaUs / 1000).toFixed(2)} ms` : `${deltaUs.toFixed(1)} μs`;
+
+  return (
+    <footer className="status-bar">
+      {/* 左侧：运行态指示 + 最近消息 */}
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 8,
+          minWidth: 0,
+          flex: 1,
+        }}
+      >
+        <span
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 5,
+            color: dotColor,
+            fontWeight: 600,
+            flexShrink: 0,
+          }}
+        >
+          <span
+            className={running ? "status-dot-pulse" : undefined}
+            style={{
+              width: 7,
+              height: 7,
+              borderRadius: "50%",
+              background: dotColor,
+              display: "inline-block",
+            }}
+          />
+          {stateLabel}
+        </span>
+        <span style={{ color: "var(--border-strong)" }}>|</span>
+        <span
+          title={status}
+          style={{
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            whiteSpace: "nowrap",
+            color: "var(--text-secondary)",
+          }}
+        >
+          {status}
+        </span>
+      </div>
+
+      {/* 右侧：关键硬件遥测 */}
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 10,
+          flexShrink: 0,
+          fontFamily: "var(--font-mono)",
+          fontVariantNumeric: "tabular-nums",
+        }}
+      >
+        <span style={{ color: "var(--cyan)" }}>PC {pcHex}</span>
+        <span>周期 {totalCycles.toLocaleString()}</span>
+        {!running && stepDeltaCycles > 0 && (
+          <span
+            title="上次单步推进消耗的机器周期与等效真实时间"
+            style={{
+              padding: "1px 6px",
+              borderRadius: 4,
+              background: "rgba(34, 197, 94, 0.14)",
+              color: "#4ade80",
+              border: "1px solid rgba(34, 197, 94, 0.3)",
+            }}
+          >
+            +{stepDeltaCycles} cyc ({deltaStr})
+          </span>
+        )}
+        <span>{equivStr}</span>
+        <span>{fps} FPS</span>
+        <button
+          type="button"
+          onClick={onOpenMcuPicker}
+          title="点击切换 MCU 型号与查看芯片规格"
+          style={{
+            padding: "1px 7px",
+            borderRadius: 4,
+            background: "var(--bg-elevated)",
+            border: "1px solid var(--border-subtle)",
+            color: "var(--text-primary)",
+            fontSize: 11,
+            fontFamily: "var(--font-sans)",
+            cursor: "pointer",
+          }}
+        >
+          {mcuProfile
+            ? `${mcuProfile.name} (${formatMemorySize(mcuProfile.romSize)}) · ${formatClockMHz(clockHz)} ${cyclesPerMachine}T · ${speed}x`
+            : `${formatClockMHz(clockHz)} ${cyclesPerMachine}T · ${speed}x`}
+        </button>
+        <span
+          style={{
+            padding: "1px 6px",
+            borderRadius: 4,
+            background: desktopMode ? "rgba(14,165,233,0.14)" : "rgba(139,92,246,0.14)",
+            color: desktopMode ? "#38bdf8" : "#c084fc",
+            fontFamily: "var(--font-sans)",
+          }}
+        >
+          {desktopMode ? "Tauri" : "WASM"}
+        </span>
+      </div>
+    </footer>
+  );
+}

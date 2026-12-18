@@ -119,7 +119,7 @@ export default function DisasmPanel({
   };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 6, flex: 1, minHeight: 0 }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 6, flex: 1, minHeight: 0, height: "100%" }}>
       {/* 标题 + 断点管理工具栏 */}
       <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
         <span style={{ fontSize: 13, color: "#94a3b8", flex: 1 }}>
@@ -147,8 +147,7 @@ export default function DisasmPanel({
         ref={scrollRef}
         style={{
           flex: 1,
-          minHeight: 200,
-          maxHeight: 400,
+          minHeight: 0,
           overflowY: "auto",
           background: "#0b0d11",
           border: "1px solid #334155",
