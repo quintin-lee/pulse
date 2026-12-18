@@ -405,25 +405,18 @@ fn compile_with_sdcc(c_path: &str) -> Result<SdccOutput, String> {
     })
 }
 
-/// 一键调用本地 sdcc --debug 编译 C 文件，并自动加载 .ihx 与 .cdb
-#[tauri::command]
-fn sim_compile_and_load_c(
-    c_path: String,
-    state: State<'_, SimState>,
+fn load_sdcc_output(
+    out: SdccOutput,
+    state: &State<'_, SimState>,
 ) -> Result<CompileResult, String> {
-    let SdccOutput {
-        src,
-        ihx_path,
-        hex,
-        cdb,
-        log,
-    } = compile_with_sdcc(&c_path)?;
-
     *state.watcher.lock().unwrap() = None;
     let mut guard = state.inner.lock().unwrap();
-    guard.sim.load_hex(&hex).map_err(|e| format!("{e:?}"))?;
-    guard.sim.load_cdb(&cdb);
-    guard.c_source = Some(src);
+    guard
+        .sim
+        .load_hex(&out.hex)
+        .map_err(|e| format!("{e:?}"))?;
+    guard.sim.load_cdb(&out.cdb);
+    guard.c_source = Some(out.src);
 
     let pc = guard.sim.pc();
     let current_loc = guard.sim.lookup_pc(pc).map(|l| SourceLocDto {
@@ -432,11 +425,70 @@ fn sim_compile_and_load_c(
     });
 
     Ok(CompileResult {
-        ihx_path: ihx_path.to_string_lossy().into_owned(),
+        ihx_path: out.ihx_path.to_string_lossy().into_owned(),
         cdb_loaded: !guard.sim.debug_map().is_empty(),
         current_loc,
-        log,
+        log: out.log,
     })
+}
+
+fn resolve_save_c_target(file_name: &str, file_path: Option<&str>) -> Result<PathBuf, String> {
+    if let Some(p) = file_path {
+        let trimmed = p.trim();
+        if !trimmed.is_empty() {
+            let path = PathBuf::from(trimmed);
+            if path.extension().and_then(|e| e.to_str()) != Some("c") {
+                return Err("目标源码文件必须以 .c 结尾".into());
+            }
+            return Ok(path);
+        }
+    }
+
+    let raw_base = std::path::Path::new(file_name)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("scratch.c");
+    let clean_name = if raw_base.ends_with(".c") && raw_base.len() > 2 {
+        raw_base.to_string()
+    } else {
+        let stem = std::path::Path::new(raw_base)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("scratch");
+        format!("{stem}.c")
+    };
+    let dir = std::env::temp_dir().join("pulse51-scratch");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("创建临时编译目录失败: {e}"))?;
+    Ok(dir.join(clean_name))
+}
+
+/// 一键调用本地 sdcc --debug 编译 C 文件，并自动加载 .ihx 与 .cdb
+#[tauri::command]
+fn sim_compile_and_load_c(
+    c_path: String,
+    state: State<'_, SimState>,
+) -> Result<CompileResult, String> {
+    let out = compile_with_sdcc(&c_path)?;
+    load_sdcc_output(out, &state)
+}
+
+/// 保存编辑器中的 C 源码并立即调用 sdcc 编译加载
+#[tauri::command]
+fn sim_save_and_compile_c(
+    file_name: String,
+    content: String,
+    file_path: Option<String>,
+    state: State<'_, SimState>,
+) -> Result<CompileResult, String> {
+    let target = resolve_save_c_target(&file_name, file_path.as_deref())?;
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("创建源码目录失败: {e}"))?;
+    }
+    std::fs::write(&target, content).map_err(|e| format!("保存 .c 文件失败: {e}"))?;
+    let target_str = target.to_str().ok_or("无效的 .c 文件路径")?;
+    let out = compile_with_sdcc(target_str)?;
+    load_sdcc_output(out, &state)
 }
 
 /// 当前已加载的源码调试信息（源文件全文 + 可设断点行地址表）
@@ -538,6 +590,7 @@ pub fn run() {
             sim_uart_rx,
             sim_disassemble,
             sim_compile_and_load_c,
+            sim_save_and_compile_c,
             sim_toggle_source_breakpoint,
             sim_lookup_pc,
             sim_step_source,
@@ -668,5 +721,20 @@ mod tests {
         let switched = sim.select_mcu("at89c51").expect("切换到 AT89C51");
         assert_eq!(switched.id, "at89c51");
         assert_eq!(sim.pc(), 0);
+    }
+
+    #[test]
+    fn resolve_save_c_target_sanitizes_paths() {
+        let scratch = resolve_save_c_target("../../evil/demo.c", None).unwrap();
+        assert_eq!(scratch.file_name().and_then(|s| s.to_str()), Some("demo.c"));
+        assert!(scratch.to_string_lossy().contains("pulse51-scratch"));
+
+        let renamed = resolve_save_c_target("main", None).unwrap();
+        assert_eq!(renamed.file_name().and_then(|s| s.to_str()), Some("main.c"));
+
+        let explicit_ok = resolve_save_c_target("a.c", Some("/tmp/pulse51-explicit.c")).unwrap();
+        assert_eq!(explicit_ok, PathBuf::from("/tmp/pulse51-explicit.c"));
+
+        assert!(resolve_save_c_target("a.c", Some("/tmp/not_c.txt")).is_err());
     }
 }
