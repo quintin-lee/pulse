@@ -12,9 +12,13 @@ import { formatMemorySize } from "./backend/mcu";
 import { loadBoardFromConfig, type LoadedBoard } from "./board/loader";
 import { BOARD_PRESETS } from "./board/presets";
 import { validateBoardConfig, type BoardConfig } from "./board/schema";
+import { LogicCaptureBuffer } from "./devices/logicCapture";
 import { EXAMPLE_FIRMWARE } from "./examples/firmware";
+import BoardBuilderModal from "./components/BoardBuilderModal";
+import { parseSdccDiagnostics, type SdccDiagnostic } from "./components/cSyntax";
 import DisasmPanel from "./components/DisasmPanel";
 import { IconChevronDown, IconChevronUp, IconClose } from "./components/Icons";
+import LogicAnalyzerDrawer from "./components/LogicAnalyzerDrawer";
 import McuPickerModal from "./components/McuPickerModal";
 import MemoryPanel from "./components/MemoryPanel";
 import PinoutPanel from "./components/PinoutPanel";
@@ -72,9 +76,16 @@ function writeStored(key: string, value: string): void {
   }
 }
 
-/** 从 SDCC .cdb 文本提取各源码文件可设断点的行号集合 */
-function parseCdbValidLines(cdb: string): Map<string, ReadonlySet<number>> {
-  const byFile = new Map<string, Set<number>>();
+/** 从 SDCC .cdb 文本提取各源码文件可设断点行集合、行->首ROM地址映射及 ROM地址->源码位置反向映射 */
+function parseCdbMaps(cdb: string): {
+  validLines: Map<string, ReadonlySet<number>>;
+  lineToAddr: Map<string, Map<number, number>>;
+  addrToLoc: Map<number, { file: string; line: number }>;
+} {
+  const validLines = new Map<string, Set<number>>();
+  const lineToAddr = new Map<string, Map<number, number>>();
+  const addrToLoc = new Map<number, { file: string; line: number }>();
+
   for (const raw of cdb.split("\n")) {
     const line = raw.trim();
     if (!line.startsWith("L:C$")) continue;
@@ -85,15 +96,32 @@ function parseCdbValidLines(cdb: string): Map<string, ReadonlySet<number>> {
     if (parts.length < 2) continue;
     const file = parts[0];
     const lineNo = parseInt(parts[1], 10);
+    const addr = parseInt(line.slice(colon + 1), 16);
     if (!file || !Number.isFinite(lineNo)) continue;
-    let set = byFile.get(file);
+
+    let set = validLines.get(file);
     if (!set) {
       set = new Set<number>();
-      byFile.set(file, set);
+      validLines.set(file, set);
     }
     set.add(lineNo);
+
+    if (Number.isFinite(addr)) {
+      let l2a = lineToAddr.get(file);
+      if (!l2a) {
+        l2a = new Map<number, number>();
+        lineToAddr.set(file, l2a);
+      }
+      const prevAddr = l2a.get(lineNo);
+      if (prevAddr === undefined || addr < prevAddr) {
+        l2a.set(lineNo, addr);
+      }
+      if (!addrToLoc.has(addr)) {
+        addrToLoc.set(addr, { file, line: lineNo });
+      }
+    }
   }
-  return byFile;
+  return { validLines, lineToAddr, addrToLoc };
 }
 
 export default function App() {
@@ -107,6 +135,7 @@ export default function App() {
   const [mcuProfiles, setMcuProfiles] = useState<McuProfileInfo[]>([]);
   const [mcuProfile, setMcuProfile] = useState<McuProfileInfo | null>(null);
   const [mcuModalOpen, setMcuModalOpen] = useState(false);
+  const [boardBuilderOpen, setBoardBuilderOpen] = useState(false);
 
   const [presetId, setPresetId] = useState<string | null>(null);
   const [activeBoardConfig, setActiveBoardConfig] = useState<BoardConfig | null>(null);
@@ -139,7 +168,9 @@ export default function App() {
   const [bottomCollapsed, setBottomCollapsed] = useState(() =>
     readStoredBool(STORAGE_KEYS.bottomCollapsed, false),
   );
+  const [bottomTab, setBottomTab] = useState<"disasm" | "logic">("disasm");
   const [draggingSplit, setDraggingSplit] = useState<"v" | "h" | null>(null);
+  const [logicRev, setLogicRev] = useState(0);
 
   /** 启用中的断点地址集合 */
   const [breakpoints, setBreakpoints] = useState<ReadonlySet<number>>(new Set());
@@ -154,11 +185,21 @@ export default function App() {
   /** C 源码调试状态 */
   const [cSource, setCSource] = useState("");
   const [cFile, setCFile] = useState("");
-  const [sourceFiles, setSourceFiles] = useState<Array<{ name: string; text: string }>>([]);
+  const [sourceFiles, setSourceFiles] = useState<Array<{ name: string; path?: string | null; text: string }>>([]);
   const [cdbLoaded, setCdbLoaded] = useState(false);
   const [validSourceLines, setValidSourceLines] = useState<Map<string, ReadonlySet<number>>>(new Map());
+  const [lineToAddrMap, setLineToAddrMap] = useState<Map<string, Map<number, number>>>(new Map());
+  const [addrToLoc, setAddrToLoc] = useState<Map<number, { file: string; line: number }>>(new Map());
+  const [diagnostics, setDiagnostics] = useState<SdccDiagnostic[]>([]);
+  const [compiling, setCompiling] = useState(false);
+  const [sourceFocusReq, setSourceFocusReq] = useState<{ file: string; line: number; seq: number } | null>(null);
 
   const desktopMode = isTauriEnv();
+  const logicCaptureRef = useRef(new LogicCaptureBuffer());
+  const bottomTabRef = useRef<"disasm" | "logic">(bottomTab);
+  const bottomCollapsedRef = useRef<boolean>(bottomCollapsed);
+  bottomTabRef.current = bottomTab;
+  bottomCollapsedRef.current = bottomCollapsed;
   const prevStepCyclesRef = useRef<number | null>(null);
   const lastCyclesRef = useRef<number>(0);
   const frameCountRef = useRef(0);
@@ -270,6 +311,8 @@ export default function App() {
       setActiveBoardConfig(config);
       setPresetId(id);
       setRunning(false);
+      logicCaptureRef.current.reset();
+      setLogicRev((r) => r + 1);
       setFirmwareRev((r) => r + 1);
 
       const mcuLabel = activeProfile ? activeProfile.name : config.mcu.model;
@@ -326,6 +369,8 @@ export default function App() {
         clearAllBpsOnReload();
         setMcuProfile(profile);
         setMcuModalOpen(false);
+        logicCaptureRef.current.reset();
+        setLogicRev((r) => r + 1);
         setFirmwareRev((r) => r + 1);
 
         const msg = `已切换 MCU: ${profile.name} (${profile.clockMode}, ${formatClockMHz(targetClock)}, ${formatMemorySize(profile.romSize)} ROM / ${formatMemorySize(profile.iramSize)} IRAM)`;
@@ -395,7 +440,7 @@ export default function App() {
     [applyBoardConfig, pushToast],
   );
 
-  /** 桌面端：同步后端 .cdb 解析出的多文件源码列表 */
+  /** 桌面端：同步后端 .cdb 解析出的多文件源码列表与地址映射 */
   const refreshDesktopDebugInfo = useCallback(async (sim: SimulatorBackend): Promise<boolean> => {
     if (!sim.getDebugInfo) return false;
     try {
@@ -405,13 +450,23 @@ export default function App() {
           (f): f is { name: string; path: string | null; text: string; lines: [number, number][] } =>
             Boolean(f.text),
         )
-        .map((f) => ({ name: f.name, text: f.text }));
+        .map((f) => ({ name: f.name, path: f.path, text: f.text }));
       setSourceFiles(loadedFiles);
       const validMap = new Map<string, ReadonlySet<number>>();
+      const l2aMap = new Map<string, Map<number, number>>();
+      const a2lMap = new Map<number, { file: string; line: number }>();
       for (const f of info.files) {
         validMap.set(f.name, new Set(f.lines.map(([ln]) => ln)));
+        const fileL2a = new Map<number, number>();
+        for (const [ln, addr] of f.lines) {
+          fileL2a.set(ln, addr);
+          if (!a2lMap.has(addr)) a2lMap.set(addr, { file: f.name, line: ln });
+        }
+        l2aMap.set(f.name, fileL2a);
       }
       setValidSourceLines(validMap);
+      setLineToAddrMap(l2aMap);
+      setAddrToLoc(a2lMap);
       if (loadedFiles.length > 0) {
         setCFile(loadedFiles[0].name);
         setCSource(loadedFiles[0].text);
@@ -437,11 +492,16 @@ export default function App() {
         clearAllBpsOnReload();
         setSourceFiles([]);
         setValidSourceLines(new Map());
+        setLineToAddrMap(new Map());
+        setAddrToLoc(new Map());
+        setDiagnostics([]);
         setCSource("");
         setCFile("");
         setCompileLog(null);
         setStepDeltaCycles(0);
         prevStepCyclesRef.current = null;
+        logicCaptureRef.current.reset();
+        setLogicRev((r) => r + 1);
         const hasCdb = await refreshDesktopDebugInfo(sim);
         setFirmwareRev((r) => r + 1);
         const fileName = path.split(/[\\/]/).pop() ?? path;
@@ -465,6 +525,8 @@ export default function App() {
       const fileName = cPath.split(/[\\/]/).pop() ?? cPath;
       setStatus(`正在使用 sdcc 编译 ${fileName}…`);
       setCompileLog(null);
+      setDiagnostics([]);
+      setCompiling(true);
       try {
         setRunning(false);
         const res = await sim.compileAndLoadC(cPath);
@@ -473,8 +535,11 @@ export default function App() {
         clearAllBpsOnReload();
         await refreshDesktopDebugInfo(sim);
         setCdbLoaded(res.cdb_loaded);
+        setDiagnostics(parseSdccDiagnostics(res.log));
         setStepDeltaCycles(0);
         prevStepCyclesRef.current = null;
+        logicCaptureRef.current.reset();
+        setLogicRev((r) => r + 1);
         setFirmwareRev((r) => r + 1);
         if (res.log.trim().length > 0) {
           setCompileLog({ title: `SDCC 编译输出 (${fileName})`, ok: true, text: res.log });
@@ -484,13 +549,80 @@ export default function App() {
         pushToast("success", msg);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
+        setDiagnostics(parseSdccDiagnostics(msg));
         setCompileLog({ title: `SDCC 编译失败 (${fileName})`, ok: false, text: msg });
         setStatus(`SDCC 编译失败: ${fileName}（详见编译日志）`);
         pushToast("error", `SDCC 编译失败: ${fileName}`);
+      } finally {
+        setCompiling(false);
       }
     },
     [clearAllBpsOnReload, refreshDesktopDebugInfo, pushToast],
   );
+
+  /** 桌面端内置编辑器：保存当前修改并调用 sdcc 编译加载 */
+  const handleSaveAndCompileC = useCallback(
+    async (fileName: string, content: string, filePath?: string | null): Promise<boolean> => {
+      const sim = simRef.current;
+      if (!sim?.saveAndCompileC) return false;
+      setCompiling(true);
+      setStatus(`正在保存并编译 ${fileName}…`);
+      setCompileLog(null);
+      setDiagnostics([]);
+      try {
+        setRunning(false);
+        const res = await sim.saveAndCompileC(fileName, content, filePath);
+        boardRef.current?.renderer.reset();
+        boardRef.current?.syncInputs();
+        clearAllBpsOnReload();
+        const hasCdb = await refreshDesktopDebugInfo(sim);
+        if (!hasCdb) {
+          setCFile(fileName);
+          setCSource(content);
+          setSourceFiles([{ name: fileName, path: filePath ?? null, text: content }]);
+        }
+        setCdbLoaded(res.cdb_loaded);
+        setDiagnostics(parseSdccDiagnostics(res.log));
+        setStepDeltaCycles(0);
+        prevStepCyclesRef.current = null;
+        logicCaptureRef.current.reset();
+        setLogicRev((r) => r + 1);
+        setFirmwareRev((r) => r + 1);
+        if (res.log.trim().length > 0) {
+          setCompileLog({ title: `SDCC 编译输出 (${fileName})`, ok: true, text: res.log });
+        }
+        const msg = `保存并编译成功: ${fileName}${res.cdb_loaded ? " (已更新 .cdb 源码映射)" : ""}`;
+        setStatus(msg);
+        pushToast("success", msg);
+        return true;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setDiagnostics(parseSdccDiagnostics(msg));
+        setCompileLog({ title: `SDCC 编译失败 (${fileName})`, ok: false, text: msg });
+        setStatus(`SDCC 编译失败: ${fileName}（已在源码行标红）`);
+        pushToast("error", `SDCC 编译失败: ${fileName}`);
+        return false;
+      } finally {
+        setCompiling(false);
+      }
+    },
+    [clearAllBpsOnReload, refreshDesktopDebugInfo, pushToast],
+  );
+
+  /** 内置编辑器纯本地更新源码内容（Web 端或新建模板） */
+  const handleSourceChange = useCallback((fileName: string, content: string) => {
+    setCFile(fileName);
+    setCSource(content);
+    setSourceFiles((prev) => {
+      if (prev.length === 0) return [{ name: fileName, text: content }];
+      const exists = prev.some((f) => f.name === fileName);
+      return exists
+        ? prev.map((f) => (f.name === fileName ? { ...f, text: content } : f))
+        : [...prev, { name: fileName, text: content }];
+    });
+    setDiagnostics([]);
+    setStatus(`已更新源码缓冲区: ${fileName}`);
+  }, []);
 
   const handleOpenFirmwareClick = useCallback(async () => {
     const sim = simRef.current;
@@ -540,12 +672,17 @@ export default function App() {
           clearAllBpsOnReload();
           setSourceFiles([]);
           setValidSourceLines(new Map());
+          setLineToAddrMap(new Map());
+          setAddrToLoc(new Map());
+          setDiagnostics([]);
           setCSource("");
           setCFile("");
           setCdbLoaded(false);
           setCompileLog(null);
           setStepDeltaCycles(0);
           prevStepCyclesRef.current = null;
+          logicCaptureRef.current.reset();
+          setLogicRev((r) => r + 1);
           setFirmwareRev((r) => r + 1);
           const msg = `已加载固件: ${file.name}`;
           setStatus(msg);
@@ -562,7 +699,10 @@ export default function App() {
         try {
           const cdbText = await file.text();
           sim.loadCdb(cdbText);
-          setValidSourceLines(parseCdbValidLines(cdbText));
+          const maps = parseCdbMaps(cdbText);
+          setValidSourceLines(maps.validLines);
+          setLineToAddrMap(maps.lineToAddr);
+          setAddrToLoc(maps.addrToLoc);
           setCdbLoaded(true);
           const msg = `已加载调试信息: ${file.name}`;
           setStatus(msg);
@@ -630,18 +770,26 @@ export default function App() {
         clearAllBpsOnReload();
         if (ex.cdbText && sim.loadCdb) {
           sim.loadCdb(ex.cdbText);
-          setValidSourceLines(parseCdbValidLines(ex.cdbText));
+          const maps = parseCdbMaps(ex.cdbText);
+          setValidSourceLines(maps.validLines);
+          setLineToAddrMap(maps.lineToAddr);
+          setAddrToLoc(maps.addrToLoc);
           setCdbLoaded(true);
         } else {
           setValidSourceLines(new Map());
+          setLineToAddrMap(new Map());
+          setAddrToLoc(new Map());
           setCdbLoaded(false);
         }
+        setDiagnostics([]);
         setCFile(ex.sourceFile);
         setCSource(ex.sourceCode);
         setSourceFiles([{ name: ex.sourceFile, text: ex.sourceCode }]);
         setCompileLog(null);
         setStepDeltaCycles(0);
         prevStepCyclesRef.current = null;
+        logicCaptureRef.current.reset();
+        setLogicRev((r) => r + 1);
         setFirmwareRev((r) => r + 1);
         const msg = `已加载示例: ${ex.name} (含 C 源码与 .cdb)`;
         setStatus(msg);
@@ -720,6 +868,8 @@ export default function App() {
     sim.reset();
     boardRef.current?.renderer.reset();
     boardRef.current?.syncInputs();
+    logicCaptureRef.current.reset();
+    setLogicRev((r) => r + 1);
     setRunning(false);
     setJumpAddrBoth(null);
     setFirmwareRev((r) => r + 1);
@@ -766,6 +916,7 @@ export default function App() {
 
   const handleJumpTo = useCallback(
     (addr: number) => {
+      setBottomTab("disasm");
       setJumpAddrBoth(addr);
       if (bottomCollapsed) {
         setBottomCollapsed(false);
@@ -773,6 +924,20 @@ export default function App() {
       }
     },
     [setJumpAddrBoth, bottomCollapsed],
+  );
+
+  /** 反汇编 -> C 源码联动跳转 */
+  const handleJumpToSource = useCallback(
+    (file: string, line: number) => {
+      setRightTab("source");
+      const found = sourceFiles.find((sf) => sf.name === file);
+      if (found && found.name !== cFile) {
+        setCFile(found.name);
+        setCSource(found.text);
+      }
+      setSourceFocusReq({ file, line, seq: Date.now() });
+    },
+    [sourceFiles, cFile],
   );
 
   const handleUartTxBytes = useCallback(
@@ -800,7 +965,7 @@ export default function App() {
   /** 键盘快捷键（模态窗打开时交由模态窗自行处理 Escape） */
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (mcuModalOpen) return;
+      if (mcuModalOpen || boardBuilderOpen) return;
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       const sim = simRef.current;
       if (!sim) return;
@@ -824,7 +989,7 @@ export default function App() {
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [running, cdbLoaded, mcuModalOpen, handlePlay, handlePause, handleReset, handleStep, setJumpAddrBoth]);
+  }, [running, cdbLoaded, mcuModalOpen, boardBuilderOpen, handlePlay, handlePause, handleReset, handleStep, setJumpAddrBoth]);
 
   /** 断点命中后自动定位反汇编面板 */
   const onBreakpointHit = useCallback(
@@ -847,6 +1012,11 @@ export default function App() {
     const sim = createSimulatorBackend();
     simRef.current = sim;
     sim.speedMultiplier = speed;
+
+    logicCaptureRef.current.onTriggerHit = (cyc) => {
+      setLogicRev((r) => r + 1);
+      pushToast("info", `逻辑分析仪触发命中并冻结 (cycle ${cyc.toLocaleString()})`);
+    };
 
     sim.onReady = () => {
       setStatus("就绪");
@@ -886,6 +1056,10 @@ export default function App() {
         prevStepCyclesRef.current = null;
       }
       setLastSnapshot(payload.snapshot);
+      logicCaptureRef.current.pushFrame(payload);
+      if (!bottomCollapsedRef.current && bottomTabRef.current === "logic") {
+        setLogicRev((r) => r + 1);
+      }
       if (boardRef.current) {
         boardRef.current.renderer.onFrame(payload);
       }
@@ -1010,6 +1184,7 @@ export default function App() {
         onOpenFirmware={() => void handleOpenFirmwareClick()}
         onCompileC={() => void handleCompileCClick()}
         onSelectBoard={(id) => void loadBoard(id)}
+        onOpenBoardBuilder={() => setBoardBuilderOpen(true)}
         onOpenMcuPicker={() => setMcuModalOpen(true)}
         onClockHzChange={handleClockHzChange}
         onPlay={handlePlay}
@@ -1123,28 +1298,66 @@ export default function App() {
             style={{ height: bottomCollapsed ? 30 : bottomHeight }}
           >
             <div className="bottom-drawer-header">
-              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <strong style={{ color: "var(--cyan)", fontSize: 12 }}>反汇编窗口</strong>
-                <span
+              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => {
+                    setBottomTab("disasm");
+                    if (bottomCollapsed) toggleBottomCollapsed();
+                  }}
                   style={{
-                    fontFamily: "var(--font-mono)",
-                    fontSize: 11,
-                    color: jumpAddr !== null ? "#fbbf24" : "var(--text-secondary)",
+                    background: bottomTab === "disasm" ? "var(--accent)" : "var(--bg-elevated)",
+                    color: bottomTab === "disasm" ? "#fff" : "var(--text-secondary)",
+                    border: "1px solid transparent",
                   }}
                 >
-                  {jumpAddr !== null ? `查看 0x${activePcHex}` : `PC 0x${activePcHex}`}
-                </span>
-                {breakpoints.size > 0 && (
-                  <span
-                    style={{
-                      padding: "0 6px",
-                      borderRadius: 9,
-                      background: "rgba(239,68,68,0.18)",
-                      color: "#f87171",
-                      fontSize: 10,
-                    }}
-                  >
-                    {breakpoints.size} 断点
+                  反汇编窗口
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => {
+                    setBottomTab("logic");
+                    if (bottomCollapsed) toggleBottomCollapsed();
+                  }}
+                  style={{
+                    background: bottomTab === "logic" ? "var(--accent)" : "var(--bg-elevated)",
+                    color: bottomTab === "logic" ? "#fff" : "var(--text-secondary)",
+                    border: "1px solid transparent",
+                  }}
+                >
+                  多通道逻辑分析仪
+                </button>
+                {bottomTab === "disasm" ? (
+                  <>
+                    <span
+                      style={{
+                        fontFamily: "var(--font-mono)",
+                        fontSize: 11,
+                        color: jumpAddr !== null ? "#fbbf24" : "var(--text-secondary)",
+                        marginLeft: 4,
+                      }}
+                    >
+                      {jumpAddr !== null ? `查看 0x${activePcHex}` : `PC 0x${activePcHex}`}
+                    </span>
+                    {breakpoints.size > 0 && (
+                      <span
+                        style={{
+                          padding: "0 6px",
+                          borderRadius: 9,
+                          background: "rgba(239,68,68,0.18)",
+                          color: "#f87171",
+                          fontSize: 10,
+                        }}
+                      >
+                        {breakpoints.size} 断点
+                      </span>
+                    )}
+                  </>
+                ) : (
+                  <span style={{ fontSize: 11, color: "var(--text-muted)", marginLeft: 4 }}>
+                    P0–P3 全端口边沿采样 · 滚轮缩放 · 左键设 A/B 游标测频
                   </span>
                 )}
               </div>
@@ -1152,7 +1365,7 @@ export default function App() {
                 type="button"
                 className="btn btn-ghost btn-sm"
                 onClick={toggleBottomCollapsed}
-                title={bottomCollapsed ? "展开反汇编" : "收起反汇编"}
+                title={bottomCollapsed ? "展开底部面板" : "收起底部面板"}
               >
                 {bottomCollapsed ? <IconChevronUp size={12} /> : <IconChevronDown size={12} />}
                 <span>{bottomCollapsed ? "展开" : "收起"}</span>
@@ -1161,17 +1374,30 @@ export default function App() {
 
             {!bottomCollapsed && backend && (
               <div className="bottom-drawer-body">
-                <DisasmPanel
-                  backend={backend}
-                  snapshot={lastSnapshot}
-                  running={running}
-                  revision={firmwareRev}
-                  breakpoints={breakpoints}
-                  onToggleBreakpoint={toggleBreakpoint}
-                  onClearBreakpoints={clearBreakpoints}
-                  onJumpTo={handleJumpTo}
-                  jumpAddr={jumpAddr}
-                />
+                {bottomTab === "disasm" ? (
+                  <DisasmPanel
+                    backend={backend}
+                    snapshot={lastSnapshot}
+                    running={running}
+                    revision={firmwareRev}
+                    breakpoints={breakpoints}
+                    onToggleBreakpoint={toggleBreakpoint}
+                    onClearBreakpoints={clearBreakpoints}
+                    onJumpTo={handleJumpTo}
+                    jumpAddr={jumpAddr}
+                    addrToLoc={addrToLoc}
+                    onJumpToSource={handleJumpToSource}
+                  />
+                ) : (
+                  <LogicAnalyzerDrawer
+                    capture={logicCaptureRef.current}
+                    revision={logicRev}
+                    clockHz={clockHz}
+                    cyclesPerMachine={cyclesPerMachine}
+                    boardConfig={activeBoardConfig}
+                    mcuProfile={mcuProfile}
+                  />
+                )}
               </div>
             )}
           </div>
@@ -1316,8 +1542,16 @@ export default function App() {
                   onSelectFile={handleSelectSourceFile}
                   cdbLoaded={cdbLoaded}
                   validLines={validSourceLines.get(cFile)}
+                  lineToAddr={lineToAddrMap.get(cFile)}
+                  focusRequest={sourceFocusReq}
+                  diagnostics={diagnostics}
+                  desktopMode={desktopMode}
+                  compiling={compiling}
                   bpResetRev={bpResetRev}
                   onSyncBreakpoint={syncBreakpointSet}
+                  onJumpToDisasm={handleJumpTo}
+                  onSaveAndCompile={handleSaveAndCompileC}
+                  onSourceChange={handleSourceChange}
                 />
               )}
             </div>
@@ -1372,6 +1606,12 @@ export default function App() {
                   <strong>芯片引脚与连线：</strong> 在“芯片引脚”标签页查看实时 DIP-40 电平、板卡外设连线映射，支持悬停外设高亮引脚及暂停态翻转端口 Latch 位
                 </li>
                 <li>
+                  <strong>C 源码编辑与双向联动：</strong> “源码”页支持语法高亮、内置编辑器（桌面端 Ctrl+S 保存并用 sdcc 编译重载、Web 端应用/导出 .c），点击行末地址可跳反汇编，点击反汇编行源码标签可跳回 C 行
+                </li>
+                <li>
+                  <strong>多通道逻辑分析仪与板卡编辑器：</strong> 底部抽屉可切换跨端口多通道波形采集（支持边沿触发与 A/B 游标测频）；顶部“编辑板卡”支持可视化拖拽编排外设并导出 board.json
+                </li>
+                <li>
                   <strong>虚拟外设：</strong> led-array、seven-seg-4、lcd1602、matrix-keypad、push-buttons、dip-switch、buzzer、logic-analyzer（滚轮缩放时间轴）
                 </li>
                 <li>
@@ -1410,6 +1650,17 @@ export default function App() {
         currentClockHz={clockHz}
         onClose={() => setMcuModalOpen(false)}
         onApply={(modelId, customClockHz) => void handleSelectMcu(modelId, customClockHz)}
+      />
+
+      <BoardBuilderModal
+        open={boardBuilderOpen}
+        initialConfig={activeBoardConfig}
+        onClose={() => setBoardBuilderOpen(false)}
+        onApply={(cfg) => {
+          setBoardBuilderOpen(false);
+          void applyBoardConfig(cfg, null);
+          pushToast("success", `已应用自定义板卡: ${cfg.name}`);
+        }}
       />
 
       {toast && toastStyle && (

@@ -10,6 +10,7 @@ import {
   IconPause,
   IconPlay,
   IconReset,
+  IconSliders,
   IconStep,
 } from "./Icons";
 
@@ -46,6 +47,7 @@ interface Props {
   onOpenFirmware: () => void;
   onCompileC: () => void;
   onSelectBoard: (id: string) => void;
+  onOpenBoardBuilder: () => void;
   onOpenMcuPicker: () => void;
   onClockHzChange: (hz: number) => void;
   onPlay: () => void;
@@ -69,6 +71,7 @@ export default function TopToolbar({
   onOpenFirmware,
   onCompileC,
   onSelectBoard,
+  onOpenBoardBuilder,
   onOpenMcuPicker,
   onClockHzChange,
   onPlay,
@@ -160,6 +163,16 @@ export default function TopToolbar({
             label: BOARD_PRESETS[id].name,
           }))}
         />
+        <button
+          type="button"
+          className="btn btn-ghost"
+          onClick={onOpenBoardBuilder}
+          disabled={!backendReady}
+          title="可视化拖拽编排外设、编辑引脚映射与导入导出 board.json"
+        >
+          <IconSliders size={13} />
+          <span>编辑板卡</span>
+        </button>
         <button
           type="button"
           className="btn btn-mcu"
