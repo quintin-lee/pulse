@@ -279,6 +279,35 @@ fn sim_set_mcu_model(model_id: String, state: State<'_, SimState>) -> Result<Str
     Ok(profile.to_json())
 }
 
+/// 设置晶振频率（Hz）：外部总线器件据此换算 µs 时隙与 RTC 走时
+#[tauri::command]
+fn sim_set_clock_hz(hz: u32, state: State<'_, SimState>) {
+    state.inner.lock().unwrap().sim.set_clock_hz(hz);
+}
+
+/// 替换全部外部总线器件：换行分隔，行序即器件索引；空串 = 卸载
+#[tauri::command]
+fn sim_set_bus_devices(spec: String, state: State<'_, SimState>) {
+    state.inner.lock().unwrap().sim.set_bus_devices(&spec);
+}
+
+/// 设置外部总线器件参数
+#[tauri::command]
+fn sim_set_bus_device_param(index: usize, key: String, value: f64, state: State<'_, SimState>) {
+    state
+        .inner
+        .lock()
+        .unwrap()
+        .sim
+        .set_bus_device_param(index, &key, value);
+}
+
+/// 查询外部总线器件状态串
+#[tauri::command]
+fn sim_get_bus_device_state(index: usize, state: State<'_, SimState>) -> String {
+    state.inner.lock().unwrap().sim.bus_device_state(index)
+}
+
 /// 读取拖入窗口的 board.json（仅允许 .json 扩展名，上限 1 MiB）
 #[tauri::command]
 fn sim_read_board_json(path: String) -> Result<String, String> {
@@ -582,6 +611,10 @@ pub fn run() {
             sim_list_mcu_profiles,
             sim_get_mcu_profile,
             sim_set_mcu_model,
+            sim_set_clock_hz,
+            sim_set_bus_devices,
+            sim_set_bus_device_param,
+            sim_get_bus_device_state,
             sim_read_board_json,
             sim_run_frame,
             sim_step,

@@ -82,6 +82,12 @@ export interface SimulatorBackend {
   getMcuProfile(): Promise<McuProfileInfo>;
   /** 切换当前仿真内核 MCU 型号 */
   setMcuModel(modelId: string): Promise<McuProfileInfo>;
+  /** 挂载/替换核心总线器件（换行分隔，空串卸载） */
+  setBusDevices(spec: string): void;
+  /** 设置总线器件参数（如 temp_mc / epoch / clear） */
+  setBusDeviceParam(index: number, key: string, value: number): void;
+  /** 查询总线器件当前状态串 */
+  getBusDeviceState(index: number): Promise<string>;
 
   dispose(): void;
 }

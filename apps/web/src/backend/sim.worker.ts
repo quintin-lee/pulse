@@ -129,6 +129,18 @@ function dispatchCommand(cmd: WorkerCommand) {
         }
         break;
       }
+      case "setClockHz":
+        sim.set_clock_hz(cmd.hz);
+        break;
+      case "setBusDevices":
+        sim.set_bus_devices(cmd.spec);
+        break;
+      case "setBusDeviceParam":
+        sim.set_bus_device_param(cmd.index, cmd.key, cmd.value);
+        break;
+      case "getBusDeviceState":
+        post({ type: "busDeviceState", reqId: cmd.reqId, state: sim.get_bus_device_state(cmd.index) });
+        break;
     }
   } catch (err) {
     post({ type: "error", message: String(err) });
