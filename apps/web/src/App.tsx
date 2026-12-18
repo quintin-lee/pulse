@@ -6,6 +6,7 @@ import { validateBoardConfig, type BoardConfig } from "./board/schema";
 import { EXAMPLE_FIRMWARE, type ExampleFirmware } from "./examples/firmware";
 import RegisterPanel from "./components/RegisterPanel";
 import DisasmPanel from "./components/DisasmPanel";
+import MemoryPanel from "./components/MemoryPanel";
 
 const PRESET_IDS = Object.keys(BOARD_PRESETS);
 
@@ -450,7 +451,7 @@ export default function App() {
         )}
       </div>
 
-      {/* 右侧：寄存器面板 + 说明 */}
+      {/* 右侧：寄存器面板 + 内存查看器 + 说明 */}
       <div style={{ width: 340, padding: 16, borderLeft: "1px solid #334155", background: "#161b22", overflow: "auto", display: "flex", flexDirection: "column", gap: 16 }}>
         <h2 style={{ fontSize: 16, margin: 0, color: "#38bdf8" }}>寄存器监视器</h2>
         {backend && (
@@ -461,6 +462,16 @@ export default function App() {
             onSpeedChange={setSpeed}
           />
         )}
+        <div style={{ borderTop: "1px solid #334155", paddingTop: 12 }}>
+          <h2 style={{ fontSize: 14, margin: "0 0 8px", color: "#38bdf8" }}>内存查看器</h2>
+          {backend && (
+            <MemoryPanel
+              backend={backend}
+              snapshot={lastSnapshot}
+              running={running}
+            />
+          )}
+        </div>
         <div style={{ borderTop: "1px solid #334155", paddingTop: 12 }}>
           <h2 style={{ fontSize: 14, margin: "0 0 8px", color: "#38bdf8" }}>说明</h2>
           <ul style={{ fontSize: 12, color: "#cbd5e1", lineHeight: "1.6", margin: 0, paddingLeft: 16 }}>

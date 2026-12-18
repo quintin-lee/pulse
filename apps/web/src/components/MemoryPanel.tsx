@@ -1,0 +1,383 @@
+import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import type { CpuSnapshot, SimulatorBackend } from "../backend/index";
+
+type MemSpace = "iram" | "sfr" | "xram" | "rom";
+
+const SPACES: MemSpace[] = ["iram", "sfr", "xram", "rom"];
+const SPACE_LABELS: Record<MemSpace, string> = {
+  iram: "IRAM (256B)",
+  sfr:  "SFR (128B)",
+  xram: "XRAM (64KB)",
+  rom:  "ROM (64KB)",
+};
+const PAGE_SIZE = 256;
+const COLS = 16;
+
+/** 把字节数组渲染为 16 列 Hex + ASCII 的一行 */
+interface HexRow {
+  addr: number;
+  hexCells: string[];  // 16 个 2 字符 hex
+  ascii: string;       // 16 个可打印 ASCII（不可打印 → '·'）
+}
+
+function buildRows(data: Uint8Array, baseAddr: number): HexRow[] {
+  const rows: HexRow[] = [];
+  for (let r = 0; r * COLS < data.length; r++) {
+    const start = r * COLS;
+    const hexCells: string[] = [];
+    let ascii = "";
+    for (let c = 0; c < COLS; c++) {
+      const i = start + c;
+      const b = i < data.length ? data[i] : 0;
+      hexCells.push(b.toString(16).toUpperCase().padStart(2, "0"));
+      ascii += b >= 0x20 && b < 0x7f ? String.fromCharCode(b) : "·";
+    }
+    rows.push({ addr: baseAddr + start, hexCells, ascii });
+  }
+  return rows;
+}
+
+const fmtAddr4 = (a: number) => a.toString(16).toUpperCase().padStart(4, "0");
+const fmtAddr6 = (a: number) => a.toString(16).toUpperCase().padStart(6, "0");
+
+interface Props {
+  backend: SimulatorBackend;
+  snapshot: CpuSnapshot | null;
+  running: boolean;
+}
+
+export default function MemoryPanel({ backend, snapshot, running }: Props) {
+  const [space, setSpace] = useState<MemSpace>("xram");
+  const [page, setPage] = useState(0);
+  const [data, setData] = useState<Uint8Array | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [editingAddr, setEditingAddr] = useState<number | null>(null);
+  const [editVal, setEditVal] = useState("");
+  const [jumpAddr, setJumpAddr] = useState("");
+
+  // IRAM/SFR 直接来自 snapshot（实时，无异步）
+  const iramData = snapshot?.iram ?? null;
+  const sfrData  = snapshot?.sfr  ?? null;
+
+  // 当前 SP 值（IRAM 视图中高亮栈顶）
+  // SFR array: offset 0 → 0x80, SP at 0x81 → index 1
+  const spActual = snapshot ? (snapshot.sfr[0x81 - 0x80]) : 0;
+
+  // 当前寄存器组 bank（PSW 0x8D → SFR offset 0x8D-0x80=0x0D）
+  const psw = snapshot ? (snapshot.sfr[0x8D - 0x80]) : 0;
+  const bank = (psw >> 3) & 3;
+
+  /** XRAM / ROM 页数据拉取 */
+  const fetchPage = useCallback(async (sp: MemSpace, pg: number) => {
+    if (sp !== "xram" && sp !== "rom") return;
+    setLoading(true);
+    try {
+      const spaceParam = sp === "rom" ? 0 : 1;
+      const d = await backend.readMemory(spaceParam, pg * PAGE_SIZE, PAGE_SIZE);
+      setData(new Uint8Array(d));
+    } catch {
+      setData(new Uint8Array(PAGE_SIZE));
+    } finally {
+      setLoading(false);
+    }
+  }, [backend]);
+
+  useEffect(() => {
+    if (space === "xram" || space === "rom") void fetchPage(space, page);
+  }, [space, page, fetchPage]);
+
+  /** 单击字节编辑（仅暂停态） */
+  const startEdit = useCallback((addr: number, currentByte: number) => {
+    if (running) return;
+    setEditingAddr(addr);
+    setEditVal(currentByte.toString(16).toUpperCase().padStart(2, "0"));
+  }, [running]);
+
+  const commitEdit = useCallback(async () => {
+    if (editingAddr === null) return;
+    const v = parseInt(editVal, 16);
+    if (Number.isNaN(v) || v < 0 || v > 0xff) {
+      setEditingAddr(null);
+      return;
+    }
+    const sp = space as MemSpace;
+    if (sp === "iram") {
+      // space 0 = IRAM, editingAddr is absolute IRAM addr (0-255)
+      backend.writeRegisterOrMem(0, editingAddr, v);
+    } else if (sp === "sfr") {
+      // space 1 = SFR, editingAddr is absolute SFR addr (0x80-0xFF)
+      backend.writeRegisterOrMem(1, editingAddr, v);
+    } else if (sp === "xram") {
+      // space 2 = XRAM, editingAddr is absolute XRAM addr (0-0xFFFF)
+      backend.writeRegisterOrMem(2, editingAddr, v);
+    }
+    // ROM: 只读，不写
+    setEditingAddr(null);
+    setEditVal("");
+    // 刷新当前页
+    if (sp === "xram" || sp === "rom") {
+      await fetchPage(sp, page);
+    } else {
+      // IRAM/SFR 等下一帧快照自动刷新；也可立即拉快照
+      try { await backend.fetchSnapshot(); } catch { /* ignore */ }
+    }
+  }, [editingAddr, editVal, space, page, backend, fetchPage]);
+
+  /** 地址跳转 */
+  const handleJump = useCallback(() => {
+    const raw = jumpAddr.trim().replace(/^0[xX]/i, "");
+    const v = raw === "" ? 0 : parseInt(raw, 16);
+    if (Number.isNaN(v) || v < 0) return;
+    if (space === "iram") {
+      // IRAM 固定 0-255
+      setPage(0);
+    } else if (space === "sfr") {
+      setPage(0);
+    } else {
+      const pg = Math.min(Math.floor(v / PAGE_SIZE), 255);
+      setPage(pg);
+    }
+    setJumpAddr("");
+  }, [jumpAddr, space]);
+
+  /** 当前显示数据 */
+  let displayData: Uint8Array | null = null;
+  let displayBase = 0;
+  let displaySize = 0;
+  if (space === "iram") {
+    if (!iramData) return <PlaceholderPanel running={running} />;
+    displayData = iramData;
+    displayBase = 0;
+    displaySize = 256;
+  } else if (space === "sfr") {
+    if (!sfrData) return <PlaceholderPanel running={running} />;
+    displayData = sfrData;
+    displayBase = 0x80;
+    displaySize = 128;
+  } else {
+    if (!data) return <PlaceholderPanel running={running} />;
+    displayData = data;
+    displayBase = page * PAGE_SIZE;
+    displaySize = PAGE_SIZE;
+  }
+
+  const rows = buildRows(displayData, displayBase);
+
+  /** 高亮辅助 */
+  const isSpAddr = (addr: number) => space === "iram" && addr === spActual;
+  const isRBank = (addr: number) =>
+    space === "iram" && addr >= bank * 8 && addr < bank * 8 + 8;
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+      {/* Tab 切换栏 */}
+      <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+        {SPACES.map((sp) => (
+          <button
+            key={sp}
+            onClick={() => { setSpace(sp); setPage(0); }}
+            style={{
+              padding: "3px 8px",
+              fontSize: 11,
+              background: space === sp ? "#3b82f6" : "#334155",
+              color: space === sp ? "#fff" : "#94a3b8",
+              border: "none",
+              borderRadius: 4,
+              cursor: "pointer",
+            }}
+          >
+            {SPACE_LABELS[sp]}
+          </button>
+        ))}
+      </div>
+
+      {/* 页导航（XRAM/ROM）+ 地址跳转 */}
+      {(space === "xram" || space === "rom") && (
+        <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+          <button
+            onClick={() => setPage((p) => Math.max(0, p - 1))}
+            disabled={page === 0}
+            style={{
+              padding: "2px 6px", fontSize: 11, background: "#334155",
+              color: page === 0 ? "#475569" : "#cbd5e1",
+              border: "none", borderRadius: 3, cursor: page === 0 ? "default" : "pointer",
+            }}
+          >
+            ◀ 上页
+          </button>
+          <span style={{ fontSize: 11, color: "#94a3b8" }}>
+            页 {page} / 255（{fmtAddr4(page * PAGE_SIZE)}–{fmtAddr4(page * PAGE_SIZE + 255)}）
+          </span>
+          <button
+            onClick={() => setPage((p) => Math.min(255, p + 1))}
+            disabled={page === 255}
+            style={{
+              padding: "2px 6px", fontSize: 11, background: "#334155",
+              color: page === 255 ? "#475569" : "#cbd5e1",
+              border: "none", borderRadius: 3, cursor: page === 255 ? "default" : "pointer",
+            }}
+          >
+            下页 ▶
+          </button>
+          <span style={{ marginLeft: "auto" }} />
+          <input
+            value={jumpAddr}
+            onChange={(e) => setJumpAddr(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && handleJump()}
+            placeholder="hex addr"
+            style={{
+              width: 70, padding: "2px 6px", background: "#0b0d11",
+              border: "1px solid #334155", borderRadius: 3,
+              color: "#e2e8f0", fontSize: 11, fontFamily: "ui-monospace, monospace",
+            }}
+          />
+          <button
+            onClick={handleJump}
+            style={{
+              padding: "2px 8px", background: "#3b82f6", color: "#fff",
+              border: "none", borderRadius: 3, fontSize: 11, cursor: "pointer",
+            }}
+          >
+            Go
+          </button>
+        </div>
+      )}
+
+      {/* IRAM 特殊标记说明 */}
+      {space === "iram" && (
+        <div style={{ fontSize: 11, color: "#64748b" }}>
+          寄存器组 R0-R7 @ {bank * 8}–{bank * 8 + 7}{" "}
+          <span style={{ color: "#f59e0b" }}>SP=0x{spActual.toString(16).padStart(2, "0")}</span>
+        </div>
+      )}
+
+      {/* 表头 */}
+      <div
+        style={{
+          display: "grid",
+          gridTemplateColumns: `${space === "iram" || space === "sfr" ? 5 : 6}ch 16ch 16ch`,
+          gap: "2px 8px",
+          fontSize: 11,
+          color: "#475569",
+          padding: "2px 4px",
+        }}
+      >
+        <span>{space === "xram" || space === "rom" ? "ADDR" : "ADDR"}</span>
+        <span style={{ letterSpacing: 2 }}>00 01 02 03 04 05 06 07 08 09 0A 0B 0C 0D 0E 0F</span>
+        <span>ASCII</span>
+      </div>
+
+      {/* 数据区（可滚动） */}
+      <div
+        style={{
+          overflowY: "auto",
+          maxHeight: space === "xram" || space === "rom" ? 320 : 400,
+          background: "#0b0d11",
+          border: "1px solid #334155",
+          borderRadius: 6,
+          fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+          fontSize: 12,
+          padding: "4px 0",
+        }}
+      >
+        {loading ? (
+          <div style={{ padding: 8, color: "#475569" }}>正在读取…</div>
+        ) : rows.map((row) => (
+          <div
+            key={row.addr}
+            style={{
+              display: "grid",
+              gridTemplateColumns: `${space === "iram" || space === "sfr" ? 5 : 6}ch 1fr 1fr`,
+              gap: "0 8px",
+              padding: "0 4px",
+              lineHeight: 1.4,
+            }}
+          >
+            {/* 地址 */}
+            <span style={{ color: "#64748b" }}>
+              {space === "xram" || space === "rom" ? fmtAddr6(row.addr) : fmtAddr4(row.addr)}
+            </span>
+
+            {/* Hex 单元格 */}
+            <div style={{ display: "flex", gap: 2, flexWrap: "wrap" }}>
+              {row.hexCells.map((hex, ci) => {
+                const cellAddr = row.addr + ci;
+                const isSp = isSpAddr(cellAddr);
+                const isR = isRBank(cellAddr);
+                const isEditing = editingAddr !== null && cellAddr === editingAddr;
+
+                const bg = isSp
+                  ? "rgba(245,158,11,0.25)"
+                  : isR
+                  ? "rgba(59,130,246,0.18)"
+                  : isEditing
+                  ? "rgba(239,68,68,0.25)"
+                  : "transparent";
+
+                const color = isSp ? "#f59e0b" : isR ? "#60a5fa" : isEditing ? "#ef4444" : "#e2e8f0";
+
+                if (isEditing) {
+                  return (
+                    <input
+                      key={ci}
+                      autoFocus
+                      value={editVal}
+                      onChange={(e) => setEditVal(e.target.value)}
+                      onBlur={commitEdit}
+                      onKeyDown={(e) => e.key === "Enter" && commitEdit()}
+                      style={{
+                        width: 28, padding: "0 2px",
+                        background: "#1e293b", border: "1px solid #ef4444",
+                        borderRadius: 2, color: "#ef4444",
+                        fontSize: 11, fontFamily: "inherit", textAlign: "center",
+                      }}
+                    />
+                  );
+                }
+
+                const canEdit = !running && space !== "rom";
+                const cursor = canEdit ? "pointer" : "default";
+                const title = canEdit
+                  ? `点击编辑 ${space === "xram" || space === "rom" ? fmtAddr6(cellAddr) : fmtAddr4(cellAddr)}`
+                  : undefined;
+
+                // 从 hex 字符串反解出字节值（避免 displayData 索引偏移问题）
+                const byteVal = parseInt(hex, 16) & 0xff;
+
+                return (
+                  <span
+                    key={ci}
+                    onClick={() => canEdit && startEdit(cellAddr, byteVal)}
+                    title={title}
+                    style={{
+                      minWidth: 20,
+                      padding: "0 2px",
+                      background: bg,
+                      color,
+                      borderRadius: 2,
+                      cursor,
+                      userSelect: "none",
+                    }}
+                  >
+                    {hex}
+                  </span>
+                );
+              })}
+            </div>
+
+            {/* ASCII 列 */}
+            <span style={{ color: "#64748b", whiteSpace: "pre" }}>{row.ascii}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function PlaceholderPanel({ running }: { running: boolean }) {
+  return (
+    <div style={{ fontSize: 12, color: "#475569", padding: 8 }}>
+      {running ? "运行中 — 内存查看器在暂停后显示" : "等待快照数据…"}
+    </div>
+  );
+}
