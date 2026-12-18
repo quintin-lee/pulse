@@ -84,7 +84,7 @@ Pulse51 解析 SDCC `--debug` 生成的 `.cdb` 文件，在 PC（机器码地址
 | `SourceLoc { file, line }` | C 源码位置（文件名 + 行号） |
 | `SourceStepMode` | 单步模式：`Into` / `Over` / `Out` |
 | `MemSpace` | 变量存储区：`Iram` / `Xram` / `Code` |
-| `GlobalVar { name, space, addr }` | 全局变量地址，供 Watch 窗口实时读取 |
+| `GlobalVar { name, space, addr, size }` | 全局变量地址与字节宽度（1–4B），供 Watch 窗口实时读取 |
 | `DebugMap` | `.cdb` 解析后的 PC↔源码映射表 |
 
 ### 2.3 `.cdb` 文件解析规则
@@ -94,8 +94,8 @@ SDCC `.cdb` 每行以 `L:` 或 `S:` 开头，`DebugMap::parse_cdb` 处理三类�
 | 记录前缀 | 含义 | 示例 |
 |----------|------|------|
 | `L:C$file$line$...$...:ADDR` | C 源码行号 → ROM 地址映射 | `L:C$main.c$18$1$3:004B` |
-| `S:G$name$...:...),D` | 全局变量存储空间 (D=Iram) | `S:G$sink$0$0({...}),D,0,0` |
-| `L:G$name$ADDR` / `L:XG$name$ADDR` | 函数起始 / 结束地址 | `L:G$main$0:0048` |
+| `S:G$name$...({N}...):` | 全局变量存储空间与宽度 (D/E/G=Iram, F=Xram, C=Code；自动过滤 SFR 与函数) | `S:G$sink$0$0({2}SI:U),E,0,0` |
+| `L:G$name$ADDR` / `L:XG$name$ADDR` | 全局函数起始 / 结束地址（同时解析 `L:F` / `L:XF` 支持 `static` 函数） | `L:G$main$0:0048` |
 
 解析后：
 - `addr_lines` 按 ROM 地址升序排列，支持 `partition_point` 二分定位任意 PC 所属的 C 行。

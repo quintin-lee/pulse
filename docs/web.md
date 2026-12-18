@@ -78,7 +78,7 @@ WASM 后端运行在专属 Web Worker 中，避免阻塞主线程渲染：
 
 | 方法 / 回调 | 说明 |
 |------|------|
-| `loadHexText(hex, source)` | 加载 Intel HEX 文本，返回写入字节数的 Promise（解析失败则 reject） |
+| `loadHex(hex)` | 加载 Intel HEX 文本，返回加载完成的 Promise（解析失败则 reject） |
 | `play()` / `pause()` / `isRunning()` | 播放 / 暂停仿真帧循环 |
 | `step()` | 单步执行一条指令（调试用） |
 | `reset()` | 复位仿真器 |
@@ -91,7 +91,7 @@ WASM 后端运行在专属 Web Worker 中，避免阻塞主线程渲染：
 | `lookupPc(pc)` | 查询 PC 对应的 C 源码位置 `file\tline`（无映射则空串） |
 | `toggleSourceBreakpoint(file, line, enabled)` | C 源码行设/取消断点，返回绑定 ROM 地址（0xFFFF 表示无映射） |
 | `stepSource(mode)` | C 源码级单步：0 into / 1 over / 2 out |
-| `getGlobals()` | 获取 .cdb 全局变量表 TSV：`name\tspace\taddr` |
+| `getGlobals()` | 获取 .cdb 全局变量表 TSV：`name\tspace\taddr\tsize` |
 | `disassemble(startPc, count)` | 反汇编指定范围指令，返回 TSV |
 | `fetchSnapshot()` | 按需拉取最新 404B 快照（零周期推进），用于双击改值后局部刷新 |
 | `dispose()` | 释放 Worker / 后端资源 |
@@ -228,15 +228,14 @@ export interface VirtualDevice {
 画布下方的实时反汇编视图，位于左侧主区域，每帧围绕当前 PC 自动重新拉取窗口。
 
 **核心行为**：
-- **自动居中**：每帧 `onFrame` 后以 `snapshot.pc` 为中心，调用 `backend.disassemble(start, 24)` 拉取 TSV 窗口（`BEFORE=6` 行前置 + `AFTER=18` 行后置）。
-- **PC 高亮**：当前 PC 行蓝色背景 + 加粗地址，渲染后自动 `scrollIntoView({ block: "center" })`。
+- **当前 PC 高亮**：以目标地址为锚点，仅当前导反汇编与目标地址边界精准对齐时保留前置指令，避免变长指令错位；运行态下暂停轮询，暂停/单步/命中时立即重拉并定位。
 - **跳转定位**（`jumpAddr`）：手动跳转（点击目标地址链接、输入框 Go、断点命中）时传入 `jumpAddr`，面板围绕该地址渲染而非跟随 PC；`jumpAddr` 为 `null` 时恢复跟随 PC。
 
 **断点管理**：
 - 点击行首红点调用 `backend.setBreakpoint(addr, enabled)`，前端 `breakpoints: Set<number>` 同步维护。
 - 工具栏显示断点计数 + “清除全部”按钮（批量禁用所有已启用断点）。
 - 命中断点时（`snapshot.status === 1`）自动暂停，状态栏显示 `断点命中 PC=0x…`，`jumpAddr` 定位到命中行。
-- 加载新固件 / 切换示例 / `Shift+F5` 复位时自动调用 `clearAllBpsOnReload()` 清除全部断点。
+- 加载新固件 / 切换示例时自动调用 `clearAllBpsOnReload()` 清除全部断点；`Shift+F5` 复位保留断点。
 
 **跳转目标链接**：含 `target` 的指令（跳转/调用/返回地址）显示蓝色下划线 `→XXXX`，点击触发 `onJumpTo(target)` 重新居中窗口。
 
@@ -246,8 +245,9 @@ export interface VirtualDevice {
 | 按键 | 功能 |
 |------|------|
 | `F5` | 运行 / 暂停切换 |
-| `F10` | 单步（`backend.step()`） |
-| `Shift+F5` | 复位 + 清除全部断点 |
+| `F10` | 单步（有 `.cdb` 时执行 C 源码 Step Over，否则单条指令 `backend.step()`） |
+| `F11` / `Shift+F11` | C 源码 Step Into / Step Out（需已加载 `.cdb`） |
+| `Shift+F5` | 复位（保留已设断点并重新同步虚拟板卡输入状态） |
 
 ## 5.7 内存查看器 (`components/MemoryPanel.tsx`)
 
@@ -261,7 +261,7 @@ export interface VirtualDevice {
 | XRAM | 64KB | `backend.readMemory(1, addr, 256)` 分页拉取 | 外部 RAM，支持 256 页翻页 |
 | ROM | 64KB | `backend.readMemory(0, addr, 256)` 分页拉取 | 程序存储器，只读 |
 
-**显示格式**：经典 16 列 Hex + ASCII 视图；地址列对 XRAM/ROM 显示 6 位十六进制，IRAM/SFR 显示 4 位。
+**显示格式**：8 列 Hex + ASCII 视图（适配 340px 侧栏不换行）；地址列对 XRAM/ROM 显示 6 位十六进制，IRAM/SFR 显示 4 位；并在新固件加载与暂停/单步后自动刷新当前页。
 
 **XRAM/ROM 翻页与跳转**：
 - 上页/下页按钮，页范围 0–255（每页 256B，共 64KB）。
@@ -281,8 +281,7 @@ export interface VirtualDevice {
 右侧固定宽度（340px）列中，位于 MemoryPanel 下方的串口终端面板，支持实时收发监视与双向交互。
 
 **数据来源与订阅**：
-- 挂载时接管 `backend.onUartTx`（链式保留旧回调），每次 MCU 发出 UART TX 事件时，将原始字节以 `Uint8Array` 追加到日志（上限 500 条滚动窗口），并累计 TX 字节数；卸载时恢复旧回调。
-- 用户发送记录（RX 方向，宿主 → MCU）镜像显示在日志区上方，青色 `»` 前缀；MCU 回显使用 `«` 前缀。
+- 挂载时接管 `backend.onUartTx`（链式保留旧回调），按实际收发时间顺序合并记录到日志列表（上限 500 条滚动窗口），青色 `»` 标注宿主发送（RX），`«` 标注 MCU 发送（TX）。
 
 **视图切换**：
 | 模式 | 显示 |
@@ -301,10 +300,10 @@ export interface VirtualDevice {
 
 **波特率推断**：
 - 每帧基于 `snapshot.sfr` 与 `backend.clockHz` 重算，显示在日志区上方（橙色数值 + 灰色模式说明）。
-- 计算依据 SCON 模式位、TMOD.T1M1/T1M0、TH1、PCON.SMOD：
+- 计算依据 SCON 模式位、T2CON（Timer 2 波特率发生器）、TMOD.T1M1/T1M0、TH1、PCON.SMOD：
   - **Mode 2**（SCON 模式 = 10）：固定 `clockHz/64`（SMOD=1 时 `clockHz/32`）
-  - **Mode 1/3**（01/11）：要求 Timer1 运行于 Mode 2，`baud = (clockHz/12) / ((256-TH1) × (SMOD ? 16 : 32))`；T1 非 Mode 2 时显示 "无法推断"
-  - **Mode 0**（00）：移位寄存器，`baud = clockHz/144`
+  - **Mode 1/3**（01/11）：若启用 `T2CON.RCLK/TCLK` 则按 `clockHz / (32 × (65536 - RCAP2))` 计算；否则要求 Timer1 运行于 Mode 2，`baud = (clockHz/cyclesPerMachine) / ((256-TH1) × (SMOD ? 16 : 32))`
+  - **Mode 0**（00）：同步移位寄存器，`baud = clockHz/12`
 - 结果就近匹配标准波特率表（300–230400，误差 < 2% 时显示标准值），例如 11.0592 MHz 晶振 + TH1=0xFD + SMOD=0 → `9600 bps`。
 
 **验收**：运行 `uart_echo_keypad` 示例后，在串口终端输入任意字符串，MCU 回显相同内容，且波特率栏显示 `9600 bps`。
@@ -314,7 +313,8 @@ export interface VirtualDevice {
 右侧固定宽度（340px）列中，位于 UartPanel 下方的 C 源码级调试面板，支持行断点、源码单步、全局变量实时监视。
 
 **数据来源与入口**：
-- **C 源码文本**：Web 端拖入 `.c` 文件（`cSource`/`cFile` 由 App.tsx 维护）；Tauri 端由“编译并加载 .c”按钮调用 `sim_compile_and_load_c` 后自动读取原 `.c` 源码。
+- **C 源码文本**：Web 端拖入 `.c` 文件（`cSource`/`cFile` 由 App.tsx 维护）；Tauri 端通过工具栏 **⚙ 编译 .c** 按钮或直接拖入 `.c` 文件触发 `sim_compile_and_load_c` 并自动读取关联的多个 `.c` 源码文件。
+- **Watch 全局变量**：拉取 `name\tspace\tADDR\tsize`（支持 1–4 字节小端拼值）；运行态不频繁轮询 XRAM/ROM，暂停/单步时即时更新。
 - **`.cdb` 映射**：`backend.loadCdb()` 已加载（Web 端拖入 `.cdb`，Tauri 端 `sim_compile_and_load_c` 自动完成）；`cdbLoaded` 标记驱动行号高亮与断点可用性。
 - **当前 C 行**：`backend.lookupPc(pc)` 返回 `file\tline`，属于当前 `.c` 文件时高亮并自动 `scrollIntoView`。
 
@@ -366,14 +366,15 @@ pnpm --filter @pulse51/web build    # 生产构建 → apps/web/dist
 
 ## 9. 内置示例固件
 
-`apps/web/src/examples/firmware.ts` 内嵌 4 个 SDCC 编译的经典示例 Intel HEX，选择示例后自动加载推荐板卡并 `reset()` 后 `loadHex()`。
+`apps/web/src/examples/firmware.ts` 内嵌 5 个 SDCC 编译的经典示例 Intel HEX，选择示例后自动加载推荐板卡并同步重置外设状态：
 
 | 示例 | 说明 | 推荐板卡 |
 |------|------|----------|
 | P1 流水灯 | P1 8 位 LED 依次点亮，P3.4/P3.5 相位信号供逻辑分析仪观察 | classic-stc89c52 |
-| 4 位数码管计数器 | Timer0 100ms 计数，Timer1 1ms 扫描 4 位数码管 | classic-stc89c52 |
+| 4 位数码管计数器 | Timer0 100ms 计数，Timer1 ~1ms 扫描 4 位数码管 | classic-stc89c52 |
 | LCD1602 文字 + 动态计数 | HD44780 8-bit，第一行固定文字，第二行 0-9999 循环计数 | classic-stc89c52 |
 | UART 回显 + 键盘扫描 | UART Mode 1 9600bps 回显 + P3 4×4 矩阵键盘，按键值通过串口发送 | classic-stc89c52 |
+| INT0 按键触发 + 数码管计数 | INT0 (P3.2) 下降沿中断：每按一次 K1，LED 切换 + Timer1 扫描 4 位数码管 +1 | classic-stc89c52 |
 
 重新生成 `.ihx` 并更新 `firmware.ts`：
 
