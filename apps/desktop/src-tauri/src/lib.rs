@@ -10,6 +10,7 @@ use pulse51_core::{
 use serde::Serialize;
 use tauri::ipc::Response;
 use tauri::{AppHandle, Emitter, State};
+use tauri_plugin_dialog::DialogExt;
 
 struct SimInner {
     mcu: Mcu,
@@ -133,6 +134,24 @@ fn load_companion_debug_info(inner: &mut SimInner, hex_path: &std::path::Path) {
     } else {
         parent_c.filter(|p| p.is_file())
     };
+}
+
+/// 弹出系统原生文件选择框并返回选中路径
+#[tauri::command]
+fn sim_pick_file(
+    title: String,
+    filter_name: String,
+    extensions: Vec<String>,
+    app: AppHandle,
+) -> Option<String> {
+    let ext_refs: Vec<&str> = extensions.iter().map(String::as_str).collect();
+    app.dialog()
+        .file()
+        .set_title(&title)
+        .add_filter(&filter_name, &ext_refs)
+        .blocking_pick_file()
+        .and_then(|fp| fp.into_path().ok())
+        .map(|p| p.to_string_lossy().into_owned())
 }
 
 /// 加载本地 .hex 文件，并可选开启文件变更自动热重载
@@ -543,6 +562,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             sim_load_hex_file,
             sim_load_hex_text,
+            sim_pick_file,
             sim_rom_bytes,
             sim_read_board_json,
             sim_run_frame,
