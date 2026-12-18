@@ -1,7 +1,7 @@
 use crate::cpu::Mcu;
-use crate::memory::{IE, IP, SCON, SP, TCON};
+use crate::memory::{IE, IP, SCON, SP, T2CON, TCON};
 use crate::timers::{
-    TCON_IE0, TCON_IE1, TCON_IT0, TCON_IT1, TCON_TF0, TCON_TF1,
+    T2CON_EXF2, T2CON_TF2, TCON_IE0, TCON_IE1, TCON_IT0, TCON_IT1, TCON_TF0, TCON_TF1,
 };
 
 const IE_EA: u8 = 0x80;
@@ -19,15 +19,16 @@ struct IrqDesc {
     vector: u16,    // 中断向量地址
 }
 
-/// 8051 同级固定自然查询顺序：INT0 -> T0 -> INT1 -> T1 -> UART
+/// 8051 同级固定自然查询顺序：INT0 -> T0 -> INT1 -> T1 -> UART -> T2
 /// enable_bit 对应 IE / IP 寄存器中的标准 8051 位定义：
-/// EX0=0x04(IE.2), ET0=0x08(IE.3), EX1=0x10(IE.4), ET1=0x20(IE.5), ES=0x40(IE.6)
-const IRQ_TABLE: [IrqDesc; 5] = [
+/// EX0=0x04(IE.2), ET0=0x08(IE.3), EX1=0x10(IE.4), ET1=0x20(IE.5), ES=0x40(IE.6), ET2=0x40(IE.7, 8052)
+const IRQ_TABLE: [IrqDesc; 6] = [
     IrqDesc { enable_bit: 0x04, vector: 0x0003 }, // External 0 (EX0, IE bit 2)
     IrqDesc { enable_bit: 0x08, vector: 0x000B }, // Timer 0 (ET0, IE bit 3)
     IrqDesc { enable_bit: 0x10, vector: 0x0013 }, // External 1 (EX1, IE bit 4)
     IrqDesc { enable_bit: 0x20, vector: 0x001B }, // Timer 1 (ET1, IE bit 5)
     IrqDesc { enable_bit: 0x40, vector: 0x0023 }, // Serial (ES, IE bit 6)
+    IrqDesc { enable_bit: 0x40, vector: 0x002B }, // Timer 2 (ET2, IE bit 7, 8052)
 ];
 
 impl Mcu {
@@ -35,17 +36,20 @@ impl Mcu {
     fn is_irq_pending(&self, idx: usize) -> bool {
         let tcon = self.sfr[(TCON - 0x80) as usize];
         let scon = self.sfr[(SCON - 0x80) as usize];
+        let t2con = self.sfr[(T2CON - 0x80) as usize];
         match idx {
             0 => (tcon & TCON_IE0) != 0,
             1 => (tcon & TCON_TF0) != 0,
             2 => (tcon & TCON_IE1) != 0,
             3 => (tcon & TCON_TF1) != 0,
             4 => (scon & SCON_RI_TI) != 0,
+            5 => (t2con & (T2CON_TF2 | T2CON_EXF2)) != 0, // Timer 2：TF2（溢出）或 EXF2（捕获）
             _ => false,
         }
     }
 
-    /// 硬件进入 ISR 时自动清除对应中断标志（串口 RI/TI 需软件手动清除）
+    /// 硬件进入 ISR 时自动清除对应中断标志（串口 RI/TI 需软件手动清除；
+    /// Timer 2 的 TF2/EXF2 亦需软件手动清除，进入 ISR 时不自动清零）
     fn clear_hardware_irq_flag(&mut self, idx: usize) {
         let tcon = &mut self.sfr[(TCON - 0x80) as usize];
         match idx {
@@ -53,6 +57,7 @@ impl Mcu {
             1 => *tcon &= !TCON_TF0,
             2 if (*tcon & TCON_IT1) != 0 => *tcon &= !TCON_IE1,
             3 => *tcon &= !TCON_TF1,
+            // 4（UART）与 5（Timer 2）均为软件清零，进入 ISR 时不做硬件清除
             _ => {}
         }
     }

@@ -1,5 +1,5 @@
 use crate::cpu::Mcu;
-use crate::memory::{TCON, TH0, TH1, TL0, TL1, TMOD};
+use crate::memory::{RCAP2H, RCAP2L, T2CON, TL2, TH2, TCON, TH0, TH1, TL0, TL1, TMOD};
 
 // TCON 位掩码
 pub const TCON_TF1: u8 = 0x80;
@@ -11,10 +11,30 @@ pub const TCON_IT1: u8 = 0x04; // INT1 触发模式：1=下降沿，0=低电平
 pub const TCON_IE0: u8 = 0x02; // INT0 外部中断请求标志
 pub const TCON_IT0: u8 = 0x01; // INT0 触发模式：1=下降沿，0=低电平
 
+// T2CON 位掩码（8052 Timer 2 控制寄存器，地址 0xC8）
+// 位布局：TF2(0x80) | EXF2(0x40) | TCLK(0x20) | RCLK(0x10) | T2OEF(0x08) | T2C(0x04) | CP/RL(0x02) | TR2(0x01)
+pub const T2CON_TF2: u8 = 0x80;  // Timer 2 溢出标志（软件清零，置位即请求中断）
+pub const T2CON_EXF2: u8 = 0x40; // T2EX 外部捕获溢出标志（置位即请求中断）
+pub const T2CON_TCLK: u8 = 0x20; // TCLK=1：Timer 2 作为 UART TX 波特率发生器（16 位 12 分频）
+pub const T2CON_RCLK: u8 = 0x10; // RCLK=1：Timer 2 作为 UART RX 波特率发生器（16 位 12 分频）
+pub const T2CON_T2OEF: u8 = 0x08; // 溢出标志（T2CON 专用）
+pub const T2CON_T2C: u8 = 0x04; // T2C=1：外部脉冲计数（P3.5），T2C=0：内部时钟
+pub const T2CON_CPRL: u8 = 0x02; // CP/RL=1：捕获模式；=0：16 位自动重装模式（波特率发生器）
+pub const T2CON_TR2: u8 = 0x01; // TR2：Timer 2 启动/停止
+
 impl Mcu {
     /// 判断定时器 0 或 1 当前是否处于内部时钟计数状态
     #[inline(always)]
     pub(crate) fn is_timer_running(&self, idx: usize) -> bool {
+        match idx {
+            0 => self.is_t01_running(0),
+            1 => self.is_t01_running(1),
+            _ => self.is_timer2_running(),
+        }
+    }
+
+    #[inline(always)]
+    fn is_t01_running(&self, idx: usize) -> bool {
         let tcon = self.sfr[(TCON - 0x80) as usize];
         let tmod = self.sfr[(TMOD - 0x80) as usize];
         let (tr_mask, shift, int_pin_bit) = if idx == 0 {
@@ -38,7 +58,25 @@ impl Mcu {
         true
     }
 
-    /// 惰性结算：将 Timer 0/1 从 last_timer_sync 推进到当前 total_cycles，并更新 next_event_cycle
+    /// Timer 2（8052）是否由内部机器时钟驱动计数（TR2=1 且 T2C=0）
+    #[inline(always)]
+    pub(crate) fn is_timer2_running(&self) -> bool {
+        let t2con = self.sfr[(T2CON - 0x80) as usize];
+        if (t2con & T2CON_TR2) == 0 {
+            return false;
+        }
+        // T2C=1 为外部脉冲计数（P3.5），不由机器周期驱动
+        (t2con & T2CON_T2C) == 0
+    }
+
+    /// Timer 2 当前是否作为 UART 波特率发生器（TCLK=1 或 RCLK=1）
+    #[inline(always)]
+    pub fn is_timer2_baud_gen(&self) -> bool {
+        let t2con = self.sfr[(T2CON - 0x80) as usize];
+        (t2con & (T2CON_TCLK | T2CON_RCLK)) != 0
+    }
+
+    /// 惰性结算：将 Timer 0/1/2 从 last_timer_sync 推进到当前 total_cycles，并更新 next_event_cycle
     pub fn sync_timers(&mut self) {
         let delta = self.total_cycles.saturating_sub(self.last_timer_sync);
         if delta > 0 {
@@ -51,11 +89,16 @@ impl Mcu {
                     self.uart_on_timer1_overflows(t1_ovf);
                 }
             }
+            if self.is_timer2_running() {
+                let t2_ovf = self.advance_timer2(delta);
+                if t2_ovf > 0 && self.is_timer2_baud_gen() {
+                    self.uart_on_timer1_overflows(t2_ovf);
+                }
+            }
             self.last_timer_sync = self.total_cycles;
         }
         self.recalc_next_event_cycle();
     }
-
     /// 推进定时器并返回产生的溢出次数（Mode 2 下可为 >1）
     fn advance_timer(&mut self, idx: usize, delta: u64) -> u64 {
         let tmod = self.sfr[(TMOD - 0x80) as usize];
@@ -118,6 +161,65 @@ impl Mcu {
         ovf_count
     }
 
+    /// 推进 8052 Timer 2 并返回产生的溢出次数（16 位自动重装模式下可为 >1）。
+    ///
+    /// - 16 位自动重装模式（CP/RL=0，波特率发生器）：RCAP2H:RCAP2L 作为重装值，
+    ///   溢出后 TL2:TH2 ← RCAP2H:RCAP2L，周期为 65536 - RCAP2。
+    /// - 16 位计数模式（CP/RL=1，定时）：首次从 TL2:TH2 计满 0xFFFF 后溢出（TF2 置位）；
+    ///   本简化实现中 16 位非重装模式溢出后停止（与硬件一致：无自动重装），需软件重装。
+    fn advance_timer2(&mut self, delta: u64) -> u64 {
+        let t2con = self.sfr[(T2CON - 0x80) as usize];
+        let tl2_idx = (TL2 - 0x80) as usize;
+        let th2_idx = (TH2 - 0x80) as usize;
+        let rcap2l_idx = (RCAP2L - 0x80) as usize;
+        let rcap2h_idx = (RCAP2H - 0x80) as usize;
+
+        let mut tl2 = self.sfr[tl2_idx];
+        let mut th2 = self.sfr[th2_idx];
+        let rcap2l = self.sfr[rcap2l_idx];
+        let rcap2h = self.sfr[rcap2h_idx];
+        let mut ovf_count: u64 = 0;
+
+        let cur = ((th2 as u64) << 8) | (tl2 as u64);
+        let rcap2 = ((rcap2h as u64) << 8) | (rcap2l as u64);
+
+        if t2con & T2CON_CPRL != 0 {
+            // 16 位计数模式（CP/RL=1）：计满 0xFFFF 后溢出一次，置 TF2，不自动重装
+            let first_ovf = 65536 - cur;
+            if delta >= first_ovf {
+                ovf_count = 1;
+                self.sfr[(T2CON - 0x80) as usize] |= T2CON_TF2;
+                // 16 位非重装模式：计满 0xFFFF 后溢出，计数器回卷至 0，需软件重装
+                tl2 = 0;
+                th2 = 0;
+            } else {
+                let total = cur + delta;
+                tl2 = (total & 0xFF) as u8;
+                th2 = ((total >> 8) & 0xFF) as u8;
+            }
+        } else {
+            // 16 位自动重装模式（CP/RL=0，波特率发生器）：
+            // 首次溢出周期 = 65536 - cur；重装后周期 = 65536 - RCAP2（恒在 1..=65536）
+            let first_ovf = 65536 - cur;
+            if delta < first_ovf {
+                let total = cur + delta;
+                tl2 = (total & 0xFF) as u8;
+                th2 = ((total >> 8) & 0xFF) as u8;
+            } else {
+                let period = 65536 - rcap2;
+                ovf_count = 1 + (delta - first_ovf) / period;
+                self.sfr[(T2CON - 0x80) as usize] |= T2CON_TF2;
+                let rem = ((delta - first_ovf) % period) + rcap2;
+                tl2 = (rem & 0xFF) as u8;
+                th2 = ((rem >> 8) & 0xFF) as u8;
+            }
+        }
+
+        self.sfr[tl2_idx] = tl2;
+        self.sfr[th2_idx] = th2;
+        ovf_count
+    }
+
     /// 计算最近一次定时器溢出发生的绝对周期数
     pub fn recalc_next_event_cycle(&mut self) {
         let ie = self.sfr[(crate::memory::IE - 0x80) as usize];
@@ -130,6 +232,13 @@ impl Mcu {
         // 作为波特率发生器（ET1=0）时，由下方 cycles_until_uart_event 接管唤醒！
         if (ie & 0x20) != 0 {
             if let Some(rem) = self.cycles_until_overflow(1) {
+                min_rem = min_rem.min(rem);
+            }
+        }
+        // Timer 2 仅在开启中断（ET2=IE bit 6=0x40）时按每次溢出唤醒；
+        // 作为波特率发生器（ET2=0 且 TCLK|RCLK=1）时，由下方 cycles_until_uart_event 接管唤醒！
+        if (ie & 0x40) != 0 {
+            if let Some(rem) = self.cycles_until_overflow(2) {
                 min_rem = min_rem.min(rem);
             }
         }
@@ -148,19 +257,30 @@ impl Mcu {
         if !self.is_timer_running(idx) {
             return None;
         }
-        let tmod = self.sfr[(TMOD - 0x80) as usize];
-        let mode = if idx == 0 { tmod & 0x03 } else { (tmod >> 4) & 0x03 };
-        let (tl, th) = if idx == 0 {
-            (self.sfr[(TL0 - 0x80) as usize], self.sfr[(TH0 - 0x80) as usize])
-        } else {
-            (self.sfr[(TL1 - 0x80) as usize], self.sfr[(TH1 - 0x80) as usize])
-        };
+        match idx {
+            0 | 1 => {
+                let tmod = self.sfr[(TMOD - 0x80) as usize];
+                let mode = if idx == 0 { tmod & 0x03 } else { (tmod >> 4) & 0x03 };
+                let (tl, th) = if idx == 0 {
+                    (self.sfr[(TL0 - 0x80) as usize], self.sfr[(TH0 - 0x80) as usize])
+                } else {
+                    (self.sfr[(TL1 - 0x80) as usize], self.sfr[(TH1 - 0x80) as usize])
+                };
 
-        match mode {
-            0 => Some(8192 - (((th as u64) << 5) | ((tl & 0x1F) as u64))),
-            1 => Some(65536 - (((th as u64) << 8) | (tl as u64))),
-            2 => Some(256 - (tl as u64)),
-            _ => None,
+                match mode {
+                    0 => Some(8192 - (((th as u64) << 5) | ((tl & 0x1F) as u64))),
+                    1 => Some(65536 - (((th as u64) << 8) | (tl as u64))),
+                    2 => Some(256 - (tl as u64)),
+                    _ => None,
+                }
+            }
+            _ => {
+                // Timer 2：首次溢出周期 = 65536 - (TH2:TL2)
+                let tl2 = self.sfr[(TL2 - 0x80) as usize];
+                let th2 = self.sfr[(TH2 - 0x80) as usize];
+                let cur = ((th2 as u64) << 8) | (tl2 as u64);
+                Some(65536 - cur)
+            }
         }
     }
 }

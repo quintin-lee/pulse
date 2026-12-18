@@ -20,6 +20,12 @@ pub const P2: u8 = 0xA0;
 pub const IE: u8 = 0xA8;
 pub const P3: u8 = 0xB0;
 pub const IP: u8 = 0xB8;
+// 8052 扩展：Timer 2 控制与数据寄存器
+pub const T2CON: u8 = 0xC8;
+pub const RCAP2L: u8 = 0xCA;
+pub const RCAP2H: u8 = 0xCB;
+pub const TL2: u8 = 0xCC;
+pub const TH2: u8 = 0xCD;
 pub const PSW: u8 = 0xD0;
 pub const ACC: u8 = 0xE0;
 pub const B: u8 = 0xF0;
@@ -99,7 +105,7 @@ impl Mcu {
                 self.sync_timers();
                 self.sfr[(SCON - 0x80) as usize]
             }
-            TCON | TL0 | TL1 | TH0 | TH1 => {
+            TCON | TL0 | TL1 | TH0 | TH1 | T2CON | TL2 | TH2 => {
                 self.sync_timers();
                 self.sfr[(addr - 0x80) as usize]
             }
@@ -137,7 +143,7 @@ impl Mcu {
     #[inline(always)]
     pub fn read_sfr_rmw_sync(&mut self, addr: u8) -> u8 {
         match addr {
-            TCON | TL0 | TL1 | TH0 | TH1 => {
+            TCON | TL0 | TL1 | TH0 | TH1 | T2CON | TL2 | TH2 => {
                 self.sync_timers();
                 self.sfr[(addr - 0x80) as usize]
             }
@@ -197,7 +203,7 @@ impl Mcu {
                 self.sync_timers();
                 self.recalc_next_event_cycle();
             }
-            TCON | TMOD | TL0 | TL1 | TH0 | TH1 => {
+            TCON | TMOD | TL0 | TL1 | TH0 | TH1 | T2CON | TL2 | TH2 | RCAP2L | RCAP2H => {
                 self.sync_timers();
                 self.sfr[(addr - 0x80) as usize] = val;
                 self.recalc_next_event_cycle();
