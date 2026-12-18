@@ -6,7 +6,7 @@ export const BOARD_PRESETS: Record<string, BoardConfig> = {
     version: "1.0",
     id: "minimal-led",
     name: "极简流水灯 + 波形板",
-    mcu: { model: "8051", clockHz: 11_059_200, clockMode: "12T" },
+    mcu: { model: "at89c51", clockHz: 11_059_200, clockMode: "12T" },
     canvas: { width: 560, height: 290 },
     devices: [
       { id: "led", type: "led-array", x: 16, y: 16, pins: { port: "P1" } },

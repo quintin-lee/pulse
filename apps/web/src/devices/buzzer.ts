@@ -56,6 +56,11 @@ export class BuzzerDevice implements VirtualDevice {
     this.muted = this.cfg.muted;
   }
 
+  public setClockConfig(clockHz: number, cyclesPerMachine: number) {
+    this.cfg.clockHz = clockHz;
+    this.cfg.cyclesPerMachine = cyclesPerMachine;
+  }
+
   public reset() {
     this.hasRising = false;
     this.lastRisingAbs = 0;

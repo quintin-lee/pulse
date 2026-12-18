@@ -1,3 +1,4 @@
+import type { McuProfileInfo } from "./mcu";
 import {
   EventKind,
   decodeEvents,
@@ -22,7 +23,10 @@ type PendingReq =
   | { kind: "toggleSourceBreakpoint"; resolve: (v: number) => void; reject?: (err: Error) => void }
   | { kind: "stepSource"; resolve: () => void; reject?: (err: Error) => void }
   | { kind: "getGlobals"; resolve: (v: string) => void; reject?: (err: Error) => void }
-  | { kind: "fetchFrame"; resolve: (v: Uint8Array) => void; reject?: (err: Error) => void };
+  | { kind: "fetchFrame"; resolve: (v: Uint8Array) => void; reject?: (err: Error) => void }
+  | { kind: "listMcuProfiles"; resolve: (v: string) => void; reject?: (err: Error) => void }
+  | { kind: "getMcuProfile"; resolve: (v: string) => void; reject?: (err: Error) => void }
+  | { kind: "setMcuModel"; resolve: (v: string) => void; reject: (err: Error) => void };
 
 export class WasmSimulatorBackend {
   private worker: Worker;
@@ -200,6 +204,38 @@ export class WasmSimulatorBackend {
         }
         break;
       }
+      case "mcuProfiles": {
+        const req = this.pendingReqs.get(msg.reqId);
+        if (req && req.kind === "listMcuProfiles") {
+          req.resolve(msg.json);
+          this.pendingReqs.delete(msg.reqId);
+        }
+        break;
+      }
+      case "mcuProfile": {
+        const req = this.pendingReqs.get(msg.reqId);
+        if (req && req.kind === "getMcuProfile") {
+          req.resolve(msg.json);
+          this.pendingReqs.delete(msg.reqId);
+        }
+        break;
+      }
+      case "mcuModelSet": {
+        const req = this.pendingReqs.get(msg.reqId);
+        if (req && req.kind === "setMcuModel") {
+          req.resolve(msg.json);
+          this.pendingReqs.delete(msg.reqId);
+        }
+        break;
+      }
+      case "mcuModelError": {
+        const req = this.pendingReqs.get(msg.reqId);
+        if (req && req.kind === "setMcuModel") {
+          req.reject(new Error(msg.message));
+          this.pendingReqs.delete(msg.reqId);
+        }
+        break;
+      }
     }
   }
 
@@ -335,6 +371,36 @@ export class WasmSimulatorBackend {
       "fetchFrame",
       (reqId) => ({ type: "fetchFrame", reqId }),
       (buf: Uint8Array) => decodeSnapshot(buf),
+    );
+  }
+
+  public listMcuProfiles(): Promise<McuProfileInfo[]> {
+    return this.withReq(
+      "listMcuProfiles",
+      (reqId) => ({ type: "listMcuProfiles", reqId }),
+      (json: string) => JSON.parse(json) as McuProfileInfo[],
+    );
+  }
+
+  public getMcuProfile(): Promise<McuProfileInfo> {
+    return this.withReq(
+      "getMcuProfile",
+      (reqId) => ({ type: "getMcuProfile", reqId }),
+      (json: string) => JSON.parse(json) as McuProfileInfo,
+    );
+  }
+
+  public setMcuModel(modelId: string): Promise<McuProfileInfo> {
+    this.pause();
+    this.prevTotalCycles = 0n;
+    return this.withReq(
+      "setMcuModel",
+      (reqId) => ({ type: "setMcuModel", modelId, reqId }),
+      (json: string) => {
+        const profile = JSON.parse(json) as McuProfileInfo;
+        this.cyclesPerMachine = profile.cyclesPerMachine;
+        return profile;
+      },
     );
   }
 

@@ -40,7 +40,10 @@ export type WorkerCommand =
   | { type: "stepSource"; mode: number; reqId: number }
   | { type: "getGlobals"; reqId: number }
   | { type: "disassemble"; start_pc: number; count: number; reqId: number }
-  | { type: "fetchFrame"; reqId: number };
+  | { type: "fetchFrame"; reqId: number }
+  | { type: "listMcuProfiles"; reqId: number }
+  | { type: "getMcuProfile"; reqId: number }
+  | { type: "setMcuModel"; modelId: string; reqId: number };
 
 export type WorkerMessage =
   | { type: "ready" }
@@ -54,7 +57,11 @@ export type WorkerMessage =
   | { type: "toggleSourceBreakpoint"; reqId: number; addr: number }
   | { type: "stepSource"; reqId: number; status: number }
   | { type: "getGlobals"; reqId: number; tsv: string }
-  | { type: "fetchFrame"; reqId: number; snapshot: Uint8Array };
+  | { type: "fetchFrame"; reqId: number; snapshot: Uint8Array }
+  | { type: "mcuProfiles"; reqId: number; json: string }
+  | { type: "mcuProfile"; reqId: number; json: string }
+  | { type: "mcuModelSet"; reqId: number; json: string }
+  | { type: "mcuModelError"; reqId: number; message: string };
 
 export function decodeSnapshot(buf: Uint8Array): CpuSnapshot {
   const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);

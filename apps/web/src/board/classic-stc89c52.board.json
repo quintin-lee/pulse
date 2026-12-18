@@ -3,7 +3,7 @@
   "id": "classic-stc89c52",
   "name": "经典 51 学习板 (11.0592MHz)",
   "mcu": {
-    "model": "8052",
+    "model": "stc89c52rc",
     "clockHz": 11059200,
     "clockMode": "12T"
   },

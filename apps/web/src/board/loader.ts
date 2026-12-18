@@ -27,6 +27,7 @@ export interface LoadedBoard {
   renderer: BoardRenderer;
   warnings: string[];
   syncInputs: () => void;
+  setClockConfig: (clockHz: number, cyclesPerMachine: number) => void;
   dispose: () => void;
 }
 
@@ -290,6 +291,11 @@ export function loadBoardFromConfig(
     renderer,
     warnings,
     syncInputs: syncPortInputs,
+    setClockConfig: (clockHz: number, cpm: number) => {
+      for (const la of analyzers) la.setClockConfig(clockHz, cpm);
+      for (const bz of buzzers) bz.setClockConfig(clockHz, cpm);
+      renderer.renderOnly();
+    },
     dispose: () => {
       canvas.removeEventListener("pointerdown", onPointerDown);
       canvas.removeEventListener("pointermove", onPointerMove);

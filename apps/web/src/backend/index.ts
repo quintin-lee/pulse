@@ -1,6 +1,7 @@
 import { TauriSimulatorBackend } from "./tauriBackend";
 import { WasmSimulatorBackend, type FramePayload } from "./wasmBackend";
 import type { CpuSnapshot } from "./protocol";
+import type { McuProfileInfo } from "./mcu";
 
 export interface SourceLocInfo {
   file: string;
@@ -74,6 +75,12 @@ export interface SimulatorBackend {
   getGlobals(): Promise<string>;
   /** 按需拉取最新 404B 快照（零周期推进），供寄存器面板双击改值后局部刷新 */
   fetchSnapshot(): Promise<CpuSnapshot>;
+  /** 获取内置 MCU 型号列表 */
+  listMcuProfiles(): Promise<McuProfileInfo[]>;
+  /** 获取当前激活 MCU 型号配置档案 */
+  getMcuProfile(): Promise<McuProfileInfo>;
+  /** 切换当前仿真内核 MCU 型号 */
+  setMcuModel(modelId: string): Promise<McuProfileInfo>;
 
   dispose(): void;
 }
@@ -86,3 +93,4 @@ export function createSimulatorBackend(): SimulatorBackend {
 }
 
 export type { CpuSnapshot, FramePayload };
+export type { McuProfileInfo, McuSfrDef, McuFeatures } from "./mcu";

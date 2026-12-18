@@ -111,6 +111,24 @@ function dispatchCommand(cmd: WorkerCommand) {
         );
         break;
       }
+      case "listMcuProfiles": {
+        post({ type: "mcuProfiles", reqId: cmd.reqId, json: sim.list_mcu_profiles() });
+        break;
+      }
+      case "getMcuProfile": {
+        post({ type: "mcuProfile", reqId: cmd.reqId, json: sim.get_mcu_profile() });
+        break;
+      }
+      case "setMcuModel": {
+        try {
+          const json = sim.set_mcu_model(cmd.modelId);
+          post({ type: "mcuModelSet", reqId: cmd.reqId, json });
+          sendFrame(0);
+        } catch (err) {
+          post({ type: "mcuModelError", reqId: cmd.reqId, message: String(err) });
+        }
+        break;
+      }
     }
   } catch (err) {
     post({ type: "error", message: String(err) });
