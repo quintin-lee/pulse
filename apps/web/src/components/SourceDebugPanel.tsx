@@ -1,27 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { CSSProperties } from "preact";
 import type { CpuSnapshot, SimulatorBackend } from "../backend/index";
-
-/**
- * C 源码级调试 + Watch 面板。
- *
- * 数据来源：
- * - 源码文本：App.tsx 通过拖入 .c 文件后传入（Tauri 端由编译按钮读取）
- * - .cdb 映射：backend.loadCdb() 已加载（Web 端拖入 .cdb，Tauri 端 sim_compile_and_load_c 自动完成）
- * - 当前 C 行：backend.lookupPc(pc)（TSV "file\tline"，无映射为空串）
- * - 行断点：backend.toggleSourceBreakpoint(file, line, enabled)（返回 ROM 地址，0xFFFF 表示无映射）
- * - 源码单步：backend.stepSource(mode: 0 into / 1 over / 2 out)
- * - Watch：backend.getGlobals()（TSV "name\tspace\tADDR\tSIZE"，space: iram/xram/rom）
- *   实时值：iram 直接读 snapshot.iram[addr..addr+size]；xram/rom 用 backend.readMemory(1|0, addr, size)
- *   按 .cdb 记录的字节宽度（1–4 字节）小端无符号拼接，支持十进制与定宽十六进制切换。
- */
+import { TOKEN_COLORS, tokenizeCSource, type SdccDiagnostic } from "./cSyntax";
 
 interface WatchVar {
   name: string;
   space: "iram" | "xram" | "rom";
   addr: number;
   size: number;
-  /** 实时值（按 size 字节小端无符号拼接） */
   value: number | null;
 }
 
@@ -34,26 +20,28 @@ function readLittleEndian(bytes: Uint8Array, offset: number, size: number): numb
   return val >>> 0;
 }
 
+const fmtHex4 = (a: number) => a.toString(16).toUpperCase().padStart(4, "0");
+
 interface Props {
   backend: SimulatorBackend;
   snapshot: CpuSnapshot | null;
   running: boolean;
-  /** C 源码全文（为空则面板提示需导入 .c） */
   cSource: string;
-  /** 当前 .c 文件名（用于 lookupPc 匹配与行断点定位），如 "alu_stress.c" */
   cFile: string;
-  /** 多文件项目源码列表（Tauri 调试信息提供时显示文件页签） */
-  sourceFiles?: Array<{ name: string; text: string }>;
-  /** 切换当前查看的源码文件回调 */
+  sourceFiles?: Array<{ name: string; path?: string | null; text: string }>;
   onSelectFile?: (name: string) => void;
-  /** 是否已加载 .cdb 调试映射（用于提示"缺少调试信息"） */
   cdbLoaded: boolean;
-  /** 当前文件可设断点的行号集合（可选；传入时行号区显示可设断点指示） */
   validLines?: ReadonlySet<number>;
-  /** 父级清空全部断点或重载固件时递增，重置行断点镜像 */
+  lineToAddr?: ReadonlyMap<number, number>;
+  focusRequest?: { file: string; line: number; seq: number } | null;
+  diagnostics?: readonly SdccDiagnostic[];
+  desktopMode?: boolean;
+  compiling?: boolean;
   bpResetRev?: number;
-  /** 与反汇编面板同步 ROM 断点集合 */
   onSyncBreakpoint?: (addr: number, enabled: boolean) => void;
+  onJumpToDisasm?: (addr: number) => void;
+  onSaveAndCompile?: (fileName: string, content: string, filePath?: string | null) => Promise<boolean>;
+  onSourceChange?: (fileName: string, content: string) => void;
 }
 
 export default function SourceDebugPanel({
@@ -66,26 +54,53 @@ export default function SourceDebugPanel({
   onSelectFile,
   cdbLoaded,
   validLines,
+  lineToAddr,
+  focusRequest,
+  diagnostics = [],
+  desktopMode = false,
+  compiling = false,
   bpResetRev = 0,
   onSyncBreakpoint,
+  onJumpToDisasm,
+  onSaveAndCompile,
+  onSourceChange,
 }: Props) {
-  const lines = cSource.length > 0 ? cSource.split("\n") : [];
-
-  /** 当前执行 C 行（1-based；0 表示无映射） */
   const [curLine, setCurLine] = useState(0);
-  /** 已设源码断点行号集合（前端镜像） */
   const [bpLines, setBpLines] = useState<ReadonlySet<number>>(new Set());
-  /** 当前选中查看的源码行（点击行号区） */
   const [selLine, setSelLine] = useState(0);
-
-  /** Watch 全局变量表 */
   const [watchVars, setWatchVars] = useState<WatchVar[]>([]);
-  /** 数值显示进制 */
   const [base, setBase] = useState<"dec" | "hex">("dec");
+
+  const [editMode, setEditMode] = useState(false);
+  const [draft, setDraft] = useState(cSource);
 
   const scrollRef = useRef<HTMLDivElement>(null);
 
-  /** 切换文件、重置调试映射或父级清空全部断点时清空过期行高亮与行断点镜像 */
+  const tokenizedLines = useMemo(() => tokenizeCSource(cSource), [cSource]);
+  const lines = useMemo(() => (cSource.length > 0 ? cSource.split("\n") : []), [cSource]);
+  const activeFilePath = useMemo(
+    () => sourceFiles?.find((sf) => sf.name === cFile)?.path ?? null,
+    [sourceFiles, cFile],
+  );
+  const dirty = editMode && draft !== cSource;
+
+  const diagByLine = useMemo(() => {
+    const map = new Map<number, SdccDiagnostic[]>();
+    for (const d of diagnostics) {
+      if (!cFile || d.file === cFile || cFile.endsWith(d.file)) {
+        const list = map.get(d.line) ?? [];
+        list.push(d);
+        map.set(d.line, list);
+      }
+    }
+    return map;
+  }, [diagnostics, cFile]);
+
+  /** 文件切换、调试映射重置或外部源码刷新时重置局部状态 */
+  useEffect(() => {
+    setDraft(cSource);
+  }, [cFile, cSource]);
+
   useEffect(() => {
     setBpLines(new Set());
     setCurLine(0);
@@ -93,7 +108,20 @@ export default function SourceDebugPanel({
     if (!cdbLoaded) setWatchVars([]);
   }, [cFile, cdbLoaded, bpResetRev]);
 
-  /** 拉取当前 PC 对应的 C 行（暂停态或 PC 变化时；无映射清零高亮） */
+  /** 外部请求聚焦到指定行（例如反汇编跳转过来） */
+  useEffect(() => {
+    if (!focusRequest) return;
+    if (focusRequest.file === cFile && focusRequest.line > 0) {
+      setEditMode(false);
+      setSelLine(focusRequest.line);
+      requestAnimationFrame(() => {
+        const el = scrollRef.current?.querySelector(`[data-line="${focusRequest.line}"]`);
+        if (el) (el as HTMLElement).scrollIntoView({ block: "center", behavior: "smooth" });
+      });
+    }
+  }, [focusRequest, cFile]);
+
+  /** 拉取当前 PC 对应的 C 行 */
   useEffect(() => {
     if (!snapshot || !cdbLoaded) {
       setCurLine(0);
@@ -125,7 +153,7 @@ export default function SourceDebugPanel({
     };
   }, [snapshot?.pc, running, cdbLoaded, cFile, sourceFiles, onSelectFile, backend]);
 
-  /** 拉取全局变量表（首次挂载 / cdbLoaded 变化时） */
+  /** 拉取全局变量表 */
   useEffect(() => {
     if (!cdbLoaded) return;
     let alive = true;
@@ -155,7 +183,7 @@ export default function SourceDebugPanel({
     };
   }, [cdbLoaded, backend]);
 
-  /** IRAM 变量实时值（随 snapshot 刷新） */
+  /** IRAM 变量实时值 */
   useEffect(() => {
     if (!snapshot) return;
     setWatchVars((vars) => {
@@ -172,7 +200,7 @@ export default function SourceDebugPanel({
     });
   }, [snapshot]);
 
-  /** XRAM/ROM 变量仅在暂停态拉取（避免运行期每帧 60 次 IPC 轮询） */
+  /** XRAM/ROM 变量仅在暂停态拉取 */
   useEffect(() => {
     if (!snapshot || running) return;
     const extVars = watchVars.filter((v) => v.space !== "iram");
@@ -204,15 +232,14 @@ export default function SourceDebugPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [snapshot?.totalCycles, running, watchVars.length, backend]);
 
-  /** 源码行自动滚动居中（当前行变化时） */
+  /** 源码行自动滚动居中 */
   useEffect(() => {
-    if (curLine && scrollRef.current) {
+    if (curLine && !editMode && scrollRef.current) {
       const el = scrollRef.current.querySelector(`[data-line="${curLine}"]`);
       if (el) (el as HTMLElement).scrollIntoView({ block: "center", behavior: "auto" });
     }
-  }, [curLine]);
+  }, [curLine, editMode]);
 
-  /** 点击行号区：设/取消源码断点 + 选中查看行 */
   const toggleLineBp = useCallback(
     (line: number) => {
       setSelLine(line);
@@ -241,7 +268,6 @@ export default function SourceDebugPanel({
     [backend, cFile, validLines, onSyncBreakpoint],
   );
 
-  /** 清除全部源码断点 */
   const clearAllBps = useCallback(() => {
     setBpLines((prev) => {
       for (const line of prev) {
@@ -253,7 +279,6 @@ export default function SourceDebugPanel({
     });
   }, [backend, cFile, onSyncBreakpoint]);
 
-  /** 源码单步 */
   const doStep = useCallback(
     (mode: 0 | 1 | 2) => {
       if (running) return;
@@ -262,18 +287,55 @@ export default function SourceDebugPanel({
     [backend, running],
   );
 
-  /** 选中行手动跳转（非断点，仅查看） */
-  const jumpTo = useCallback(
-    (line: number) => {
-      setSelLine(line);
-    },
-    [],
-  );
+  const handleSaveOrCompile = useCallback(async () => {
+    const fileName = cFile || "main.c";
+    if (desktopMode && onSaveAndCompile) {
+      const ok = await onSaveAndCompile(fileName, draft, activeFilePath);
+      if (ok) setEditMode(false);
+    } else {
+      onSourceChange?.(fileName, draft);
+      setEditMode(false);
+    }
+  }, [cFile, desktopMode, onSaveAndCompile, draft, activeFilePath, onSourceChange]);
+
+  const handleDownloadC = useCallback(() => {
+    const blob = new Blob([draft], { type: "text/x-csrc;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = cFile || "main.c";
+    a.click();
+    URL.revokeObjectURL(url);
+  }, [draft, cFile]);
+
+  const createNewScratch = useCallback(() => {
+    const template = `#include <8051.h>\n\nvoid delay(unsigned int ms) {\n  unsigned int i, j;\n  for (i = 0; i < ms; i++)\n    for (j = 0; j < 110; j++);\n}\n\nvoid main(void) {\n  unsigned char pat = 0xFE;\n  while (1) {\n    P1 = pat;\n    pat = (pat << 1) | (pat >> 7);\n    delay(150);\n  }\n}\n`;
+    onSourceChange?.("scratch.c", template);
+    setEditMode(true);
+  }, [onSourceChange]);
 
   if (cSource.length === 0) {
     return (
-      <div style={{ padding: 12, fontSize: 12, color: "#94a3b8", border: "1px dashed #334155", borderRadius: 6 }}>
-        未导入 C 源码。拖入 <code style={{ color: "#e2e8f0" }}>.c</code> 文件（Web 端需同时导入 <code style={{ color: "#e2e8f0" }}>.ihx</code> 与 <code style={{ color: "#e2e8f0" }}>.cdb</code>）进入源码调试。
+      <div
+        style={{
+          padding: 12,
+          fontSize: 12,
+          color: "var(--text-secondary)",
+          border: "1px dashed var(--border-strong)",
+          borderRadius: 6,
+          display: "flex",
+          flexDirection: "column",
+          gap: 8,
+        }}
+      >
+        <div>
+          未导入 C 源码。可选择内置示例、拖入 <code style={{ color: "var(--text-primary)" }}>.c</code> 文件，或在下方新建源码片段。
+        </div>
+        <div>
+          <button type="button" className="btn btn-primary btn-sm" onClick={createNewScratch}>
+            新建 C 源码模板
+          </button>
+        </div>
       </div>
     );
   }
@@ -284,12 +346,13 @@ export default function SourceDebugPanel({
   };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
       {sourceFiles && sourceFiles.length > 1 && (
         <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
           {sourceFiles.map((sf) => (
             <button
               key={sf.name}
+              type="button"
               onClick={() => onSelectFile?.(sf.name)}
               style={{
                 padding: "2px 8px",
@@ -297,8 +360,8 @@ export default function SourceDebugPanel({
                 border: "none",
                 borderRadius: 4,
                 cursor: "pointer",
-                background: sf.name === cFile ? "#3b82f6" : "#334155",
-                color: sf.name === cFile ? "#fff" : "#94a3b8",
+                background: sf.name === cFile ? "var(--accent)" : "var(--bg-elevated)",
+                color: sf.name === cFile ? "#fff" : "var(--text-secondary)",
               }}
             >
               {sf.name}
@@ -306,138 +369,351 @@ export default function SourceDebugPanel({
           ))}
         </div>
       )}
-      {/* 工具栏：源码单步 + 进制 + 清空断点 */}
-      <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
-        <span style={{ fontSize: 11, color: "#64748b" }}>源码单步：</span>
+
+      {/* 工具栏：源码单步 + 编辑/保存编译 + 进制 + 清空断点 */}
+      <div style={{ display: "flex", gap: 5, alignItems: "center", flexWrap: "wrap" }}>
         <button
+          type="button"
           onClick={() => doStep(0)}
-          disabled={running}
+          disabled={running || !cdbLoaded}
           title="Step Into (F11)"
-          style={btnStyle(running)}
+          style={btnStyle(running || !cdbLoaded)}
         >
-          ⤵ Into
+          Into
         </button>
         <button
+          type="button"
           onClick={() => doStep(1)}
-          disabled={running}
+          disabled={running || !cdbLoaded}
           title="Step Over (F10)"
-          style={btnStyle(running)}
+          style={btnStyle(running || !cdbLoaded)}
         >
-          ↷ Over
+          Over
         </button>
         <button
+          type="button"
           onClick={() => doStep(2)}
-          disabled={running}
+          disabled={running || !cdbLoaded}
           title="Step Out (Shift+F11)"
-          style={btnStyle(running)}
+          style={btnStyle(running || !cdbLoaded)}
         >
-          ⤴ Out
+          Out
         </button>
-        <span style={{ marginLeft: "auto" }} />
+
+        <span style={{ flex: 1 }} />
+
         <button
-          onClick={() => setBase(base === "dec" ? "hex" : "dec")}
-          style={btnStyle(false)}
-          title="切换 Watch 数值进制"
+          type="button"
+          onClick={() => {
+            if (editMode) {
+              setDraft(cSource);
+              setEditMode(false);
+            } else {
+              setDraft(cSource);
+              setEditMode(true);
+            }
+          }}
+          style={{
+            ...btnStyle(false),
+            background: editMode ? "rgba(59,130,246,0.22)" : "var(--bg-elevated)",
+            color: editMode ? "#93c5fd" : "var(--text-primary)",
+            border: `1px solid ${editMode ? "var(--accent)" : "var(--border-subtle)"}`,
+          }}
+          title="在内置编辑器中修改 C 源码"
         >
-          {base === "dec" ? "十进制" : "十六进制"}
+          {editMode ? "取消编辑" : "编辑 .c"}
         </button>
-        <button
-          onClick={clearAllBps}
-          disabled={bpLines.size === 0}
-          style={btnStyle(bpLines.size === 0)}
-        >
-          清除断点
-        </button>
+
+        {editMode && desktopMode && (
+          <button
+            type="button"
+            disabled={compiling}
+            onClick={() => void handleSaveOrCompile()}
+            style={{
+              ...btnStyle(compiling),
+              background: "#0284c7",
+              color: "#fff",
+            }}
+            title="保存当前 C 源码并立即调用 sdcc --debug 编译重载 (Ctrl+S)"
+          >
+            {compiling ? "编译中…" : "保存并编译"}
+          </button>
+        )}
+
+        {editMode && !desktopMode && (
+          <>
+            <button
+              type="button"
+              onClick={() => void handleSaveOrCompile()}
+              style={{ ...btnStyle(false), background: "#16a34a", color: "#fff" }}
+            >
+              应用
+            </button>
+            <button
+              type="button"
+              onClick={handleDownloadC}
+              style={btnStyle(false)}
+              title="导出修改后的 .c 源文件"
+            >
+              下载 .c
+            </button>
+          </>
+        )}
+
+        {!editMode && (
+          <>
+            <button
+              type="button"
+              onClick={() => setBase(base === "dec" ? "hex" : "dec")}
+              style={btnStyle(false)}
+              title="切换 Watch 数值进制"
+            >
+              {base === "dec" ? "DEC" : "HEX"}
+            </button>
+            <button
+              type="button"
+              onClick={clearAllBps}
+              disabled={bpLines.size === 0}
+              style={btnStyle(bpLines.size === 0)}
+            >
+              清断点
+            </button>
+          </>
+        )}
       </div>
 
-      {!cdbLoaded ? (
-        <div style={{ fontSize: 11, color: "#f59e0b", padding: "4px 6px", background: "rgba(245,158,11,0.08)", borderRadius: 4 }}>
-          尚未加载 .cdb 调试信息：行号高亮与源码断点不可用。Web 端请拖入 .cdb 文件；桌面端请使用"编译并加载 .c"。
-        </div>
-      ) : null}
+      {/* 状态与文件名条 */}
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 11, color: "var(--text-muted)" }}>
+        <span style={{ fontFamily: "var(--font-mono)" }}>
+          {cFile || "scratch.c"}
+          {dirty ? <span style={{ color: "#fbbf24", marginLeft: 6 }}>● 未编译修改</span> : null}
+        </span>
+        {editMode && desktopMode && <span>快捷键 Ctrl+S 保存并编译</span>}
+      </div>
 
-      {/* 源码区（行号区可点设断点） */}
-      <div
-        ref={scrollRef}
-        style={{
-          height: 220,
-          overflowY: "auto",
-          background: "#0b0d11",
-          border: "1px solid #334155",
-          borderRadius: 6,
-          padding: "4px 0",
-          fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
-          fontSize: 12,
-          lineHeight: 1.45,
-        }}
-      >
-        {lines.map((text, i) => {
-          const lineNo = i + 1;
-          const isCur = lineNo === curLine;
-          const isSel = lineNo === selLine;
-          const hasBp = bpLines.has(lineNo);
-          const canBp = !validLines || validLines.has(lineNo);
-          return (
-            <div
-              key={i}
-              data-line={lineNo}
-              style={{
-                display: "flex",
-                background: isCur ? "rgba(59,130,246,0.18)" : isSel ? "rgba(148,163,184,0.08)" : "transparent",
-              }}
-            >
+      {!cdbLoaded && !editMode && (
+        <div style={{ fontSize: 11, color: "#f59e0b", padding: "4px 6px", background: "rgba(245,158,11,0.08)", borderRadius: 4 }}>
+          尚未加载 .cdb 调试信息：行号高亮与源码断点不可用。{desktopMode ? "可点击“编辑 .c”→“保存并编译”生成 .cdb。" : "Web 端请拖入配套 .cdb 文件。"}
+        </div>
+      )}
+
+      {/* 编辑器 vs 语法高亮查看器 */}
+      {editMode ? (
+        <textarea
+          value={draft}
+          spellcheck={false}
+          onInput={(e) => setDraft(e.currentTarget.value)}
+          onKeyDown={(e) => {
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+              e.preventDefault();
+              void handleSaveOrCompile();
+              return;
+            }
+            if (e.key === "Tab") {
+              e.preventDefault();
+              const ta = e.currentTarget;
+              const start = ta.selectionStart;
+              const end = ta.selectionEnd;
+              const next = draft.slice(0, start) + "  " + draft.slice(end);
+              setDraft(next);
+              requestAnimationFrame(() => {
+                ta.selectionStart = ta.selectionEnd = start + 2;
+              });
+            }
+          }}
+          style={{
+            width: "100%",
+            height: 310,
+            padding: 8,
+            resize: "vertical",
+            background: "var(--bg-inset)",
+            border: "1px solid var(--accent)",
+            borderRadius: 6,
+            color: "var(--text-primary)",
+            fontFamily: "var(--font-mono)",
+            fontSize: 12,
+            lineHeight: 1.5,
+            outline: "none",
+          }}
+        />
+      ) : (
+        <div
+          ref={scrollRef}
+          style={{
+            height: 310,
+            overflowY: "auto",
+            background: "var(--bg-inset)",
+            border: "1px solid var(--border-strong)",
+            borderRadius: 6,
+            padding: "4px 0",
+            fontFamily: "var(--font-mono)",
+            fontSize: 12,
+            lineHeight: 1.48,
+          }}
+        >
+          {lines.map((_, i) => {
+            const lineNo = i + 1;
+            const isCur = lineNo === curLine;
+            const isSel = lineNo === selLine;
+            const hasBp = bpLines.has(lineNo);
+            const canBp = !validLines || validLines.has(lineNo);
+            const romAddr = lineToAddr?.get(lineNo);
+            const lineDiags = diagByLine.get(lineNo);
+            const hasError = lineDiags?.some((d) => d.severity === "error") ?? false;
+            const hasWarn = !hasError && (lineDiags?.length ?? 0) > 0;
+            const tokens = tokenizedLines[i] ?? [];
+
+            return (
               <div
-                onClick={() => toggleLineBp(lineNo)}
-                onDblClick={() => jumpTo(lineNo)}
-                title={canBp ? "单击设/取消断点 · 双击仅查看" : "无可映射指令（双击仅查看）"}
+                key={i}
+                data-line={lineNo}
+                title={lineDiags?.map((d) => `[${d.severity}] ${d.message}`).join("\n")}
                 style={{
-                  width: 48,
-                  minWidth: 48,
-                  textAlign: "right",
-                  paddingRight: 6,
-                  userSelect: "none",
-                  cursor: canBp ? "pointer" : "default",
-                  color: hasBp ? "#ef4444" : isCur ? "#38bdf8" : canBp ? "#64748b" : "#334155",
-                  borderLeft: isCur ? "2px solid #38bdf8" : "2px solid transparent",
+                  display: "flex",
+                  alignItems: "center",
+                  background: hasError
+                    ? "rgba(239,68,68,0.18)"
+                    : hasWarn
+                    ? "rgba(245,158,11,0.14)"
+                    : isCur
+                    ? "rgba(59,130,246,0.2)"
+                    : isSel
+                    ? "rgba(148,163,184,0.09)"
+                    : "transparent",
                 }}
               >
-                {hasBp ? "● " : validLines && canBp ? "· " : ""}
-                {lineNo}
+                <div
+                  onClick={() => toggleLineBp(lineNo)}
+                  onDblClick={() => setSelLine(lineNo)}
+                  title={canBp ? "单击设/取消断点 · 双击仅查看" : "无可映射指令"}
+                  style={{
+                    width: 46,
+                    minWidth: 46,
+                    textAlign: "right",
+                    paddingRight: 6,
+                    userSelect: "none",
+                    cursor: canBp ? "pointer" : "default",
+                    color: hasBp ? "#ef4444" : isCur ? "#38bdf8" : canBp ? "#64748b" : "#334155",
+                    borderLeft: isCur ? "2px solid #38bdf8" : "2px solid transparent",
+                  }}
+                >
+                  {hasBp ? "● " : validLines && canBp ? "· " : ""}
+                  {lineNo}
+                </div>
+                <pre
+                  style={{
+                    margin: 0,
+                    flex: 1,
+                    minWidth: 0,
+                    whiteSpace: "pre",
+                    overflow: "hidden",
+                  }}
+                >
+                  {tokens.length === 0
+                    ? " "
+                    : tokens.map((tok, ti) => (
+                        <span key={ti} style={{ color: TOKEN_COLORS[tok.kind] }}>
+                          {tok.text}
+                        </span>
+                      ))}
+                </pre>
+                {romAddr !== undefined && onJumpToDisasm && (
+                  <button
+                    type="button"
+                    onClick={() => onJumpToDisasm(romAddr)}
+                    title={`在反汇编窗口定位 0x${fmtHex4(romAddr)}`}
+                    style={{
+                      marginRight: 6,
+                      padding: "0 5px",
+                      borderRadius: 3,
+                      border: "1px solid var(--border-subtle)",
+                      background: "var(--bg-surface)",
+                      color: "var(--text-muted)",
+                      fontSize: 10,
+                      fontFamily: "var(--font-mono)",
+                      cursor: "pointer",
+                      flexShrink: 0,
+                    }}
+                  >
+                    {fmtHex4(romAddr)}
+                  </button>
+                )}
               </div>
-              <pre style={{ margin: 0, color: isCur ? "#e2e8f0" : "#cbd5e1", flex: 1, whiteSpace: "pre", overflow: "hidden" }}>
-                {text || " "}
-              </pre>
-            </div>
-          );
-        })}
-      </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* 编译错误/警告定位条 */}
+      {diagnostics.length > 0 && (
+        <div
+          style={{
+            maxHeight: 84,
+            overflowY: "auto",
+            background: "rgba(239,68,68,0.08)",
+            border: "1px solid rgba(239,68,68,0.35)",
+            borderRadius: 5,
+            padding: "4px 6px",
+            display: "flex",
+            flexDirection: "column",
+            gap: 2,
+          }}
+        >
+          {diagnostics.map((d, idx) => (
+            <button
+              key={idx}
+              type="button"
+              onClick={() => {
+                setEditMode(false);
+                setSelLine(d.line);
+                requestAnimationFrame(() => {
+                  const el = scrollRef.current?.querySelector(`[data-line="${d.line}"]`);
+                  if (el) (el as HTMLElement).scrollIntoView({ block: "center", behavior: "smooth" });
+                });
+              }}
+              style={{
+                textAlign: "left",
+                background: "transparent",
+                border: "none",
+                padding: "1px 4px",
+                fontSize: 11,
+                fontFamily: "var(--font-mono)",
+                color: d.severity === "error" ? "#fca5a5" : "#fde68a",
+                cursor: "pointer",
+              }}
+            >
+              {d.file}:{d.line}: {d.message}
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* Watch 全局变量面板 */}
       <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-        <div style={{ fontSize: 12, color: "#38bdf8", fontWeight: 600 }}>
-          Watch 全局变量 <span style={{ color: "#64748b", fontWeight: 400 }}>（{watchVars.length}）</span>
+        <div style={{ fontSize: 12, color: "var(--cyan)", fontWeight: 600 }}>
+          Watch 全局变量 <span style={{ color: "var(--text-muted)", fontWeight: 400 }}>（{watchVars.length}）</span>
         </div>
         {watchVars.length === 0 ? (
-          <div style={{ fontSize: 11, color: "#475569" }}>
+          <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
             {cdbLoaded ? "当前 .cdb 未解析出全局变量。" : "加载 .cdb 后此处显示全局变量实时值。"}
           </div>
         ) : (
           <div
             style={{
-              maxHeight: 140,
+              maxHeight: 130,
               overflowY: "auto",
-              background: "#0b0d11",
-              border: "1px solid #334155",
+              background: "var(--bg-inset)",
+              border: "1px solid var(--border-strong)",
               borderRadius: 6,
               padding: "4px 8px",
-              fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+              fontFamily: "var(--font-mono)",
               fontSize: 12,
             }}
           >
             {watchVars.map((v) => (
               <div key={v.name} style={{ display: "flex", justifyContent: "space-between", gap: 8, padding: "1px 0" }}>
-                <span style={{ color: "#e2e8f0" }}>{v.name}</span>
-                <span style={{ color: "#64748b", fontSize: 10 }}>{v.space}</span>
+                <span style={{ color: "var(--text-primary)" }}>{v.name}</span>
+                <span style={{ color: "var(--text-muted)", fontSize: 10 }}>{v.space}</span>
                 <span style={{ color: "#f59e0b" }}>{fmtVal(v.value, v.size)}</span>
               </div>
             ))}
@@ -450,11 +726,11 @@ export default function SourceDebugPanel({
 
 function btnStyle(disabled: boolean): CSSProperties {
   return {
-    padding: "2px 8px",
+    padding: "3px 8px",
     fontSize: 11,
-    background: disabled ? "#1e293b" : "#334155",
-    color: disabled ? "#475569" : "#cbd5e1",
-    border: "none",
+    background: disabled ? "var(--bg-surface)" : "var(--bg-elevated)",
+    color: disabled ? "var(--text-muted)" : "var(--text-primary)",
+    border: "1px solid var(--border-subtle)",
     borderRadius: 4,
     cursor: disabled ? "not-allowed" : "pointer",
   };

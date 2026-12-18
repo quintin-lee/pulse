@@ -1,0 +1,199 @@
+export type CTokenKind =
+  | "plain"
+  | "comment"
+  | "preproc"
+  | "string"
+  | "keyword"
+  | "sfrType"
+  | "number"
+  | "punct";
+
+export interface CToken {
+  kind: CTokenKind;
+  text: string;
+}
+
+export const TOKEN_COLORS: Record<CTokenKind, string> = {
+  plain: "#cbd5e1",
+  comment: "#64748b",
+  preproc: "#c084fc",
+  string: "#86efac",
+  keyword: "#60a5fa",
+  sfrType: "#38bdf8",
+  number: "#fbbf24",
+  punct: "#94a3b8",
+};
+
+const C_KEYWORDS = new Set([
+  "auto", "break", "case", "char", "const", "continue", "default", "do",
+  "double", "else", "enum", "extern", "float", "for", "goto", "if",
+  "inline", "int", "long", "register", "restrict", "return", "short",
+  "signed", "sizeof", "static", "struct", "switch", "typedef", "union",
+  "unsigned", "void", "volatile", "while", "uint8_t", "uint16_t", "uint32_t",
+  "int8_t", "int16_t", "int32_t", "bool", "true", "false",
+]);
+
+const SDCC_8051_WORDS = new Set([
+  "__sfr", "__sbit", "__bit", "__idata", "__xdata", "__pdata", "__code",
+  "__data", "__at", "__interrupt", "__using", "__reentrant",
+  "sfr", "sbit", "bit", "idata", "xdata", "pdata", "code", "data",
+  "P0", "P1", "P2", "P3", "SP", "DPL", "DPH", "PCON", "TCON", "TMOD",
+  "TL0", "TL1", "TH0", "TH1", "SCON", "SBUF", "IE", "IP", "T2CON",
+  "T2MOD", "RCAP2L", "RCAP2H", "TL2", "TH2", "PSW", "ACC", "B",
+  "AUXR", "AUXR1", "WDT_CONTR", "IPH", "EA", "ES", "ET0", "ET1", "ET2",
+  "EX0", "EX1", "TR0", "TR1", "TR2", "TF0", "TF1", "TF2", "TI", "RI",
+  "REN", "CY", "AC", "OV",
+]);
+
+function isIdentStart(ch: string): boolean {
+  return (ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z") || ch === "_";
+}
+
+function isIdentPart(ch: string): boolean {
+  return isIdentStart(ch) || (ch >= "0" && ch <= "9");
+}
+
+function pushToken(out: CToken[], kind: CTokenKind, text: string): void {
+  if (!text) return;
+  const last = out[out.length - 1];
+  if (last && last.kind === kind) {
+    last.text += text;
+  } else {
+    out.push({ kind, text });
+  }
+}
+
+export function tokenizeCSource(source: string): CToken[][] {
+  const rawLines = source.split("\n");
+  const result: CToken[][] = [];
+  let inBlockComment = false;
+
+  for (const line of rawLines) {
+    const tokens: CToken[] = [];
+    let i = 0;
+
+    if (!inBlockComment && /^\s*#/.test(line)) {
+      pushToken(tokens, "preproc", line);
+      result.push(tokens);
+      continue;
+    }
+
+    while (i < line.length) {
+      if (inBlockComment) {
+        const end = line.indexOf("*/", i);
+        if (end < 0) {
+          pushToken(tokens, "comment", line.slice(i));
+          i = line.length;
+        } else {
+          pushToken(tokens, "comment", line.slice(i, end + 2));
+          i = end + 2;
+          inBlockComment = false;
+        }
+        continue;
+      }
+
+      const ch = line[i];
+      const next = line[i + 1];
+
+      if (ch === "/" && next === "/") {
+        pushToken(tokens, "comment", line.slice(i));
+        break;
+      }
+
+      if (ch === "/" && next === "*") {
+        const end = line.indexOf("*/", i + 2);
+        if (end < 0) {
+          pushToken(tokens, "comment", line.slice(i));
+          inBlockComment = true;
+          break;
+        } else {
+          pushToken(tokens, "comment", line.slice(i, end + 2));
+          i = end + 2;
+          continue;
+        }
+      }
+
+      if (ch === '"' || ch === "'") {
+        const quote = ch;
+        let j = i + 1;
+        while (j < line.length) {
+          if (line[j] === "\\") {
+            j += 2;
+            continue;
+          }
+          if (line[j] === quote) {
+            j++;
+            break;
+          }
+          j++;
+        }
+        pushToken(tokens, "string", line.slice(i, j));
+        i = j;
+        continue;
+      }
+
+      if (ch >= "0" && ch <= "9") {
+        let j = i + 1;
+        while (j < line.length && /[0-9a-fA-FxXbBuUlL.]/.test(line[j])) j++;
+        pushToken(tokens, "number", line.slice(i, j));
+        i = j;
+        continue;
+      }
+
+      if (isIdentStart(ch)) {
+        let j = i + 1;
+        while (j < line.length && isIdentPart(line[j])) j++;
+        const word = line.slice(i, j);
+        const kind: CTokenKind = SDCC_8051_WORDS.has(word)
+          ? "sfrType"
+          : C_KEYWORDS.has(word)
+          ? "keyword"
+          : "plain";
+        pushToken(tokens, kind, word);
+        i = j;
+        continue;
+      }
+
+      if (/[{}()[\];,.+\-*/%&|^~!<>?=:]/.test(ch)) {
+        pushToken(tokens, "punct", ch);
+        i++;
+        continue;
+      }
+
+      pushToken(tokens, "plain", ch);
+      i++;
+    }
+
+    result.push(tokens);
+  }
+
+  return result;
+}
+
+export interface SdccDiagnostic {
+  file: string;
+  line: number;
+  severity: "error" | "warning";
+  message: string;
+}
+
+export function parseSdccDiagnostics(log: string): SdccDiagnostic[] {
+  const diags: SdccDiagnostic[] = [];
+  for (const raw of log.split("\n")) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const m = /^(.+?):(\d+):\s*(warning|error|syntax error)\s*(?:\d+)?\s*:?\s*(.*)$/i.exec(trimmed);
+    if (!m) continue;
+    const filePart = m[1].split(/[\\/]/).pop() ?? m[1];
+    const line = parseInt(m[2], 10);
+    if (!Number.isFinite(line) || line <= 0) continue;
+    const severity = m[3].toLowerCase().includes("warn") ? "warning" : "error";
+    diags.push({
+      file: filePart,
+      line,
+      severity,
+      message: m[4] || trimmed,
+    });
+  }
+  return diags;
+}
