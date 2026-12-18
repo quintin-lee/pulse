@@ -109,10 +109,13 @@ export default function RegisterPanel({
   useEffect(() => {
     prevRef.current = null;
     setChanged(new Set());
+  }, [mcuProfile?.id]);
+
+  useEffect(() => {
     if (decodableSfrs.length > 0 && !decodableSfrs.includes(selectedSfr)) {
       setSelectedSfr(decodableSfrs[0]);
     }
-  }, [mcuProfile?.id, decodableSfrs, selectedSfr]);
+  }, [decodableSfrs, selectedSfr]);
 
   // 仅在 snapshot 引用变化时对比高低亮，禁止在渲染体中调用 setState
   useEffect(() => {
