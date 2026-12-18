@@ -3,8 +3,10 @@ use crate::events::EventKind;
 use crate::memory::{PCON, RCAP2H, RCAP2L, SCON, TH1, TL1, TMOD};
 
 pub const PCON_SMOD: u8 = 0x80;
-pub const PCON_TB8: u8 = 0x01; // TB8/RB8：Mode 3 第 9 数据位（TX 写 PCON.TB8，RX 读 PCON.RB8）
+pub const SCON_SM2: u8 = 0x20;
 pub const SCON_REN: u8 = 0x10;
+pub const SCON_TB8: u8 = 0x08;
+pub const SCON_RB8: u8 = 0x04;
 pub const SCON_TI: u8 = 0x02;
 pub const SCON_RI: u8 = 0x01;
 
@@ -93,20 +95,17 @@ impl Mcu {
         Some(bits * ovf_per_bit)
     }
 
-    /// Mode 0（同步移位）：每字节 8 bit × 16 机器周期/bit = 128 机器周期，
-    /// 不依赖任何定时器，由 P3.0(RXD) 作为时钟线同步移位。
-    /// Mode 2（11 bit 固定波特率）：每 bit fosc/32 (SMOD=0) 或 fosc/16 (SMOD=1)，
-    /// 11 bit 总耗时 = 11 × (SMOD?16:32) 机器周期。
+    /// Mode 0（同步移位）：8 bit × 1 机器周期/bit (fosc/12) = 8 机器周期。
+    /// Mode 2（11 bit 固定波特率）：fosc/64 (SMOD=0) 或 fosc/32 (SMOD=1)，
+    /// 折合 12T 机器周期：11 × 64 / 12 ≈ 59（SMOD=0）或 11 × 32 / 12 ≈ 29（SMOD=1）。
     #[inline(always)]
     fn uart_cycles_per_byte(&self) -> Option<u64> {
         let scon = self.sfr[(SCON - 0x80) as usize];
         let mode = scon >> 6;
         let smod = (self.sfr[(PCON - 0x80) as usize] & PCON_SMOD) != 0;
         match mode {
-            // Mode 0: 8 bit × 16 cycles/bit = 128 cycles/byte（固定，与 SMOD 无关）
-            0 => Some(128),
-            // Mode 2: 11 bit × (SMOD?16:32) cycles/bit
-            2 => Some(11 * if smod { 16 } else { 32 }),
+            0 => Some(8),
+            2 => Some(if smod { 29 } else { 59 }),
             _ => None,
         }
     }

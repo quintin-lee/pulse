@@ -75,96 +75,82 @@ impl Mcu {
     }
 
     /// 外部脉冲计数：检测 P3.4 (T0) / P3.5 (T1) 下降沿，递增对应计数器。
-    /// 由 `set_port_external_in` 和 `set_port_keypad_mask` 在 P3 变化时调用。
+    /// 由 `set_port_external_in`、`set_port_keypad_mask` 与 P3 写锁存器在 P3 变化时调用。
     /// 与 INT0/INT1 边沿检测共用 `prev_int_pins`，一次采样同时服务两套硬件。
     pub fn update_ext_pulse_counters(&mut self) {
         let p3 = self.ports[3].read_pin();
         let prev = self.prev_int_pins;
-        let tcon_idx = (TCON - 0x80) as usize;
+        let tmod = self.sfr[(TMOD - 0x80) as usize];
+        let tcon = self.sfr[(TCON - 0x80) as usize];
 
-        // T0 外部计数 (P3.4 = bit 4)：C/T=1 且 TR0=1 时，每个下降沿递增 TL0/TH0
         if (prev & 0x10) != 0 && (p3 & 0x10) == 0 {
-            let tmod = self.sfr[(TMOD - 0x80) as usize];
-            let t0_cfg = tmod & 0x0F;
-            let tcon = self.sfr[tcon_idx];
-            if (t0_cfg & 0x04) != 0 && (tcon & TCON_TR0) != 0 {
-                let mode = t0_cfg & 0x03;
-                match mode {
-                    // Mode 0: 13 位
-                    0 => {
-                        let tl = self.sfr[(TL0 - 0x80) as usize];
-                        let th = self.sfr[(TH0 - 0x80) as usize];
-                        let cur = ((th as u64) << 5) | ((tl & 0x1F) as u64);
-                        let next = cur + 1;
-                        if next >= 8192 {
-                            self.sfr[tcon_idx] |= TCON_TF0;
-                        }
-                        let n = if next >= 8192 { 0 } else { next };
-                        self.sfr[(TL0 - 0x80) as usize] = (tl & 0xE0) | (n & 0x1F) as u8;
-                        self.sfr[(TH0 - 0x80) as usize] = (th & 0xE0) | ((n >> 5) & 0x03) as u8;
-                    }
-                    // Mode 1: 16 位
-                    1 => {
-                        let tl = self.sfr[(TL0 - 0x80) as usize];
-                        let th = self.sfr[(TH0 - 0x80) as usize];
-                        let next = ((th as u16) << 8) | (tl as u16);
-                        let next = next.wrapping_add(1);
-                        if next == 0 {
-                            self.sfr[tcon_idx] |= TCON_TF0;
-                        }
-                        self.sfr[(TL0 - 0x80) as usize] = (next & 0xFF) as u8;
-                        self.sfr[(TH0 - 0x80) as usize] = (next >> 8) as u8;
-                    }
-                    // Mode 3: TL0 独立 8 位
-                    _ => {
-                        let tl = self.sfr[(TL0 - 0x80) as usize];
-                        let next = tl.wrapping_add(1);
-                        if next == 0 {
-                            self.sfr[tcon_idx] |= TCON_TF0;
-                        }
-                        self.sfr[(TL0 - 0x80) as usize] = next;
-                    }
-                }
-            }
+            self.pulse_counter_01(0, tmod & 0x0F, tcon, p3);
         }
-
-        // T1 外部计数 (P3.5 = bit 5)：C/T=1 且 TR1=1 时，每个下降沿递增 TL1/TH1
         if (prev & 0x20) != 0 && (p3 & 0x20) == 0 {
-            let tmod = self.sfr[(TMOD - 0x80) as usize];
-            let t1_cfg = (tmod >> 4) & 0x0F;
-            let tcon = self.sfr[tcon_idx];
-            if (t1_cfg & 0x04) != 0 && (tcon & TCON_TR1) != 0 {
-                let mode = t1_cfg & 0x03;
-                match mode {
-                    0 => {
-                        let tl = self.sfr[(TL1 - 0x80) as usize];
-                        let th = self.sfr[(TH1 - 0x80) as usize];
-                        let cur = ((th as u64) << 5) | ((tl & 0x1F) as u64);
-                        let next = cur + 1;
-                        if next >= 8192 {
-                            self.sfr[tcon_idx] |= TCON_TF1;
-                        }
-                        let n = if next >= 8192 { 0 } else { next };
-                        self.sfr[(TL1 - 0x80) as usize] = (tl & 0xE0) | (n & 0x1F) as u8;
-                        self.sfr[(TH1 - 0x80) as usize] = (th & 0xE0) | ((n >> 5) & 0x03) as u8;
-                    }
-                    1 => {
-                        let tl = self.sfr[(TL1 - 0x80) as usize];
-                        let th = self.sfr[(TH1 - 0x80) as usize];
-                        let next = (((th as u16) << 8) | (tl as u16)).wrapping_add(1);
-                        if next == 0 {
-                            self.sfr[tcon_idx] |= TCON_TF1;
-                        }
-                        self.sfr[(TL1 - 0x80) as usize] = (next & 0xFF) as u8;
-                        self.sfr[(TH1 - 0x80) as usize] = (next >> 8) as u8;
-                    }
-                    _ => {}
+            self.pulse_counter_01(1, (tmod >> 4) & 0x0F, tcon, p3);
+        }
+    }
+
+    fn pulse_counter_01(&mut self, idx: usize, cfg: u8, tcon: u8, p3: u8) {
+        let (tr_mask, tf_mask, int_bit, tl_addr, th_addr) = if idx == 0 {
+            (TCON_TR0, TCON_TF0, 0x04u8, TL0, TH0)
+        } else {
+            (TCON_TR1, TCON_TF1, 0x08u8, TL1, TH1)
+        };
+        let is_counter = (cfg & 0x04) != 0;
+        let tr_on = (tcon & tr_mask) != 0;
+        let gate_ok = (cfg & 0x08) == 0 || (p3 & int_bit) != 0;
+        if !is_counter || !tr_on || !gate_ok {
+            return;
+        }
+        let tcon_idx = (TCON - 0x80) as usize;
+        let tl_idx = (tl_addr - 0x80) as usize;
+        let th_idx = (th_addr - 0x80) as usize;
+        match cfg & 0x03 {
+            // Mode 0: 13 位计数
+            0 => {
+                let tl = self.sfr[tl_idx];
+                let th = self.sfr[th_idx];
+                let cur = ((th as u16) << 5) | ((tl & 0x1F) as u16);
+                let next = cur + 1;
+                if next >= 8192 {
+                    self.sfr[tcon_idx] |= tf_mask;
+                }
+                let n = next % 8192;
+                self.sfr[tl_idx] = (tl & 0xE0) | (n & 0x1F) as u8;
+                self.sfr[th_idx] = (n >> 5) as u8;
+            }
+            // Mode 1: 16 位计数
+            1 => {
+                let tl = self.sfr[tl_idx];
+                let th = self.sfr[th_idx];
+                let next = (((th as u16) << 8) | (tl as u16)).wrapping_add(1);
+                if next == 0 {
+                    self.sfr[tcon_idx] |= tf_mask;
+                }
+                self.sfr[tl_idx] = (next & 0xFF) as u8;
+                self.sfr[th_idx] = (next >> 8) as u8;
+            }
+            // Mode 2: 8 位自动重装
+            2 => {
+                let next = self.sfr[tl_idx].wrapping_add(1);
+                if next == 0 {
+                    self.sfr[tcon_idx] |= tf_mask;
+                    self.sfr[tl_idx] = self.sfr[th_idx];
+                } else {
+                    self.sfr[tl_idx] = next;
                 }
             }
+            // Mode 3: 仅 T0 的 TL0 作为独立 8 位计数；T1 空闲
+            _ if idx == 0 => {
+                let next = self.sfr[tl_idx].wrapping_add(1);
+                if next == 0 {
+                    self.sfr[tcon_idx] |= tf_mask;
+                }
+                self.sfr[tl_idx] = next;
+            }
+            _ => {}
         }
-
-        // prev_int_pins 只读取不提交：提交由 update_ext_interrupts 统一负责，
-        // 保证 update_ext_pulse_counters 与 update_ext_interrupts 看到同一份历史电平。
     }
 
     pub fn load_hex(&mut self, hex: &str) -> Result<usize, HexError> {
