@@ -20,6 +20,7 @@ const DECODABLE_ORDER = [
   "TCON",
   "IE",
   "IP",
+  "IPH",
   "SCON",
   "PCON",
   "T2CON",
@@ -129,6 +130,38 @@ export function getSfrBitSchema(
           if (val & 0x02) hi.push("PT0");
           if (val & 0x01) hi.push("PX0");
           return hi.length > 0 ? `高优先级中断: ${hi.join(", ")}` : "全部中断为默认低优先级";
+        },
+      };
+
+    case "IPH":
+      if (!hasAuxr) return null;
+      return {
+        name: "IPH",
+        addr: 0xb7,
+        title: "中断优先级高位寄存器 (STC 4级)",
+        bits: [
+          { bit: 7, name: "-", desc: "保留位", writable: false },
+          { bit: 6, name: "-", desc: "保留位", writable: false },
+          hasTimer2
+            ? { bit: 5, name: "PT2H", desc: "Timer 2 优先级高位", writable: true }
+            : { bit: 5, name: "-", desc: "保留位", writable: false },
+          { bit: 4, name: "PSH", desc: "串口 UART 优先级高位", writable: true },
+          { bit: 3, name: "PT1H", desc: "Timer 1 优先级高位", writable: true },
+          { bit: 2, name: "PX1H", desc: "外部中断 INT1 优先级高位", writable: true },
+          { bit: 1, name: "PT0H", desc: "Timer 0 优先级高位", writable: true },
+          { bit: 0, name: "PX0H", desc: "外部中断 INT0 优先级高位", writable: true },
+        ],
+        decodeSummary: (val) => {
+          const hi: string[] = [];
+          if (hasTimer2 && (val & 0x20)) hi.push("PT2H");
+          if (val & 0x10) hi.push("PSH");
+          if (val & 0x08) hi.push("PT1H");
+          if (val & 0x04) hi.push("PX1H");
+          if (val & 0x02) hi.push("PT0H");
+          if (val & 0x01) hi.push("PX0H");
+          return hi.length > 0
+            ? `高优先级扩展位 (级2/3): ${hi.join(", ")}`
+            : "未启用高优先级扩展位 (与 IP 组成 4 级)";
         },
       };
 
@@ -321,7 +354,7 @@ export function getSfrBitSchema(
         addr: resolvedAddr,
         title: `看门狗控制 (${hex2(resolvedAddr)})`,
         bits: [
-          { bit: 7, name: "-", desc: "保留位", writable: false },
+          { bit: 7, name: "WDT_F", desc: "看门狗溢出复位标志 (硬件置1，软件写0清除)", writable: true },
           { bit: 6, name: "-", desc: "保留位", writable: false },
           { bit: 5, name: "EN_WDT", desc: "使能看门狗 (1=开启)", writable: true },
           { bit: 4, name: "CLR_WDT", desc: "写 1 喂狗清零计数器", writable: true },
@@ -332,8 +365,9 @@ export function getSfrBitSchema(
         ],
         decodeSummary: (val) => {
           const on = (val & 0x20) !== 0;
+          const flag = (val & 0x80) !== 0;
           const div = 1 << ((val & 0x07) + 1);
-          return `看门狗${on ? "已启用" : "未启用"} · 预分频 1:${div}`;
+          return `看门狗${on ? "已启用" : "未启用"} · 预分频 1:${div}${flag ? " · WDT复位标志置位" : ""}`;
         },
       };
     }
