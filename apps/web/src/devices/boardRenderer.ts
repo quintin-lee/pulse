@@ -26,8 +26,8 @@ export class BoardRenderer {
   public reset() {
     this.prevPins.fill(0xFF);
     for (const dev of this.devices) dev.reset();
-    // 复位后立即清屏，避免切换板卡时残留上一块画布内容
-    this.clearCanvas();
+    // 复位后主动重绘初始态，避免切换板卡或复位后画布留白
+    this.renderOnly();
   }
 
   private clearCanvas() {
