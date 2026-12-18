@@ -26,6 +26,7 @@ interface Props {
   backend: SimulatorBackend;
   snapshot: CpuSnapshot | null;
   running: boolean;
+  revision?: number;
   cSource: string;
   cFile: string;
   sourceFiles?: Array<{ name: string; path?: string | null; text: string }>;
@@ -33,6 +34,7 @@ interface Props {
   cdbLoaded: boolean;
   validLines?: ReadonlySet<number>;
   lineToAddr?: ReadonlyMap<number, number>;
+  breakpoints?: ReadonlySet<number>;
   focusRequest?: { file: string; line: number; seq: number } | null;
   diagnostics?: readonly SdccDiagnostic[];
   desktopMode?: boolean;
@@ -40,6 +42,7 @@ interface Props {
   bpResetRev?: number;
   onSyncBreakpoint?: (addr: number, enabled: boolean) => void;
   onJumpToDisasm?: (addr: number) => void;
+  onStepSource?: (mode: 0 | 1 | 2) => void;
   onSaveAndCompile?: (fileName: string, content: string, filePath?: string | null) => Promise<boolean>;
   onSourceChange?: (fileName: string, content: string) => void;
 }
@@ -48,6 +51,7 @@ export default function SourceDebugPanel({
   backend,
   snapshot,
   running,
+  revision = 0,
   cSource,
   cFile,
   sourceFiles,
@@ -55,6 +59,7 @@ export default function SourceDebugPanel({
   cdbLoaded,
   validLines,
   lineToAddr,
+  breakpoints,
   focusRequest,
   diagnostics = [],
   desktopMode = false,
@@ -62,11 +67,12 @@ export default function SourceDebugPanel({
   bpResetRev = 0,
   onSyncBreakpoint,
   onJumpToDisasm,
+  onStepSource,
   onSaveAndCompile,
   onSourceChange,
 }: Props) {
   const [curLine, setCurLine] = useState(0);
-  const [bpLines, setBpLines] = useState<ReadonlySet<number>>(new Set());
+  const [bpLinesByFile, setBpLinesByFile] = useState<Map<string, ReadonlySet<number>>>(new Map());
   const [selLine, setSelLine] = useState(0);
   const [watchVars, setWatchVars] = useState<WatchVar[]>([]);
   const [base, setBase] = useState<"dec" | "hex">("dec");
@@ -75,6 +81,11 @@ export default function SourceDebugPanel({
   const [draft, setDraft] = useState(cSource);
 
   const scrollRef = useRef<HTMLDivElement>(null);
+
+  const bpLines = useMemo(
+    () => bpLinesByFile.get(cFile) ?? new Set<number>(),
+    [bpLinesByFile, cFile],
+  );
 
   const tokenizedLines = useMemo(() => tokenizeCSource(cSource), [cSource]);
   const lines = useMemo(() => (cSource.length > 0 ? cSource.split("\n") : []), [cSource]);
@@ -102,11 +113,16 @@ export default function SourceDebugPanel({
   }, [cFile, cSource]);
 
   useEffect(() => {
-    setBpLines(new Set());
     setCurLine(0);
     setSelLine(0);
-    if (!cdbLoaded) setWatchVars([]);
-  }, [cFile, cdbLoaded, bpResetRev]);
+    if (!cdbLoaded) {
+      setWatchVars([]);
+    }
+  }, [cFile, cdbLoaded]);
+
+  useEffect(() => {
+    setBpLinesByFile(new Map());
+  }, [bpResetRev, cdbLoaded]);
 
   /** 外部请求聚焦到指定行（例如反汇编跳转过来） */
   useEffect(() => {
@@ -181,7 +197,7 @@ export default function SourceDebugPanel({
     return () => {
       alive = false;
     };
-  }, [cdbLoaded, backend]);
+  }, [cdbLoaded, revision, backend]);
 
   /** IRAM 变量实时值 */
   useEffect(() => {
@@ -244,47 +260,69 @@ export default function SourceDebugPanel({
     (line: number) => {
       setSelLine(line);
       if (validLines && !validLines.has(line)) return;
-      setBpLines((prev) => {
-        const next = new Set(prev);
-        const enabling = !next.has(line);
-        if (enabling) next.add(line);
-        else next.delete(line);
+      const mappedAddr = lineToAddr?.get(line);
+      setBpLinesByFile((prev) => {
+        const nextMap = new Map(prev);
+        const curSet = new Set(nextMap.get(cFile) ?? []);
+        const currentlyOn = curSet.has(line) || (mappedAddr !== undefined && (breakpoints?.has(mappedAddr) ?? false));
+        const enabling = !currentlyOn;
+        if (enabling) curSet.add(line);
+        else curSet.delete(line);
+        nextMap.set(cFile, curSet);
+
         void backend.toggleSourceBreakpoint(cFile, line, enabling).then((addr) => {
           if (addr === 0xffff) {
             if (enabling) {
-              setBpLines((cur) => {
-                const r = new Set(cur);
+              setBpLinesByFile((latest) => {
+                const m = new Map(latest);
+                const r = new Set(m.get(cFile) ?? []);
                 r.delete(line);
-                return r;
+                m.set(cFile, r);
+                return m;
               });
             }
           } else {
             onSyncBreakpoint?.(addr, enabling);
           }
         });
-        return next;
+        return nextMap;
       });
     },
-    [backend, cFile, validLines, onSyncBreakpoint],
+    [backend, cFile, validLines, lineToAddr, breakpoints, onSyncBreakpoint],
   );
 
   const clearAllBps = useCallback(() => {
-    setBpLines((prev) => {
-      for (const line of prev) {
-        void backend.toggleSourceBreakpoint(cFile, line, false).then((addr) => {
-          if (addr !== 0xffff) onSyncBreakpoint?.(addr, false);
-        });
+    setBpLinesByFile((prev) => {
+      const nextMap = new Map(prev);
+      const curSet = prev.get(cFile);
+      if (curSet) {
+        for (const line of curSet) {
+          void backend.toggleSourceBreakpoint(cFile, line, false).then((addr) => {
+            if (addr !== 0xffff) onSyncBreakpoint?.(addr, false);
+          });
+        }
       }
-      return new Set();
+      if (lineToAddr && breakpoints) {
+        for (const [ln, addr] of lineToAddr) {
+          if (breakpoints.has(addr)) {
+            void backend.toggleSourceBreakpoint(cFile, ln, false).then((a) => {
+              if (a !== 0xffff) onSyncBreakpoint?.(a, false);
+            });
+          }
+        }
+      }
+      nextMap.delete(cFile);
+      return nextMap;
     });
-  }, [backend, cFile, onSyncBreakpoint]);
+  }, [backend, cFile, lineToAddr, breakpoints, onSyncBreakpoint]);
 
   const doStep = useCallback(
     (mode: 0 | 1 | 2) => {
       if (running) return;
-      void backend.stepSource(mode);
+      if (onStepSource) onStepSource(mode);
+      else void backend.stepSource(mode);
     },
-    [backend, running],
+    [backend, running, onStepSource],
   );
 
   const handleSaveOrCompile = useCallback(async () => {
@@ -473,8 +511,8 @@ export default function SourceDebugPanel({
             <button
               type="button"
               onClick={clearAllBps}
-              disabled={bpLines.size === 0}
-              style={btnStyle(bpLines.size === 0)}
+              disabled={bpLines.size === 0 && !(lineToAddr && breakpoints && Array.from(lineToAddr.values()).some((a) => breakpoints.has(a)))}
+              style={btnStyle(bpLines.size === 0 && !(lineToAddr && breakpoints && Array.from(lineToAddr.values()).some((a) => breakpoints.has(a))))}
             >
               清断点
             </button>
@@ -541,7 +579,7 @@ export default function SourceDebugPanel({
           ref={scrollRef}
           style={{
             height: 310,
-            overflowY: "auto",
+            overflow: "auto",
             background: "var(--bg-inset)",
             border: "1px solid var(--border-strong)",
             borderRadius: 6,
@@ -551,13 +589,14 @@ export default function SourceDebugPanel({
             lineHeight: 1.48,
           }}
         >
+          <div style={{ minWidth: "100%", width: "max-content" }}>
           {lines.map((_, i) => {
             const lineNo = i + 1;
             const isCur = lineNo === curLine;
             const isSel = lineNo === selLine;
-            const hasBp = bpLines.has(lineNo);
             const canBp = !validLines || validLines.has(lineNo);
             const romAddr = lineToAddr?.get(lineNo);
+            const hasBp = bpLines.has(lineNo) || (romAddr !== undefined && (breakpoints?.has(romAddr) ?? false));
             const lineDiags = diagByLine.get(lineNo);
             const hasError = lineDiags?.some((d) => d.severity === "error") ?? false;
             const hasWarn = !hasError && (lineDiags?.length ?? 0) > 0;
@@ -604,9 +643,8 @@ export default function SourceDebugPanel({
                   style={{
                     margin: 0,
                     flex: 1,
-                    minWidth: 0,
+                    paddingRight: 10,
                     whiteSpace: "pre",
-                    overflow: "hidden",
                   }}
                 >
                   {tokens.length === 0
@@ -641,6 +679,7 @@ export default function SourceDebugPanel({
               </div>
             );
           })}
+          </div>
         </div>
       )}
 

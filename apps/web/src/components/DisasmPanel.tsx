@@ -48,6 +48,10 @@ interface Props {
   onClearBreakpoints: () => void;
   /** 跳转到指定地址（重新反汇编并滚动） */
   onJumpTo: (addr: number) => void;
+  /** 返回当前 PC 视图 */
+  onBackToPc?: () => void;
+  /** 执行单条汇编指令单步 */
+  onStepInstruction?: () => void;
   /** 手动跳转目标地址（非 null 时围绕该地址渲染而非当前 PC） */
   jumpAddr?: number | null;
   /** ROM 地址 -> C 源码位置映射（双向联动） */
@@ -65,6 +69,8 @@ export default function DisasmPanel({
   onToggleBreakpoint,
   onClearBreakpoints,
   onJumpTo,
+  onBackToPc,
+  onStepInstruction,
   jumpAddr,
   addrToLoc,
   onJumpToSource,
@@ -72,7 +78,7 @@ export default function DisasmPanel({
   const [rows, setRows] = useState<DisasmRow[]>([]);
   const [loading, setLoading] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const pcRef = useRef<HTMLDivElement>(null);
+  const pcRef = useRef<HTMLTableRowElement | null>(null);
 
   // 当前反汇编窗口围绕的地址：手动跳转时优先用 jumpAddr，否则跟随实际 PC
   const centerAddr = jumpAddr ?? (snapshot?.pc ?? 0);
@@ -131,6 +137,43 @@ export default function DisasmPanel({
         <span style={{ fontSize: 13, color: "#94a3b8", flex: 1 }}>
           断点: {breakpoints.size}
         </span>
+        {jumpAddr !== null && jumpAddr !== undefined && onBackToPc && (
+          <button
+            type="button"
+            onClick={onBackToPc}
+            style={{
+              padding: "3px 8px",
+              fontSize: 11,
+              background: "rgba(59,130,246,0.2)",
+              color: "#60a5fa",
+              border: "1px solid #3b82f6",
+              borderRadius: 4,
+              cursor: "pointer",
+            }}
+            title="回到当前 PC 位置"
+          >
+            回 PC
+          </button>
+        )}
+        {onStepInstruction && (
+          <button
+            type="button"
+            onClick={onStepInstruction}
+            disabled={running}
+            style={{
+              padding: "3px 8px",
+              fontSize: 11,
+              background: "#334155",
+              color: running ? "#475569" : "#e2e8f0",
+              border: "none",
+              borderRadius: 4,
+              cursor: running ? "default" : "pointer",
+            }}
+            title="单条汇编指令步进（即便已加载 .cdb）"
+          >
+            指令单步
+          </button>
+        )}
         <button
           onClick={onClearBreakpoints}
           disabled={breakpoints.size === 0}
@@ -181,6 +224,8 @@ export default function DisasmPanel({
             <tbody>
               {rows.map((row) => {
                 const isCenter = row.addr === centerAddr;
+                const isPc = snapshot !== null && row.addr === snapshot.pc;
+                const isJump = jumpAddr !== null && jumpAddr !== undefined && row.addr === jumpAddr && !isPc;
                 const hasBp = breakpoints.has(row.addr);
                 const srcLoc = addrToLoc?.get(row.addr);
                 return (
@@ -188,7 +233,11 @@ export default function DisasmPanel({
                     key={row.addr}
                     ref={isCenter ? (el) => { pcRef.current = el; } : undefined}
                     style={{
-                      background: isCenter ? "rgba(59,130,246,0.18)" : "transparent",
+                      background: isPc
+                        ? "rgba(59,130,246,0.2)"
+                        : isJump
+                        ? "rgba(245,158,11,0.16)"
+                        : "transparent",
                       borderLeft: hasBp ? "3px solid #ef4444" : "3px solid transparent",
                     }}
                   >
@@ -211,11 +260,12 @@ export default function DisasmPanel({
                     </td>
                     <td
                       style={{
-                        color: isCenter ? "#60a5fa" : "#94a3b8",
+                        color: isPc ? "#60a5fa" : isJump ? "#fbbf24" : "#94a3b8",
                         padding: "1px 4px",
-                        fontWeight: isCenter ? 600 : 400,
+                        fontWeight: isPc || isJump ? 600 : 400,
                       }}
                     >
+                      {isPc ? "▶ " : ""}
                       {fmtAddr(row.addr)}
                     </td>
                     <td style={{ color: "#64748b", padding: "1px 4px", letterSpacing: 1 }}>
