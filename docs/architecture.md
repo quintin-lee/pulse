@@ -64,22 +64,25 @@ bind_page_ops!  (8× AJMP/ACALL 页码跳转)
 ### 2.3 惰性同步定时器 (`timers.rs`)
 
 - **Timer 0 / Timer 1** 支持 4 种工作模式 (Mode 0–3)
+- **Timer 2（8052）** 支持 16 位自动重装（`CP/RL=0`，`RCAP2` 重装值）与 16 位计数（`CP/RL=1`）两种模式，可作为 UART 波特率发生器（`TCLK`/`RCLK`，16 位 12 分频）
 - **惰性同步**：`sync_timers()` 仅在溢出、SFR 读写或 `next_event_cycle` 到达时调用
 - Timer 1 可作为 UART 波特率发生器 (ET1=0 时跳过逐溢出唤醒，直接批量推进到字节完成点)
+- Timer 2 溢出仅在 ET2=1 时按逐次唤醒；作为波特率发生器（TCLK|RCLK=1 且 ET2=0）时由 `cycles_until_uart_event` 接管
 
 ### 2.4 两级中断控制器 (`interrupt.rs`)
 
 - **IE (Interrupt Enable)** — 全局中断允许 + 各中断源屏蔽
 - **IP (Interrupt Priority)** — 高/低优先级
 - **`irq_delay` 标志** — 指令执行后的一个机器周期内不响应新中断 (8051 标准行为)
-- 中断向量表固定地址 (0x0003, 0x000B, 0x0013, 0x001B, 0x0023)
+- 中断向量表固定地址 (0x0003, 0x000B, 0x0013, 0x001B, 0x0023, 0x002B)
+- 第 6 个中断源 **Timer 2（8052，向量 0x002B，使能位 ET2=IE.6=0x40，优先级 PT2=IP.6=0x40）**，标志 `TF2`/`EXF2` 需软件清零（进入 ISR 时不自动清零）
 
 ### 2.5 UART (`uart.rs`)
 
 - **SBUF 物理双缓冲**：写 → TX 移位寄存器，读 → RX 闩锁，`sfr[0x99]` 从不共享
 - **64B RX FIFO**：零堆分配，固定大小环形缓冲
-- **Timer 1 波特率发生器**：溢出计数 × 周期直接跳到字节完成点，无需轮询
-- API：`uart_on_timer1_overflows()`、`cycles_until_uart_event()`、`uart_start_tx/uart_inject_rx/uart_try_start_rx`
+- **Timer 1 / Timer 2 波特率发生器**：溢出计数 × 周期直接跳到字节完成点，无需轮询；8052 Timer 2（`TCLK`/`RCLK`）以 16 位周期驱动 UART Mode 1/3
+- API：`uart_on_timer1_overflows()`、`cycles_until_uart_event()`（同时处理 Timer 1 Mode 2 与 8052 Timer 2 两种时钟源）、`uart_start_tx/uart_inject_rx/uart_try_start_rx`
 
 ### 2.6 内存与端口 (`memory.rs`)
 
