@@ -106,10 +106,10 @@ export class LogicAnalyzerDevice implements VirtualDevice {
     this.hoverY = cy;
   }
 
-  /** 控制条按钮点击检测（canvas 内部像素坐标）。返回 true 表示命中按钮。 */
+  /** 控制条按钮点击检测（canvas 逻辑像素坐标）。返回 true 表示命中按钮。 */
   public handlePointerDown(cx: number, cy: number): boolean {
     const { x, y, width } = this.cfg;
-    const barY = y + 2;
+    const barY = y + 8 + 2;
     const barH = CTRL_BAR_H - 4;
     if (cy < barY || cy > barY + barH) return false;
     if (cx < x + 4 || cx > x + width - 4) return false;

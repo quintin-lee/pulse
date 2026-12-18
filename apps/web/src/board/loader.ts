@@ -17,14 +17,16 @@ import {
 
 export interface BoardBackendHooks {
   clockHz: number;
+  cyclesPerMachine?: number;
   setPortKeypadMask(port: number, mask: number): void;
-  /** 将外部引脚电平写回 MCU（LCD 忙标志回写使用） */
+  /** 将外部引脚电平写回 MCU（按位与合并后全量同步） */
   setPortIn(port: number, value: number): void;
 }
 
 export interface LoadedBoard {
   renderer: BoardRenderer;
   warnings: string[];
+  syncInputs: () => void;
   dispose: () => void;
 }
 
@@ -35,8 +37,10 @@ export function loadBoardFromConfig(
 ): LoadedBoard {
   const { warnings } = validateBoardConfig(config);
 
-  // 同步晶振主频（12T / 6T / 1T 可在此同步给后端）
+  const cyclesPerMachine =
+    config.mcu.clockMode === "1T" ? 1 : config.mcu.clockMode === "6T" ? 6 : 12;
   backend.clockHz = config.mcu.clockHz;
+  backend.cyclesPerMachine = cyclesPerMachine;
 
   const renderer = new BoardRenderer(canvas, config.canvas.width, config.canvas.height);
   const keypads: MatrixKeypadDevice[] = [];
@@ -84,19 +88,17 @@ export function loadBoardFromConfig(
         const lcd = new Lcd1602Device({
           id: dev.id,
           dataPort: parsePort(dev.pins.data),
-          ctrlPort: rs.port,
+          rsPort: rs.port,
           rsBit: rs.bit,
+          rwPort: rw.port,
           rwBit: rw.bit,
+          ePort: e.port,
           eBit: e.bit,
           bitMode: dev.props?.bitMode,
           cgram: dev.props?.cgram,
           x: dev.x,
           y: dev.y,
         });
-        // 连接忙标志回写：LCD 读周期时通过 setPortIn 将 BF=0+addr 写回数据端口
-        lcd.onLcdRead = (port, value) => {
-          backend.setPortIn(port, value);
-        };
         renderer.addDevice(lcd);
         break;
       }
@@ -167,6 +169,7 @@ export function loadBoardFromConfig(
           muted: dev.props?.muted,
           maxFreq: dev.props?.maxFreq,
           clockHz: config.mcu.clockHz,
+          cyclesPerMachine,
         });
         buzzers.push(buzz);
         renderer.addDevice(buzz);
@@ -176,11 +179,11 @@ export function loadBoardFromConfig(
   }
 
   // 统一绑定画布指针与滚轮事件，切换板卡时自动清理旧监听
-  // 将 CSS 像素坐标转换为 Canvas 内部像素坐标（乘 DPR 缩放比）
+  // Canvas 已调用 ctx.scale(dpr, dpr)，外设绘制与 hitTest 均基于 CSS 逻辑坐标
   const toCanvasCoords = (e: PointerEvent) => {
     const rect = canvas.getBoundingClientRect();
-    const scaleX = canvas.width / rect.width;
-    const scaleY = canvas.height / rect.height;
+    const scaleX = config.canvas.width / rect.width;
+    const scaleY = config.canvas.height / rect.height;
     return {
       px: (e.clientX - rect.left) * scaleX,
       py: (e.clientY - rect.top) * scaleY,
@@ -188,83 +191,89 @@ export function loadBoardFromConfig(
   };
   const onPointerDown = (e: PointerEvent) => {
     const { px, py } = toCanvasCoords(e);
-    // 逻辑分析仪控制条按钮优先
+    let dirty = false;
     for (const la of analyzers) {
-      if (la.handlePointerDown(px, py)) break;
+      if (la.handlePointerDown(px, py)) { dirty = true; break; }
     }
     for (const kp of keypads) {
-      if (kp.onPointerDown(px, py)) break;
+      if (kp.onPointerDown(px, py)) { dirty = true; break; }
     }
-    // 独立按键组：按下后立即写入 external_in（低电平有效）
     for (const pb of pushButtons) {
       if (pb.onPointerDown(px, py)) {
         syncPortInputs();
+        dirty = true;
         break;
       }
     }
-    // 拨码开关：点击切换位置并写入 external_in
     for (const ds of dipSwitches) {
       if (ds.onPointerDown(px, py)) {
         syncPortInputs();
+        dirty = true;
         break;
       }
     }
-    // 蜂鸣器静音按钮
     for (const bz of buzzers) {
-      if (bz.handlePointerDown(px, py)) break;
+      if (bz.handlePointerDown(px, py)) { dirty = true; break; }
     }
+    if (dirty) renderer.renderOnly();
   };
   const onPointerMove = (e: PointerEvent) => {
+    if (analyzers.length === 0) return;
     const { px, py } = toCanvasCoords(e);
     for (const la of analyzers) {
       la.setHover(px, py);
     }
+    renderer.renderOnly();
   };
   const onPointerLeave = () => {
+    if (analyzers.length === 0) return;
     for (const la of analyzers) la.setHover(-1, -1);
+    renderer.renderOnly();
   };
   const onPointerUp = () => {
-    for (const kp of keypads) kp.onPointerUp();
-    // 按键松开：全部释放并同步 external_in（引脚回拉高）
-    for (const pb of pushButtons) {
-      if (pb.onPointerUp()) syncPortInputs();
+    let dirty = false;
+    for (const kp of keypads) {
+      kp.onPointerUp();
+      dirty = true;
     }
+    for (const pb of pushButtons) {
+      if (pb.onPointerUp()) {
+        syncPortInputs();
+        dirty = true;
+      }
+    }
+    if (dirty) renderer.renderOnly();
   };
   const onWheel = (e: WheelEvent) => {
     if (analyzers.length === 0) return;
     e.preventDefault();
     const factor = e.deltaY > 0 ? 1.25 : 0.8;
     for (const la of analyzers) la.zoom(factor);
+    renderer.renderOnly();
   };
 
   /**
-   * 按键组 / 拨码开关对同一端口的 external_in 按位合并（AND），避免互相覆盖。
-   * 仅对声明了输入设备贡献的端口写回 MCU，不干扰 LCD 忙标志回写等其他 external_in 来源。
-   * 每个输入源贡献一个 8 位掩码值：未声明控制的位保持 1（拉高，上拉默认）。
+   * 按键组 / 拨码开关对所拥有端口的 external_in 按位合并（AND），
+   * 松开按键或拨回开关后也必须显式回写 0xFF，恢复高电平。
    */
+  const ownedPorts = new Set<number>();
+  for (const pb of pushButtons) {
+    for (const port of pb.ownedPorts()) ownedPorts.add(port);
+  }
+  for (const ds of dipSwitches) {
+    for (const port of ds.ownedPorts()) ownedPorts.add(port);
+  }
+
   function syncPortInputs(): void {
-    // 收集 P0..P3 的 external_in 贡献（仅包含有输入设备的端口）
-    const contributions = new Map<number, number>();
-    for (const pb of pushButtons) {
-      for (let port = 0; port <= 3; port++) {
-        const contrib = pb.portContribution(port);
-        if (contrib !== 0xFF) {
-          contributions.set(port, (contributions.get(port) ?? 0xFF) & contrib);
-        }
-      }
-    }
-    for (const ds of dipSwitches) {
-      for (let port = 0; port <= 3; port++) {
-        const contrib = ds.portContribution(port);
-        if (contrib !== 0xFF) {
-          contributions.set(port, (contributions.get(port) ?? 0xFF) & contrib);
-        }
-      }
-    }
-    for (const [port, merged] of contributions) {
+    for (const port of ownedPorts) {
+      let merged = 0xFF;
+      for (const pb of pushButtons) merged &= pb.portContribution(port);
+      for (const ds of dipSwitches) merged &= ds.portContribution(port);
       backend.setPortIn(port, merged);
     }
   }
+
+  syncPortInputs();
 
   canvas.addEventListener("pointerdown", onPointerDown);
   canvas.addEventListener("pointermove", onPointerMove);
@@ -278,6 +287,7 @@ export function loadBoardFromConfig(
   return {
     renderer,
     warnings,
+    syncInputs: syncPortInputs,
     dispose: () => {
       canvas.removeEventListener("pointerdown", onPointerDown);
       canvas.removeEventListener("pointermove", onPointerMove);

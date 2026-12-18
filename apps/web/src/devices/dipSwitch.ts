@@ -39,6 +39,16 @@ export class DipSwitchDevice implements VirtualDevice {
     // 纯输入设备，无需每帧更新
   }
 
+  /** 返回本组拨码开关涉及的端口号集合 */
+  public ownedPorts(): number[] {
+    const ports = new Set<number>();
+    for (const pin of this.cfg.pins) {
+      const m = /^P([0-3])\.[0-7]$/.exec(pin);
+      if (m) ports.add(Number(m[1]));
+    }
+    return Array.from(ports);
+  }
+
   /**
    * 返回本组拨码开关对指定端口 external_in 的贡献（8 位值）。
    * 闭合(ON) → 引脚拉高(bit=1)；断开(OFF) → 引脚拉低(bit=0)。

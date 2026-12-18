@@ -15,6 +15,8 @@ export interface BuzzerConfig {
   maxFreq?: number;
   /** 晶振主频（Hz），用于将机器周期换算为真实时间 */
   clockHz?: number;
+  /** 每机器周期包含的振荡周期数（12T / 6T / 1T，默认 12） */
+  cyclesPerMachine?: number;
 }
 
 /**
@@ -33,11 +35,12 @@ export class BuzzerDevice implements VirtualDevice {
   private oscillator: OscillatorNode | null = null;
   private gainNode: GainNode | null = null;
 
-  // PWM 采样
-  private risingCycle = 0;
-  private fallingCycle = 0;
+  // PWM 采样（绝对机器周期时间戳，支持跨帧周期测量）
+  private hasRising = false;
+  private lastRisingAbs = 0;
   private periodCycles = 0;
   private highCycles = 0;
+  private silentFrames = 0;
 
   constructor(config: BuzzerConfig) {
     this.cfg = {
@@ -47,17 +50,18 @@ export class BuzzerDevice implements VirtualDevice {
       muted: config.muted ?? true,
       maxFreq: config.maxFreq ?? 5000,
       clockHz: config.clockHz ?? 11_059_200,
+      cyclesPerMachine: config.cyclesPerMachine ?? 12,
     };
     this.id = this.cfg.id;
     this.muted = this.cfg.muted;
   }
 
   public reset() {
-    this.risingCycle = 0;
-    this.fallingCycle = 0;
+    this.hasRising = false;
+    this.lastRisingAbs = 0;
     this.periodCycles = 0;
     this.highCycles = 0;
-    this.muted = this.cfg.muted;
+    this.silentFrames = 0;
     this.stopTone();
   }
 
@@ -70,14 +74,19 @@ export class BuzzerDevice implements VirtualDevice {
   public update(
     events: readonly SimEvent[],
     prevPins: Uint8Array,
-    _snapshot: CpuSnapshot,
-    _frameCycles: number,
+    snapshot: CpuSnapshot,
+    frameCycles: number,
   ) {
-    if (this.muted) return;
+    if (this.muted || frameCycles <= 0) {
+      this.stopTone();
+      return;
+    }
     const { port, bit } = this.parsePin();
+    const frameEnd = Number(snapshot.totalCycles);
+    const frameStart = frameEnd - frameCycles;
 
-    // 追踪该引脚的上升/下降沿以计算频率与占空比
     let curVal = prevPins[port];
+    let hadEdge = false;
 
     for (const ev of events) {
       if (ev.kind !== EventKind.PinChange || ev.port !== port) continue;
@@ -85,39 +94,44 @@ export class BuzzerDevice implements VirtualDevice {
       const newBit = (ev.value >> bit) & 1;
 
       if (newBit !== prevBit) {
+        hadEdge = true;
+        const absCycle = frameStart + ev.cycleOffset;
         if (newBit === 1) {
-          // 上升沿：如果下降沿在上升沿之前（跨帧周期），修正为当前周期
-          if (this.fallingCycle > 0 && this.fallingCycle < ev.cycleOffset) {
-            this.risingCycle = ev.cycleOffset;
-            this.fallingCycle = 0;
-            this.periodCycles = 0;
-            this.highCycles = 0;
-          } else {
-            this.risingCycle = ev.cycleOffset;
+          if (this.hasRising && absCycle > this.lastRisingAbs) {
+            this.periodCycles = absCycle - this.lastRisingAbs;
           }
-        } else {
-          this.fallingCycle = ev.cycleOffset;
-          this.highCycles = ev.cycleOffset - this.risingCycle;
-          this.periodCycles = this.fallingCycle - this.risingCycle;
-          if (this.periodCycles <= 0) this.periodCycles = 0; // 无效周期丢弃
+          this.lastRisingAbs = absCycle;
+          this.hasRising = true;
+        } else if (this.hasRising && absCycle > this.lastRisingAbs) {
+          this.highCycles = absCycle - this.lastRisingAbs;
         }
       }
       curVal = ev.value;
     }
 
-    // 有源蜂鸣器：当前引脚电平决定响/不响
+    // 有源蜂鸣器：当前引脚位决定响/不响
     if (this.cfg.type === "active") {
-      const high = (curVal >> bit) !== 0;
-      if (high && !this.muted) this.startTone(2000, 0.5);
+      const high = ((snapshot.pins[port] >> bit) & 1) !== 0;
+      if (high) this.startTone(2000, 0.4);
       else this.stopTone();
       return;
     }
 
-    // 无源蜂鸣器：根据 PWM 频率与占空比
+    // 无源蜂鸣器：连续多帧无边沿则视为停止输出 PWM
+    if (!hadEdge) {
+      this.silentFrames++;
+      if (this.silentFrames > 2) {
+        this.periodCycles = 0;
+        this.hasRising = false;
+        this.stopTone();
+      }
+      return;
+    }
+    this.silentFrames = 0;
+
     if (this.periodCycles > 0) {
-      // 机器周期 → 真实频率：freq = clockHz / (periodCycles * cyclesPerMachine)
-      // 12T 模式每个机器周期 = 12 个振荡周期，但 51 定时器/PWM 以机器周期计
-      const freq = this.cfg.clockHz / this.periodCycles;
+      const machineHz = this.cfg.clockHz / this.cfg.cyclesPerMachine;
+      const freq = machineHz / this.periodCycles;
       const duty = Math.min(1, this.highCycles / this.periodCycles);
       const clampedFreq = Math.min(this.cfg.maxFreq, Math.max(50, freq));
       if (duty > 0.05) {
@@ -201,24 +215,25 @@ export class BuzzerDevice implements VirtualDevice {
       ctx.fill();
     }
 
-    // 静音按钮指示
-    ctx.fillStyle = this.muted ? "#ef4444" : "#34d399";
+    // 引脚标注（顶部）
     ctx.font = "9px ui-monospace, monospace";
     ctx.textAlign = "center";
-    ctx.textBaseline = "bottom";
-    ctx.fillText(this.muted ? "🔇 MUTE" : "🔊 ON", cx, y + 46);
+    ctx.textBaseline = "top";
+    ctx.fillStyle = "#94a3b8";
+    ctx.fillText(this.cfg.pin, cx, y + 4);
 
-    // 引脚标注
-    ctx.fillStyle = "#64748b";
-    ctx.fillText(this.cfg.pin, cx, y + 42);
+    // 静音按钮指示（底部）
+    ctx.fillStyle = this.muted ? "#ef4444" : "#34d399";
+    ctx.textBaseline = "bottom";
+    ctx.fillText(this.muted ? "MUTE" : "ON", cx, y + 46);
     ctx.restore();
   }
 
   /** 画布坐标命中检测：点击静音按钮切换 */
   public handlePointerDown(px: number, py: number): boolean {
     const { x, y } = this.cfg;
-    // 静音按钮位于底部区域
-    if (px >= x && px <= x + 64 && py >= y + 38 && py <= y + 48) {
+    // 整个蜂鸣器面板均可点击切换静音
+    if (px >= x && px <= x + 64 && py >= y && py <= y + 48) {
       this.toggleMute();
       return true;
     }

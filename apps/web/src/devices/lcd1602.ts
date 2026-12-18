@@ -4,9 +4,12 @@ import type { VirtualDevice } from "./types";
 export interface Lcd1602Config {
   id?: string;
   dataPort?: number; // 默认 P0
-  ctrlPort?: number; // 默认 P2
+  ctrlPort?: number; // 向后兼容：RS/RW/E 同端口默认 P2
+  rsPort?: number;
   rsBit?: number;    // 默认 P2.6
+  rwPort?: number;
   rwBit?: number;    // 默认 P2.5
+  ePort?: number;
   eBit?: number;     // 默认 P2.7
   x: number;
   y: number;
@@ -43,13 +46,17 @@ export class Lcd1602Device implements VirtualDevice {
   public onLcdRead?: (port: number, value: number) => void;
 
   constructor(config: Lcd1602Config) {
+    const defaultCtrl = config.ctrlPort ?? 2;
     this.cfg = {
       ...config,
       id: config.id ?? "lcd1602",
       dataPort: config.dataPort ?? 0,
-      ctrlPort: config.ctrlPort ?? 2,
+      ctrlPort: defaultCtrl,
+      rsPort: config.rsPort ?? defaultCtrl,
       rsBit: config.rsBit ?? 6,
+      rwPort: config.rwPort ?? defaultCtrl,
       rwBit: config.rwBit ?? 5,
+      ePort: config.ePort ?? defaultCtrl,
       eBit: config.eBit ?? 7,
       bitMode: config.bitMode ?? 8,
       cgram: config.cgram ?? false,
@@ -71,25 +78,24 @@ export class Lcd1602Device implements VirtualDevice {
   }
 
   public update(events: readonly SimEvent[], prevPins: Uint8Array) {
-    const { dataPort, ctrlPort, rsBit, rwBit, eBit, bitMode } = this.cfg;
-    let curData = prevPins[dataPort];
-    let curCtrl = prevPins[ctrlPort];
+    const { dataPort, rsPort, rsBit, rwPort, rwBit, ePort, eBit, bitMode } = this.cfg;
+    const curPorts = new Uint8Array(prevPins);
 
     for (const ev of events) {
-      if (ev.kind !== EventKind.PinChange) continue;
-      if (ev.port === dataPort) {
-        curData = ev.value;
-      } else if (ev.port === ctrlPort) {
-        const prevE = (curCtrl >> eBit) & 1;
-        const nextE = (ev.value >> eBit) & 1;
-        curCtrl = ev.value;
-        const rs = (curCtrl >> rsBit) & 1;
-        const rw = (curCtrl >> rwBit) & 1;
+      if (ev.kind !== EventKind.PinChange || ev.port > 3) continue;
+      const prevVal = curPorts[ev.port];
+      curPorts[ev.port] = ev.value;
 
-        // E 下降沿：写/读周期锁存（HD44780 统一在 E↓ 锁存）
+      if (ev.port === ePort) {
+        const prevE = (prevVal >> eBit) & 1;
+        const nextE = (ev.value >> eBit) & 1;
+
+        // E 下降沿：HD44780 写周期锁存（读忙判状态仅回调可选监听器，不主动覆盖端口）
         if (prevE === 1 && nextE === 0) {
+          const rs = (curPorts[rsPort] >> rsBit) & 1;
+          const rw = (curPorts[rwPort] >> rwBit) & 1;
           if (rw === 0) {
-            // 写操作：根据 bitMode 决定 8-bit 或 4-bit
+            const curData = curPorts[dataPort];
             if (bitMode === 4) {
               const nibbleVal = (curData >> 4) & 0x0F;
               if (this.nibblePhase === 0) {
@@ -102,13 +108,9 @@ export class Lcd1602Device implements VirtualDevice {
             } else {
               this.onWrite(rs === 1, curData);
             }
-          } else {
-            // 读操作（RW=1）：回写状态字到数据端口外部输入
-            // BF=0（空闲）+ 当前地址，使 while(LCD_Busy()) 不会死循环
-            if (rs === 0) {
-              const status = this.addr & 0x3F;
-              this.onLcdRead?.(dataPort, status);
-            }
+          } else if (rs === 0 && this.onLcdRead) {
+            const status = this.addr & 0x7F;
+            this.onLcdRead(dataPort, status);
           }
         }
       }
@@ -117,12 +119,11 @@ export class Lcd1602Device implements VirtualDevice {
 
   private onWrite(isData: boolean, val: number) {
     if (!isData) {
-      this.handleCommand(val & 0x7F);
+      this.handleCommand(val & 0xFF);
     } else if (this.cgramMode) {
       const row = this.addr & (CGRAM_SIZE - 1);
       this.cgram[row] = val;
       this.addr = (this.addr + 1) & (CGRAM_SIZE - 1);
-      if (this.addr === 0) this.cgramMode = false;
     } else {
       this.ddram[this.addr & 0x7F] = val;
       this.addr = (this.addr + (this.increment ? 1 : -1)) & 0x7F;
@@ -130,44 +131,56 @@ export class Lcd1602Device implements VirtualDevice {
   }
 
   private handleCommand(cmd: number) {
-    if (cmd === 0x00) {
-      this.ddram.fill(0x20);
+    if ((cmd & 0x80) !== 0) {
+      // Set DDRAM address: 0x80..0xFF -> 0x00..0x7F
+      this.addr = cmd & 0x7F;
+      this.cgramMode = false;
+      return;
+    }
+    if ((cmd & 0x40) !== 0) {
+      // Set CGRAM address: 0x40..0x7F -> 0x00..0x3F
+      this.addr = cmd & 0x3F;
+      this.cgramMode = true;
+      return;
+    }
+    if ((cmd & 0x20) !== 0) {
+      // Function Set: bit 4 = DL (1=8-bit, 0=4-bit)
+      this.cfg.bitMode = (cmd & 0x10) !== 0 ? 8 : 4;
+      this.nibblePhase = 0;
+      return;
+    }
+    if ((cmd & 0x10) !== 0) {
+      // Cursor / Display Shift (仅处理光标移位 SC=0)
+      if ((cmd & 0x08) === 0) {
+        this.addr = (this.addr + ((cmd & 0x04) !== 0 ? 1 : -1)) & 0x7F;
+      }
+      return;
+    }
+    if ((cmd & 0x08) !== 0) {
+      // Display ON/OFF Control: bit2=D, bit1=C, bit0=B
+      this.displayOn = (cmd & 0x04) !== 0;
+      this.cursorOn = (cmd & 0x02) !== 0;
+      this.cursorBlink = (cmd & 0x01) !== 0;
+      return;
+    }
+    if ((cmd & 0x04) !== 0) {
+      // Entry Mode Set: bit1=I/D (1=增, 0=减)
+      this.increment = (cmd & 0x02) !== 0;
+      return;
+    }
+    if ((cmd & 0x02) !== 0) {
+      // Return Home
       this.addr = 0;
       this.cgramMode = false;
       return;
     }
     if (cmd === 0x01) {
+      // Clear Display
+      this.ddram.fill(0x20);
       this.addr = 0;
       this.cgramMode = false;
-      return;
+      this.increment = true;
     }
-    if (cmd === 0x02) {
-      this.increment = (cmd & 0x04) !== 0;
-      return;
-    }
-    if (cmd === 0x03) {
-      this.displayOn = (cmd & 0x08) !== 0;
-      this.cursorOn = (cmd & 0x04) !== 0;
-      this.cursorBlink = (cmd & 0x02) !== 0;
-      return;
-    }
-    if (cmd === 0x04) {
-      // Function Set / cursor shift — 此处仅处理光标
-      return;
-    }
-    if (cmd === 0x10) {
-      // Set CGRAM address (0x10..0x17 → 0x00..0x3F)
-      this.addr = cmd << 1;
-      this.cgramMode = true;
-      return;
-    }
-    if ((cmd & 0x80) !== 0) {
-      // Set DDRAM address (0x80..0x7F)
-      this.addr = cmd & 0x7F;
-      this.cgramMode = false;
-      return;
-    }
-    // 其他命令（cursor shift 等）暂不处理
   }
 
   private getGlyph(code: number): Uint8Array | null {
@@ -216,7 +229,7 @@ export class Lcd1602Device implements VirtualDevice {
             for (let row = 0; row < 8; row++) {
               const rowBits = glyph[row];
               for (let col = 0; col < 5; col++) {
-                if (rowBits & (1 << col)) {
+                if (rowBits & (1 << (4 - col))) {
                   ctx.fillRect(cx - 5 + col * 2, cy + 1 + row * 2.5, 1.5, 2);
                 }
               }
