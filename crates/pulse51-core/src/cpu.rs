@@ -1,8 +1,9 @@
 use crate::debug_map::{DebugMap, SourceStepMode};
 use crate::events::{EventKind, EventRingBuffer};
 use crate::loader::{load_intel_hex, HexError};
-use crate::memory::{PortState, SP};
+use crate::memory::{TH0, TH1, TL0, TL1, TCON, TMOD, PortState, SP};
 use crate::opcodes::OPCODE_TABLE;
+use crate::timers::{TCON_TF0, TCON_TF1, TCON_TR0, TCON_TR1};
 use crate::uart::UartState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,7 +25,8 @@ pub struct Mcu {
     pub ports: [PortState; 4],
     pub irq_active_mask: u8,
     pub irq_delay: bool,
-    /// 上一采样周期的 P3 引脚电平（read_pin 结果），用于 INT0/INT1 下降沿检测（P3.2/P3.3）。
+    /// 上一采样周期的 P3 引脚电平（read_pin 结果），用于 INT0/INT1 下降沿检测（P3.2/P3.3）
+    /// 以及 Timer 0/1 外部脉冲计数（C/T=1，P3.4/P3.5 下降沿）。
     pub prev_int_pins: u8,
     pub breakpoints: [u64; 1024],
     pub events: EventRingBuffer,
@@ -70,6 +72,99 @@ impl Mcu {
         self.prev_int_pins = 0xFF;
         self.events.clear();
         self.uart.reset();
+    }
+
+    /// 外部脉冲计数：检测 P3.4 (T0) / P3.5 (T1) 下降沿，递增对应计数器。
+    /// 由 `set_port_external_in` 和 `set_port_keypad_mask` 在 P3 变化时调用。
+    /// 与 INT0/INT1 边沿检测共用 `prev_int_pins`，一次采样同时服务两套硬件。
+    pub fn update_ext_pulse_counters(&mut self) {
+        let p3 = self.ports[3].read_pin();
+        let prev = self.prev_int_pins;
+        let tcon_idx = (TCON - 0x80) as usize;
+
+        // T0 外部计数 (P3.4 = bit 4)：C/T=1 且 TR0=1 时，每个下降沿递增 TL0/TH0
+        if (prev & 0x10) != 0 && (p3 & 0x10) == 0 {
+            let tmod = self.sfr[(TMOD - 0x80) as usize];
+            let t0_cfg = tmod & 0x0F;
+            let tcon = self.sfr[tcon_idx];
+            if (t0_cfg & 0x04) != 0 && (tcon & TCON_TR0) != 0 {
+                let mode = t0_cfg & 0x03;
+                match mode {
+                    // Mode 0: 13 位
+                    0 => {
+                        let tl = self.sfr[(TL0 - 0x80) as usize];
+                        let th = self.sfr[(TH0 - 0x80) as usize];
+                        let cur = ((th as u64) << 5) | ((tl & 0x1F) as u64);
+                        let next = cur + 1;
+                        if next >= 8192 {
+                            self.sfr[tcon_idx] |= TCON_TF0;
+                        }
+                        let n = if next >= 8192 { 0 } else { next };
+                        self.sfr[(TL0 - 0x80) as usize] = (tl & 0xE0) | (n & 0x1F) as u8;
+                        self.sfr[(TH0 - 0x80) as usize] = (th & 0xE0) | ((n >> 5) & 0x03) as u8;
+                    }
+                    // Mode 1: 16 位
+                    1 => {
+                        let tl = self.sfr[(TL0 - 0x80) as usize];
+                        let th = self.sfr[(TH0 - 0x80) as usize];
+                        let next = ((th as u16) << 8) | (tl as u16);
+                        let next = next.wrapping_add(1);
+                        if next == 0 {
+                            self.sfr[tcon_idx] |= TCON_TF0;
+                        }
+                        self.sfr[(TL0 - 0x80) as usize] = (next & 0xFF) as u8;
+                        self.sfr[(TH0 - 0x80) as usize] = (next >> 8) as u8;
+                    }
+                    // Mode 3: TL0 独立 8 位
+                    _ => {
+                        let tl = self.sfr[(TL0 - 0x80) as usize];
+                        let next = tl.wrapping_add(1);
+                        if next == 0 {
+                            self.sfr[tcon_idx] |= TCON_TF0;
+                        }
+                        self.sfr[(TL0 - 0x80) as usize] = next;
+                    }
+                }
+            }
+        }
+
+        // T1 外部计数 (P3.5 = bit 5)：C/T=1 且 TR1=1 时，每个下降沿递增 TL1/TH1
+        if (prev & 0x20) != 0 && (p3 & 0x20) == 0 {
+            let tmod = self.sfr[(TMOD - 0x80) as usize];
+            let t1_cfg = (tmod >> 4) & 0x0F;
+            let tcon = self.sfr[tcon_idx];
+            if (t1_cfg & 0x04) != 0 && (tcon & TCON_TR1) != 0 {
+                let mode = t1_cfg & 0x03;
+                match mode {
+                    0 => {
+                        let tl = self.sfr[(TL1 - 0x80) as usize];
+                        let th = self.sfr[(TH1 - 0x80) as usize];
+                        let cur = ((th as u64) << 5) | ((tl & 0x1F) as u64);
+                        let next = cur + 1;
+                        if next >= 8192 {
+                            self.sfr[tcon_idx] |= TCON_TF1;
+                        }
+                        let n = if next >= 8192 { 0 } else { next };
+                        self.sfr[(TL1 - 0x80) as usize] = (tl & 0xE0) | (n & 0x1F) as u8;
+                        self.sfr[(TH1 - 0x80) as usize] = (th & 0xE0) | ((n >> 5) & 0x03) as u8;
+                    }
+                    1 => {
+                        let tl = self.sfr[(TL1 - 0x80) as usize];
+                        let th = self.sfr[(TH1 - 0x80) as usize];
+                        let next = (((th as u16) << 8) | (tl as u16)).wrapping_add(1);
+                        if next == 0 {
+                            self.sfr[tcon_idx] |= TCON_TF1;
+                        }
+                        self.sfr[(TL1 - 0x80) as usize] = (next & 0xFF) as u8;
+                        self.sfr[(TH1 - 0x80) as usize] = (next >> 8) as u8;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        // prev_int_pins 只读取不提交：提交由 update_ext_interrupts 统一负责，
+        // 保证 update_ext_pulse_counters 与 update_ext_interrupts 看到同一份历史电平。
     }
 
     pub fn load_hex(&mut self, hex: &str) -> Result<usize, HexError> {
@@ -198,6 +293,10 @@ impl Mcu {
             self.events.push(offset, EventKind::PinChange, idx as u8, new_pin);
         }
         if port == 3 {
+            // 顺序关键：先调用 update_ext_pulse_counters（使用旧 prev_int_pins 检测 T0/T1 脉冲边沿，不提交 prev_int_pins），
+            // 再调用 update_ext_interrupts（仍使用旧 prev_int_pins 检测 INT0/INT1 边沿，末尾统一提交 prev_int_pins = 新电平）。
+            // 这样两套边沿检测都看到同一份历史电平，互不干扰。
+            self.update_ext_pulse_counters();
             self.update_ext_interrupts();
             self.recalc_next_event_cycle();
         }
@@ -216,6 +315,9 @@ impl Mcu {
         }
         if port == 3 {
             self.sync_timers();
+            // 顺序关键：update_ext_pulse_counters 先（检测 T0/T1 脉冲边沿，不提交 prev_int_pins），
+            // update_ext_interrupts 后（检测 INT 边沿，末尾统一提交 prev_int_pins = 新电平）。
+            self.update_ext_pulse_counters();
             self.update_ext_interrupts();
             self.recalc_next_event_cycle();
         }

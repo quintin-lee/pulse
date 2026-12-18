@@ -108,6 +108,9 @@ impl Mcu {
             self.sfr[(TCON - 0x80) as usize] &= !TCON_IE1;
         }
 
+        // 提交本次采样：prev_int_pins 是唯一的"历史电平"，
+        // 由本函数（每条指令 step 末尾经 check_interrupts 调用）统一刷新，
+        // update_ext_pulse_counters 只读取不提交，保证两者看到同一份历史。
         self.prev_int_pins = p3;
     }
 

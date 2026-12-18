@@ -80,10 +80,23 @@ impl Mcu {
     pub fn sync_timers(&mut self) {
         let delta = self.total_cycles.saturating_sub(self.last_timer_sync);
         if delta > 0 {
+            let tmod = self.sfr[(TMOD - 0x80) as usize];
+            let t0_mode3 = (tmod & 0x03) == 3; // Timer 0 处于 Mode 3（TH0 由 TR1 驱动）
+
             if self.is_timer_running(0) {
+                // Timer 0 推进（Mode 3 下 TL0 独立计数，TR0 驱动）
                 self.advance_timer(0, delta);
             }
-            if self.is_timer_running(1) {
+            // Mode 3 下 TH0 借用 TR1/TF1：若 T0 处于 Mode 3 且 TR1=1，则推进 TH0
+            if t0_mode3 {
+                let tcon = self.sfr[(TCON - 0x80) as usize];
+                if (tcon & TCON_TR1) != 0 {
+                    self.advance_th0_mode3(delta);
+                }
+            }
+            // 经典路径：Timer 1 非 Mode 3 时由 is_timer_running(1) 控制
+            // Mode 3 时 TH0 已在上支推进；TL1/TH1 作为 Timer 1 不计数（硬件空闲）
+            if !t0_mode3 && self.is_timer_running(1) {
                 let t1_ovf = self.advance_timer(1, delta);
                 if t1_ovf > 0 {
                     self.uart_on_timer1_overflows(t1_ovf);
@@ -96,8 +109,24 @@ impl Mcu {
                 }
             }
             self.last_timer_sync = self.total_cycles;
+            // 固定周期 UART 模式（Mode 0/2）：扣减剩余机器周期数，到达 0 后完成字节
+            self.uart_advance_fixed_mode(delta);
         }
+        // Mode 0/2 固定周期结算：不依赖定时器，当到达调度点时完成字节
+        self.uart_complete_fixed_mode_byte();
         self.recalc_next_event_cycle();
+    }
+
+    /// Mode 3 专属：推进 TH0（借用 TR1，置 TF1）
+    fn advance_th0_mode3(&mut self, delta: u64) {
+        let th_idx = (TH0 - 0x80) as usize;
+        let th = self.sfr[th_idx];
+        let first_ovf = 256 - (th as u64);
+        if delta >= first_ovf {
+            let _ = 1 + (delta - first_ovf) / 256; // 溢出次数（Mode 3 下通常 <2）
+            self.sfr[(TCON - 0x80) as usize] |= TCON_TF1;
+        }
+        self.sfr[th_idx] = th.wrapping_add(delta as u8);
     }
     /// 推进定时器并返回产生的溢出次数（Mode 2 下可为 >1）
     fn advance_timer(&mut self, idx: usize, delta: u64) -> u64 {
@@ -152,7 +181,26 @@ impl Mcu {
                     tl = (th as u64 + ((delta - first_ovf) % period)) as u8;
                 }
             }
-            // Mode 3（双 8 位拆分模式）预留
+            // Mode 3（双 8 位拆分）：TL0 使用 TR0/TF0，TH0 借用 TR1/TF1（advance_th0_mode3 处理）
+            3 => {
+                if idx == 0 {
+                    // TL0：8 位非重装计数器，TR0=1 时计数（TR0 在 is_t01_running 已校验）
+                    let first_ovf = 256 - (tl as u64);
+                    let tl_ovf = if delta >= first_ovf {
+                        1 + (delta - first_ovf) / 256
+                    } else {
+                        0
+                    };
+                    if tl_ovf > 0 {
+                        self.sfr[(TCON - 0x80) as usize] |= TCON_TF0;
+                    }
+                    tl = tl.wrapping_add(delta as u8);
+                    ovf_count = tl_ovf;
+                    // TH0 由 advance_th0_mode3 在 sync_timers 中单独推进
+                }
+                // Timer 1 的 Mode 3 不做任何推进（硬件上 TL1/TH1 空闲）
+            }
+            // 其他（TMOD 高位非法值）：不推进
             _ => {}
         }
 
