@@ -136,6 +136,26 @@ impl WasmSimulator {
     pub fn disassemble(&self, start_pc: u16, count: usize) -> String {
         self.sim.disassemble(start_pc, count)
     }
+
+    /// 设置晶振频率（Hz）：外部总线器件据此换算 µs 时隙与 RTC 走时
+    pub fn set_clock_hz(&mut self, hz: u32) {
+        self.sim.set_clock_hz(hz);
+    }
+
+    /// 替换全部外部总线器件：换行分隔，行序即器件索引；空串 = 卸载
+    pub fn set_bus_devices(&mut self, spec: &str) {
+        self.sim.set_bus_devices(spec);
+    }
+
+    /// 设置外部总线器件参数（ds18b20 `temp_mc` / ds1302 `epoch` / at24c02 `clear`）
+    pub fn set_bus_device_param(&mut self, index: usize, key: &str, value: f64) {
+        self.sim.set_bus_device_param(index, key, value);
+    }
+
+    /// 查询外部总线器件状态串（分号分隔 key=value），索引无效返回空串
+    pub fn get_bus_device_state(&mut self, index: usize) -> String {
+        self.sim.bus_device_state(index)
+    }
 }
 
 impl Default for WasmSimulator {

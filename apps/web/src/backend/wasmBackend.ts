@@ -26,7 +26,8 @@ type PendingReq =
   | { kind: "fetchFrame"; resolve: (v: Uint8Array) => void; reject?: (err: Error) => void }
   | { kind: "listMcuProfiles"; resolve: (v: string) => void; reject?: (err: Error) => void }
   | { kind: "getMcuProfile"; resolve: (v: string) => void; reject?: (err: Error) => void }
-  | { kind: "setMcuModel"; resolve: (v: string) => void; reject: (err: Error) => void };
+  | { kind: "setMcuModel"; resolve: (v: string) => void; reject: (err: Error) => void }
+  | { kind: "getBusDeviceState"; resolve: (v: string) => void; reject?: (err: Error) => void };
 
 export class WasmSimulatorBackend {
   private worker: Worker;
@@ -40,9 +41,20 @@ export class WasmSimulatorBackend {
   private prevTotalCycles = 0n;
 
   // 默认 11.0592MHz 12T（921,600 机器周期/秒），支持前端滑块与板卡配置动态变速
-  public clockHz = 11_059_200;
+  private _clockHz = 11_059_200;
   public cyclesPerMachine = 12;
   public speedMultiplier = 1.0;
+
+  public get clockHz(): number {
+    return this._clockHz;
+  }
+
+  public set clockHz(hz: number) {
+    if (Number.isFinite(hz) && hz > 0) {
+      this._clockHz = hz;
+      this.send({ type: "setClockHz", hz: Math.round(hz) });
+    }
+  }
 
   private textEncoder = new TextEncoder();
   private textDecoder = new TextDecoder("utf-8", { fatal: false });
@@ -236,6 +248,14 @@ export class WasmSimulatorBackend {
         }
         break;
       }
+      case "busDeviceState": {
+        const req = this.pendingReqs.get(msg.reqId);
+        if (req && req.kind === "getBusDeviceState") {
+          req.resolve(msg.state);
+          this.pendingReqs.delete(msg.reqId);
+        }
+        break;
+      }
     }
   }
 
@@ -401,6 +421,22 @@ export class WasmSimulatorBackend {
         this.cyclesPerMachine = profile.cyclesPerMachine;
         return profile;
       },
+    );
+  }
+
+  public setBusDevices(spec: string) {
+    this.send({ type: "setBusDevices", spec });
+  }
+
+  public setBusDeviceParam(index: number, key: string, value: number) {
+    this.send({ type: "setBusDeviceParam", index, key, value });
+  }
+
+  public getBusDeviceState(index: number): Promise<string> {
+    return this.withReq(
+      "getBusDeviceState",
+      (reqId) => ({ type: "getBusDeviceState", index, reqId }),
+      (state: string) => state,
     );
   }
 

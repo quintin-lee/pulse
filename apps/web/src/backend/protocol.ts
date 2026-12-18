@@ -43,7 +43,11 @@ export type WorkerCommand =
   | { type: "fetchFrame"; reqId: number }
   | { type: "listMcuProfiles"; reqId: number }
   | { type: "getMcuProfile"; reqId: number }
-  | { type: "setMcuModel"; modelId: string; reqId: number };
+  | { type: "setMcuModel"; modelId: string; reqId: number }
+  | { type: "setClockHz"; hz: number }
+  | { type: "setBusDevices"; spec: string }
+  | { type: "setBusDeviceParam"; index: number; key: string; value: number }
+  | { type: "getBusDeviceState"; index: number; reqId: number };
 
 export type WorkerMessage =
   | { type: "ready" }
@@ -61,7 +65,8 @@ export type WorkerMessage =
   | { type: "mcuProfiles"; reqId: number; json: string }
   | { type: "mcuProfile"; reqId: number; json: string }
   | { type: "mcuModelSet"; reqId: number; json: string }
-  | { type: "mcuModelError"; reqId: number; message: string };
+  | { type: "mcuModelError"; reqId: number; message: string }
+  | { type: "busDeviceState"; reqId: number; state: string };
 
 export function decodeSnapshot(buf: Uint8Array): CpuSnapshot {
   const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);

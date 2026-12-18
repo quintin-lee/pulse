@@ -16,9 +16,20 @@ export class TauriSimulatorBackend {
   /** 上一帧 totalCycles（用于计算真实 deltaCycles，复位时重置为 0） */
   private prevTotalCycles = 0n;
 
-  public clockHz = 11_059_200;
+  private _clockHz = 11_059_200;
   public cyclesPerMachine = 12;
   public speedMultiplier = 1.0;
+
+  public get clockHz(): number {
+    return this._clockHz;
+  }
+
+  public set clockHz(hz: number) {
+    if (Number.isFinite(hz) && hz > 0) {
+      this._clockHz = hz;
+      void invoke("sim_set_clock_hz", { hz: Math.round(hz) });
+    }
+  }
 
   private textEncoder = new TextEncoder();
   private textDecoder = new TextDecoder("utf-8", { fatal: false });
@@ -261,6 +272,18 @@ export class TauriSimulatorBackend {
     this.cyclesPerMachine = profile.cyclesPerMachine;
     await this.pullFrame("sim_fetch_snapshot", {});
     return profile;
+  }
+
+  public setBusDevices(spec: string) {
+    void invoke("sim_set_bus_devices", { spec });
+  }
+
+  public setBusDeviceParam(index: number, key: string, value: number) {
+    void invoke("sim_set_bus_device_param", { index, key, value });
+  }
+
+  public getBusDeviceState(index: number): Promise<string> {
+    return invoke<string>("sim_get_bus_device_state", { index });
   }
 
   private loop = (now: number) => {
