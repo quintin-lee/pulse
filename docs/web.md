@@ -208,6 +208,33 @@ export interface VirtualDevice {
 | `F10` | 单步（`backend.step()`） |
 | `Shift+F5` | 复位 + 清除全部断点 |
 
+## 5.7 内存查看器 (`components/MemoryPanel.tsx`)
+
+右侧固定宽度（340px）列中，位于 RegisterPanel 下方的内存查看面板，支持 4 个内存空间的实时监视与暂停态编辑。
+
+**空间 Tab 切换**：
+| Tab | 大小 | 数据来源 | 说明 |
+|-----|------|----------|------|
+| IRAM | 256B | `snapshot.iram`（实时） | 内部 RAM，高亮栈顶 SP（橙色）与当前寄存器组 R0-R7（蓝色） |
+| SFR | 128B | `snapshot.sfr`（实时，offset 0 = 0x80） | 特殊功能寄存器，地址显示 0x80–0xFF |
+| XRAM | 64KB | `backend.readMemory(1, addr, 256)` 分页拉取 | 外部 RAM，支持 256 页翻页 |
+| ROM | 64KB | `backend.readMemory(0, addr, 256)` 分页拉取 | 程序存储器，只读 |
+
+**显示格式**：经典 16 列 Hex + ASCII 视图；地址列对 XRAM/ROM 显示 6 位十六进制，IRAM/SFR 显示 4 位。
+
+**XRAM/ROM 翻页与跳转**：
+- 上页/下页按钮，页范围 0–255（每页 256B，共 64KB）。
+- 底部地址输入框（hex 0–FFFF）+ Go 按钮，跳转到指定 256B 页。
+
+**暂停态单击编辑**（IRAM/SFR/XRAM 可写，ROM 只读）：
+1. 点击任意 Hex 单元格 → 弹出红色边框输入框（hex 0–FF）
+2. 确认（Enter/blur）→ `backend.writeRegisterOrMem(space, addr, value)`
+3. 自动 `fetchSnapshot()` 或重新拉取当前页，刷新显示
+
+**IRAM 高亮规则**：
+- 栈顶 `SP`（SFR 0x81）：橙色背景 + 加粗
+- 当前寄存器组 `R0-R7`（地址 `bank*8` 至 `bank*8+7`，`bank = (PSW>>3)&3`）：蓝色背景
+
 ## 6. 使用方法
 
 ```bash
