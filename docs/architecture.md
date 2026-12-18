@@ -117,8 +117,8 @@ bind_page_ops!  (8× AJMP/ACALL 页码跳转)
 ### 2.7 内存与端口 (`memory.rs`)
 
 - **IRAM 256B**：0x00–0x7F 直接寻址，0x80–0xFF 为 SFR 映射区
-- **PortState**：`latch` (输出闩锁) + `external_in` (外部输入) + `keypad_mask` (矩阵键盘)
-- **`read_pin()`**：瞬时引脚电平计算，支持矩阵键盘双向扫描 (行扫描/线翻转)
+- **PortState**：`latch` (输出闩锁) + `external_in` (外部输入) + `bus_in` (总线器件线与拉低掩码) + `keypad_mask` (矩阵键盘)
+- **`read_pin()`**：瞬时引脚电平计算 (`latch & external_in & bus_in` 再叠加矩阵键盘线与)，支持矩阵键盘双向扫描 (行扫描/线翻转)
 - **`keypad_mask`**：bit (r*4+c)==1 表示第 r 行第 c 列按键按下
 
 ### 2.7 反汇编器 (`disasm.rs`)
@@ -140,6 +140,18 @@ bind_page_ops!  (8× AJMP/ACALL 页码跳转)
 - `lookup_pc(pc) -> Option<&SourceLoc>` — PC 反查 C 源码行 (O(log N) 二分)
 - `addr_for_line(file, line) -> Option<u16>` — C 行号查断点地址
 - `SourceStepMode::Into/Over/Out` — 三种源码级单步，基于 SP ±2 特性实现
+
+### 2.10 外部总线器件 (`bus.rs`)
+
+前端工作在 ~16ms 帧粒度，无法在单指令窗口内应答 1-Wire / I2C / 3-Wire 双向总线时序；因此这类器件运行在核心 `BusSystem` 内：
+
+- **零开销门控**：`Mcu::bus_port_mask` 标记挂载器件的端口；未挂载时（`0`）端口读写路径完全不进入 `bus_sync()`。
+- **周期精确惰性同步 + Deadline**：当端口锁存器写入、外部输入变化或 CPU 读取挂有器件的端口时触发 `bus_sync()`，根据 `clock_hz` 与 `cycles_per_machine` 把 `total_cycles` 推进为纳秒时间并求值；器件自发引脚事件（如 DS18B20 存在脉冲起止时刻）通过 `bus_deadline` 合并进 `next_event_cycle`，到点自动触发并推送 `PinChange` 事件供逻辑分析仪捕获。
+- **内置三类器件**：
+  - `Ds18b20`（1-Wire 温度传感器）：支持复位/存在脉冲、READ ROM (`0x33`，带 Dallas CRC8)、SKIP ROM (`0xCC`)、MATCH ROM (`0x55`)、CONVERT T (`0x44`，按 9–12 位分辨率模拟最高 750ms 转换时间)、READ/WRITE SCRATCHPAD (`0xBE`/`0x4E`) 与 `temp_mc` 参数调节。
+  - `At24c02`（I2C 256B EEPROM）：支持 START/STOP、7 位地址 `0x50|addr` 匹配与 ACK/NACK、字节写、8 字节页内回绕页写、当前地址读/随机读/顺序读，以及 `clear` 清空参数。
+  - `Ds1302`（3-Wire RTC + 31B RAM）：支持 CE/RST 事务、LSB 先行命令字、BCD 秒/分/时（12/24h）/日/月/星期/年、CH 停振位、WP 写保护位、31B RAM 及时钟/RAM 突发模式（`0xBE`/`0xBF`/`0xFE`/`0xFF`），按仿真纳秒时间走时，支持 `epoch` 同步。
+- **复位与换核持久化**：EEPROM 内容、RTC 时间/RAM 与传感器温度均属于外部芯片状态，`Simulator::reset()`、`load_hex()` 仅重置总线协议状态机而不丢失数据；`select_mcu()` 切换型号时通过 `take_bus()`/`install_bus()` 将器件完整迁移到新内核。只有再次调用 `set_bus_devices()` 才会重建器件。
 
 ## 3. 运行模型
 

@@ -15,7 +15,7 @@ apps/web/
     ├── styles.css        # CSS 变量设计令牌与可拖拽工作台分栏样式
     ├── App.tsx           # 工作台主壳：TopToolbar / 可拖拽分栏 / StatusBar / 模态弹窗
     ├── examples/
-    │   ├── firmware.ts   # 5 个内置示例固件（内嵌 .ihx + .c + .cdb 调试映射）
+    │   ├── firmware.ts   # 内置示例固件注册表（内嵌 .ihx + .c + .cdb 调试映射）
     │   ├── src/          # 示例 C 源文件（sdcc --debug 编译）
     │   └── bin/          # 编译产物 .ihx + .cdb（由 C 源重新生成）
     ├── backend/
@@ -52,7 +52,15 @@ apps/web/
     │   ├── lcd1602.ts       # LCD1602 字符液晶（4-bit 模式、CGRAM、读忙状态）
     │   ├── pushButtons.ts   # 独立按键组（低电平有效，按位与合并）
     │   ├── dipSwitch.ts    # 拨码开关（8/4 位保持型）
-    │   └── buzzer.ts       # 蜂鸣器（Web Audio API，基于 PinChange 频率/占空比）
+    │   ├── buzzer.ts       # 蜂鸣器（Web Audio API，基于 PinChange 频率/占空比）
+    │   ├── pinTimeline.ts  # 帧内引脚时间线遍历（占空比积分 / 边沿解码）与公共绘制工具
+    │   ├── ledMatrix.ts    # 8×8 LED 点阵（行列动态扫描）
+    │   ├── shift595.ts     # 74HC595 串入并出移位寄存器 + 8 路 LED
+    │   ├── stepper.ts      # 28BYJ-48 步进电机（ULN2003，8 拍半步解码）
+    │   ├── rgbLed.ts       # RGB LED（三通道 PWM 混色）
+    │   ├── dcMotor.ts      # 直流电机（PWM 调速 + 一阶惯性）
+    │   ├── rotaryEncoder.ts # EC11 旋转编码器（A/B 正交 + 按压开关）
+    │   └── busDevices.ts   # DS18B20 / AT24C02 / DS1302 显示与交互（协议在核心内执行）
     └── wasm/               # wasm-pack 生成的 WASM 绑定（pnpm build:wasm 生成，不入库）
 ```
 
@@ -207,7 +215,50 @@ export interface VirtualDevice {
 
 - `ledArray.ts`：LED 阵列，根据端口引脚电平点亮/熄灭。
 - `sevenSeg4.ts`：4 位七段数码管，显示端口数值（支持暂停态手动修改引脚即时刷新）。
-- 内置预设板卡（`board/presets.ts`）：`minimal-led`、`classic-stc89c52`（经典 51 学习板）与 `stc12-1t-lab`（STC12C5A60S2 24MHz 1T 高速实验板）。
+- 内置预设板卡（`board/presets.ts`）：`minimal-led`、`classic-stc89c52`（经典 51 学习板）、`stc12-1t-lab`（STC12C5A60S2 24MHz 1T 高速实验板）、`display-lab`（点阵 + 74HC595）、`motor-lab`（步进电机 + 直流电机 + RGB + 编码器 + 数码管）与 `sensor-lab`（LCD1602 + DS18B20 + AT24C02 + DS1302）。
+
+### 4.8 引脚时间线工具 (`pinTimeline.ts`)
+
+新增的输出型外设都基于 `walkPinTimeline(events, prevPins, frameCycles, onSegment, onChange)`：按 `cycleOffset` 顺序遍历一帧内 P0..P3 的电平。`onSegment(dt, pins)` 用来积分占空比（PWM、动态扫描），`onChange(port, old, new)` 用来解码边沿（移位时钟、步进相序）。单引脚外设统一使用 `"P3.7"` 形式的引脚名，`schema.ts` 的 `namedDevicePins()` 会把它们汇总给引脚图和冲突检测（同一引脚被多个信号共用时会提示）。
+
+### 4.9 8×8 LED 点阵 (`ledMatrix.ts`)
+
+- `pins: { rows, cols }` 两个端口；默认行高电平有效（接阳极）、列低电平有效（接阴极），可分别用 `rowActiveHigh` / `colActiveLow` 反转。
+- 按「行有效 ∧ 列有效」的时间占比积分 64 个像素亮度；逐行动态扫描时单像素占空比约 1/8，按 8 倍增益映射，扫描满亮度与静态点亮一致，并带余辉平滑。
+
+### 4.10 74HC595 移位寄存器 (`shift595.ts`)
+
+- `pins: { ser, sck, rck }`：在 SRCLK 上升沿移入 SER（`bit7 = QH` 为最先移入的位，因此高位先发时 Q7 = bit7），在 RCLK 上升沿把移位寄存器锁存到输出。
+- 画布显示 8 个 Q 输出 LED、移位寄存器 / 锁存器的十六进制值，以及累计移位 / 锁存次数，便于调试时序。`activeLow` 可设为低电平点亮。
+
+### 4.11 步进电机 (`stepper.ts`)
+
+- `pins: { a, b, c, d }` 对应 ULN2003 的 IN1..IN4，默认高电平使能线圈。
+- 把线圈通电组合映射到 8 拍半步序列（A, AB, B, BC, C, CD, D, DA），按相位差判断方向与步数，单相 4 拍和双相 4 拍也能正确解码；相位跳变 180° 时记为“失步”。
+- `stepsPerRev` 默认 2048（28BYJ-48 带 1:64 减速，整步）。画布显示转子指针、角度、转速（rpm）、方向与线圈通电状态。
+
+### 4.12 RGB LED 与直流电机 (`rgbLed.ts` / `dcMotor.ts`)
+
+- RGB LED：`pins: { r, g, b }`，默认共阳（低电平点亮）。三个通道各自按有效电平时间占比得到 PWM 占空比，经 gamma 校正后混色显示，同时显示每通道百分比。
+- 直流电机：`pins: { pwm, dir? }`。目标转速 = 占空比 × `maxRpm`（默认 3000），叠加时间常数 0.35s 的一阶惯性模型；方向引脚高电平为正转。叶片转角按真实转速的 1/50 显示，避免频闪。
+
+### 4.13 旋转编码器 (`rotaryEncoder.ts`)
+
+- `pins: { a, b, sw }`，按压开关低电平有效。顺时针一格输出 `(A,B) 11 → 01 → 00 → 10 → 11`（A 相超前），即 A 下降沿时 B = 1 表示顺时针。
+- 交互：鼠标悬停在编码器上滚动滚轮，或点击 ↺ / ↻ 按钮旋转；按住旋钮即按下 SW。
+- 每个正交状态至少保持一个仿真帧再切换到下一个（在 `update()` 中出队），保证固件的轮询和外部中断都能看到完整的格雷码序列。暂停时队列等待，最多积压 16 格。
+- 与按键组、拨码开关一样通过 `ownedPorts()` / `portContribution()` 参与端口输入合并。
+
+### 4.14 总线器件：DS18B20 / AT24C02 / DS1302 (`busDevices.ts`)
+
+这三类器件需要在一条指令的时间内应答 MCU，而前端每帧（约 16ms）才收到一次引脚事件，所以协议状态机实现在仿真核心里（见 [architecture.md](./architecture.md)），前端只负责显示和交互：
+
+- 加载板卡时，`loader.ts` 用 `busDeviceSpecLine()` 生成规格文本（如 `ds18b20 dq=P3.7`），调用 `backend.setBusDevices(spec)` 挂载到核心，行顺序就是器件索引；切换板卡时以空字符串卸载。
+- 前端每 250ms 调用 `getBusDeviceState(index)` 轮询一次状态（暂停时也刷新），参数通过 `setBusDeviceParam(index, key, value)` 写入。
+- DS18B20：显示温度、分辨率和是否正在转换；按钮或滚轮可 ±0.5°C 调节温度（`temp_mc`），初始温度由 `props.tempC` 设置。
+- AT24C02：显示 I2C 地址、当前地址指针和前 32 字节内容，“清空”按钮把 256 字节全部填为 0xFF（`clear`）。
+- DS1302：显示日期时间、停振（CH）与写保护状态；默认加载时同步电脑本地时间（`props.syncHostTime`），“同步时间”按钮可随时重新同步（`epoch`）。
+- EEPROM 内容和 RTC 时间属于外部芯片，MCU 复位或重新加载固件都不会清除；只有重新加载板卡才会重建器件。
 
 ## 5. 工作台布局与主应用 (`App.tsx`)
 
