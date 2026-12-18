@@ -52,6 +52,7 @@ export default function App() {
       const loaded = loadBoardFromConfig(canvas, config, {
         clockHz: sim.clockHz,
         setPortKeypadMask: (port, mask) => sim.setPortKeypadMask(port, mask),
+        setPortIn: (port, value) => sim.setPortIn(port, value),
       });
       boardRef.current = loaded;
       sim.clockHz = config.mcu.clockHz;

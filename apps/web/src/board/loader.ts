@@ -15,6 +15,8 @@ import {
 export interface BoardBackendHooks {
   clockHz: number;
   setPortKeypadMask(port: number, mask: number): void;
+  /** 将外部引脚电平写回 MCU（LCD 忙标志回写使用） */
+  setPortIn(port: number, value: number): void;
 }
 
 export interface LoadedBoard {
@@ -73,18 +75,23 @@ export function loadBoardFromConfig(
         const rs = parsePin(dev.pins.rs);
         const rw = parsePin(dev.pins.rw);
         const e = parsePin(dev.pins.e);
-        renderer.addDevice(
-          new Lcd1602Device({
-            id: dev.id,
-            dataPort: parsePort(dev.pins.data),
-            ctrlPort: rs.port,
-            rsBit: rs.bit,
-            rwBit: rw.bit,
-            eBit: e.bit,
-            x: dev.x,
-            y: dev.y,
-          }),
-        );
+        const lcd = new Lcd1602Device({
+          id: dev.id,
+          dataPort: parsePort(dev.pins.data),
+          ctrlPort: rs.port,
+          rsBit: rs.bit,
+          rwBit: rw.bit,
+          eBit: e.bit,
+          bitMode: dev.props?.bitMode,
+          cgram: dev.props?.cgram,
+          x: dev.x,
+          y: dev.y,
+        });
+        // 连接忙标志回写：LCD 读周期时通过 setPortIn 将 BF=0+addr 写回数据端口
+        lcd.onLcdRead = (port, value) => {
+          backend.setPortIn(port, value);
+        };
+        renderer.addDevice(lcd);
         break;
       }
 
@@ -132,9 +139,22 @@ export function loadBoardFromConfig(
   };
   const onPointerDown = (e: PointerEvent) => {
     const { px, py } = toCanvasCoords(e);
+    // 逻辑分析仪控制条按钮优先
+    for (const la of analyzers) {
+      if (la.handlePointerDown(px, py)) break;
+    }
     for (const kp of keypads) {
       if (kp.onPointerDown(px, py)) break;
     }
+  };
+  const onPointerMove = (e: PointerEvent) => {
+    const { px, py } = toCanvasCoords(e);
+    for (const la of analyzers) {
+      la.setHover(px, py);
+    }
+  };
+  const onPointerLeave = () => {
+    for (const la of analyzers) la.setHover(-1, -1);
   };
   const onPointerUp = () => {
     for (const kp of keypads) kp.onPointerUp();
@@ -147,6 +167,8 @@ export function loadBoardFromConfig(
   };
 
   canvas.addEventListener("pointerdown", onPointerDown);
+  canvas.addEventListener("pointermove", onPointerMove);
+  canvas.addEventListener("pointerleave", onPointerLeave);
   window.addEventListener("pointerup", onPointerUp);
   canvas.addEventListener("wheel", onWheel, { passive: false });
 
@@ -158,9 +180,12 @@ export function loadBoardFromConfig(
     warnings,
     dispose: () => {
       canvas.removeEventListener("pointerdown", onPointerDown);
+      canvas.removeEventListener("pointermove", onPointerMove);
+      canvas.removeEventListener("pointerleave", onPointerLeave);
       window.removeEventListener("pointerup", onPointerUp);
       canvas.removeEventListener("wheel", onWheel);
       for (const kp of keypads) kp.reset();
+      for (const la of analyzers) la.reset();
     },
   };
 }

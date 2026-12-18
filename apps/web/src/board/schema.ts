@@ -37,6 +37,7 @@ export type DeviceConfig =
       x: number;
       y: number;
       pins: { data: PortName; rs: PinName; rw: PinName; e: PinName };
+      props?: { bitMode?: 4 | 8; cgram?: boolean };
     }
   | {
       id: string;
@@ -108,10 +109,9 @@ export function validateBoardConfig(cfg: BoardConfig): ValidationResult {
         const rs = parsePin(dev.pins.rs);
         const rw = parsePin(dev.pins.rw);
         const e = parsePin(dev.pins.e);
-        if (rs.port !== rw.port || rs.port !== e.port) {
-          throw new Error(`LCD1602 (${dev.id}) 的 RS/RW/E 当前需位于同一端口`);
-        }
-        track(rs.port, `${dev.id}(控制)`);
+        track(rs.port, `${dev.id}(RS)`);
+        track(rw.port, `${dev.id}(RW)`);
+        track(e.port, `${dev.id}(E)`);
         break;
       }
     }
