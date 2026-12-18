@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { CpuSnapshot, McuProfileInfo, SimulatorBackend } from "../backend/index";
+import { getDecodableSfrNames, getSfrBitSchema } from "../backend/sfrBits";
 
 /** SFR 偏移（addr - 0x80） */
 const SFR = {
@@ -38,9 +39,6 @@ const DEFAULT_SFR_WATCH: SfrWatchItem[] = [
   { name: "TL2", off: SFR.TL2, editable: true },
 ];
 
-/** 速度倍率档位（0.1x ~ 5x） */
-export const SPEED_STEPS = [0.1, 0.25, 0.5, 1, 2, 5] as const;
-
 /** 把 snapshot 扁平化成 key -> 数值 的监视字典（用于变化高亮对比） */
 function flattenKeys(snap: CpuSnapshot, sfrWatch: readonly SfrWatchItem[]): Record<string, number> {
   const psw = snap.sfr[SFR.PSW];
@@ -74,11 +72,9 @@ const hex = (v: number, len = 2) =>
 interface Props {
   backend: SimulatorBackend;
   snapshot: CpuSnapshot | null;
-  /** 后端是否处于运行态（决定双击改值是否允许） */
+  /** 后端是否处于运行态（决定双击改值/位切换是否允许） */
   running: boolean;
   mcuProfile?: McuProfileInfo | null;
-  /** 速度倍率变化回调（由父级持有 state 以便 UI 重绘） */
-  onSpeedChange?: (v: number) => void;
   /** 双击改值后将最新快照回写到父级，立即刷新全界面 */
   onSnapshotRefresh?: (snap: CpuSnapshot) => void;
 }
@@ -88,7 +84,6 @@ export default function RegisterPanel({
   snapshot,
   running,
   mcuProfile,
-  onSpeedChange,
   onSnapshotRefresh,
 }: Props) {
   const [changed, setChanged] = useState<Set<string>>(new Set());
@@ -98,7 +93,7 @@ export default function RegisterPanel({
     write: (v: number) => void;
   } | null>(null);
   const [editText, setEditText] = useState("");
-  const [fps, setFps] = useState(0);
+  const [selectedSfr, setSelectedSfr] = useState<string>("TMOD");
 
   const sfrWatch = useMemo<SfrWatchItem[]>(() => {
     if (!mcuProfile) return DEFAULT_SFR_WATCH;
@@ -107,33 +102,25 @@ export default function RegisterPanel({
       .map((s) => ({ name: s.name, off: s.addr - 0x80, editable: s.editable }));
   }, [mcuProfile]);
   const portCount = mcuProfile?.portCount ?? 4;
+  const decodableSfrs = useMemo(() => getDecodableSfrNames(mcuProfile), [mcuProfile]);
 
   const prevRef = useRef<Record<string, number> | null>(null);
-  const fpsRef = useRef({ frames: 0, t0: performance.now() });
 
   useEffect(() => {
     prevRef.current = null;
     setChanged(new Set());
-  }, [mcuProfile?.id]);
+    if (decodableSfrs.length > 0 && !decodableSfrs.includes(selectedSfr)) {
+      setSelectedSfr(decodableSfrs[0]);
+    }
+  }, [mcuProfile?.id, decodableSfrs, selectedSfr]);
 
-  useEffect(() => {
-    const id = setInterval(() => {
-      const now = performance.now();
-      const dt = Math.max(1, now - fpsRef.current.t0);
-      setFps(Math.round((fpsRef.current.frames * 1000) / dt));
-      fpsRef.current = { frames: 0, t0: now };
-    }, 1000);
-    return () => clearInterval(id);
-  }, []);
-
-  // 仅在 snapshot 引用变化时计数与对比高低亮，禁止在渲染体中调用 setState
+  // 仅在 snapshot 引用变化时对比高低亮，禁止在渲染体中调用 setState
   useEffect(() => {
     if (!snapshot) {
       prevRef.current = null;
       setChanged((prev) => (prev.size > 0 ? new Set() : prev));
       return;
     }
-    fpsRef.current.frames++;
     const curKeys = flattenKeys(snapshot, sfrWatch);
     const prev = prevRef.current;
     if (prev) {
@@ -208,10 +195,21 @@ export default function RegisterPanel({
 
   const totalCycles = Number(snapshot.totalCycles);
   const clockHz = backend.clockHz;
-  const speed = backend.speedMultiplier;
   const equivMs = clockHz > 0 ? totalCycles * ((backend.cyclesPerMachine * 1000) / clockHz) : 0;
   const equivStr =
     equivMs < 1000 ? `${equivMs.toFixed(2)} ms` : `${(equivMs / 1000).toFixed(3)} s`;
+
+  const activeSchema = getSfrBitSchema(selectedSfr, mcuProfile);
+  const activeSfrVal = activeSchema ? snapshot.sfr[activeSchema.addr - 0x80] ?? 0 : 0;
+  const toggleDecodedBit = (bit: number) => {
+    if (running || !activeSchema) return;
+    const nextVal = (activeSfrVal ^ (1 << bit)) & 0xff;
+    backend.writeRegisterOrMem(1, activeSchema.addr, nextVal);
+    void backend
+      .fetchSnapshot()
+      .then((snap) => onSnapshotRefresh?.(snap))
+      .catch(() => {});
+  };
 
   const regFlash = (key: string, text: string) => (
     <span style={{
@@ -229,40 +227,16 @@ export default function RegisterPanel({
   const dptr = ((snapshot.sfr[SFR.DPH] << 8) | snapshot.sfr[SFR.DPL]) >>> 0;
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 12, fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace" }}>
-      {/* ===== 速度控制 ===== */}
-      <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 0", borderBottom: "1px solid #334155" }}>
-        <span style={{ fontSize: 13, color: "#94a3b8" }}>速度</span>
-        <input
-          type="range"
-          min={0} max={SPEED_STEPS.length - 1}
-          step={1}
-          value={Math.max(0, SPEED_STEPS.indexOf(speed as (typeof SPEED_STEPS)[number]))}
-          onChange={(e) => {
-            const v = SPEED_STEPS[Number(e.currentTarget.value)];
-            backend.speedMultiplier = v;
-            onSpeedChange?.(v);
-          }}
-          style={{ flex: 1, accentColor: "#3b82f6" }}
-        />
-        <span style={{ fontSize: 13, color: "#3b82f6", fontWeight: 600, width: 36, textAlign: "right" }}>
-          {speed}x
-        </span>
-      </div>
-
-      {/* ===== 累计周期 / 时间 / FPS ===== */}
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, fontSize: 12 }}>
-        <div style={{ background: "#161b22", borderRadius: 6, padding: 8 }}>
-          <div style={{ color: "#64748b", fontSize: 11 }}>周期</div>
-          <div style={{ color: "#e2e8f0", fontWeight: 600 }}>{totalCycles.toLocaleString()}</div>
+    <div style={{ display: "flex", flexDirection: "column", gap: 12, fontFamily: "var(--font-mono)" }}>
+      {/* ===== 累计周期 / 等效时间 ===== */}
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, fontSize: 12 }}>
+        <div style={{ background: "var(--bg-surface)", border: "1px solid var(--border-subtle)", borderRadius: 6, padding: "6px 10px" }}>
+          <div style={{ color: "var(--text-muted)", fontSize: 10 }}>累计周期</div>
+          <div style={{ color: "var(--text-primary)", fontWeight: 600 }}>{totalCycles.toLocaleString()}</div>
         </div>
-        <div style={{ background: "#161b22", borderRadius: 6, padding: 8 }}>
-          <div style={{ color: "#64748b", fontSize: 11 }}>等效时间</div>
-          <div style={{ color: "#e2e8f0", fontWeight: 600 }}>{equivStr}</div>
-        </div>
-        <div style={{ background: "#161b22", borderRadius: 6, padding: 8 }}>
-          <div style={{ color: "#64748b", fontSize: 11 }}>实际 FPS</div>
-          <div style={{ color: "#e2e8f0", fontWeight: 600 }}>{fps}</div>
+        <div style={{ background: "var(--bg-surface)", border: "1px solid var(--border-subtle)", borderRadius: 6, padding: "6px 10px" }}>
+          <div style={{ color: "var(--text-muted)", fontSize: 10 }}>等效真实时间</div>
+          <div style={{ color: "var(--text-primary)", fontWeight: 600 }}>{equivStr}</div>
         </div>
       </div>
 
@@ -426,37 +400,143 @@ export default function RegisterPanel({
 
       {/* ===== 核心 SFR ===== */}
       <div>
-        <div style={{ fontSize: 11, color: "#64748b", marginBottom: 6, textTransform: "uppercase", letterSpacing: 1 }}>
-          核心 SFR（暂停态双击改值）
+        <div style={{ fontSize: 11, color: "var(--text-muted)", marginBottom: 6, textTransform: "uppercase", letterSpacing: 1 }}>
+          核心 SFR（单击解码位域 · 暂停态双击改值）
         </div>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 5 }}>
-          {sfrWatch.map((w) => (
-            <div
-              key={`${w.name}-${w.off}`}
-              onDblClick={() => {
-                if (!w.editable) return;
-                const off = w.off;
-                startEdit(w.name, (v: number) => {
-                  backend.writeRegisterOrMem(1, off + 0x80, v);
-                });
-              }}
-              style={{
-                padding: "5px 8px",
-                borderRadius: 4,
-                fontSize: 12,
-                background: changed.has(w.name) ? "rgba(234,179,8,0.2)" : "#161b22",
-                border: changed.has(w.name) ? "1px solid #facc15" : "1px solid #334155",
-                cursor: w.editable ? "pointer" : "default",
-                userSelect: "none",
-              }}
-              title={w.editable ? "双击编辑（暂停态）" : "只读"}
-            >
-              <span style={{ color: "#64748b", marginRight: 6 }}>{w.name}</span>
-              {regFlash(w.name, hex(snapshot.sfr[w.off]))}
-            </div>
-          ))}
+          {sfrWatch.map((w) => {
+            const decodable = decodableSfrs.includes(w.name);
+            const isDecoded = activeSchema?.name === w.name;
+            return (
+              <div
+                key={`${w.name}-${w.off}`}
+                onClick={() => {
+                  if (decodable) setSelectedSfr(w.name);
+                }}
+                onDblClick={() => {
+                  if (!w.editable) return;
+                  const off = w.off;
+                  startEdit(w.name, (v: number) => {
+                    backend.writeRegisterOrMem(1, off + 0x80, v);
+                  });
+                }}
+                style={{
+                  padding: "5px 8px",
+                  borderRadius: 4,
+                  fontSize: 12,
+                  background: changed.has(w.name)
+                    ? "rgba(234,179,8,0.2)"
+                    : isDecoded
+                    ? "rgba(59,130,246,0.14)"
+                    : "var(--bg-surface)",
+                  border: changed.has(w.name)
+                    ? "1px solid #facc15"
+                    : isDecoded
+                    ? "1px solid var(--accent)"
+                    : "1px solid var(--border-strong)",
+                  cursor: w.editable || decodable ? "pointer" : "default",
+                  userSelect: "none",
+                }}
+                title={
+                  decodable
+                    ? "单击展开下方位域解码；双击编辑 hex 值（暂停态）"
+                    : w.editable
+                    ? "双击编辑（暂停态）"
+                    : "只读"
+                }
+              >
+                <span style={{ color: isDecoded ? "var(--cyan)" : "var(--text-muted)", marginRight: 6 }}>
+                  {w.name}
+                </span>
+                {regFlash(w.name, hex(snapshot.sfr[w.off]))}
+              </div>
+            );
+          })}
         </div>
       </div>
+
+      {/* ===== SFR 位域解码器 (P1) ===== */}
+      {activeSchema && (
+        <div
+          style={{
+            padding: "9px 10px",
+            borderRadius: 6,
+            background: "var(--bg-surface)",
+            border: "1px solid var(--border-subtle)",
+            display: "flex",
+            flexDirection: "column",
+            gap: 8,
+          }}
+        >
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+            {decodableSfrs.map((name) => {
+              const active = name === activeSchema.name;
+              return (
+                <button
+                  key={name}
+                  type="button"
+                  onClick={() => setSelectedSfr(name)}
+                  style={{
+                    padding: "2px 7px",
+                    borderRadius: 4,
+                    fontSize: 10,
+                    fontFamily: "inherit",
+                    border: `1px solid ${active ? "var(--accent)" : "var(--border-subtle)"}`,
+                    background: active ? "rgba(59,130,246,0.22)" : "var(--bg-elevated)",
+                    color: active ? "#93c5fd" : "var(--text-secondary)",
+                    cursor: "pointer",
+                  }}
+                >
+                  {name}
+                </button>
+              );
+            })}
+          </div>
+
+          <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 8 }}>
+            <div style={{ fontSize: 12, fontWeight: 600, color: "var(--cyan)" }}>
+              {activeSchema.name} ({hex(activeSchema.addr)}) · {activeSchema.title}
+            </div>
+            <div style={{ fontSize: 11, color: "var(--text-secondary)" }}>
+              {hex(activeSfrVal)} ({bits8(activeSfrVal)})
+            </div>
+          </div>
+
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(8, 1fr)", gap: 3 }}>
+            {activeSchema.bits.map((b) => {
+              const on = ((activeSfrVal >> b.bit) & 1) !== 0;
+              const clickable = !running && b.writable !== false;
+              return (
+                <div
+                  key={`${activeSchema.name}-b${b.bit}`}
+                  onClick={() => clickable && toggleDecodedBit(b.bit)}
+                  title={`bit${b.bit} (${b.name}): ${b.desc}${clickable ? " — 暂停态点击翻转" : ""}`}
+                  style={{
+                    textAlign: "center",
+                    padding: "4px 2px",
+                    borderRadius: 4,
+                    background: on ? "rgba(59,130,246,0.22)" : "var(--bg-inset)",
+                    border: `1px solid ${on ? "rgba(59,130,246,0.5)" : "var(--border-subtle)"}`,
+                    color: on ? "#93c5fd" : "var(--text-muted)",
+                    cursor: clickable ? "pointer" : "default",
+                    userSelect: "none",
+                  }}
+                >
+                  <div style={{ fontSize: 9, opacity: 0.7 }}>{b.bit}</div>
+                  <div style={{ fontSize: 10, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {b.name}
+                  </div>
+                  <div style={{ fontSize: 11, fontWeight: 700 }}>{on ? 1 : 0}</div>
+                </div>
+              );
+            })}
+          </div>
+
+          <div style={{ fontSize: 11, color: "var(--text-secondary)", fontFamily: "var(--font-sans)" }}>
+            {activeSchema.decodeSummary(activeSfrVal, mcuProfile)}
+          </div>
+        </div>
+      )}
 
       {/* ===== 双击改值输入框 ===== */}
       {editing && (
