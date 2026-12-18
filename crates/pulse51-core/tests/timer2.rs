@@ -8,7 +8,8 @@
 use pulse51_core::cpu::Mcu;
 use pulse51_core::memory::{IE, PCON, RCAP2H, RCAP2L, SBUF, SCON, T2CON, TCON, TH2, TL2};
 use pulse51_core::timers::{
-    T2CON_CPRL, T2CON_EXF2, T2CON_RCLK, T2CON_TCLK, T2CON_TF2, T2CON_TR2, TCON_TF0, TCON_TR0,
+    T2CON_CPRL, T2CON_EXEN2, T2CON_EXF2, T2CON_RCLK, T2CON_T2C, T2CON_TCLK, T2CON_TF2, T2CON_TR2,
+    TCON_TF0, TCON_TR0,
 };
 use pulse51_core::uart::{SCON_RI, SCON_TI};
 
@@ -72,25 +73,100 @@ fn timer2_auto_reload_advances_to_rcap2_plus_delta() {
 #[test]
 fn timer2_16bit_count_mode_single_overflow() {
     let mut mcu = Mcu::new();
-    // 16-bit count mode: CP/RL=1, TL2=TH2=0xFF → overflow after 2 cycles
+    // 16-bit count mode: CP/RL=1, TL2=TH2=0xFF → overflow on first cycle, then keep counting
     mcu.write_sfr(TH2, 0xFF);
     mcu.write_sfr(TL2, 0xFF);
-    mcu.write_sfr(T2CON, T2CON_TR2 | T2CON_CPRL); // start Timer 2 in count mode
+    mcu.write_sfr(T2CON, T2CON_TR2 | T2CON_CPRL);
 
-    for _ in 0..2 {
-        mcu.step();
-    }
+    mcu.step();
     mcu.sync_timers();
 
-    let t2con = mcu.read_sfr(T2CON);
     assert_ne!(
-        t2con & T2CON_TF2,
+        mcu.read_sfr(T2CON) & T2CON_TF2,
         0,
         "TF2 must be set after Timer 2 16-bit count overflow"
     );
-    // 16-bit non-reload mode wraps to 0 after overflow
     assert_eq!(mcu.read_sfr(TL2), 0);
     assert_eq!(mcu.read_sfr(TH2), 0);
+
+    for _ in 0..4 {
+        mcu.step();
+    }
+    mcu.sync_timers();
+    assert_eq!(
+        mcu.read_sfr(TL2),
+        4,
+        "Timer 2 must continue counting after wrap"
+    );
+    assert_eq!(mcu.read_sfr(TH2), 0);
+
+    // Large run_cycles span across 16-bit overflow preserves remainder
+    let mut mcu2 = Mcu::new();
+    mcu2.write_sfr(TH2, 0xFF);
+    mcu2.write_sfr(TL2, 0xFE);
+    mcu2.write_sfr(T2CON, T2CON_TR2 | T2CON_CPRL);
+    mcu2.run_cycles(5);
+    mcu2.sync_timers();
+    assert_ne!(mcu2.read_sfr(T2CON) & T2CON_TF2, 0);
+    assert_eq!(mcu2.read_sfr(TH2), 0x00);
+    assert_eq!(mcu2.read_sfr(TL2), 0x03);
+}
+
+#[test]
+fn timer2_external_counter_p1_0_falling_edge() {
+    let mut mcu = Mcu::new();
+    mcu.write_sfr(RCAP2H, 0x12);
+    mcu.write_sfr(RCAP2L, 0x34);
+    mcu.write_sfr(TH2, 0xFF);
+    mcu.write_sfr(TL2, 0xFE);
+    mcu.write_sfr(T2CON, T2CON_TR2 | T2CON_T2C);
+
+    // P1.0 first falling edge: 0xFFFE -> 0xFFFF (no overflow yet)
+    mcu.set_port_external_in(1, 0xFE);
+    assert_eq!(mcu.read_sfr(TH2), 0xFF);
+    assert_eq!(mcu.read_sfr(TL2), 0xFF);
+    assert_eq!(mcu.read_sfr(T2CON) & T2CON_TF2, 0);
+
+    // Rising edge does not increment
+    mcu.set_port_external_in(1, 0xFF);
+    assert_eq!(mcu.read_sfr(TL2), 0xFF);
+
+    // P1.0 second falling edge: 0xFFFF -> overflow -> reload 0x1234 and set TF2
+    mcu.set_port_external_in(1, 0xFE);
+    assert_eq!(mcu.read_sfr(TH2), 0x12);
+    assert_eq!(mcu.read_sfr(TL2), 0x34);
+    assert_ne!(mcu.read_sfr(T2CON) & T2CON_TF2, 0);
+}
+
+#[test]
+fn timer2_t2ex_capture_and_reload_sets_exf2() {
+    // Capture mode (TR2 | EXEN2 | CPRL): P1.1 falling edge captures TH2:TL2 into RCAP2H:RCAP2L
+    let mut mcu = Mcu::new();
+    mcu.write_sfr(TH2, 0xAB);
+    mcu.write_sfr(TL2, 0xCD);
+    mcu.write_sfr(T2CON, T2CON_TR2 | T2CON_EXEN2 | T2CON_CPRL);
+
+    mcu.set_port_external_in(1, 0xFD); // P1.1 falling edge
+    assert_ne!(
+        mcu.read_sfr(T2CON) & T2CON_EXF2,
+        0,
+        "EXF2 must be set on T2EX falling edge"
+    );
+    assert_eq!(mcu.read_sfr(RCAP2H), 0xAB);
+    assert_eq!(mcu.read_sfr(RCAP2L), 0xCD);
+
+    // Auto-reload mode (TR2 | EXEN2, CP/RL=0): P1.1 falling edge reloads RCAP2 -> TH2:TL2
+    let mut mcu2 = Mcu::new();
+    mcu2.write_sfr(RCAP2H, 0x55);
+    mcu2.write_sfr(RCAP2L, 0xAA);
+    mcu2.write_sfr(TH2, 0x00);
+    mcu2.write_sfr(TL2, 0x01);
+    mcu2.write_sfr(T2CON, T2CON_TR2 | T2CON_EXEN2);
+
+    mcu2.set_port_external_in(1, 0xFD); // P1.1 falling edge
+    assert_ne!(mcu2.read_sfr(T2CON) & T2CON_EXF2, 0);
+    assert_eq!(mcu2.read_sfr(TH2), 0x55);
+    assert_eq!(mcu2.read_sfr(TL2), 0xAA);
 }
 
 // ── Timer 2 interrupt fires at vector 0x002B ───────────────────────────

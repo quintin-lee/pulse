@@ -177,7 +177,7 @@ impl Mcu {
                     P2 => 2,
                     _ => 3,
                 };
-                if idx == 3 {
+                if idx == 1 || idx == 3 {
                     self.sync_timers();
                 }
                 let old_pin = self.ports[idx].read_pin();
@@ -187,7 +187,10 @@ impl Mcu {
                     let offset = (self.total_cycles - self.frame_start_cycle) as u32;
                     self.events
                         .push(offset, EventKind::PinChange, idx as u8, new_pin);
-                    if idx == 3 {
+                    if idx == 1 {
+                        self.update_timer2_ext_pins();
+                        self.recalc_next_event_cycle();
+                    } else if idx == 3 {
                         self.update_ext_pulse_counters();
                         self.recalc_next_event_cycle();
                     }
