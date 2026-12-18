@@ -40,6 +40,20 @@ export class MatrixKeypadDevice implements VirtualDevice {
     this.activeKey = null;
   }
 
+  public getSnapshot(): { keyMask: number; labels: string[] } {
+    return { keyMask: this.keyMask, labels: this.cfg.labels };
+  }
+
+  public pressKey(idx: number) {
+    if (idx < 0 || idx >= 16) return;
+    this.activeKey = idx;
+    this.setMask(this.keyMask | (1 << idx));
+  }
+
+  public releaseKey() {
+    this.onPointerUp();
+  }
+
   public update() {
     // 按键状态由用户交互驱动，无需在每帧事件中更新
   }

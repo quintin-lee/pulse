@@ -157,6 +157,20 @@ export class BuzzerDevice implements VirtualDevice {
     return this.muted;
   }
 
+  public getSnapshot(): {
+    muted: boolean;
+    activeTone: boolean;
+    type: "passive" | "active";
+    pin: string;
+  } {
+    return {
+      muted: this.muted,
+      activeTone: this.activeTone,
+      type: this.cfg.type,
+      pin: this.cfg.pin,
+    };
+  }
+
   /** 仿真暂停时立即停止蜂鸣器音频输出，不销毁实例 */
   public pause() {
     this.stopTone();

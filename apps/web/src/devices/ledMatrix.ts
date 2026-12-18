@@ -44,6 +44,20 @@ export class LedMatrixDevice implements VirtualDevice {
     this.brightness.fill(0);
   }
 
+  public getSnapshot(): {
+    brightness: Float32Array;
+    color: string;
+    rowPort: number;
+    colPort: number;
+  } {
+    return {
+      brightness: this.brightness,
+      color: this.cfg.color,
+      rowPort: this.cfg.rowPort,
+      colPort: this.cfg.colPort,
+    };
+  }
+
   private activeMask(pins: ArrayLike<number>): { rows: number; cols: number } {
     const r = pins[this.cfg.rowPort] & 0xff;
     const c = pins[this.cfg.colPort] & 0xff;

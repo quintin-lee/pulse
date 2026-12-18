@@ -28,7 +28,9 @@ import {
   parsePort,
   validateBoardConfig,
   type BoardConfig,
+  type DeviceConfig,
 } from "./schema";
+import type { VirtualDevice } from "../devices/types";
 
 export interface BoardBackendHooks {
   clockHz: number;
@@ -51,10 +53,17 @@ interface PortInputSource {
 /** 总线器件状态轮询间隔（ms） */
 const BUS_POLL_MS = 250;
 
+export interface LoadedDeviceEntry {
+  config: DeviceConfig;
+  device: VirtualDevice;
+}
+
 export interface LoadedBoard {
   renderer: BoardRenderer;
+  devices: LoadedDeviceEntry[];
   warnings: string[];
   syncInputs: () => void;
+  pollBusNow: () => void;
   pause: () => void;
   setClockConfig: (clockHz: number, cyclesPerMachine: number) => void;
   dispose: () => void;
@@ -74,6 +83,11 @@ export function loadBoardFromConfig(
   backend.cyclesPerMachine = cyclesPerMachine;
 
   const renderer = new BoardRenderer(canvas, config.canvas.width, config.canvas.height);
+  const devices: LoadedDeviceEntry[] = [];
+  const register = (cfg: DeviceConfig, device: VirtualDevice) => {
+    devices.push({ config: cfg, device });
+    renderer.addDevice(device);
+  };
   const keypads: MatrixKeypadDevice[] = [];
   const analyzers: LogicAnalyzerDevice[] = [];
   const pushButtons: PushButtonsDevice[] = [];
@@ -96,7 +110,8 @@ export function loadBoardFromConfig(
   for (const dev of config.devices) {
     switch (dev.type) {
       case "led-array":
-        renderer.addDevice(
+        register(
+          dev,
           new LedArrayDevice({
             id: dev.id,
             port: parsePort(dev.pins.port),
@@ -110,7 +125,8 @@ export function loadBoardFromConfig(
 
       case "seven-seg-4": {
         const dig = parsePinRange(dev.pins.digits);
-        renderer.addDevice(
+        register(
+          dev,
           new SevenSeg4Device({
             id: dev.id,
             segPort: parsePort(dev.pins.segments),
@@ -143,7 +159,7 @@ export function loadBoardFromConfig(
           x: dev.x,
           y: dev.y,
         });
-        renderer.addDevice(lcd);
+        register(dev, lcd);
         break;
       }
 
@@ -157,7 +173,7 @@ export function loadBoardFromConfig(
           onKeyMaskChange: (port, mask) => backend.setPortKeypadMask(port, mask),
         });
         keypads.push(kp);
-        renderer.addDevice(kp);
+        register(dev, kp);
         break;
       }
 
@@ -174,7 +190,7 @@ export function loadBoardFromConfig(
           cyclesPerMachine,
         });
         analyzers.push(la);
-        renderer.addDevice(la);
+        register(dev, la);
         break;
       }
 
@@ -188,7 +204,7 @@ export function loadBoardFromConfig(
           activeLow: dev.props?.activeLow,
         });
         pushButtons.push(pb);
-        renderer.addDevice(pb);
+        register(dev, pb);
         break;
       }
 
@@ -201,7 +217,7 @@ export function loadBoardFromConfig(
           initialState: dev.props?.initialState,
         });
         dipSwitches.push(ds);
-        renderer.addDevice(ds);
+        register(dev, ds);
         break;
       }
 
@@ -218,12 +234,13 @@ export function loadBoardFromConfig(
           cyclesPerMachine,
         });
         buzzers.push(buzz);
-        renderer.addDevice(buzz);
+        register(dev, buzz);
         break;
       }
 
       case "led-matrix-8x8":
-        renderer.addDevice(
+        register(
+          dev,
           new LedMatrixDevice({
             id: dev.id,
             rowPort: parsePort(dev.pins.rows),
@@ -238,7 +255,8 @@ export function loadBoardFromConfig(
         break;
 
       case "shift-595":
-        renderer.addDevice(
+        register(
+          dev,
           new Shift595Device({
             id: dev.id,
             ...dev.pins,
@@ -262,12 +280,13 @@ export function loadBoardFromConfig(
           y: dev.y,
         });
         clockAware.push(st);
-        renderer.addDevice(st);
+        register(dev, st);
         break;
       }
 
       case "rgb-led":
-        renderer.addDevice(
+        register(
+          dev,
           new RgbLedDevice({ id: dev.id, ...dev.pins, commonAnode: dev.props?.commonAnode, x: dev.x, y: dev.y }),
         );
         break;
@@ -285,14 +304,14 @@ export function loadBoardFromConfig(
           y: dev.y,
         });
         clockAware.push(motor);
-        renderer.addDevice(motor);
+        register(dev, motor);
         break;
       }
 
       case "rotary-encoder": {
         const enc = new RotaryEncoderDevice({ id: dev.id, ...dev.pins, x: dev.x, y: dev.y, requestSync });
         encoders.push(enc);
-        renderer.addDevice(enc);
+        register(dev, enc);
         break;
       }
 
@@ -312,7 +331,7 @@ export function loadBoardFromConfig(
           if (dev.props?.syncHostTime ?? true) hooks.setParam("epoch", localNaiveEpoch());
         }
         busDevices.push({ index, dev: bus });
-        renderer.addDevice(bus);
+        register(dev, bus);
         break;
       }
     }
@@ -478,8 +497,12 @@ export function loadBoardFromConfig(
 
   return {
     renderer,
+    devices,
     warnings,
     syncInputs: syncPortInputs,
+    pollBusNow: () => {
+      void pollBusDevices();
+    },
     pause: () => {
       for (const bz of buzzers) bz.pause();
     },

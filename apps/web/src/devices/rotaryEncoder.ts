@@ -56,6 +56,17 @@ export class RotaryEncoderDevice implements VirtualDevice {
     this.detents = 0;
   }
 
+  public getSnapshot(): { detents: number; swPressed: boolean; a: number; b: number } {
+    return { detents: this.detents, swPressed: this.swPressed, a: this.a, b: this.b };
+  }
+
+  public setSwPressed(down: boolean): boolean {
+    if (this.swPressed === down) return false;
+    this.swPressed = down;
+    this.cfg.requestSync();
+    return true;
+  }
+
   /** 每帧推进一个正交状态 */
   public update(_events: unknown, _prev: unknown, _snap: unknown, frameCycles: number) {
     if (frameCycles <= 0 || this.queue.length === 0) return;

@@ -114,6 +114,19 @@ export class Ds18b20Device extends BusDeviceBase {
     this.hooks.setParam("temp_mc", this.tempMc);
   }
 
+  public getSnapshot(): { tempMc: number; res: string; converting: boolean; dq: string } {
+    return {
+      tempMc: this.tempMc,
+      res: this.state.res ?? "--",
+      converting: this.state.converting === "1",
+      dq: this.dqLabel,
+    };
+  }
+
+  public adjustTemp(deltaMc: number) {
+    this.setTemp(this.tempMc + deltaMc);
+  }
+
   public onPointerDown(px: number, py: number): boolean {
     if (this.inside(px, py, 120, 30, 24, 24)) {
       this.setTemp(this.tempMc - 500);
@@ -187,6 +200,19 @@ export class At24c02Device extends BusDeviceBase {
     this.addr = addr;
   }
 
+  public getSnapshot(): { addr: number; ptr: number; mem: string } {
+    const ptr = Number(this.state.ptr ?? -1);
+    return {
+      addr: this.addr,
+      ptr: Number.isFinite(ptr) ? ptr : -1,
+      mem: this.state.mem ?? "",
+    };
+  }
+
+  public clearMem() {
+    this.hooks.setParam("clear", 0);
+  }
+
   public onPointerDown(px: number, py: number): boolean {
     if (this.inside(px, py, 236, 4, 40, 18)) {
       this.hooks.setParam("clear", 0);
@@ -251,6 +277,18 @@ export class Ds1302Device extends BusDeviceBase {
   constructor(id: string, x: number, y: number, rst: string, sclk: string, io: string, hooks: BusDeviceHooks) {
     super(id, x, y, hooks, DS1302_SIZE);
     this.pinsLabel = `RST ${rst} CLK ${sclk} IO ${io}`;
+  }
+
+  public getSnapshot(): { time: string; halt: boolean; wp: boolean } {
+    return {
+      time: this.state.time ?? "",
+      halt: this.state.halt === "1",
+      wp: this.state.wp === "1",
+    };
+  }
+
+  public syncNow() {
+    this.hooks.setParam("epoch", localNaiveEpoch());
   }
 
   public onPointerDown(px: number, py: number): boolean {

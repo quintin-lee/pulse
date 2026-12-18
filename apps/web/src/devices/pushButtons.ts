@@ -33,6 +33,20 @@ export class PushButtonsDevice implements VirtualDevice {
     this.pressed.fill(false);
   }
 
+  public getSnapshot(): {
+    pressed: readonly boolean[];
+    labels: readonly string[];
+    pins: readonly string[];
+  } {
+    return { pressed: this.pressed, labels: this.cfg.labels, pins: this.cfg.pins };
+  }
+
+  public setPressed(idx: number, down: boolean): boolean {
+    if (idx < 0 || idx >= this.pressed.length || this.pressed[idx] === down) return false;
+    this.pressed[idx] = down;
+    return true;
+  }
+
   /** 纯输入设备：无需每帧更新（用户交互驱动） */
   public update() {
     // no-op

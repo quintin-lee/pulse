@@ -35,6 +35,10 @@ export class RgbLedDevice implements VirtualDevice {
     this.duty.fill(0);
   }
 
+  public getSnapshot(): { duty: Float32Array; commonAnode: boolean } {
+    return { duty: this.duty, commonAnode: this.cfg.commonAnode };
+  }
+
   private lit(pins: ArrayLike<number>, ch: number): boolean {
     const { port, bit } = this.pins[ch];
     const level = (pins[port] >> bit) & 1;

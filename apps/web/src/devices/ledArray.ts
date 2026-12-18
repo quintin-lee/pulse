@@ -30,6 +30,10 @@ export class LedArrayDevice implements VirtualDevice {
     this.brightness.fill(0);
   }
 
+  public getSnapshot(): { brightness: Float32Array; color: string; port: number } {
+    return { brightness: this.brightness, color: this.cfg.color, port: this.cfg.port };
+  }
+
   public update(
     events: readonly SimEvent[],
     prevPins: Uint8Array,

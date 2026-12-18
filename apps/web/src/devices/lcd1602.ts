@@ -204,6 +204,14 @@ export class Lcd1602Device implements VirtualDevice {
     return null;
   }
 
+  /** 将 288×68 的 LCD 显示屏（含 CGRAM 与闪烁光标）绘制到离屏 Canvas 供 3D 纹理使用 */
+  public renderScreenTo(ctx: CanvasRenderingContext2D) {
+    ctx.save();
+    ctx.translate(-(this.cfg.x + 12), -(this.cfg.y + 12));
+    this.render(ctx);
+    ctx.restore();
+  }
+
   public render(ctx: CanvasRenderingContext2D) {
     const { x, y } = this.cfg;
     ctx.save();

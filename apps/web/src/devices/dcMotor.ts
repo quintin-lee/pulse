@@ -62,6 +62,22 @@ export class DcMotorDevice implements VirtualDevice {
     this.forward = true;
   }
 
+  public getSnapshot(): {
+    angle: number;
+    rpm: number;
+    duty: number;
+    forward: boolean;
+    maxRpm: number;
+  } {
+    return {
+      angle: this.angle,
+      rpm: this.rpm,
+      duty: this.duty,
+      forward: this.forward,
+      maxRpm: this.cfg.maxRpm,
+    };
+  }
+
   public update(
     events: readonly SimEvent[],
     prevPins: Uint8Array,
