@@ -6,17 +6,45 @@ export class BoardRenderer {
   private prevPins = new Uint8Array([0xFF, 0xFF, 0xFF, 0xFF]);
   public onFramePayload?: (payload: FramePayload) => void;
 
-  constructor(private canvas: HTMLCanvasElement, width = 560, height = 220) {
-    const dpr = window.devicePixelRatio || 1;
-    canvas.width = width * dpr;
-    canvas.height = height * dpr;
-    canvas.style.width = `${width}px`;
-    canvas.style.height = `${height}px`;
+  private displayScale = 1;
 
+  constructor(
+    private canvas: HTMLCanvasElement,
+    private readonly width = 560,
+    private readonly height = 220,
+  ) {
     const ctx = canvas.getContext("2d");
     if (!ctx) throw new Error("Canvas 2D 上下文初始化失败");
-    ctx.scale(dpr, dpr);
     this.ctx = ctx;
+    this.applyBackingStore();
+  }
+
+  /** 板卡逻辑尺寸（外设坐标系，与显示缩放无关） */
+  public get logicalSize(): { width: number; height: number } {
+    return { width: this.width, height: this.height };
+  }
+
+  /**
+   * 设置显示缩放比例：按 dpr × scale 重建后备缓冲并重设变换，
+   * 放大时保持清晰；外设绘制与 hitTest 仍使用逻辑坐标。
+   */
+  public setDisplayScale(scale: number) {
+    const next = Number.isFinite(scale) && scale > 0 ? scale : 1;
+    if (Math.abs(next - this.displayScale) < 0.001) return;
+    this.displayScale = next;
+    this.applyBackingStore();
+    this.renderOnly();
+  }
+
+  private applyBackingStore() {
+    const { canvas, ctx, width, height, displayScale } = this;
+    const pxScale = (window.devicePixelRatio || 1) * displayScale;
+    canvas.width = Math.round(width * pxScale);
+    canvas.height = Math.round(height * pxScale);
+    canvas.style.width = `${width * displayScale}px`;
+    canvas.style.height = `${height * displayScale}px`;
+    // 修改 canvas 尺寸会重置上下文状态，需重新设置变换
+    ctx.setTransform(pxScale, 0, 0, pxScale, 0, 0);
   }
 
   public addDevice(device: VirtualDevice) {
