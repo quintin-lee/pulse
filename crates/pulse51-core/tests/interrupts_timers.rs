@@ -103,8 +103,8 @@ fn int0_irq_enters_vector_0x03() {
     // Set IT0=1 (edge-triggered) so IE0 persists after update_ext_interrupts()
     // (level-triggered mode would clear IE0 when P3.2 is high)
     mcu.write_sfr(TCON, 0x01 | 0x02); // IT0 | IE0
-    // Enable EA + EX0 (IE bit 2 = 0x04)
-    mcu.write_sfr(IE, 0x84); // EA | EX0
+    // Enable EA + EX0 (IE bit 0 = 0x01)
+    mcu.write_sfr(IE, 0x81); // EA | EX0
 
     mcu.pc = 0x100;
     mcu.check_interrupts();
@@ -119,8 +119,8 @@ fn timer0_irq_enters_vector_0x0B() {
     let mut mcu = Mcu::new();
     // Manually set TF0
     mcu.write_sfr(TCON, TCON_TF0 | TCON_TR0);
-    // Enable EA + ET0 (IE bit 3 = 0x08)
-    mcu.write_sfr(IE, 0x88); // EA | ET0
+    // Enable EA + ET0 (IE bit 1 = 0x02)
+    mcu.write_sfr(IE, 0x82); // EA | ET0
 
     mcu.pc = 0x200;
     mcu.check_interrupts();
@@ -136,8 +136,8 @@ fn uart_irq_enters_vector_0x23() {
     let mut mcu = Mcu::new();
     // Set SCON TI bit (0x02) to simulate TX complete
     mcu.write_sfr(SCON, 0x02);
-    // Enable EA + ES (IE bit 6 = 0x40)
-    mcu.write_sfr(IE, 0xC0); // EA | ES
+    // Enable EA + ES (IE bit 4 = 0x10)
+    mcu.write_sfr(IE, 0x90); // EA | ES
 
     mcu.pc = 0x300;
     mcu.check_interrupts();
@@ -149,11 +149,9 @@ fn uart_irq_enters_vector_0x23() {
 #[test]
 fn high_priority_t0_preempts_low_priority_t1() {
     let mut mcu = Mcu::new();
-    // Note: pick_pending_irq uses desc.enable_bit (IE bit position) to check IP,
-    // so T0 high-priority requires IP bit 3 = 0x08 (matching T0's IE bit position)
-    mcu.write_sfr(0xB8, 0x08); // T0 = high priority
-    // Enable EA + ET0 (IE bit 3 = 0x08) + ET1 (IE bit 5 = 0x20)
-    mcu.write_sfr(IE, 0x80 | 0x08 | 0x20); // EA | ET0 | ET1
+    mcu.write_sfr(0xB8, 0x02); // PT0 = 1 (IP bit 1): T0 = high priority
+    // Enable EA + ET0 (IE bit 1 = 0x02) + ET1 (IE bit 3 = 0x08)
+    mcu.write_sfr(IE, 0x80 | 0x02 | 0x08); // EA | ET0 | ET1
 
     // Simulate: T1 low-priority ISR already running (irq_active_mask = 0x01)
     mcu.irq_active_mask = 0x01;
@@ -191,7 +189,7 @@ fn no_irq_when_ea_disabled() {
     let mut mcu = Mcu::new();
     mcu.write_sfr(TCON, TCON_TF0 | TCON_TR0);
     // IE = ET0 only, EA=0
-    mcu.write_sfr(IE, 0x08);
+    mcu.write_sfr(IE, 0x02);
 
     mcu.pc = 0x100;
     mcu.check_interrupts();

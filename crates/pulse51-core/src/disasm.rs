@@ -50,25 +50,49 @@ fn fmt_bit(bit: u8) -> String {
         0x90..=0x97 => format!("P1.{}", bit & 7),
         0xA0..=0xA7 => format!("P2.{}", bit & 7),
         0xB0..=0xB7 => format!("P3.{}", bit & 7),
+        0x88 => "IT0".into(),
+        0x89 => "IE0".into(),
+        0x8A => "IT1".into(),
+        0x8B => "IE1".into(),
         0x8C => "TR0".into(),
         0x8D => "TF0".into(),
         0x8E => "TR1".into(),
         0x8F => "TF1".into(),
         0x98 => "RI".into(),
         0x99 => "TI".into(),
+        0x9A => "RB8".into(),
+        0x9B => "TB8".into(),
         0x9C => "REN".into(),
-        0xA8 => "EX0".into(), // IE bit 2 = 0x04
-        0xA9 => "ET0".into(), // IE bit 3 = 0x08
-        0xAA => "EX1".into(), // IE bit 4 = 0x10
-        0xAD => "ET1".into(), // IE bit 5 = 0x20
-        0xAE => "ES".into(),  // IE bit 6 = 0x40
-        0xAF => "EA".into(),  // IE bit 7 = 0x80
-        0xC8 => "TR2".into(), // T2CON bit 0 = 0x01
-        0xC9 => "T2C".into(), // T2CON bit 2 = 0x04
-        0xCA => "RCLK".into(),// T2CON bit 4 = 0x10
-        0xCB => "TCLK".into(),// T2CON bit 5 = 0x20
-        0xCC => "TF2".into(), // T2CON bit 7 = 0x80
-        0xCD => "EXF2".into(),// T2CON bit 6 = 0x40
+        0x9D => "SM2".into(),
+        0x9E => "SM1".into(),
+        0x9F => "SM0".into(),
+        0xA8 => "EX0".into(),
+        0xA9 => "ET0".into(),
+        0xAA => "EX1".into(),
+        0xAB => "ET1".into(),
+        0xAC => "ES".into(),
+        0xAD => "ET2".into(),
+        0xAF => "EA".into(),
+        0xB8 => "PX0".into(),
+        0xB9 => "PT0".into(),
+        0xBA => "PX1".into(),
+        0xBB => "PT1".into(),
+        0xBC => "PS".into(),
+        0xBD => "PT2".into(),
+        0xC8 => "CP/RL2".into(),
+        0xC9 => "C/T2".into(),
+        0xCA => "TR2".into(),
+        0xCB => "EXEN2".into(),
+        0xCC => "TCLK".into(),
+        0xCD => "RCLK".into(),
+        0xCE => "EXF2".into(),
+        0xCF => "TF2".into(),
+        0xD0 => "P".into(),
+        0xD2 => "OV".into(),
+        0xD3 => "RS0".into(),
+        0xD4 => "RS1".into(),
+        0xD5 => "F0".into(),
+        0xD6 => "AC".into(),
         0xD7 => "CY".into(),
         _ => format!("{bit:02X}H"),
     }

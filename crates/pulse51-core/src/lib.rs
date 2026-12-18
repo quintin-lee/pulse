@@ -64,14 +64,14 @@ mod tests {
         //   MOV TMOD, #0x01  (75 89 01) -> Timer0 Mode1 (16位)
         //   MOV TH0,  #0xFF  (75 8C FF)
         //   MOV TL0,  #0xFA  (75 8A FA) -> 距离溢出 6 个机器周期
-        //   MOV IE,   #0x88  (75 A8 88) -> EA=1, ET0=1 (IE bit 3 = 0x08)
+        //   MOV IE,   #0x82  (75 A8 82) -> EA=1, ET0=1 (IE bit 1 = 0x02)
         //   MOV TCON, #0x10  (75 88 10) -> TR0=1 启动计数
         //   SJMP -2          (80 FE)    -> 原地等待中断
         let main_prog = [
             0x75, 0x89, 0x01,
             0x75, 0x8C, 0xFF,
             0x75, 0x8A, 0xFA,
-            0x75, 0xA8, 0x88,
+            0x75, 0xA8, 0x82,
             0x75, 0x88, 0x10,
             0x80, 0xFE,
         ];
@@ -194,8 +194,12 @@ fn test_opcode_table_full_coverage() {
     assert!(OPCODE_TABLE[0xC5] == op_xch_a_dir);
     assert!(OPCODE_TABLE[0xC0] == op_push);
     assert!(OPCODE_TABLE[0xD0] == op_pop);
-    assert!(OPCODE_TABLE[0xE3] == op_movx_a_dptr);
-    assert!(OPCODE_TABLE[0xF3] == op_movx_dptr_a);
+    assert!(OPCODE_TABLE[0xE0] == op_movx_a_dptr);
+    assert!(OPCODE_TABLE[0xF0] == op_movx_dptr_a);
+    assert!(OPCODE_TABLE[0xE2] == op_movx_a_ri::<0>);
+    assert!(OPCODE_TABLE[0xF2] == op_movx_ri_a::<0>);
+    assert!(OPCODE_TABLE[0xE3] == op_movx_a_ri::<1>);
+    assert!(OPCODE_TABLE[0xF3] == op_movx_ri_a::<1>);
     assert!(OPCODE_TABLE[0x93] == op_movc_a_a_dptr);
     assert!(OPCODE_TABLE[0x83] == op_movc_a_a_pc);
     assert!(OPCODE_TABLE[0x02] == op_ljmp);
@@ -428,8 +432,8 @@ fn test_opcode_table_full_coverage() {
         mcu.rom[0x00] = 0x75; mcu.rom[0x01] = 0xA0; mcu.rom[0x02] = 0x00;
         // 0x0003: SETB TR1     (D2 8E) — 1 cycle
         mcu.rom[0x03] = 0xD2; mcu.rom[0x04] = 0x8E;
-        // 0x0005: SETB ET1     (D2 AD) — 1 cycle, IE bit 5 (0x20)
-        mcu.rom[0x05] = 0xD2; mcu.rom[0x06] = 0xAD;
+        // 0x0005: SETB ET1     (D2 AB) — 1 cycle, IE bit 3 (0x08)
+        mcu.rom[0x05] = 0xD2; mcu.rom[0x06] = 0xAB;
         // 0x0007: SETB EA      (D2 AF) — 1 cycle
         mcu.rom[0x07] = 0xD2; mcu.rom[0x08] = 0xAF;
         // 0x0009: SJMP $       (80 FE) — 2 cycles, 自跳
@@ -470,7 +474,7 @@ fn test_opcode_table_full_coverage() {
 
         // IT0 = 1 (下降沿触发), EX0 使能, EA 使能
         mcu.write_sfr(TCON, TCON_IT0);
-        mcu.write_sfr(IE, 0x80 | 0x04 | 0x08); // EA + EX0 + ET0
+        mcu.write_sfr(IE, 0x80 | 0x01 | 0x02); // EA + EX0 + ET0
         // P3.2 初始为高电平 (0xFF & 0xFF = 1)
         assert_eq!(mcu.read_sfr(TCON) & 0x02, 0, "高电平不应置位 IE0");
 
@@ -513,7 +517,7 @@ fn test_opcode_table_full_coverage() {
 
         // IT0 = 0 (低电平触发), EX0 使能, EA 使能
         mcu.write_sfr(TCON, 0x00);
-        mcu.write_sfr(IE, 0x80 | 0x04); // EA + EX0
+        mcu.write_sfr(IE, 0x80 | 0x01); // EA + EX0
         mcu.pc = 0x0030;
 
         // 外部拉低 P3.2 -> 立即触发
@@ -555,9 +559,9 @@ fn test_opcode_table_full_coverage() {
         mcu.write_sfr(TL0, 0xFC); // 4 周期后溢出
         mcu.write_sfr(TCON, TCON_IT0 | TCON_TR0);
         // 优先级：PT0 = 0（低），PX0 = 1（高）-> INT0 可抢占 Timer0 ISR
-        mcu.write_sfr(IP, 0x04);
+        mcu.write_sfr(IP, 0x01);
         // 使能 EX0 + ET0 + EA
-        mcu.write_sfr(IE, 0x80 | 0x04 | 0x08);
+        mcu.write_sfr(IE, 0x80 | 0x01 | 0x02);
 
         mcu.pc = 0x0030;
         // 进入 Timer0 ISR 并推进到其填充体中部（TR0 溢出 -> 进入 0x000B，执行 INC A 填充）
@@ -791,5 +795,24 @@ fn test_opcode_table_full_coverage() {
         let pc = mcu.pc;
         mcu.step_source(&DebugMap::default(), SourceStepMode::Over, 100_000);
         assert_ne!(mcu.pc, pc);
+    }
+
+    #[test]
+    fn test_inc_dec_djnz_port_reads_latch_not_pin() {
+        let mut mcu = Mcu::new();
+        // P1 锁存器初始 0xFF，外部将 P1.0..3 拉低（引脚读出 0xF0）
+        mcu.set_port_external_in(1, 0xF0);
+        // INC P1 (05 90): 基于锁存器 0xFF + 1 = 0x00（若误读引脚会变成 0xF1）
+        mcu.rom[0] = 0x05; mcu.rom[1] = P1;
+        // DEC P1 (15 90): 0x00 - 1 = 0xFF
+        mcu.rom[2] = 0x15; mcu.rom[3] = P1;
+        // DJNZ P1, +0 (D5 90 00): 0xFF - 1 = 0xFE
+        mcu.rom[4] = 0xD5; mcu.rom[5] = P1; mcu.rom[6] = 0x00;
+        mcu.step();
+        assert_eq!(mcu.ports[1].latch, 0x00);
+        mcu.step();
+        assert_eq!(mcu.ports[1].latch, 0xFF);
+        mcu.step();
+        assert_eq!(mcu.ports[1].latch, 0xFE);
     }
 }

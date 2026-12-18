@@ -86,8 +86,8 @@ fn timer2_irq_enters_vector_0x2b() {
     let mut mcu = Mcu::new();
     // Manually set TF2 (T2CON bit 7)
     mcu.write_sfr(T2CON, T2CON_TF2);
-    // Enable EA + ET2 (IE bit 6 = 0x40)
-    mcu.write_sfr(IE, 0x80 | 0x40);
+    // Enable EA + ET2 (IE bit 5 = 0x20)
+    mcu.write_sfr(IE, 0x80 | 0x20);
 
     mcu.pc = 0x100;
     mcu.check_interrupts();
@@ -102,7 +102,7 @@ fn timer2_exf2_triggers_irq() {
     // Manually set EXF2 (T2CON bit 6)
     mcu.write_sfr(T2CON, T2CON_EXF2);
     // Enable EA + ET2
-    mcu.write_sfr(IE, 0x80 | 0x40);
+    mcu.write_sfr(IE, 0x80 | 0x20);
 
     mcu.pc = 0x200;
     mcu.check_interrupts();
@@ -114,7 +114,7 @@ fn no_timer2_irq_when_ea_disabled() {
     let mut mcu = Mcu::new();
     mcu.write_sfr(T2CON, T2CON_TF2);
     // IE = ET2 only, EA=0
-    mcu.write_sfr(IE, 0x40);
+    mcu.write_sfr(IE, 0x20);
 
     mcu.pc = 0x100;
     mcu.check_interrupts();
@@ -138,19 +138,20 @@ fn timer2_baud_gen_uart_tx_sets_ti() {
     // Start Timer 2 in baud-gen mode: TR2 | TCLK
     mcu.write_sfr(T2CON, T2CON_TR2 | T2CON_TCLK);
 
-    // Write to SBUF to start TX
+    // TX requires 10 bits * 16 ovf/bit = 160 overflows (independent of SMOD),
+    // and Timer 2 baud gen runs at 6 ticks/cycle and must NOT set TF2.
+    mcu.write_sfr(PCON, 0x80); // SMOD=1 must not alter Timer 2 baud rate
     mcu.write_sfr(SBUF, 0xAB);
 
-    // TX requires 10 bits * 32 ovf/bit = 320 overflows.
-    // Each overflow = 256 cycles → 320 * 256 = 81920 cycles total.
-    // Verify next_event_cycle reflects the UART event.
     let target = mcu.next_event_cycle;
     assert!(target > 0 && target < u64::MAX, "next_event_cycle must be scheduled");
+    assert!(target < 10_000, "Timer 2 runs at fosc/2 (6 ticks/cycle)");
 
     // Run enough cycles for TX to complete
     mcu.run_cycles(target - mcu.total_cycles + 1);
     let scon = mcu.read_sfr(SCON);
     assert_ne!(scon & SCON_TI, 0, "TI must be set after UART TX complete (Timer 2 baud gen)");
+    assert_eq!(mcu.read_sfr(T2CON) & T2CON_TF2, 0, "Baud gen mode must NOT set TF2");
 }
 
 #[test]
@@ -198,10 +199,10 @@ fn timer2_baud_gen_not_active_when_neither_tx_nor_rx() {
 #[test]
 fn timer2_high_priority_preempts_low_priority() {
     let mut mcu = Mcu::new();
-    // PT2 = 1 (IP bit 6 = 0x40): Timer 2 high priority
-    mcu.write_sfr(0xB8, 0x40);
-    // Enable EA + ET0 (IE bit 3) + ET2 (IE bit 6)
-    mcu.write_sfr(IE, 0x80 | 0x08 | 0x40);
+    // PT2 = 1 (IP bit 5 = 0x20): Timer 2 high priority
+    mcu.write_sfr(0xB8, 0x20);
+    // Enable EA + ET0 (IE bit 1 = 0x02) + ET2 (IE bit 5 = 0x20)
+    mcu.write_sfr(IE, 0x80 | 0x02 | 0x20);
 
     // Simulate: T0 low-priority ISR already running
     mcu.irq_active_mask = 0x01;

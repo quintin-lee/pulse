@@ -14,14 +14,14 @@
 //!   0xC5 = XCH A, dir
 //!   0xD6 = XCHD A, @R0     0xD7 = XCHD A, @R1
 //!   0xC0 = PUSH dir        0xD0 = POP dir
-//!   0xE0 = MOVX A, @R0     0xF0 = MOVX @R0, A
-//!   0xE2 = MOVX A, @R1     0xF2 = MOVX @R1, A
-//!   0xE3 = MOVX A, @DPTR   0xF3 = MOVX @DPTR, A
+//!   0xE0 = MOVX A, @DPTR   0xF0 = MOVX @DPTR, A
+//!   0xE2 = MOVX A, @R0     0xF2 = MOVX @R0, A
+//!   0xE3 = MOVX A, @R1     0xF3 = MOVX @R1, A
 //!   0x93 = MOVC A, @A+DPTR  0x83 = MOVC A, @A+PC
 //!   0x90 = MOV DPTR, #imm16
 
 use pulse51_core::cpu::Mcu;
-use pulse51_core::memory::{ACC, B, P0, SP};
+use pulse51_core::memory::{ACC, B, P0, P2, SP};
 
 // ── MOV A, #imm / MOV dir, #imm ─────────────────────────────────────────
 
@@ -238,14 +238,15 @@ fn pop_decrements_sp_and_restores() {
     assert_eq!(sp_after_push, sp.wrapping_add(1));
 }
 
-// ── MOVX A, @Ri (0xE0/0xE2) / MOVX @Ri, A (0xF0/0xF2) ─────────────────
+// ── MOVX A, @Ri (0xE2/0xE3) / MOVX @Ri, A (0xF2/0xF3) ─────────────────
 
 #[test]
 fn movx_a_at_r0_reads_xram() {
     let mut mcu = Mcu::new();
+    mcu.write_sfr(P2, 0x00);
     mcu.iram[0x00] = 0x50;   // R0 = 0x50
     mcu.xram[0x50] = 0x11;
-    mcu.rom[0] = 0xE0;       // MOVX A, @R0
+    mcu.rom[0] = 0xE2;       // MOVX A, @R0
     mcu.pc = 0;
     let cycles = mcu.step();
     assert_eq!(cycles, 2, "MOVX A,@Ri is 2 cycles");
@@ -255,26 +256,27 @@ fn movx_a_at_r0_reads_xram() {
 #[test]
 fn movx_at_r0_a_writes_xram() {
     let mut mcu = Mcu::new();
-    mcu.iram[0x00] = 0x50;
+    mcu.write_sfr(P2, 0x12); // P2 提供高 8 位地址
+    mcu.iram[0x00] = 0x34;
     mcu.rom[0] = 0x74; mcu.rom[1] = 0x42;   // MOV A, #0x42
-    mcu.rom[2] = 0xF0;                        // MOVX @R0, A
+    mcu.rom[2] = 0xF2;                        // MOVX @R0, A
     mcu.pc = 0;
     mcu.step();
     let cycles = mcu.step();
     assert_eq!(cycles, 2);
-    assert_eq!(mcu.xram[0x50], 0x42);
+    assert_eq!(mcu.xram[0x1234], 0x42);
 }
 
-// ── MOVX A, @DPTR (0xE3) / MOVX @DPTR, A (0xF3) ───────────────────────
+// ── MOVX A, @DPTR (0xE0) / MOVX @DPTR, A (0xF0) ───────────────────────
 
 #[test]
 fn movx_a_at_dptr_reads_xram() {
     let mut mcu = Mcu::new();
     // MOV DPTR, #0x0100 → 0x90 0x01 0x00
-    // MOVX A, @DPTR → 0xE3
+    // MOVX A, @DPTR → 0xE0
     mcu.xram[0x0100] = 0x77;
     mcu.rom[0] = 0x90; mcu.rom[1] = 0x01; mcu.rom[2] = 0x00;
-    mcu.rom[3] = 0xE3;
+    mcu.rom[3] = 0xE0;
     mcu.pc = 0;
     mcu.step();  // MOV DPTR,#imm16 (3 bytes, 2 cycles)
     let cycles = mcu.step();
@@ -288,7 +290,7 @@ fn movx_at_dptr_a_writes_xram() {
     mcu.xram[0x0200] = 0x00;
     mcu.rom[0] = 0x90; mcu.rom[1] = 0x02; mcu.rom[2] = 0x00;  // DPTR = 0x0200
     mcu.rom[3] = 0x74; mcu.rom[4] = 0x42;                       // MOV A, #0x42
-    mcu.rom[5] = 0xF3;                                           // MOVX @DPTR, A
+    mcu.rom[5] = 0xF0;                                           // MOVX @DPTR, A
     mcu.pc = 0;
     mcu.step();
     mcu.step();
