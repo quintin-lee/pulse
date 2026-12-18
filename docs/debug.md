@@ -94,7 +94,7 @@ SDCC `.cdb` 每行以 `L:` 或 `S:` 开头，`DebugMap::parse_cdb` 处理三类�
 | 记录前缀 | 含义 | 示例 |
 |----------|------|------|
 | `L:C$file$line$...$...:ADDR` | C 源码行号 → ROM 地址映射 | `L:C$main.c$18$1$3:004B` |
-| `S:G$name$...({N}...):` | 全局变量存储空间与宽度 (D/E/G=Iram, F=Xram, C=Code；自动过滤 SFR 与函数) | `S:G$sink$0$0({2}SI:U),E,0,0` |
+| `S:G$name$...({N}...):` / `S:Fmod$name$...` | 全局或文件作用域 `static` 变量存储空间与宽度 (D/E/G=Iram, F=Xram, C=Code；自动过滤 SFR 与函数、去重并对同名静态变量加 `mod::` 前缀) | `S:G$sink$0$0({2}SI:U),E,0,0` |
 | `L:G$name$ADDR` / `L:XG$name$ADDR` | 全局函数起始 / 结束地址（同时解析 `L:F` / `L:XF` 支持 `static` 函数） | `L:G$main$0:0048` |
 
 解析后：

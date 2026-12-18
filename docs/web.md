@@ -182,7 +182,8 @@ export interface VirtualDevice {
 ### 4.3 LCD1602 字符液晶 (`lcd1602.ts`)
 
 - 8-bit 与 4-bit 接口模式（Function Set 命令 `0x28` 自动检测）。
-- CGRAM 8 个自定义 5×8 字符点阵渲染。
+- 默认启用 CGRAM 8 个自定义 5×8 字符点阵渲染。
+- 支持 HD44780 滚屏移位（`Cursor/Display Shift` `SC=1` 与 `Entry Mode` `S=1` 自动滚屏）以及下划线光标 / 5×8 闪烁实心块光标。
 - `RW=1, RS=0` 读状态字（返回 `BF=0` 与当前地址），支持 `while(LCD_Busy())` 判忙循环。
 - `RS/RW/E` 可分布在任意不同端口（`schema.ts` 已放宽同端口限制）。
 
@@ -256,7 +257,7 @@ export interface VirtualDevice {
 - **寄存器组**：当前组 R0–R7（IRAM `bank*8..bank*8+7`，bank = `(PSW>>3)&3`）
 - **端口**：按当前 `mcuProfile.portCount` 渲染 P0–P3 Pin / Latch 双行，8 位二进制 + 十六进制
 - **核心 SFR**：根据当前 `mcuProfile.sfrs` 动态筛选监视（如 AT89C51 自动隐藏 Timer 2 SFR，STC89/STC12 自动展示 `AUXR`、`AUXR1`、`IPH`、`WDT_CONTR` 等），双击可修改十六进制值
-- **SFR 位域解码器 (`backend/sfrBits.ts`)**：单击核心 SFR 或在解码器标签栏选择 `TMOD` / `TCON` / `IE` / `IP` / `SCON` / `PCON` / `T2CON` / `AUXR` / `AUXR1` / `WDT_CONTR` / `PSW`，展示 8 位逐位功能网格与人类可读配置摘要（如 Timer 工作方式、1T/12T 状态、UART 模式、看门狗分频），暂停态直接点击可写位即可翻转寄存器对应比特。
+- **SFR 位域解码器 (`backend/sfrBits.ts`)**：单击核心 SFR 或在解码器标签栏选择 `TMOD` / `TCON` / `IE` / `IP` / `IPH` / `SCON` / `PCON` / `T2CON` / `AUXR` / `AUXR1` / `WDT_CONTR`（含 `WDT_F` 复位标志） / `PSW`，展示 8 位逐位功能网格与人类可读配置摘要（如 Timer 工作方式、1T/12T 状态、4 级优先级扩展、UART 模式、看门狗分频与标志），暂停态直接点击可写位即可翻转寄存器对应比特。
 - **中断活动掩码**：bit0=INT0, bit1=INT1, bit2=T0, bit3=T1, bit4=UART
 
 **双击改值**（仅暂停态允许，`running` 由 App.tsx 状态驱动）：
