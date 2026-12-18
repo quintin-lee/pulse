@@ -29,20 +29,24 @@ apps/web/
     ├── board/              # board.json 声明式板卡（schema / loader / presets / pinMap）
     ├── components/
     │   ├── Icons.tsx        # 统一内联 SVG 图标库
-    │   ├── TopToolbar.tsx   # 分组顶栏（固件加载 / 板卡与 MCU / 晶振频率 / 仿真控制与倍速）
+    │   ├── cSyntax.ts       # C89/8051 词法高亮与 SDCC 诊断解析
+    │   ├── TopToolbar.tsx   # 分组顶栏（固件加载 / 板卡与编辑 / MCU / 晶振 / 仿真控制）
     │   ├── StatusBar.tsx    # 底部状态栏（运行态 / PC / 周期与单步增量 / FPS / 芯片入口）
     │   ├── McuPickerModal.tsx # 按厂商分组的 MCU 选择与硬件规格对比弹窗
+    │   ├── BoardBuilderModal.tsx # 可视化板卡编辑器（拖拽摆放、引脚配置与 JSON 导入导出）
+    │   ├── LogicAnalyzerDrawer.tsx # 底部可缩放多通道逻辑分析仪抽屉（跨端口通道/A-B游标/触发）
     │   ├── PinoutPanel.tsx  # 交互式 DIP-40 引脚实时电平与板卡外设连线检查器
     │   ├── RegisterPanel.tsx # 寄存器/PSW/SFR/端口监视 + SFR 位域解码器 + 双击改值
-    │   ├── DisasmPanel.tsx  # 反汇编 + 断点管理 + 跳转定位 + 快捷键
+    │   ├── DisasmPanel.tsx  # 反汇编 + 断点管理 + 跳转定位 + 源码行联动
     │   ├── MemoryPanel.tsx  # IRAM/SFR/XRAM/ROM 4 空间查看器 + 暂停态编辑
     │   ├── UartPanel.tsx    # 串口终端：实时收发监视 + 波特率推断 + 双向交互
-    │   └── SourceDebugPanel.tsx # C 源码级调试 + Watch 全局变量实时监视
+    │   └── SourceDebugPanel.tsx # C 源码语法高亮、内置编辑器、行断点与 Watch 全局变量实时监视
     ├── devices/
     │   ├── types.ts        # VirtualDevice 接口定义
     │   ├── boardRenderer.ts # 画布底板与设备容器
     │   ├── matrixKeypad.ts  # 4×4 矩阵键盘虚拟外设
-    │   ├── logicAnalyzer.ts # 8 通道逻辑分析仪
+    │   ├── logicCapture.ts  # P0–P3 多通道边沿环形采样与单次触发引擎
+    │   ├── logicAnalyzer.ts # 8 通道画布内置逻辑分析仪
     │   ├── ledArray.ts      # LED 阵列
     │   ├── sevenSeg4.ts     # 4 位七段数码管
     │   ├── lcd1602.ts       # LCD1602 字符液晶（4-bit 模式、CGRAM、读忙状态）
@@ -208,10 +212,24 @@ export interface VirtualDevice {
 `App.tsx` 采用桌面 IDE 风格的三段式工作台布局（`TopToolbar` + 可拖拽双分栏工作区 + `StatusBar`）：
 
 1. 在挂载时**仅创建一次**后端（`useEffect(..., [])`），板卡 / 后端实例存放在 `ref` 中，帧回调始终读取最新板卡，切换板卡或 MCU 型号不会重建 Worker。
-2. **顶部工具栏 (`TopToolbar.tsx`)**：分为三组——「示例固件 / 加载固件 / 桌面端编译 .c」、「板卡预设 / MCU 型号弹窗按钮 / 晶振频率下拉」、「运行 / 暂停 / 单步 / 复位 / 全局倍速下拉（`0.1x..5x`）」。
-3. **左侧主视口与底部抽屉**：上方固定展示 PCB 网格背景中的虚拟开发板画布（支持 `board.json` / `.hex` / `.ihx` / `.cdb` / `.c` 全窗口拖放导入）；下方为支持上下拖拽调高与一键折叠/展开的**反汇编窗口**。
+2. **顶部工具栏 (`TopToolbar.tsx`)**：分为三组——「示例固件 / 加载固件 / 桌面端编译 .c」、「板卡预设 / 编辑板卡 / MCU 型号弹窗按钮 / 晶振频率下拉」、「运行 / 暂停 / 单步 / 复位 / 全局倍速下拉（`0.1x..5x`）」。
+3. **左侧主视口与底部抽屉**：上方固定展示 PCB 网格背景中的虚拟开发板画布（支持 `board.json` / `.hex` / `.ihx` / `.cdb` / `.c` 全窗口拖放导入）；下方为支持上下拖拽调高与一键折叠/展开的双标签底部抽屉（**反汇编窗口** ⇄ **多通道逻辑分析仪**）。
 4. **右侧多标签检查区（支持左右拖拽宽度并持久化至 `localStorage`）**：包含 **寄存器**、**芯片引脚**、**源码**、**串口**、**说明** 五个标签页，切页时保持组件挂载以保留串口日志、Watch、内存页码与引脚选中状态。
 5. **底部状态栏 (`StatusBar.tsx`)**：常驻显示运行状态指示点、最近事件文本、当前 `PC`、累计周期、**单步周期与微秒增量（`+N cyc (X μs)`）**、等效真实时间、实时 FPS、快捷 MCU 规格按钮及当前后端类型（Tauri / WASM），关键操作与异常通过右下角 Toast 自动提醒。
+
+### 5.3 多通道逻辑分析仪抽屉 (`components/LogicAnalyzerDrawer.tsx` & `devices/logicCapture.ts`)
+
+底部抽屉支持在反汇编与 **多通道逻辑分析仪** 之间切换：
+- `LogicCaptureBuffer` 独立缓存 `P0`–`P3` 四个端口的边沿变化（每端口最多 40,000 条样本），与画布是否切换至该标签无关，切入即可回看历史波形。
+- **自由跨端口通道**：默认根据当前板卡外设连线自动选入关键引脚，支持通过 `+ 通道` 弹窗任意勾选 `P0.0`–`P3.7`，并在左侧通道槽显示外设关联标签。
+- **触发与游标测量**：支持任意引脚上升沿/下降沿单次触发自动冻结，滚轮缩放时间窗口、冻结后横向拖拽平移波形，以及点击波形放置 **A / B 双游标** 计算脉冲时间间隔 `Δt` 与频率 `f`。
+
+### 5.4 可视化板卡编辑器 (`components/BoardBuilderModal.tsx`)
+
+点击顶栏 **编辑板卡** 打开可视化板卡编排弹窗：
+- **拖拽编排**：左侧面板点击添加 8 类虚拟外设（LED、数码管、LCD1602、矩阵键盘、按键组、拨码开关、蜂鸣器、板载逻辑分析仪），中心网格预览区拖拽调整坐标（8px 网格对齐）。
+- **引脚映射与校验**：右侧属性检查器修改设备 ID、端口与信号引脚，底部实时调用 `validateBoardConfig()` 提示共享引脚警告或配置错误。
+- **双视图与导入导出**：支持可视化模式与 JSON 源码模式互切、本地 `.json` 导入导出以及一键应用到当前工作台。
 
 ### 5.1 MCU 型号与规格弹窗 (`components/McuPickerModal.tsx`)
 
@@ -330,9 +348,19 @@ export interface VirtualDevice {
 
 **验收**：运行 `uart_echo_keypad` 示例后，在串口终端输入任意字符串，MCU 回显相同内容，且波特率栏显示 `9600 bps`。
 
-## 5.9 源码调试 + Watch (`components/SourceDebugPanel.tsx`)
+## 5.9 源码高亮、内置编辑与双向联动 (`components/SourceDebugPanel.tsx` & `cSyntax.ts`)
 
-右侧 **源码/Watch** 标签页中的 C 源码级调试面板，支持可设断点行圆点提示、行断点、源码单步、全局变量实时监视。
+右侧 **源码** 标签页提供 C 源码语法高亮、内置编辑器、行断点、全局变量 Watch 及与反汇编的双向定位：
+
+**语法高亮与双向联动**：
+- `tokenizeCSource()` 实时对 C89/C99 关键字、预处理器、注释、字面量及 8051/SDCC 寄存器（`__sfr`、`__interrupt`、`P0`–`P3`、`TMOD`、`AUXR` 等）进行词法着色。
+- 有 `.cdb` 行映射时，C 源码行右侧显示首条 ROM 地址标签（如 `004A`），点击直接跳转到反汇编对应地址；反之在 `DisasmPanel` 中点击指令右侧的 `file:line` 标签可跳回并居中高亮对应的 C 源码行。
+
+**内置编辑器与诊断定位**：
+- 点击工具栏 **编辑 .c** 切换到等宽文本编辑模式（支持 `Tab` 缩进、修改状态提示及新建空白 `scratch.c` 模板）：
+  - **桌面端 (Tauri)**：按 `Ctrl+S` 或点击 **保存并编译** 调用 `sim_save_and_compile_c` 将修改写回原 `.c` 文件（内嵌示例写入临时编译目录 `pulse51-scratch`）并立即运行 `sdcc --debug` 重新编译、加载 `.ihx` 与 `.cdb`。
+  - **Web 端 (WASM)**：支持将修改应用到当前视图缓冲区或一键下载 `.c` 源文件。
+- 编译出错或产生警告时，使用 `parseSdccDiagnostics()` 解析行号并在源码行标红/标黄，点击错误提示栏可直接跳转到出错行。
 
 **数据来源与入口**：
 - **C 源码文本**：内置 5 个示例固件自带源码与 `.cdb` 映射；Web 端支持拖入 `.c` + `.cdb` + `.ihx`；Tauri 端通过工具栏 **⚙ 编译 .c** 按钮或直接拖入 `.c` 文件触发 `sim_compile_and_load_c` 并自动读取关联的多个 `.c` 源码文件。
