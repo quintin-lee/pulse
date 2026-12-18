@@ -16,11 +16,12 @@ export class LedArrayDevice implements VirtualDevice {
   private brightness = new Float32Array(8); // 0.0 .. 1.0
 
   constructor(config: LedArrayConfig) {
+    // 注意：先展开 config 再补默认值，避免显式传入的 undefined 覆盖默认值
     this.cfg = {
+      ...config,
       id: config.id ?? `led-p${config.port}`,
       activeLow: config.activeLow ?? true,
       color: config.color ?? "#ff3b30",
-      ...config,
     };
     this.id = this.cfg.id;
   }

@@ -101,13 +101,18 @@ AJMP addr11   ACALL addr11
 
 | 类型 | 周期 | 示例 |
 |------|------|------|
-| 单字节指令 | 1 | `NOP`, `RET`, `INC A` |
-| 双字节指令 | 2 | `MOV A, #data`, `ADD A, Rn` |
-| 三字节指令 | 2 | `MOV direct, #data`, `LJMP addr` |
-| MOVX | 2 | 外部 RAM 访问 |
+| 寄存器/立即数/直接寻址的简单运算 | 1 | `NOP`, `INC A`, `ADD A, Rn`, `MOV A, #data`, `MOV A, direct`, `MOV @Ri, #data`, `RR A` |
+| 直接地址与 Rn/@Ri/直接地址之间传送 | 2 | `MOV direct, Rn`, `MOV Rn, direct`, `MOV direct, @Ri`, `MOV @Ri, direct`, `MOV direct, direct`, `MOV direct, #data` |
+| 转移/调用/返回 | 2 | `LJMP`, `AJMP`, `SJMP`, `LCALL`, `ACALL`, `RET`, `RETI`, `JMP @A+DPTR` |
+| 条件跳转（无论是否跳转） | 2 | `JC`, `JB`, `JBC`, `JZ`, `CJNE`, `DJNZ` |
+| MOVX / MOVC | 2 | `MOVX A, @Ri`, `MOVX @DPTR, A`, `MOVC A, @A+PC` |
+| 堆栈 / DPTR | 2 | `PUSH`, `POP`, `INC DPTR`, `MOV DPTR, #data16` |
 | MUL/DIV | 4 | 乘除法 |
-| JC/JB 等跳转 (不跳) | 2 | 条件不满足 |
-| JC/JB 等跳转 (跳转) | 3 | 条件满足，修改 PC |
+
+### 端口位读取语义
+
+- `JB` / `JNB` / `MOV C, bit` / `ANL C, bit` / `ORL C, bit` 读端口**引脚**电平。
+- `CPL bit` / `JBC` / `SETB` / `CLR` / `MOV bit, C`（读-改-写）基于端口**锁存器**。
 
 ## 6. 特殊编码处理 (反汇编器)
 

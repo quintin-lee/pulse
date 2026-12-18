@@ -1,1 +1,1 @@
-{"core-capabilities":{"identifier":"core-capabilities","description":"Pulse51 桌面端核心能力","local":true,"windows":["*"],"permissions":["core:default","dialog:default"]}}
+{"default":{"identifier":"default","description":"Pulse51 主窗口默认权限：核心事件、文件对话框与拖拽事件","local":true,"windows":["main"],"permissions":["core:default","dialog:default"]}}

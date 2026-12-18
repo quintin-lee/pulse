@@ -58,17 +58,17 @@ export class WasmSimulatorBackend {
     this.worker.postMessage(cmd, transfer);
   }
 
-  private withReq<T>(
+  private withReq<Raw, T = Raw>(
     kind: PendingReq["kind"],
     build: (reqId: number) => WorkerCommand,
-    resolveFn: (payload: T) => void,
+    mapFn: (payload: Raw) => T,
   ): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       const reqId = ++this.reqCounter;
       this.pendingReqs.set(reqId, {
         kind,
         resolve: (v: unknown) => {
-          resolveFn(v as T);
+          resolve(mapFn(v as Raw));
         },
       } as PendingReq);
       this.send(build(reqId));

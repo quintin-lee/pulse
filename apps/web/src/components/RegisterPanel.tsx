@@ -40,7 +40,7 @@ function flattenKeys(snap: CpuSnapshot): Record<string, number> {
     B: snap.sfr[SFR.B],
     DPH: snap.sfr[SFR.DPH],
     DPL: snap.sfr[SFR.DPL],
-    PSW,
+    PSW: psw,
     P0P: snap.pins[0], P1P: snap.pins[1], P2P: snap.pins[2], P3P: snap.pins[3],
     P0L: snap.latches[0], P1L: snap.latches[1], P2L: snap.latches[2], P3L: snap.latches[3],
   };
@@ -178,7 +178,7 @@ export default function RegisterPanel({ backend, snapshot, running, onSpeedChang
           step={1}
           value={Math.max(0, SPEED_STEPS.indexOf(speed as (typeof SPEED_STEPS)[number]))}
           onChange={(e) => {
-            const v = SPEED_STEPS[Number(e.target.value)];
+            const v = SPEED_STEPS[Number(e.currentTarget.value)];
             backend.speedMultiplier = v;
             onSpeedChange?.(v);
           }}
@@ -313,7 +313,7 @@ export default function RegisterPanel({ backend, snapshot, running, onSpeedChang
           {SFR_WATCH.map((w) => (
             <div
               key={w.name}
-              onDoubleClick={() => {
+              onDblClick={() => {
                 const off = w.off;
                 startEdit(w.name, (v: number) => {
                   backend.writeRegisterOrMem(1, off + 0x80, v);
@@ -353,7 +353,7 @@ export default function RegisterPanel({ backend, snapshot, running, onSpeedChang
           <input
             autoFocus
             value={editText}
-            onChange={(e) => setEditText(e.target.value)}
+            onChange={(e) => setEditText(e.currentTarget.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter") confirmEdit();
               if (e.key === "Escape") setEditing(null);

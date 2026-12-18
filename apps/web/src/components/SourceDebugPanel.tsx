@@ -308,7 +308,7 @@ export default function SourceDebugPanel({
             >
               <div
                 onClick={() => toggleLineBp(lineNo)}
-                onDoubleClick={() => jumpTo(lineNo)}
+                onDblClick={() => jumpTo(lineNo)}
                 title="单击设/取消断点 · 双击仅查看"
                 style={{
                   width: 44,

@@ -41,13 +41,13 @@ export class BuzzerDevice implements VirtualDevice {
 
   constructor(config: BuzzerConfig) {
     this.cfg = {
+      ...config,
       id: config.id ?? "buzzer",
       type: config.type ?? "passive",
       muted: config.muted ?? true,
       maxFreq: config.maxFreq ?? 5000,
       clockHz: config.clockHz ?? 11_059_200,
-      ...config,
-    } as Required<BuzzerConfig>;
+    };
     this.id = this.cfg.id;
     this.muted = this.cfg.muted;
   }

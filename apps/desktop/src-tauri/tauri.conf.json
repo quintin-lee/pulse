@@ -3,9 +3,9 @@
   "version": "0.1.0",
   "identifier": "com.pulse51.desktop",
   "build": {
-    "beforeDevCommand": "pnpm --filter @pulse51/web dev",
-    "beforeBuildCommand": "pnpm --filter @pulse51/web build",
-    "frontendDist": "../../web/dist",
+    "beforeDevCommand": "pnpm dev",
+    "beforeBuildCommand": "pnpm build",
+    "frontendDist": "../dist",
     "devUrl": "http://localhost:5173"
   },
   "app": {

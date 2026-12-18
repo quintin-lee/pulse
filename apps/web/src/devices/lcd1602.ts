@@ -44,6 +44,7 @@ export class Lcd1602Device implements VirtualDevice {
 
   constructor(config: Lcd1602Config) {
     this.cfg = {
+      ...config,
       id: config.id ?? "lcd1602",
       dataPort: config.dataPort ?? 0,
       ctrlPort: config.ctrlPort ?? 2,
@@ -52,8 +53,7 @@ export class Lcd1602Device implements VirtualDevice {
       eBit: config.eBit ?? 7,
       bitMode: config.bitMode ?? 8,
       cgram: config.cgram ?? false,
-      ...config,
-    } as Required<Lcd1602Config>;
+    };
     this.id = this.cfg.id;
   }
 

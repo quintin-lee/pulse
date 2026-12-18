@@ -222,7 +222,7 @@ export default function MemoryPanel({ backend, snapshot, running }: Props) {
           <span style={{ marginLeft: "auto" }} />
           <input
             value={jumpAddr}
-            onChange={(e) => setJumpAddr(e.target.value)}
+            onChange={(e) => setJumpAddr(e.currentTarget.value)}
             onKeyDown={(e) => e.key === "Enter" && handleJump()}
             placeholder="hex addr"
             style={{
@@ -322,7 +322,7 @@ export default function MemoryPanel({ backend, snapshot, running }: Props) {
                       key={ci}
                       autoFocus
                       value={editVal}
-                      onChange={(e) => setEditVal(e.target.value)}
+                      onChange={(e) => setEditVal(e.currentTarget.value)}
                       onBlur={commitEdit}
                       onKeyDown={(e) => e.key === "Enter" && commitEdit()}
                       style={{
@@ -338,7 +338,7 @@ export default function MemoryPanel({ backend, snapshot, running }: Props) {
                 const canEdit = !running && space !== "rom";
                 const cursor = canEdit ? "pointer" : "default";
                 const title = canEdit
-                  ? `点击编辑 ${space === "xram" || space === "rom" ? fmtAddr6(cellAddr) : fmtAddr4(cellAddr)}`
+                  ? `点击编辑 ${space === "xram" ? fmtAddr6(cellAddr) : fmtAddr4(cellAddr)}`
                   : undefined;
 
                 // 从 hex 字符串反解出字节值（避免 displayData 索引偏移问题）

@@ -6,22 +6,21 @@ Pulse51 桌面应用基于 **Tauri v2 + Rust**，前端与 Web 端（Vite + Prea
 
 ```
 apps/desktop/
-├── index.html
 ├── package.json
-├── vite.config.ts
-└── src/                  # 与 apps/web/src 完全共享的前端代码
-│   ├── main.tsx
-│   ├── App.tsx
-│   ├── backend/
-│   ├── devices/
-│   └── wasm/             # 空（桌面端不使用 WASM）
+├── vite.config.ts        # root = ../web（与 Web 端共用源码），输出 apps/desktop/dist
+├── wasm-stub/            # WASM 绑定占位模块（桌面端不加载 WASM，构建时别名替换）
 └── src-tauri/            # Tauri Rust 后端
     ├── Cargo.toml
     ├── build.rs          # tauri_build::build()
     ├── tauri.conf.json   # Tauri v2 配置
+    ├── capabilities/
+    │   └── default.json  # 主窗口权限（core:default：事件监听、拖拽事件）
     └── src/
         ├── main.rs       # 入口：pulse51_desktop_lib::run()
         └── lib.rs        # Tauri 命令 + SimState 状态管理
+```
+
+前端源码只在 `apps/web/src` 维护一份，详见 [docs/web.md](./web.md)。
 ```
 
 ## 2. 核心组件
@@ -42,14 +41,21 @@ apps/desktop/
 | `mcu` | `Mcu` | Pulse51 核心仿真器实例 |
 | `last_status` | `u8` | 上一帧状态 (0=正常, 1=断点) |
 | `debug_map` | `DebugMap` | SDCC `.cdb` 解析后的 C 源码级调试映射 |
+| `rom_bytes` | `usize` | 最近一次加载写入 ROM 的字节数 |
+| `c_source` | `Option<PathBuf>` | 最近一次编译的 `.c` 绝对路径（定位源码；加载 `.hex` 时清空） |
 
 ### 2.2 Tauri 命令一览
 
-所有命令均注册在 `tauri::generate_handler![...]` 中，前端通过 `@tauri-apps/api/core` 的 `invoke` 调用：
+所有命令均注册在 `tauri::generate_handler![...]` 中，前端通过 `@tauri-apps/api/core` 的 `invoke` 调用。
+
+> 注意：Tauri v2 将 Rust 的 snake_case 参数名映射为 JS 端 camelCase，如 `start_pc` → `startPc`、`c_path` → `cPath`、`auto_reload` → `autoReload`。
 
 | 命令 | 参数 | 返回 | 说明 |
 |------|------|------|------|
-| `sim_load_hex_file` | `{ path, auto_reload }` → `Response(ArrayBuffer)` | 二进制帧 (404B + 事件流) | 加载本地 `.hex` 固件，可选开启目录文件监听热重载 |
+| `sim_load_hex_file` | `{ path, autoReload }` → `Response(ArrayBuffer)` | 二进制帧 (404B + 事件流) | 加载本地 `.hex` 固件，可选开启目录文件监听热重载 |
+| `sim_load_hex_text` | `{ hex: String }` → `Response(ArrayBuffer)` | 二进制帧 | 加载前端传入的 HEX 文本（文件选择框），停止旧的热重载监听 |
+| `sim_rom_bytes` | `{}` → `usize` | 字节数 | 最近一次加载写入 ROM 的字节数 |
+| `sim_read_board_json` | `{ path }` → `String` | JSON 文本 | 读取拖入的 board.json（限 `.json` 扩展名、≤ 1 MiB） |
 | `sim_run_frame` | `{ budget: u64 }` → `Response(ArrayBuffer)` | 二进制帧 | 执行 `budget` 个机器周期，打包状态快照 |
 | `sim_step` | `{}` → `Response(ArrayBuffer)` | 二进制帧 | 单步执行一条指令 |
 | `sim_reset` | `{}` → `Response(ArrayBuffer)` | 二进制帧 | 复位仿真器 |
@@ -57,11 +63,12 @@ apps/desktop/
 | `sim_set_port_in` | `{ port: u8, value: u8 }` → 空 | — | 设置端口外部输入电平 (P0–P3) |
 | `sim_set_port_keypad_mask` | `{ port: u8, mask: u16 }` → 空 | — | 设置 4×4 矩阵键盘按键掩码 |
 | `sim_uart_rx` | `{ bytes: Vec<u8> }` → `usize` | 成功入队字节数 | 向 UART RX FIFO 注入字节 |
-| `sim_disassemble` | `{ start_pc: u16, count: usize }` → `String` | TSV 文本 | 反汇编指定范围指令 |
-| `sim_compile_and_load_c` | `{ c_path: String }` → `CompileResult` | 编译结果 | 调用 `sdcc --debug` 编译 C 文件，加载 `.ihx` + `.cdb` |
+| `sim_disassemble` | `{ startPc, count }` → `String` | TSV 文本 | 反汇编指定范围指令 |
+| `sim_compile_and_load_c` | `{ cPath }` → `CompileResult` | 编译结果（含 sdcc `log`） | 调用 `sdcc --debug` 编译 C 文件，加载 `.ihx` + `.cdb`；失败时返回 sdcc 诊断输出 |
 | `sim_toggle_source_breakpoint` | `{ file, line, enabled }` → `Option<u16>` | 实际绑定的 ROM 地址 | 点击 C 源码行号设置/取消源码断点 |
 | `sim_lookup_pc` | `{ pc: u16 }` → `Option<SourceLocDto>` | C 源码位置 | PC 反查 C 源码文件与行号 |
 | `sim_step_source` | `{ mode: String }` → `Response(ArrayBuffer)` | 二进制帧 | C 源码级单步 (into/over/out) |
+| `sim_debug_info` | `{}` → `DebugInfoDto` | 源文件全文 + 可设断点行 `[(line, addr)]` | 供前端源码视图渲染；仅读取 `.cdb` 引用且位于被编译 `.c` 同目录的文件（取基名，≤ 2 MiB） |
 
 ### 2.3 热重载 (`.hex` 文件监听)
 
@@ -74,19 +81,21 @@ apps/desktop/
 
 ## 3. 前后端通信
 
-桌面端前端（`apps/desktop/src`）与 Web 端（`apps/web/src`）代码完全共享，差异仅在后端：
+桌面端与 Web 端共用 `apps/web/src`，差异仅在后端：
 
 | 方面 | Web 端 (WASM) | 桌面端 (Tauri) |
 |------|-------------|--------------|
 | 后端类 | `WasmSimulatorBackend` | `TauriSimulatorBackend` |
 | 传输方式 | Web Worker `postMessage` + Transferable ArrayBuffer | Tauri `invoke<ArrayBuffer>` |
 | 帧解码 | 共用 `protocol.ts` `decodeSnapshot` / `decodeEvents` | 完全相同 |
-| `.hex` 加载 | 用户粘贴 HEX 文本 | 本地文件路径 + 自动热重载 |
-| C 源码调试 | 不支持（无本地文件系统） | 支持 `sdcc --debug` 编译 + `.cdb` 源码级断点/单步 |
+| `.hex` 加载 | 文件选择框 / HTML5 拖拽（`loadHexText`） | 文件选择框，或原生拖拽 / 路径输入（`loadHexFile`，自动热重载） |
+| C 源码编译 | 不支持（无本地文件系统） | 拖入 `.c` 或输入路径 → `sdcc --debug` 编译并加载 `.ihx` + `.cdb` |
 
 `TauriSimulatorBackend`（`apps/web/src/backend/tauriBackend.ts`，与 Web 端共用文件）实现：
 
+- `loadHexText(hex, source)` → `invoke("sim_load_hex_text", ...)`
 - `loadHexFile(path, autoReload)` → `invoke("sim_load_hex_file", ...)`
+- `compileAndLoadC(cPath)` → `invoke("sim_compile_and_load_c", ...)`
 - `play()` / `pause()` / `step()` / `reset()` → 对应 Tauri 命令
 - `runFrame(budget)` → `invoke("sim_run_frame", { budget })`，返回 `ArrayBuffer`
 - `setBreakpoint` / `setPortIn` / `setPortKeypadMask` / `sendUartText` / `disassemble` → 各自 Tauri 命令
@@ -111,31 +120,51 @@ apps/desktop/
 
 详细调试原理见 [docs/debug.md](./debug.md)。
 
+### 4.1 界面操作
+
+1. 把 `.c` 文件拖进窗口，或在路径输入框输入绝对路径后点 **加载**。编译产物写入源文件同目录的 `.pulse51-build/`。
+2. 主区右侧出现 **C 源码** 面板（语法高亮）：
+   - 带 `·` 的行是可执行行，点击槽位切换断点（红点），与反汇编窗口共用同一断点集合。
+   - 当前 PC 所在行高亮并自动滚动；运行中每 200ms 刷新一次。
+   - 编译警告 / 错误显示在面板底部日志区。
+3. 工具栏 / 快捷键：
+
+| 操作 | 按钮 | 快捷键 |
+|------|------|--------|
+| C 步入 | ↓ 步入 | F11 |
+| C 步过 | → 步过 | F10（无调试信息时为单条指令） |
+| C 跳出 | ↑ 跳出 | Shift+F11 |
+| 单条指令 | ‣ 单步 | — |
+| 重新编译 | ⟳ 重新编译 | Ctrl+B |
+
+4. 重新编译后，源码断点按**文件 + 行号**重新映射到新地址（已不可执行的行自动丢弃）；仅在反汇编窗口设置的地址断点在加载新固件时清除。
+
+> 桌面端从 `PATH` 中查找 `sdcc`。从桌面启动器打开时 `PATH` 可能不含 `~/.local/bin` 等目录。
+
 ## 5. 使用方法
 
 ```bash
-# 进入桌面端目录
-cd apps/desktop
-
-# 安装前端依赖
+# 在仓库根目录
 pnpm install
 
-# 开发模式 (需 Tauri CLI)
-pnpm tauri dev
+# 开发模式（启动 Vite dev server + Tauri 窗口）
+pnpm dev:desktop
 
-# 生产构建
-pnpm tauri build
+# 生产打包
+pnpm --filter @pulse51/desktop tauri build
 
 # 或单独构建 Rust 后端
-cd src-tauri
+cd apps/desktop/src-tauri
 cargo build --release
 ```
 
+桌面端构建**不需要**先执行 `pnpm build:wasm`。
+
 ### 前置条件
 
-- Rust 工具链 + `wasm32-unknown-unknown` target（Web 端用，桌面端非必需）
+- Rust 工具链
 - Node.js + pnpm
-- Tauri CLI (`cargo install tauri-cli --version 2`)
+- Tauri CLI（已作为 `@tauri-apps/cli` devDependency 安装）
 - 系统依赖：根据 Tauri v2 文档安装 WebView2 (Windows) / WebKitGTK (Linux) / Cocoa (macOS)
 
 ### C 源码调试前置
@@ -153,7 +182,7 @@ cargo build --release
   "build": {
     "beforeDevCommand": "pnpm dev",
     "beforeBuildCommand": "pnpm build",
-    "frontendDist": "../src",
+    "frontendDist": "../dist",
     "devUrl": "http://localhost:5173"
   },
   "app": {
@@ -172,7 +201,7 @@ cargo build --release
 }
 ```
 
-- `frontendDist: "../src"`：前端构建产出与 Web 端共用 `apps/desktop/src`。
+- `frontendDist: "../dist"`：指向 `apps/desktop/dist`，即 `apps/desktop/vite.config.ts` 的构建输出目录。
 - `beforeDevCommand: "pnpm dev"`：开发时先启动 Vite dev server。
 
 ### `Cargo.toml` 依赖

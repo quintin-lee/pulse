@@ -3,4 +3,6 @@ target/
 node_modules/
 
 apps/dist/
-apps/web/dist/
+apps/*/dist/
+apps/web/src/wasm/
+.pulse51-build/

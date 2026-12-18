@@ -166,7 +166,7 @@ export default function DisasmPanel({
                 return (
                   <tr
                     key={row.addr}
-                    ref={isCenter ? (el) => (pcRef.current = el) : undefined}
+                    ref={isCenter ? (el) => { pcRef.current = el; } : undefined}
                     style={{
                       background: isCenter ? "rgba(59,130,246,0.18)" : "transparent",
                       borderLeft: hasBp ? "3px solid #ef4444" : "3px solid transparent",
@@ -255,7 +255,7 @@ function JumpInput({ onJump }: { onJump: (addr: number) => void }) {
       <span style={{ fontSize: 12, color: "#64748b" }}>跳转:</span>
       <input
         value={text}
-        onChange={(e) => setText(e.target.value)}
+        onChange={(e) => setText(e.currentTarget.value)}
         onKeyDown={(e) => e.key === "Enter" && handleConfirm()}
         placeholder="hex (0-FFFF)"
         style={{

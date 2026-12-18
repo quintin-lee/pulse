@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useCallback } from "preact/hooks";
-import { createSimulatorBackend, type SimulatorBackend, type CpuSnapshot } from "./backend/index";
+import { createSimulatorBackend, type SimulatorBackend, type CpuSnapshot, type FramePayload } from "./backend/index";
 import { loadBoardFromConfig, type LoadedBoard } from "./board/loader";
 import { BOARD_PRESETS } from "./board/presets";
 import { validateBoardConfig, type BoardConfig } from "./board/schema";
@@ -36,6 +36,16 @@ export default function App() {
     jumpAddrRef.current = v;
     setJumpAddr(v);
   }, []);
+
+  /** 固件/板卡重载时清除全部断点与跳转 */
+  const clearAllBpsOnReload = useCallback(() => {
+    const sim = simRef.current;
+    setBreakpoints((prev) => {
+      for (const addr of prev) sim?.setBreakpoint(addr, false);
+      return new Set();
+    });
+    setJumpAddrBoth(null);
+  }, [setJumpAddrBoth]);
 
   /** C 源码调试状态：导入的 .c 全文、文件名、是否已加载 .cdb 映射 */
   const [cSource, setCSource] = useState("");
@@ -110,7 +120,7 @@ export default function App() {
     async (e: DragEvent) => {
       e.preventDefault();
       setDragActive(false);
-      const file = e.dataTransfer.files[0];
+      const file = e.dataTransfer?.files[0];
       if (!file) return;
       const name = file.name.toLowerCase();
       if (name.endsWith(".json")) {
@@ -205,10 +215,11 @@ export default function App() {
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const handleFileInput = useCallback(
-    (e: React.ChangeEvent<HTMLInputElement>) => {
-      const file = e.target.files?.[0];
+    (e: Event) => {
+      const input = e.currentTarget as HTMLInputElement;
+      const file = input.files?.[0];
       if (file) importFirmwareFromFile(file);
-      e.target.value = "";
+      input.value = "";
     },
     [importFirmwareFromFile],
   );
@@ -242,16 +253,6 @@ export default function App() {
 
   /** 一键清除全部断点 */
   const clearBreakpoints = useCallback(() => {
-    const sim = simRef.current;
-    setBreakpoints((prev) => {
-      for (const addr of prev) sim?.setBreakpoint(addr, false);
-      return new Set();
-    });
-    setJumpAddrBoth(null);
-  }, [setJumpAddrBoth]);
-
-  /** 固件/板卡重载时清除全部断点与跳转 */
-  const clearAllBpsOnReload = useCallback(() => {
     const sim = simRef.current;
     setBreakpoints((prev) => {
       for (const addr of prev) sim?.setBreakpoint(addr, false);
@@ -315,7 +316,7 @@ export default function App() {
       }
     };
 
-    sim.onFrame = (payload: { snapshot: CpuSnapshot }) => {
+    sim.onFrame = (payload: FramePayload) => {
       setPc(payload.snapshot.pc);
       setLastSnapshot(payload.snapshot);
       if (boardRef.current) {
@@ -379,7 +380,7 @@ export default function App() {
           {/* 示例固件下拉 */}
           <select
             value={exampleId}
-            onChange={(e) => loadExample(e.target.value)}
+            onChange={(e) => loadExample(e.currentTarget.value)}
             disabled={!backend}
             style={{ padding: "6px 10px", borderRadius: 6, border: "1px solid #334155", background: "#161b22", color: "#cbd5e1", width: 180 }}
             title="内置经典示例固件"
@@ -412,7 +413,7 @@ export default function App() {
           {/* 板卡下拉 */}
           <select
             value={presetId ?? ""}
-            onChange={(e) => loadBoard(e.target.value)}
+            onChange={(e) => loadBoard(e.currentTarget.value)}
             disabled={!backend}
             style={{ padding: "6px 10px", borderRadius: 6, border: "1px solid #334155", background: "#161b22", color: "#cbd5e1" }}
           >
