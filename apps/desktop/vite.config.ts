@@ -1,0 +1,28 @@
+import { defineConfig } from "vite";
+import preact from "@preact/preset-vite";
+import { resolve } from "node:path";
+
+// 桌面端与 Web 端共用同一套前端源码（apps/web），运行时自动选择 Tauri 后端。
+// 桌面端不加载 WASM 后端：将 wasm-pack 产物别名到占位模块，构建无需先编译 WASM。
+export default defineConfig({
+  plugins: [preact()],
+  root: resolve(__dirname, "../web"),
+  publicDir: false,
+  resolve: {
+    alias: [
+      {
+        find: /^\.\.\/wasm\/pulse51_wasm$/,
+        replacement: resolve(__dirname, "wasm-stub/pulse51_wasm.ts"),
+      },
+    ],
+  },
+  build: {
+    outDir: resolve(__dirname, "dist"), // 对应 tauri.conf.json 的 frontendDist: "../dist"
+    emptyOutDir: true,
+  },
+  clearScreen: false,
+  server: {
+    port: 5173,
+    strictPort: true,
+  },
+});

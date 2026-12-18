@@ -106,6 +106,14 @@ export interface ValidationResult {
 
 /** 校验板卡配置并返回共享引脚提示（不阻断合法的多路复用接法） */
 export function validateBoardConfig(cfg: BoardConfig): ValidationResult {
+  if (!cfg || typeof cfg !== "object") throw new Error("板卡配置必须是 JSON 对象");
+  if (!cfg.mcu || typeof cfg.mcu.clockHz !== "number" || cfg.mcu.clockHz <= 0) {
+    throw new Error("缺少有效的 mcu.clockHz");
+  }
+  if (!cfg.canvas || !(cfg.canvas.width > 0) || !(cfg.canvas.height > 0)) {
+    throw new Error("缺少有效的 canvas.width / canvas.height");
+  }
+  if (!Array.isArray(cfg.devices)) throw new Error("devices 必须是数组");
   const warnings: string[] = [];
   const portUsers = new Map<number, string[]>();
 
@@ -150,6 +158,8 @@ export function validateBoardConfig(cfg: BoardConfig): ValidationResult {
         parsePin(dev.pins.pin); // 纯输出外设，不计入端口冲突
         break;
       }
+      default:
+        warnings.push(`未知外设类型已忽略: ${(dev as { type?: string }).type}`);
     }
   }
 

@@ -235,6 +235,10 @@ impl Mcu {
 
     /// 执行一次 C 源码级单步；max_ins 防止遇到 while(1) 卡死。
     /// 返回时 PC 已停在新的 C 源码行（或命中断点）。
+    ///
+    /// - 未加载调试信息时退化为单条指令单步。
+    /// - 起点不在任何源码行（如复位后的 CRT0 启动代码会重设 SP）时，步过/跳出按步入处理，
+    ///   即运行到第一条有源码的语句。
     pub fn step_source(
         &mut self,
         dbg: &DebugMap,
@@ -244,8 +248,18 @@ impl Mcu {
         self.events.clear();
         self.frame_start_cycle = self.total_cycles;
 
+        if dbg.is_empty() {
+            self.step();
+            return if self.has_breakpoint(self.pc) {
+                RunStatus::BreakpointHit(self.pc)
+            } else {
+                RunStatus::BudgetReached
+            };
+        }
+
         let start_loc = dbg.lookup_pc(self.pc).cloned();
         let start_sp = self.sfr[(SP - 0x80) as usize];
+        let mode = if start_loc.is_none() { SourceStepMode::Into } else { mode };
 
         for _ in 0..max_ins {
             self.step();

@@ -109,6 +109,11 @@ SDCC `.cdb` 每行以 `L:` 或 `S:` 开头，`DebugMap::parse_cdb` 处理三类�
 | `parse_cdb` | `parse_cdb(cdb: &str) -> Self` | 解析 SDCC `.cdb` 文本 |
 | `lookup_pc` | `lookup_pc(pc: u16) -> Option<&SourceLoc>` | PC 反查 C 源码行 (O(log N) 二分)；PC 在无源码区时返回 `None` |
 | `addr_for_line` | `addr_for_line(file, line) -> Option<u16>` | C 行号查断点地址 |
+| `files` | `files() -> Vec<String>` | 行号映射中出现的全部源文件（去重、排序） |
+| `line_addrs` | `line_addrs(file) -> Vec<(u32, u16)>` | 文件内可设断点的行及其首个地址（前端源码视图槽位） |
+| `is_empty` | `is_empty() -> bool` | 是否未加载任何行号映射 |
+
+> SDCC 在 `L:C$` 记录中只写源文件**基名**（即使命令行传入绝对路径），桌面端据此在被编译 `.c` 的同目录下定位源码。
 
 ### 2.5 源码级单步 (`step_source`)
 
@@ -122,14 +127,17 @@ SDCC `.cdb` 每行以 `L:` 或 `S:` 开头，`DebugMap::parse_cdb` 处理三类�
 
 实现核心（<30 行）：
 
-1. 记录 `start_loc = lookup_pc(start_pc)` 和 `start_sp`。
-2. 逐条 `step()`，每条后：
+1. 若 `DebugMap` 为空，退化为单条指令 `step()`。
+2. 记录 `start_loc = lookup_pc(start_pc)` 和 `start_sp`。若 `start_loc` 为 `None`（如复位后的 CRT0 启动代码，其间会重设 SP），`Over` / `Out` 按 `Into` 处理，即运行到第一条有源码的语句（通常是 `main` 的首行）。
+3. 逐条 `step()`，每条后：
    - 若命中断点，立即返回 `BreakpointHit(pc)`。
    - 比较 `cur_sp` 与 `start_sp`，以及 `cur_loc` 与 `start_loc`。
    - 根据 `mode` 判断是否达成单步条件，达成则返回 `BudgetReached`。
-3. 达到 `max_ins` 仍未完成则返回 `BudgetReached`（防止 `while(1)` 卡死）。
+4. 达到 `max_ins` 仍未完成则返回 `BudgetReached`（防止 `while(1)` 卡死；桌面端使用 200 万条，足以步过常见软件延时）。
 
 RET / RETI 使 SP 减 2，LCALL 使 SP 增 2，据此可可靠区分“步入/步过/跳出”。
+
+> 注意：SDCC 可能在调用前 `push` 保存寄存器、返回后再 `pop`。「跳出」在 `RET` 后立即停下，此时仍处于调用行、SP 可能比该行行首高；再步过一次即可离开调用行。
 
 ## 3. 断点
 
@@ -182,3 +190,11 @@ match status {
 - `test_disasm_mov_operand_reversal` — 0x85 操作数反转
 - `test_disasm_jump_targets` — LJMP / SJMP / JC / AJMP 目标计算
 - `test_disasm_window_tsv` — TSV 导出格式
+- `test_source_step_with_real_sdcc_cdb` — 使用 SDCC 4.5 真实产物 `tests/firmware/blink_debug.{c,ihx,cdb}` 验证步入/步过/跳出与源码断点
+- `debug_map::tests::parse_lines_files_and_lookup` — `.cdb` 解析、`files` / `line_addrs` / `lookup_pc`
+
+重新生成夹具（需 sdcc）：
+
+```bash
+cd tests/firmware && sdcc -mmcs51 --debug --model-small -o /tmp/bd/ blink_debug.c && cp /tmp/bd/blink_debug.{ihx,cdb} .
+```

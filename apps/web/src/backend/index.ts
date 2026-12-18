@@ -1,6 +1,6 @@
 import { TauriSimulatorBackend } from "./tauriBackend";
-import { WasmSimulatorBackend } from "./wasmBackend";
-import type { CpuSnapshot, FramePayload } from "./protocol";
+import { WasmSimulatorBackend, type FramePayload } from "./wasmBackend";
+import type { CpuSnapshot } from "./protocol";
 
 /** 统一前后端调试接口（WASM Worker 与 Tauri invoke 双实现，方法签名完全一致） */
 export interface SimulatorBackend {

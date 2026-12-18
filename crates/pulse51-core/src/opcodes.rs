@@ -224,7 +224,7 @@ fn op_cy_mod<const MODE: u8>(mcu: &mut Mcu) -> u8 {
 
 fn op_bit_mod<const MODE: u8>(mcu: &mut Mcu) -> u8 {
     let bit = mcu.fetch_u8();
-    let next = match MODE { 0 => false, 1 => true, _ => !mcu.read_bit(bit) };
+    let next = match MODE { 0 => false, 1 => true, _ => !mcu.read_bit_latch(bit) };
     mcu.write_bit(bit, next);
     1
 }
@@ -264,7 +264,8 @@ fn op_j_cy<const EXPECT: bool>(mcu: &mut Mcu) -> u8 {
 fn op_j_bit<const EXPECT: bool, const CLEAR: bool>(mcu: &mut Mcu) -> u8 {
     let bit = mcu.fetch_u8();
     let rel = mcu.fetch_u8();
-    let val = mcu.read_bit(bit);
+    // JBC 为读-改-写指令，读锁存器；JB/JNB 读引脚
+    let val = if CLEAR { mcu.read_bit_latch(bit) } else { mcu.read_bit(bit) };
     if val == EXPECT {
         if CLEAR { mcu.write_bit(bit, false); }
         rel_jump(mcu, rel);
@@ -479,18 +480,17 @@ pub fn op_movc_a_a_dptr(mcu: &mut Mcu) -> u8 {
     let dph = mcu.read_sfr(DPH) as u16;
     let dpl = mcu.read_sfr(DPL) as u16;
     let a = mcu.read_sfr(ACC) as u16;
-    let addr = ((dph << 8) | dpl + a) & 0xFFFF;
+    // DPTR + A 为完整 16 位加法（DPL+A 的进位须进入高字节）
+    let addr = ((dph << 8) | dpl).wrapping_add(a);
     let val = mcu.rom[addr as usize];
     mcu.write_sfr(ACC, val);
     2
 }
 
-pub fn op_movc_a_a_dp0(mcu: &mut Mcu) -> u8 {
-    // A + DPTR，结果仅取低 11 位（同一 2K 代码页内）
-    let page = mcu.read_sfr(DPH) & 0xF8;
-    let dpl = mcu.read_sfr(DPL) as u16 & 0x07FF;
+pub fn op_movc_a_a_pc(mcu: &mut Mcu) -> u8 {
+    // MOVC A, @A+PC：PC 为本指令之后的地址（取指后已自增），16 位加法
     let a = mcu.read_sfr(ACC) as u16;
-    let addr = (((page as u16) << 8) | (dpl + a) & 0x07FF) as u16;
+    let addr = mcu.pc.wrapping_add(a);
     let val = mcu.rom[addr as usize];
     mcu.write_sfr(ACC, val);
     2
@@ -517,12 +517,10 @@ pub fn op_swap_a(mcu: &mut Mcu) -> u8 {
     1
 }
 
+/// RR A：循环右移，不经过 CY
 pub fn op_rr_a(mcu: &mut Mcu) -> u8 {
     let a = mcu.read_sfr(ACC);
-    let c = get_cy(mcu) as u8;
-    let new_c = (a & 0x80) != 0;
-    mcu.write_sfr(ACC, ((a << 1) | c) & 0xFF);
-    set_cy(mcu, new_c);
+    mcu.write_sfr(ACC, a.rotate_right(1));
     1
 }
 
@@ -535,12 +533,10 @@ pub fn op_rrc_a(mcu: &mut Mcu) -> u8 {
     1
 }
 
+/// RL A：循环左移，不经过 CY
 pub fn op_rl_a(mcu: &mut Mcu) -> u8 {
     let a = mcu.read_sfr(ACC);
-    let c = get_cy(mcu) as u8;
-    let new_c = a & 0x80;
-    mcu.write_sfr(ACC, ((a << 1) | c) & 0xFF);
-    set_cy(mcu, new_c != 0);
+    mcu.write_sfr(ACC, a.rotate_left(1));
     1
 }
 
@@ -842,7 +838,7 @@ pub const fn build_opcode_table() -> [OpHandler; 256] {
     t[0xE2] = op_movx_a_ri::<1>;
     t[0xF2] = op_movx_ri_a::<1>;
     t[0xE3] = op_movx_a_dptr;  t[0xF3] = op_movx_dptr_a;
-    t[0x93] = op_movc_a_a_dptr;  t[0x83] = op_movc_a_a_dp0;
+    t[0x93] = op_movc_a_a_dptr;  t[0x83] = op_movc_a_a_pc;
 
     // 9. 内部数据传送（MOV 变体）
     t[0xE5] = op_mov_a_dir;

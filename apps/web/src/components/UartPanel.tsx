@@ -175,7 +175,7 @@ export default function UartPanel({ backend, snapshot, clockHz }: Props) {
 
   /** 输入栏键盘：Enter 发送，Up/Down 浏览历史 */
   const handleInputKey = useCallback(
-    (e: KeyboardEvent<HTMLInputElement>) => {
+    (e: KeyboardEvent) => {
       if (e.key === "Enter") {
         e.preventDefault();
         if (input.trim() !== "") doSend(input);
@@ -315,7 +315,7 @@ export default function UartPanel({ backend, snapshot, clockHz }: Props) {
           type="checkbox"
           id="uart-send-hex"
           checked={sendHex}
-          onChange={(e) => setSendHex(e.target.checked)}
+          onChange={(e) => setSendHex(e.currentTarget.checked)}
         />
         <label htmlFor="uart-send-hex" style={{ fontSize: 11, color: "#94a3b8" }}>
           HEX 发送模式（输入如 <code style={{ color: "#e2e8f0" }}>0A FF 10</code>）
@@ -326,7 +326,7 @@ export default function UartPanel({ backend, snapshot, clockHz }: Props) {
       <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
         <input
           value={input}
-          onChange={(e) => setInput(e.target.value)}
+          onChange={(e) => setInput(e.currentTarget.value)}
           onKeyDown={handleInputKey}
           placeholder={sendHex ? "hex bytes, e.g. 48 49" : "向单片机发送（Enter 发送，↑↓ 历史）"}
           style={{
@@ -342,7 +342,7 @@ export default function UartPanel({ backend, snapshot, clockHz }: Props) {
         />
         <select
           value={newline}
-          onChange={(e) => setNewline(e.target.value as NewlineMode)}
+          onChange={(e) => setNewline(e.currentTarget.value as NewlineMode)}
           disabled={sendHex}
           title="追加换行（仅文本模式）"
           style={{

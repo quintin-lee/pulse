@@ -288,17 +288,18 @@ fn rrc_a_rotates_right_with_carry() {
 }
 
 #[test]
-fn rr_a_rotates_right_with_carry() {
+fn rr_a_rotates_right_no_carry() {
     let mut mcu = Mcu::new();
-    mcu.rom[0] = 0x74; mcu.rom[1] = 0x80;
+    mcu.rom[0] = 0x74; mcu.rom[1] = 0x81;
     mcu.rom[2] = 0xD3;                       // SETB C
     mcu.rom[3] = 0x03;                       // RR A
     mcu.pc = 0;
     mcu.step();
     mcu.step();
     mcu.step();
-    // RR A with CY=1: new CY = A.7 = 1, ACC = ((A<<1)|CY)&0xFF = (0x00|1) = 0x01
-    assert_eq!(mcu.read_sfr(ACC), 0x01);
+    // RR A does not touch CY: 0x81 rotated right 1 bit -> 0xC0, CY remains 1
+    assert_eq!(mcu.read_sfr(ACC), 0xC0);
+    assert_ne!(mcu.read_sfr(PSW) & PSW_CY, 0, "RR A must leave CY unchanged");
 }
 
 // ── INC / DEC wrap-around ──────────────────────────────────────────────────

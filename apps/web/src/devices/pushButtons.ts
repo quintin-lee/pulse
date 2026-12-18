@@ -20,11 +20,11 @@ export class PushButtonsDevice implements VirtualDevice {
 
   constructor(config: PushButtonsConfig) {
     this.cfg = {
+      ...config,
       id: config.id ?? "push-buttons",
       labels: config.labels ?? config.pins.map((_, i) => `K${i + 1}`),
       activeLow: config.activeLow ?? true,
-      ...config,
-    } as Required<PushButtonsConfig>;
+    };
     this.id = this.cfg.id;
     this.pressed = new Array(config.pins.length).fill(false);
   }

@@ -17,7 +17,7 @@
 //!   0xE0 = MOVX A, @R0     0xF0 = MOVX @R0, A
 //!   0xE2 = MOVX A, @R1     0xF2 = MOVX @R1, A
 //!   0xE3 = MOVX A, @DPTR   0xF3 = MOVX @DPTR, A
-//!   0x93 = MOVC A, @A+DPTR  0x83 = MOVC A, @A+DP0
+//!   0x93 = MOVC A, @A+DPTR  0x83 = MOVC A, @A+PC
 //!   0x90 = MOV DPTR, #imm16
 
 use pulse51_core::cpu::Mcu;
@@ -297,7 +297,7 @@ fn movx_at_dptr_a_writes_xram() {
     assert_eq!(mcu.xram[0x0200], 0x42);
 }
 
-// ── MOVC A, @A+DPTR (0x93) / MOVC A, @A+DP0 (0x83) ────────────────────
+// ── MOVC A, @A+DPTR (0x93) / MOVC A, @A+PC (0x83) ─────────────────────
 
 #[test]
 fn movc_a_a_dptr_reads_rom() {
@@ -316,17 +316,16 @@ fn movc_a_a_dptr_reads_rom() {
 }
 
 #[test]
-fn movc_a_a_dp0_uses_2k_page() {
+fn movc_a_a_pc_reads_rom_relative_to_next_pc() {
     let mut mcu = Mcu::new();
-    // DPH=0x08 (page 0x0800), DPL=0x7FE, A=0x02 → addr = 0x0800|0x07FF = 0x0FFF
-    mcu.rom[0] = 0x90; mcu.rom[1] = 0x08; mcu.rom[2] = 0xFE;  // DPTR = 0x08FE
-    mcu.rom[3] = 0x74; mcu.rom[4] = 0x01;                       // A = 0x01
-    mcu.rom[5] = 0x83;                                           // MOVC A, @A+DP0
-    mcu.rom[0x08FF] = 0xCD;   // 0x0800 | (0x00FE+0x01) = 0x08FF
+    // MOV A, #0x05 (rom[0..2]); MOVC A, @A+PC (rom[2]), next PC = 3 -> reads rom[3 + 5] = rom[8]
+    mcu.rom[0] = 0x74; mcu.rom[1] = 0x05;  // A = 0x05
+    mcu.rom[2] = 0x83;                      // MOVC A, @A+PC
+    mcu.rom[8] = 0xCD;
     mcu.pc = 0;
     mcu.step();
-    mcu.step();
-    mcu.step();
+    let cycles = mcu.step();
+    assert_eq!(cycles, 2, "MOVC A,@A+PC is 2 cycles");
     assert_eq!(mcu.read_sfr(ACC), 0xCD);
 }
 

@@ -23,10 +23,10 @@ export class DipSwitchDevice implements VirtualDevice {
 
   constructor(config: DipSwitchConfig) {
     this.cfg = {
+      ...config,
       id: config.id ?? "dip-switch",
       initialState: config.initialState ?? config.pins.map(() => 1),
-      ...config,
-    } as Required<DipSwitchConfig>;
+    };
     this.id = this.cfg.id;
     this.state = this.cfg.initialState.map((v) => v !== 0);
   }

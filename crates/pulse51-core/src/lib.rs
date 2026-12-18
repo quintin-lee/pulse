@@ -197,7 +197,7 @@ fn test_opcode_table_full_coverage() {
     assert!(OPCODE_TABLE[0xE3] == op_movx_a_dptr);
     assert!(OPCODE_TABLE[0xF3] == op_movx_dptr_a);
     assert!(OPCODE_TABLE[0x93] == op_movc_a_a_dptr);
-    assert!(OPCODE_TABLE[0x83] == op_movc_a_a_dp0);
+    assert!(OPCODE_TABLE[0x83] == op_movc_a_a_pc);
     assert!(OPCODE_TABLE[0x02] == op_ljmp);
     assert!(OPCODE_TABLE[0x12] == op_lcall);
     assert!(OPCODE_TABLE[0x80] == op_sjmp);
@@ -579,5 +579,217 @@ fn test_opcode_table_full_coverage() {
         // 嵌套返回证据：Timer0 ISR 续接完成后写 P2，且全部 RETI 后活跃掩码清零
         assert_eq!(mcu.ports[2].latch, 0xD8, "Timer0 ISR 应在被抢占后续接完成并写 P2");
         assert_eq!(mcu.irq_active_mask, 0, "嵌套中断全部 RETI 后活跃掩码应清零");
+    }
+
+    // ── CPU 语义回归测试 ────────────────────────────────────────────────
+
+    /// JB / JNB / MOV C,bit 读端口引脚；CPL / JBC 读锁存器
+    #[test]
+    fn test_bit_read_port_pin_vs_latch() {
+        use crate::memory::PSW;
+        let mut mcu = Mcu::new();
+        // P3.2 外部拉低，锁存器仍为 1
+        mcu.set_port_external_in(3, 0xFF & !0x04);
+
+        // 0000: JB P3.2, +2   (20 B2 02)  -> 引脚为 0，不跳转
+        // 0003: MOV C, P3.2   (A2 B2)     -> CY = 0
+        // 0005: JNB P3.2, +1  (30 B2 01)  -> 引脚为 0，跳转到 0009
+        // 0008: NOP
+        // 0009: JBC P3.2, +1  (10 B2 01)  -> 锁存器为 1，跳转并清锁存器
+        let prog = [0x20, 0xB2, 0x02, 0xA2, 0xB2, 0x30, 0xB2, 0x01, 0x00, 0x10, 0xB2, 0x01];
+        mcu.rom[..prog.len()].copy_from_slice(&prog);
+        mcu.write_sfr(PSW, 0x80); // CY = 1
+
+        mcu.step();
+        assert_eq!(mcu.pc, 0x0003, "JB 应读引脚(0)而不跳转");
+        mcu.step();
+        assert_eq!(mcu.read_sfr(PSW) & 0x80, 0, "MOV C, P3.2 应读引脚(0)");
+        mcu.step();
+        assert_eq!(mcu.pc, 0x0009, "JNB 应读引脚(0)而跳转");
+        mcu.step();
+        assert_eq!(mcu.pc, 0x000D, "JBC 应读锁存器(1)而跳转");
+        assert_eq!(mcu.ports[3].latch & 0x04, 0, "JBC 应清除锁存器位");
+
+        // CPL P1.0 在引脚被拉低时仍基于锁存器翻转（1 -> 0）
+        let mut mcu = Mcu::new();
+        mcu.set_port_external_in(1, 0xFE);
+        mcu.rom[0] = 0xB2; mcu.rom[1] = 0x90;
+        mcu.step();
+        assert_eq!(mcu.ports[1].latch, 0xFE);
+    }
+
+    /// RR A / RL A 不经过 CY；RRC / RLC 经过 CY
+    #[test]
+    fn test_rotate_ops() {
+        use crate::memory::PSW;
+        let mut mcu = Mcu::new();
+        // RR A, RL A, RL A, RRC A, RLC A
+        mcu.rom[..5].copy_from_slice(&[0x03, 0x23, 0x23, 0x13, 0x33]);
+        mcu.write_sfr(ACC, 0x81);
+        mcu.write_sfr(PSW, 0x00); // CY = 0
+
+        mcu.step(); // RR A: 1000_0001 -> 1100_0000
+        assert_eq!(mcu.read_sfr(ACC), 0xC0);
+        assert_eq!(mcu.read_sfr(PSW) & 0x80, 0, "RR A 不应改变 CY");
+        mcu.step(); // RL A: 1100_0000 -> 1000_0001
+        assert_eq!(mcu.read_sfr(ACC), 0x81);
+        mcu.step(); // RL A: 1000_0001 -> 0000_0011
+        assert_eq!(mcu.read_sfr(ACC), 0x03);
+        assert_eq!(mcu.read_sfr(PSW) & 0x80, 0, "RL A 不应改变 CY");
+        mcu.step(); // RRC A: CY=0, 0000_0011 -> 0000_0001, CY=1
+        assert_eq!(mcu.read_sfr(ACC), 0x01);
+        assert_ne!(mcu.read_sfr(PSW) & 0x80, 0);
+        mcu.step(); // RLC A: CY=1, 0000_0001 -> 0000_0011, CY=0
+        assert_eq!(mcu.read_sfr(ACC), 0x03);
+        assert_eq!(mcu.read_sfr(PSW) & 0x80, 0);
+    }
+
+    /// MOVC A,@A+PC 以下一条指令地址为基址；MOVC A,@A+DPTR 跨页进位正确
+    #[test]
+    fn test_movc_addressing() {
+        use crate::memory::{DPH, DPL};
+        let mut mcu = Mcu::new();
+        // 1000: MOVC A, @A+PC (83)  -> PC=1001, A=2 -> 读 1003
+        mcu.rom[0x1000] = 0x83;
+        mcu.rom[0x1003] = 0x5A;
+        mcu.pc = 0x1000;
+        mcu.write_sfr(ACC, 0x02);
+        mcu.step();
+        assert_eq!(mcu.read_sfr(ACC), 0x5A, "MOVC A,@A+PC 地址错误");
+
+        // MOVC A, @A+DPTR：DPTR=0x01F0, A=0x20 -> 0x0210（DPL+A 进位到 DPH）
+        mcu.rom[0x2000] = 0x93;
+        mcu.rom[0x0210] = 0xA7;
+        mcu.rom[0x0110] = 0x11; // 错误实现会读到这里
+        mcu.pc = 0x2000;
+        mcu.write_sfr(DPH, 0x01);
+        mcu.write_sfr(DPL, 0xF0);
+        mcu.write_sfr(ACC, 0x20);
+        mcu.step();
+        assert_eq!(mcu.read_sfr(ACC), 0xA7, "MOVC A,@A+DPTR 跨页进位错误");
+    }
+
+    /// 校验此前周期数错误的指令（按 Intel MCS-51 手册）
+    #[test]
+    fn test_instruction_cycle_counts() {
+        let cases: &[(&[u8], u8, &str)] = &[
+            (&[0x86, 0x30], 2, "MOV direct, @R0"),
+            (&[0xA8, 0x30], 2, "MOV R0, direct"),
+            (&[0x88, 0x30], 2, "MOV direct, R0"),
+            (&[0xA6, 0x30], 2, "MOV @R0, direct"),
+            (&[0x76, 0x55], 1, "MOV @R0, #imm"),
+            (&[0xE2], 2, "MOVX A, @R0"),
+            (&[0xF2], 2, "MOVX @R0, A"),
+            (&[0xE0], 2, "MOVX A, @DPTR"),
+            (&[0x83], 2, "MOVC A, @A+PC"),
+            (&[0x03], 1, "RR A"),
+            (&[0x23], 1, "RL A"),
+        ];
+        for (code, expect, name) in cases {
+            let mut mcu = Mcu::new();
+            mcu.iram[0] = 0x40; // R0 指向安全的 IRAM 区域
+            mcu.rom[..code.len()].copy_from_slice(code);
+            assert_eq!(mcu.step(), *expect, "{name} 周期数错误");
+        }
+    }
+
+    /// 端到端：示例固件 examples/firmware/marquee_uart.hex
+    /// 串口输出 "Hello, Pulse51!\r\n"，P1 流水灯 RL A 移位，按住 P3.2 暂停。
+    #[test]
+    fn test_example_marquee_uart_firmware() {
+        use crate::events::EventKind;
+        let hex = include_str!("../../../examples/firmware/marquee_uart.hex");
+        let mut mcu = Mcu::new();
+        mcu.load_hex(hex).expect("示例固件 HEX 解析失败");
+
+        // 9600bps 下 17 字节约 17 * 960 = 16320 周期
+        let mut uart = Vec::new();
+        let mut p1 = Vec::new();
+        for _ in 0..40 {
+            mcu.run_cycles(10_000);
+            for ev in mcu.events.as_slice() {
+                match ev.kind {
+                    EventKind::UartTx => uart.push(ev.value),
+                    EventKind::PinChange if ev.port == 1 => p1.push(ev.value),
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(uart, b"Hello, Pulse51!\r\n");
+        // 400k 周期 / 每步约 100k 周期 → 至少看到 FE、FD、FB 依次点亮
+        assert!(p1.len() >= 3, "流水灯应至少移位 3 次，实际 {p1:02X?}");
+        assert_eq!(&p1[..3], &[0xFE, 0xFD, 0xFB]);
+
+        // 按住 P3.2：P1 不再变化
+        mcu.set_port_external_in(3, 0xFF & !0x04);
+        mcu.run_cycles(150_000); // 让当前延时走完
+        let held = mcu.ports[1].latch;
+        mcu.run_cycles(300_000);
+        assert_eq!(mcu.ports[1].latch, held, "按住 P3.2 时流水灯应暂停");
+    }
+
+    /// C 源码级单步：使用 SDCC 4.5 真实编译产物 tests/firmware/blink_debug.{ihx,cdb}
+    #[test]
+    fn test_source_step_with_real_sdcc_cdb() {
+        use crate::memory::SP;
+        let hex = include_str!("../../../tests/firmware/blink_debug.ihx");
+        let cdb = include_str!("../../../tests/firmware/blink_debug.cdb");
+        let dbg = DebugMap::parse_cdb(cdb);
+        assert_eq!(dbg.files(), vec!["blink_debug.c".to_string()]);
+
+        let mut mcu = Mcu::new();
+        mcu.load_hex(hex).unwrap();
+        let line = |mcu: &Mcu| dbg.lookup_pc(mcu.pc).map(|l| l.line);
+        assert_eq!(line(&mcu), None, "复位后位于 CRT0，无源码位置");
+
+        // 复位后「步过」按步入处理：跑完 CRT0 停在 main 的第一条语句
+        mcu.step_source(&dbg, SourceStepMode::Over, 100_000);
+        assert_eq!(line(&mcu), Some(14), "应停在 main 的 `led = 0xFE`");
+
+        // 步过直到 delay(100) 调用行
+        let mut guard = 0;
+        while line(&mcu) != Some(19) {
+            mcu.step_source(&dbg, SourceStepMode::Over, 100_000);
+            guard += 1;
+            assert!(guard < 10, "未能步过到第 19 行");
+        }
+        assert_eq!(mcu.ports[1].latch, 0xFE, "P1 = led 已执行");
+        let sp_main = mcu.sfr[(SP - 0x80) as usize];
+
+        // 步入 delay：停在 delay 函数体内，SP 增加（main 先 push ar7，再 LCALL 压入返回地址）
+        mcu.step_source(&dbg, SourceStepMode::Into, 100_000);
+        let l = line(&mcu).unwrap();
+        assert!((5..=10).contains(&l), "应步入 delay 函数体，实际第 {l} 行");
+        let sp_delay = mcu.sfr[(SP - 0x80) as usize];
+        assert!(sp_delay > sp_main);
+
+        // 跳出：LCALL 返回后立即停下，仍处于第 19 行（尚未执行调用后的 pop ar7）
+        mcu.step_source(&dbg, SourceStepMode::Out, 100_000);
+        assert!(mcu.sfr[(SP - 0x80) as usize] < sp_delay, "跳出后 SP 应低于函数内");
+        assert_eq!(line(&mcu), Some(19), "应回到 main 的调用行");
+
+        // 第二轮：从第 19 行行首步过，整个延时被执行完而不进入函数
+        mcu.step_source(&dbg, SourceStepMode::Over, 100_000);
+        assert_eq!(mcu.sfr[(SP - 0x80) as usize], sp_main, "pop ar7 后 SP 恢复");
+        while line(&mcu) != Some(19) {
+            mcu.step_source(&dbg, SourceStepMode::Over, 100_000);
+        }
+        let cycles_before = mcu.total_cycles;
+        mcu.step_source(&dbg, SourceStepMode::Over, 100_000);
+        assert_eq!(mcu.sfr[(SP - 0x80) as usize], sp_main);
+        assert!(mcu.total_cycles - cycles_before > 500, "delay(100) 应被完整执行");
+        assert_ne!(line(&mcu), Some(19));
+
+        // 源码断点：第 18 行（counter++）
+        let bp = dbg.addr_for_line("blink_debug.c", 18).unwrap();
+        mcu.set_breakpoint(bp, true);
+        let status = mcu.run_cycles(1_000_000);
+        assert_eq!(status, RunStatus::BreakpointHit(bp));
+        assert_eq!(line(&mcu), Some(18));
+
+        // 无调试信息时源码单步退化为单条指令
+        let pc = mcu.pc;
+        mcu.step_source(&DebugMap::default(), SourceStepMode::Over, 100_000);
+        assert_ne!(mcu.pc, pc);
     }
 }
