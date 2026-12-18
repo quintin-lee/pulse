@@ -7,8 +7,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 
-use pulse51_core::disasm::{disasm_at, disasm_window};
-use pulse51_core::memory::{ACC, B, DPH, DPL, IE, IP, PSW, SP};
+use pulse51_core::disasm::{disasm_at_for_profile, disasm_window_for_profile};
+use pulse51_core::mcu_profile::PROFILE_GENERIC_8052;
+use pulse51_core::memory::{ACC, B, DPH, DPL, IE, IP, IPH, PCON, PSW, SP};
 use pulse51_core::{find_mcu_profile, EventKind, Mcu, RunStatus, MCU_PROFILES};
 
 fn main() {
@@ -34,8 +35,8 @@ fn main() {
         _ => {
             println!("Usage:");
             println!("  pulse51-cli diff <firmware.c|firmware.ihx> [max_steps]");
-            println!("  pulse51-cli run <fw.ihx|fw.ihex> [--mcu ID] [--max-cycles N] [--uart-rx \"...\"]");
-            println!("  pulse51-cli disasm <fw.ihx|fw.ihex> [start_hex] [count]");
+            println!("  pulse51-cli run <fw.c|fw.ihx|fw.ihex> [--mcu ID] [--max-cycles N] [--uart-rx \"...\"]");
+            println!("  pulse51-cli disasm <fw.ihx|fw.ihex> [start_hex] [count] [--mcu ID]");
             println!("  pulse51-cli mcus");
         }
     }
@@ -187,16 +188,29 @@ fn cmd_run(args: &[String]) {
         Some(p) => p,
         None => {
             eprintln!(
-                "Usage: pulse51-cli run <fw.ihx> [--mcu ID] [--max-cycles N] [--uart-rx \"...\"]"
+                "Usage: pulse51-cli run <fw.c|fw.ihx> [--mcu ID] [--max-cycles N] [--uart-rx \"...\"]"
             );
             process::exit(1);
         }
     };
 
-    let hex_text = match fs::read_to_string(&fw_path) {
+    let input_path = PathBuf::from(&fw_path);
+    let ihx_path = if input_path.extension().and_then(|e| e.to_str()) == Some("c") {
+        match compile_with_sdcc(&input_path) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("Error: {e}");
+                process::exit(1);
+            }
+        }
+    } else {
+        input_path
+    };
+
+    let hex_text = match fs::read_to_string(&ihx_path) {
         Ok(t) => t,
         Err(e) => {
-            eprintln!("Error: cannot read {fw_path}: {e}");
+            eprintln!("Error: cannot read {}: {e}", ihx_path.display());
             process::exit(1);
         }
     };
@@ -304,10 +318,20 @@ fn cmd_run(args: &[String]) {
         dptr
     );
     println!(
-        "IE={:02X}  IP={:02X}",
+        "IE={:02X}  IP={:02X}  PCON={:02X}",
         mcu.sfr[(IE - 0x80) as usize],
-        mcu.sfr[(IP - 0x80) as usize]
+        mcu.sfr[(IP - 0x80) as usize],
+        mcu.sfr[(PCON - 0x80) as usize]
     );
+    if mcu.profile.features.has_auxr {
+        println!("IPH={:02X}", mcu.sfr[(IPH - 0x80) as usize]);
+    }
+    if let Some(wdt_addr) = mcu.wdt_sfr_addr() {
+        println!(
+            "WDT_CONTR={:02X} (@ {wdt_addr:#04X})",
+            mcu.sfr[(wdt_addr - 0x80) as usize]
+        );
+    }
 
     // Port levels
     println!();
@@ -323,10 +347,11 @@ fn cmd_run(args: &[String]) {
 
     println!();
     println!(
-        "MCU: {} ({}, {}) · Loaded {loaded} bytes, executed {cycles_executed} cycles in {} ms",
+        "MCU: {} ({}, {}) · Loaded {loaded} bytes, executed {} cycles in {} ms",
         mcu.profile.name,
         mcu.profile.id,
         mcu.profile.clock_mode.as_str(),
+        mcu.total_cycles,
         elapsed.as_millis()
     );
 }
@@ -337,10 +362,20 @@ fn cmd_run(args: &[String]) {
 
 fn cmd_disasm(args: &[String]) {
     let mut fw_path: Option<String> = None;
+    let mut mcu_id: Option<String> = None;
     let mut start: u16 = 0;
     let mut count: usize = 64;
+    let mut positional = 0usize;
 
-    for (positional, a) in args.iter().enumerate() {
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        if a == "--mcu" {
+            i += 1;
+            mcu_id = args.get(i).cloned();
+            i += 1;
+            continue;
+        }
         if a.starts_with('-') {
             eprintln!("Unexpected flag: {a}");
             process::exit(1);
@@ -364,12 +399,26 @@ fn cmd_disasm(args: &[String]) {
                 }
             },
         }
+        positional += 1;
+        i += 1;
     }
+
+    let profile = if let Some(id) = mcu_id.as_deref() {
+        match find_mcu_profile(id) {
+            Some(p) => p,
+            None => {
+                eprintln!("Unknown MCU model: {id} (run `pulse51-cli mcus` to list models)");
+                process::exit(1);
+            }
+        }
+    } else {
+        &PROFILE_GENERIC_8052
+    };
 
     let path_str = match fw_path {
         Some(p) => p,
         None => {
-            eprintln!("Usage: pulse51-cli disasm <fw.ihx> [start_hex] [count]");
+            eprintln!("Usage: pulse51-cli disasm <fw.ihx> [start_hex] [count] [--mcu ID]");
             process::exit(1);
         }
     };
@@ -391,11 +440,12 @@ fn cmd_disasm(args: &[String]) {
         }
     }
 
+    println!("Profile: {} ({})", profile.name, profile.id);
     println!(
         "{:<6}  {:<12}  {:<10}  {:<16}  TARGET",
         "ADDR", "BYTES", "MNEMONIC", "OPERANDS"
     );
-    for line in disasm_window(&rom, start, count) {
+    for line in disasm_window_for_profile(&rom, start, count, profile) {
         let mut hex_bytes = String::with_capacity(8);
         for (i, &byte) in line.bytes.iter().take(line.len as usize).enumerate() {
             if i > 0 {
@@ -410,7 +460,7 @@ fn cmd_disasm(args: &[String]) {
         );
     }
 
-    let detail = disasm_at(&rom, start);
+    let detail = disasm_at_for_profile(&rom, start, profile);
     println!();
     println!(
         "Instruction at {start:04X}: {} {}",
