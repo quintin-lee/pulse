@@ -117,3 +117,45 @@ input[type="text"] { font-family: var(--mono); }
 .uart-in { display: flex; gap: 6px; margin-top: 6px; align-items: center; }
 .uart-in input[type="text"] { flex: 1; min-width: 0; }
 .uart-in label { font-size: 11px; color: var(--muted); display: flex; gap: 3px; align-items: center; white-space: nowrap; }
+
+/* 主区内容：板卡画布 + C 源码面板 */
+.content { display: flex; gap: 12px; align-items: flex-start; flex-wrap: wrap; min-height: 0; }
+.board-col { flex: 0 0 auto; }
+.source-panel {
+  flex: 1 1 360px; min-width: 340px; height: 60vh; min-height: 320px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--panel-2);
+  display: flex; flex-direction: column; overflow: hidden;
+}
+.source-panel .section-title { border-radius: 8px 8px 0 0; }
+.source-panel .section-title .path { color: var(--dim); text-transform: none; letter-spacing: 0; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.btn.small { padding: 3px 8px; font-size: 12px; }
+
+/* C 源码视图 */
+.source-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.src-tabs { display: flex; gap: 2px; padding: 4px 6px 0; border-bottom: 1px solid var(--border); }
+.src-tab { background: transparent; border: none; color: var(--muted); padding: 4px 10px; cursor: pointer; font-family: var(--mono); font-size: 12px; border-radius: 4px 4px 0 0; }
+.src-tab.active { background: #1b2330; color: var(--text); }
+.src-code { flex: 1; overflow: auto; font-family: var(--mono); font-size: 12.5px; line-height: 1.6; padding: 4px 0; }
+.src-line { display: flex; white-space: pre; }
+.src-line:hover { background: #141b25; }
+.src-line.cur { background: #1e3a5f; }
+.src-gutter { width: 18px; flex-shrink: 0; text-align: center; color: #334155; user-select: none; }
+.src-line.exec .src-gutter { cursor: pointer; color: #475569; }
+.src-line.exec .src-gutter:hover { color: #b91c1c; }
+.src-gutter.bp, .src-line.exec .src-gutter.bp { color: var(--red); }
+.src-ln { width: 38px; flex-shrink: 0; text-align: right; padding-right: 6px; color: #475569; user-select: none; }
+.src-line.exec .src-ln { color: var(--dim); }
+.src-arrow { width: 14px; flex-shrink: 0; color: var(--amber); user-select: none; }
+.src-text { color: var(--text); padding-right: 12px; }
+.tk-kw { color: #c084fc; }
+.tk-type { color: #38bdf8; }
+.tk-num { color: #fbbf24; }
+.tk-str { color: #86efac; }
+.tk-com { color: #64748b; font-style: italic; }
+.tk-pp { color: #f472b6; }
+
+.compile-log {
+  margin: 0; max-height: 140px; overflow: auto; padding: 6px 10px; border-top: 1px solid var(--border);
+  font-family: var(--mono); font-size: 11.5px; white-space: pre-wrap; color: var(--amber); background: #120f08;
+}
+.compile-log.err { color: #fca5a5; background: #1a0b0b; }

@@ -1,11 +1,19 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { createSimulatorBackend, TauriSimulatorBackend, type SimulatorBackend } from "./backend/index";
+import {
+  createSimulatorBackend,
+  TauriSimulatorBackend,
+  type DebugInfo,
+  type SimulatorBackend,
+  type SourceLoc,
+  type SourceStepMode,
+} from "./backend/index";
 import type { CpuSnapshot } from "./backend/protocol";
 import { loadBoardFromConfig, type LoadedBoard } from "./board/loader";
 import { BOARD_PRESETS } from "./board/presets";
 import { validateBoardConfig, type BoardConfig } from "./board/schema";
 import { CpuPanel } from "./components/CpuPanel";
 import { Disassembly, parseDisasmTsv, type DisasmLine } from "./components/Disassembly";
+import { SourceView } from "./components/SourceView";
 import { UartTerminal } from "./components/UartTerminal";
 
 const PRESET_IDS = Object.keys(BOARD_PRESETS);
@@ -21,6 +29,7 @@ interface Status {
 
 const extOf = (name: string) => name.slice(name.lastIndexOf(".") + 1).toLowerCase();
 const baseName = (p: string) => p.split(/[\\/]/).pop() ?? p;
+const bpKey = (file: string, line: number) => `${file}\u0000${line}`;
 
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -32,6 +41,12 @@ export default function App() {
   const breakpointsRef = useRef<Set<number>>(new Set());
   const lastDisasmAt = useRef(0);
   const disasmRomVersion = useRef(-1);
+  /** 源码断点（file + line），重新编译后按行号重新映射到新地址 */
+  const sourceBpsRef = useRef<Set<string>>(new Set());
+  const lookupSeq = useRef(0);
+  const lastLookupAt = useRef(0);
+  const debugInfoRef = useRef<DebugInfo | null>(null);
+  const lastCPathRef = useRef<string | null>(null);
 
   const [ready, setReady] = useState(false);
   const [running, setRunning] = useState(false);
@@ -47,6 +62,14 @@ export default function App() {
   const [speed, setSpeed] = useState(1);
   const [dragActive, setDragActive] = useState(false);
   const [cPath, setCPath] = useState("");
+  const [debugInfo, setDebugInfo] = useState<DebugInfo | null>(null);
+  const [activeFile, setActiveFile] = useState<string | null>(null);
+  const [currentLoc, setCurrentLoc] = useState<SourceLoc | null>(null);
+  const [compileLog, setCompileLog] = useState<{ text: string; err: boolean } | null>(null);
+  const [lastCPath, setLastCPath] = useState<string | null>(null);
+  const [compiling, setCompiling] = useState(false);
+  debugInfoRef.current = debugInfo;
+  lastCPathRef.current = lastCPath;
 
   const isDesktop = backendRef.current?.kind === "tauri";
   const info = (text: string) => setStatus({ text, kind: "info" });
@@ -91,6 +114,8 @@ export default function App() {
   async function handleBrowserFile(file: File) {
     const ext = extOf(file.name);
     if (ext === "hex" || ext === "ihx") {
+      setLastCPath(null);
+      setCompileLog(null);
       await loadFirmwareText(await file.text(), file.name);
     } else if (ext === "json") {
       try {
@@ -103,17 +128,76 @@ export default function App() {
     }
   }
 
+  // ── C 源码编译与调试信息（桌面端） ──────────────────────────────────
+  function applyDebugInfo(di: DebugInfo) {
+    const sim = backendRef.current;
+    setDebugInfo(di);
+    setActiveFile((prev) => (di.files.some((f) => f.name === prev) ? prev : (di.files[0]?.name ?? null)));
+    // 按行号把源码断点重新映射到新固件地址；已不可执行的行自动丢弃
+    const set = new Set<number>();
+    const kept = new Set<string>();
+    for (const f of di.files) {
+      for (const [line, addr] of f.lines) {
+        if (sourceBpsRef.current.has(bpKey(f.name, line))) {
+          kept.add(bpKey(f.name, line));
+          set.add(addr);
+          sim?.setBreakpoint(addr, true);
+        }
+      }
+    }
+    sourceBpsRef.current = kept;
+    breakpointsRef.current = set;
+    setBreakpoints(set);
+  }
+
+  async function compileC(path: string) {
+    const sim = backendRef.current;
+    if (!(sim instanceof TauriSimulatorBackend)) return;
+    setCompiling(true);
+    info(`正在用 sdcc 编译 ${baseName(path)}…`);
+    try {
+      const res = await sim.compileAndLoadC(path);
+      setLastCPath(path);
+      setCompileLog(res.log.trim() ? { text: res.log.trim(), err: false } : null);
+      applyDebugInfo(await sim.getDebugInfo());
+      ok(
+        `编译成功: ${baseName(res.ihx_path)}` +
+          (res.cdb_loaded ? "（已加载源码调试信息，F11 步入 / F10 步过）" : "（未生成 .cdb）"),
+      );
+    } catch (e) {
+      setLastCPath(path);
+      setCompileLog({ text: String(e), err: true });
+      fail(`编译 ${baseName(path)} 失败，详见编译日志`);
+    } finally {
+      setCompiling(false);
+    }
+  }
+
+  function stepSource(mode: SourceStepMode) {
+    const sim = backendRef.current;
+    if (!(sim instanceof TauriSimulatorBackend)) return;
+    void sim.stepSource(mode).catch(() => {});
+  }
+
+  function toggleLineBreakpoint(file: string, line: number, addr: number) {
+    const key = bpKey(file, line);
+    const enable = !breakpointsRef.current.has(addr);
+    if (enable) sourceBpsRef.current.add(key);
+    else sourceBpsRef.current.delete(key);
+    toggleBreakpoint(addr);
+  }
+
   async function handleDesktopPath(path: string) {
     const sim = backendRef.current;
     if (!(sim instanceof TauriSimulatorBackend)) return;
     const ext = extOf(path);
     try {
       if (ext === "hex" || ext === "ihx") {
+        setLastCPath(null);
+        setCompileLog(null);
         await sim.loadHexFile(path, true);
       } else if (ext === "c") {
-        info(`正在用 sdcc 编译 ${baseName(path)}…`);
-        const res = await sim.compileAndLoadC(path);
-        ok(`编译成功: ${baseName(res.ihx_path)}${res.cdb_loaded ? "（已加载 .cdb 调试信息）" : ""}`);
+        await compileC(path);
       } else if (ext === "json") {
         applyBoardConfig(JSON.parse(await sim.readBoardJson(path)) as BoardConfig, null);
       } else {
@@ -149,6 +233,12 @@ export default function App() {
       setFirmware(source);
       setRomVersion((v) => v + 1);
       boardRef.current?.renderer.reset();
+      // 新固件地址布局可能变化：清除按地址设置的断点与旧调试信息（源码断点在编译后重新映射）
+      for (const addr of breakpointsRef.current) sim.setBreakpoint(addr, false);
+      breakpointsRef.current = new Set();
+      setBreakpoints(new Set());
+      setDebugInfo(null);
+      setCurrentLoc(null);
       ok(`${reloaded ? "已热重载" : "已加载"} ${baseName(source)}（${bytes} 字节）`);
     };
 
@@ -201,6 +291,27 @@ export default function App() {
       .catch(() => {});
   }, [snapshot?.pc, running, romVersion, firmware]);
 
+  // ── PC → C 源码行：暂停时立即查询，运行中节流 ─────────────────────────
+  useEffect(() => {
+    const sim = backendRef.current;
+    if (!debugInfo || !snapshot || !(sim instanceof TauriSimulatorBackend)) {
+      setCurrentLoc(null);
+      return;
+    }
+    const now = performance.now();
+    if (running && now - lastLookupAt.current < 200) return;
+    lastLookupAt.current = now;
+    const seq = ++lookupSeq.current;
+    sim
+      .lookupPc(snapshot.pc)
+      .then((loc) => {
+        if (seq !== lookupSeq.current) return;
+        setCurrentLoc(loc);
+        if (loc && !running) setActiveFile(loc.file);
+      })
+      .catch(() => {});
+  }, [snapshot?.pc, running, debugInfo]);
+
   // ── 快捷键：F5 运行/暂停，F10 单步，F6 复位 ─────────────────────────
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -211,7 +322,14 @@ export default function App() {
         sim.isRunning() ? sim.pause() : sim.play();
       } else if (e.key === "F10") {
         e.preventDefault();
-        sim.step();
+        if (debugInfoRef.current) stepSource("over");
+        else sim.step();
+      } else if (e.key === "F11") {
+        e.preventDefault();
+        if (debugInfoRef.current) stepSource(e.shiftKey ? "out" : "into");
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        if (lastCPathRef.current) void compileC(lastCPathRef.current);
       } else if (e.key === "F6") {
         e.preventDefault();
         doReset();
@@ -238,6 +356,7 @@ export default function App() {
   function clearBreakpoints() {
     for (const addr of breakpointsRef.current) backendRef.current?.setBreakpoint(addr, false);
     breakpointsRef.current = new Set();
+    sourceBpsRef.current = new Set();
     setBreakpoints(new Set());
   }
 
@@ -310,9 +429,27 @@ export default function App() {
               ▶ 运行
             </button>
           )}
-          <button class="btn" disabled={!ready || running} onClick={() => backendRef.current?.step()} title="F10">
+          <button
+            class="btn"
+            disabled={!ready || running}
+            onClick={() => backendRef.current?.step()}
+            title={debugInfo ? "单条指令" : "F10"}
+          >
             ‣ 单步
           </button>
+          {debugInfo && (
+            <>
+              <button class="btn" disabled={!ready || running} onClick={() => stepSource("into")} title="C 步入 (F11)">
+                ↓ 步入
+              </button>
+              <button class="btn" disabled={!ready || running} onClick={() => stepSource("over")} title="C 步过 (F10)">
+                → 步过
+              </button>
+              <button class="btn" disabled={!ready || running} onClick={() => stepSource("out")} title="C 跳出 (Shift+F11)">
+                ↑ 跳出
+              </button>
+            </>
+          )}
           <button class="btn" disabled={!ready} onClick={doReset} title="F6">
             ↺ 复位
           </button>
@@ -357,9 +494,18 @@ export default function App() {
                 if (e.key === "Enter" && cPath.trim()) void handleDesktopPath(cPath.trim());
               }}
             />
-            <button class="btn" disabled={!ready || !cPath.trim()} onClick={() => void handleDesktopPath(cPath.trim())}>
+            <button
+              class="btn"
+              disabled={!ready || compiling || !cPath.trim()}
+              onClick={() => void handleDesktopPath(cPath.trim())}
+            >
               加载
             </button>
+            {lastCPath && (
+              <button class="btn" disabled={!ready || compiling} onClick={() => void compileC(lastCPath)} title="Ctrl+B">
+                {compiling ? "编译中…" : `⟳ 重新编译 ${baseName(lastCPath)}`}
+              </button>
+            )}
           </div>
         )}
 
@@ -383,7 +529,41 @@ export default function App() {
           </div>
         )}
 
-        <canvas ref={canvasRef} class="board-canvas" />
+        <div class="content">
+          <div class="board-col">
+            <canvas ref={canvasRef} class="board-canvas" />
+          </div>
+          {(debugInfo || compileLog) && (
+            <div class="source-panel">
+              <div class="section-title">
+                <span>C 源码</span>
+                <span class="path grow" title={debugInfo?.source ?? lastCPath ?? ""}>
+                  {debugInfo?.source ?? lastCPath ?? ""}
+                </span>
+                {currentLoc && (
+                  <span style={{ color: "var(--amber)", textTransform: "none" }}>
+                    {baseName(currentLoc.file)}:{currentLoc.line}
+                  </span>
+                )}
+              </div>
+              {debugInfo ? (
+                <SourceView
+                  files={debugInfo.files}
+                  activeFile={activeFile}
+                  onSelectFile={setActiveFile}
+                  currentLoc={currentLoc}
+                  breakpoints={breakpoints}
+                  onToggleLineBreakpoint={toggleLineBreakpoint}
+                />
+              ) : (
+                <div class="hint" style={{ padding: 10, flex: 1 }}>
+                  修复编译错误后按 Ctrl+B 重新编译。
+                </div>
+              )}
+              {compileLog && <pre class={`compile-log${compileLog.err ? " err" : ""}`}>{compileLog.text}</pre>}
+            </div>
+          )}
+        </div>
       </div>
 
       <div class="side">

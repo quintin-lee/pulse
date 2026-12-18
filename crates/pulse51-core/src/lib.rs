@@ -727,4 +727,69 @@ fn test_opcode_table_full_coverage() {
         mcu.run_cycles(300_000);
         assert_eq!(mcu.ports[1].latch, held, "按住 P3.2 时流水灯应暂停");
     }
+
+    /// C 源码级单步：使用 SDCC 4.5 真实编译产物 tests/firmware/blink_debug.{ihx,cdb}
+    #[test]
+    fn test_source_step_with_real_sdcc_cdb() {
+        use crate::memory::SP;
+        let hex = include_str!("../../../tests/firmware/blink_debug.ihx");
+        let cdb = include_str!("../../../tests/firmware/blink_debug.cdb");
+        let dbg = DebugMap::parse_cdb(cdb);
+        assert_eq!(dbg.files(), vec!["blink_debug.c".to_string()]);
+
+        let mut mcu = Mcu::new();
+        mcu.load_hex(hex).unwrap();
+        let line = |mcu: &Mcu| dbg.lookup_pc(mcu.pc).map(|l| l.line);
+        assert_eq!(line(&mcu), None, "复位后位于 CRT0，无源码位置");
+
+        // 复位后「步过」按步入处理：跑完 CRT0 停在 main 的第一条语句
+        mcu.step_source(&dbg, SourceStepMode::Over, 100_000);
+        assert_eq!(line(&mcu), Some(14), "应停在 main 的 `led = 0xFE`");
+
+        // 步过直到 delay(100) 调用行
+        let mut guard = 0;
+        while line(&mcu) != Some(19) {
+            mcu.step_source(&dbg, SourceStepMode::Over, 100_000);
+            guard += 1;
+            assert!(guard < 10, "未能步过到第 19 行");
+        }
+        assert_eq!(mcu.ports[1].latch, 0xFE, "P1 = led 已执行");
+        let sp_main = mcu.sfr[(SP - 0x80) as usize];
+
+        // 步入 delay：停在 delay 函数体内，SP 增加（main 先 push ar7，再 LCALL 压入返回地址）
+        mcu.step_source(&dbg, SourceStepMode::Into, 100_000);
+        let l = line(&mcu).unwrap();
+        assert!((5..=10).contains(&l), "应步入 delay 函数体，实际第 {l} 行");
+        let sp_delay = mcu.sfr[(SP - 0x80) as usize];
+        assert!(sp_delay > sp_main);
+
+        // 跳出：LCALL 返回后立即停下，仍处于第 19 行（尚未执行调用后的 pop ar7）
+        mcu.step_source(&dbg, SourceStepMode::Out, 100_000);
+        assert!(mcu.sfr[(SP - 0x80) as usize] < sp_delay, "跳出后 SP 应低于函数内");
+        assert_eq!(line(&mcu), Some(19), "应回到 main 的调用行");
+
+        // 第二轮：从第 19 行行首步过，整个延时被执行完而不进入函数
+        mcu.step_source(&dbg, SourceStepMode::Over, 100_000);
+        assert_eq!(mcu.sfr[(SP - 0x80) as usize], sp_main, "pop ar7 后 SP 恢复");
+        while line(&mcu) != Some(19) {
+            mcu.step_source(&dbg, SourceStepMode::Over, 100_000);
+        }
+        let cycles_before = mcu.total_cycles;
+        mcu.step_source(&dbg, SourceStepMode::Over, 100_000);
+        assert_eq!(mcu.sfr[(SP - 0x80) as usize], sp_main);
+        assert!(mcu.total_cycles - cycles_before > 500, "delay(100) 应被完整执行");
+        assert_ne!(line(&mcu), Some(19));
+
+        // 源码断点：第 18 行（counter++）
+        let bp = dbg.addr_for_line("blink_debug.c", 18).unwrap();
+        mcu.set_breakpoint(bp, true);
+        let status = mcu.run_cycles(1_000_000);
+        assert_eq!(status, RunStatus::BreakpointHit(bp));
+        assert_eq!(line(&mcu), Some(18));
+
+        // 无调试信息时源码单步退化为单条指令
+        let pc = mcu.pc;
+        mcu.step_source(&DebugMap::default(), SourceStepMode::Over, 100_000);
+        assert_ne!(mcu.pc, pc);
+    }
 }

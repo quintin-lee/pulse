@@ -42,6 +42,7 @@ apps/desktop/
 | `last_status` | `u8` | 上一帧状态 (0=正常, 1=断点) |
 | `debug_map` | `DebugMap` | SDCC `.cdb` 解析后的 C 源码级调试映射 |
 | `rom_bytes` | `usize` | 最近一次加载写入 ROM 的字节数 |
+| `c_source` | `Option<PathBuf>` | 最近一次编译的 `.c` 绝对路径（定位源码；加载 `.hex` 时清空） |
 
 ### 2.2 Tauri 命令一览
 
@@ -62,11 +63,12 @@ apps/desktop/
 | `sim_set_port_in` | `{ port: u8, value: u8 }` → 空 | — | 设置端口外部输入电平 (P0–P3) |
 | `sim_set_port_keypad_mask` | `{ port: u8, mask: u16 }` → 空 | — | 设置 4×4 矩阵键盘按键掩码 |
 | `sim_uart_rx` | `{ bytes: Vec<u8> }` → `usize` | 成功入队字节数 | 向 UART RX FIFO 注入字节 |
-| `sim_disassemble` | `{ start_pc: u16, count: usize }` → `String` | TSV 文本 | 反汇编指定范围指令 |
-| `sim_compile_and_load_c` | `{ c_path: String }` → `CompileResult` | 编译结果 | 调用 `sdcc --debug` 编译 C 文件，加载 `.ihx` + `.cdb` |
+| `sim_disassemble` | `{ startPc, count }` → `String` | TSV 文本 | 反汇编指定范围指令 |
+| `sim_compile_and_load_c` | `{ cPath }` → `CompileResult` | 编译结果（含 sdcc `log`） | 调用 `sdcc --debug` 编译 C 文件，加载 `.ihx` + `.cdb`；失败时返回 sdcc 诊断输出 |
 | `sim_toggle_source_breakpoint` | `{ file, line, enabled }` → `Option<u16>` | 实际绑定的 ROM 地址 | 点击 C 源码行号设置/取消源码断点 |
 | `sim_lookup_pc` | `{ pc: u16 }` → `Option<SourceLocDto>` | C 源码位置 | PC 反查 C 源码文件与行号 |
 | `sim_step_source` | `{ mode: String }` → `Response(ArrayBuffer)` | 二进制帧 | C 源码级单步 (into/over/out) |
+| `sim_debug_info` | `{}` → `DebugInfoDto` | 源文件全文 + 可设断点行 `[(line, addr)]` | 供前端源码视图渲染；仅读取 `.cdb` 引用且位于被编译 `.c` 同目录的文件（取基名，≤ 2 MiB） |
 
 ### 2.3 热重载 (`.hex` 文件监听)
 
@@ -118,7 +120,26 @@ apps/desktop/
 
 详细调试原理见 [docs/debug.md](./debug.md)。
 
-> 当前 UI 已接入编译加载与反汇编级断点/单步；C 源码视图、源码断点与源码单步（`sim_toggle_source_breakpoint` / `sim_step_source`）尚未接入界面。
+### 4.1 界面操作
+
+1. 把 `.c` 文件拖进窗口，或在路径输入框输入绝对路径后点 **加载**。编译产物写入源文件同目录的 `.pulse51-build/`。
+2. 主区右侧出现 **C 源码** 面板（语法高亮）：
+   - 带 `·` 的行是可执行行，点击槽位切换断点（红点），与反汇编窗口共用同一断点集合。
+   - 当前 PC 所在行高亮并自动滚动；运行中每 200ms 刷新一次。
+   - 编译警告 / 错误显示在面板底部日志区。
+3. 工具栏 / 快捷键：
+
+| 操作 | 按钮 | 快捷键 |
+|------|------|--------|
+| C 步入 | ↓ 步入 | F11 |
+| C 步过 | → 步过 | F10（无调试信息时为单条指令） |
+| C 跳出 | ↑ 跳出 | Shift+F11 |
+| 单条指令 | ‣ 单步 | — |
+| 重新编译 | ⟳ 重新编译 | Ctrl+B |
+
+4. 重新编译后，源码断点按**文件 + 行号**重新映射到新地址（已不可执行的行自动丢弃）；仅在反汇编窗口设置的地址断点在加载新固件时清除。
+
+> 桌面端从 `PATH` 中查找 `sdcc`。从桌面启动器打开时 `PATH` 可能不含 `~/.local/bin` 等目录。
 
 ## 5. 使用方法
 

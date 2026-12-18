@@ -5,6 +5,17 @@
 ## [Unreleased]
 
 ### 功能
+- **desktop**: C 源码视图（语法高亮、当前行高亮与自动滚动、多文件标签）、点击槽位设置源码断点、步入/步过/跳出（F11 / F10 / Shift+F11）、Ctrl+B 重新编译（源码断点按行号重新映射）、sdcc 编译日志面板
+- **desktop**: 新增 `sim_debug_info` 命令；`sim_compile_and_load_c` 返回 sdcc 日志并规范化源路径；源码单步上限提高到 200 万条指令
+- **core**: `DebugMap` 新增 `files` / `line_addrs` / `is_empty`
+
+### 修复
+- **core**: `step_source` 在无调试信息时退化为单条指令（此前会空跑到上限）；从 CRT0 等无源码位置步过/跳出时按步入处理（此前 CRT0 重设 SP 后永远无法到达 main）
+
+### 测试
+- 新增 SDCC 4.5 真实编译夹具 `tests/firmware/blink_debug.{c,ihx,cdb}` 与源码单步测试；桌面端 crate 新增调试信息收集、路径穿越防护、真实 sdcc 编译测试（无 sdcc 时跳过）
+
+### 功能（前端闭环）
 - **web/desktop**: 前端最小可用闭环——「打开固件」（`.hex`/`.ihx`）与拖拽加载、运行/暂停/单步/复位快捷键（F5/F10/F6）、仿真速度选择、周期与仿真时间状态栏
 - **web/desktop**: 侧栏 CPU 面板（寄存器/PSW/SFR/端口引脚与锁存器，点击端口位模拟外部拉低）、反汇编窗口（点击槽位切换断点）、串口终端
 - **web**: 统一 `SimulatorBackend` 接口（`loadHexText` Promise、`onHexLoaded`/`onRunStateChange`）

@@ -8,8 +8,32 @@ const SNAPSHOT_BYTES = 404;
 export interface CompileResult {
   ihx_path: string;
   cdb_loaded: boolean;
-  current_loc: { file: string; line: number } | null;
+  current_loc: SourceLoc | null;
+  /** sdcc stdout + stderr（含警告） */
+  log: string;
 }
+
+export interface SourceLoc {
+  file: string;
+  line: number;
+}
+
+export interface SourceFile {
+  /** .cdb 中记录的文件名 */
+  name: string;
+  path: string | null;
+  /** 源码全文（未找到文件时为 null） */
+  text: string | null;
+  /** 可设断点行及其首个 ROM 地址 [line, addr] */
+  lines: Array<[number, number]>;
+}
+
+export interface DebugInfo {
+  source: string | null;
+  files: SourceFile[];
+}
+
+export type SourceStepMode = "into" | "over" | "out";
 
 export class TauriSimulatorBackend implements SimulatorBackend {
   public readonly kind = "tauri" as const;
@@ -126,6 +150,22 @@ export class TauriSimulatorBackend implements SimulatorBackend {
   /** 桌面端专属：读取拖入的 board.json 文本 */
   public readBoardJson(path: string): Promise<string> {
     return invoke<string>("sim_read_board_json", { path });
+  }
+
+  /** 桌面端专属：当前 C 源码调试信息（源文件全文 + 可设断点行） */
+  public getDebugInfo(): Promise<DebugInfo> {
+    return invoke<DebugInfo>("sim_debug_info");
+  }
+
+  /** 桌面端专属：PC 反查 C 源码位置 */
+  public lookupPc(pc: number): Promise<SourceLoc | null> {
+    return invoke<SourceLoc | null>("sim_lookup_pc", { pc });
+  }
+
+  /** 桌面端专属：C 源码级单步（步入 / 步过 / 跳出） */
+  public async stepSource(mode: SourceStepMode): Promise<void> {
+    this.pause();
+    await this.pullFrame("sim_step_source", { mode }, 0);
   }
 
   public play() {
