@@ -34,6 +34,8 @@ export class Lcd1602Device implements VirtualDevice {
   private addr = 0;
   private cgramMode = false;
   private increment = true;
+  private autoShift = false;
+  private displayShift = 0;
   private displayOn = true;
   private cursorOn = false;
   private cursorBlink = false;
@@ -59,7 +61,7 @@ export class Lcd1602Device implements VirtualDevice {
       ePort: config.ePort ?? defaultCtrl,
       eBit: config.eBit ?? 7,
       bitMode: config.bitMode ?? 8,
-      cgram: config.cgram ?? false,
+      cgram: config.cgram ?? true,
     };
     this.id = this.cfg.id;
   }
@@ -70,6 +72,8 @@ export class Lcd1602Device implements VirtualDevice {
     this.addr = 0;
     this.cgramMode = false;
     this.increment = true;
+    this.autoShift = false;
+    this.displayShift = 0;
     this.displayOn = true;
     this.cursorOn = false;
     this.cursorBlink = false;
@@ -127,6 +131,9 @@ export class Lcd1602Device implements VirtualDevice {
     } else {
       this.ddram[this.addr & 0x7F] = val;
       this.addr = (this.addr + (this.increment ? 1 : -1)) & 0x7F;
+      if (this.autoShift) {
+        this.displayShift = (this.displayShift + (this.increment ? 1 : 39)) % 40;
+      }
     }
   }
 
@@ -150,8 +157,10 @@ export class Lcd1602Device implements VirtualDevice {
       return;
     }
     if ((cmd & 0x10) !== 0) {
-      // Cursor / Display Shift (仅处理光标移位 SC=0)
-      if ((cmd & 0x08) === 0) {
+      // Cursor / Display Shift: bit3=SC (1=Display shift, 0=Cursor move), bit2=RL (1=Right, 0=Left)
+      if ((cmd & 0x08) !== 0) {
+        this.displayShift = (this.displayShift + ((cmd & 0x04) !== 0 ? 39 : 1)) % 40;
+      } else {
         this.addr = (this.addr + ((cmd & 0x04) !== 0 ? 1 : -1)) & 0x7F;
       }
       return;
@@ -164,14 +173,16 @@ export class Lcd1602Device implements VirtualDevice {
       return;
     }
     if ((cmd & 0x04) !== 0) {
-      // Entry Mode Set: bit1=I/D (1=增, 0=减)
+      // Entry Mode Set: bit1=I/D (1=增, 0=减), bit0=S (1=随写入整屏滚屏)
       this.increment = (cmd & 0x02) !== 0;
+      this.autoShift = (cmd & 0x01) !== 0;
       return;
     }
     if ((cmd & 0x02) !== 0) {
       // Return Home
       this.addr = 0;
       this.cgramMode = false;
+      this.displayShift = 0;
       return;
     }
     if (cmd === 0x01) {
@@ -180,6 +191,8 @@ export class Lcd1602Device implements VirtualDevice {
       this.addr = 0;
       this.cgramMode = false;
       this.increment = true;
+      this.autoShift = false;
+      this.displayShift = 0;
     }
   }
 
@@ -220,7 +233,8 @@ export class Lcd1602Device implements VirtualDevice {
         ctx.fillRect(cx - 6, cy, 13, 22);
 
         if (this.displayOn) {
-          const code = this.ddram[rowBases[r] + c];
+          const ddramAddr = rowBases[r] + ((c + this.displayShift) % 40);
+          const code = this.ddram[ddramAddr];
           const glyph = this.getGlyph(code);
 
           if (glyph && glyph.some((b) => b !== 0)) {
@@ -242,10 +256,16 @@ export class Lcd1602Device implements VirtualDevice {
             ctx.fillText(ch, cx + 0.5, cy + 12);
           }
 
-          // 下划线光标
-          if (this.cursorOn && this.addr === rowBases[r] + c && !this.cgramMode) {
-            ctx.fillStyle = "#182908";
-            ctx.fillRect(cx - 6, cy + 20, 13, 2);
+          if (this.addr === ddramAddr && !this.cgramMode) {
+            if (this.cursorBlink && Math.floor(performance.now() / 500) % 2 === 0) {
+              // 经典 5×8 实心闪烁块光标
+              ctx.fillStyle = "rgba(24, 41, 8, 0.36)";
+              ctx.fillRect(cx - 6, cy, 13, 22);
+            } else if (this.cursorOn) {
+              // 下划线光标
+              ctx.fillStyle = "#182908";
+              ctx.fillRect(cx - 6, cy + 20, 13, 2);
+            }
           }
         }
       }
