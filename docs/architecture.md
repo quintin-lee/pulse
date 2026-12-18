@@ -81,10 +81,24 @@ bind_page_ops!  (8× AJMP/ACALL 页码跳转)
 
 - **SBUF 物理双缓冲**：写 → TX 移位寄存器，读 → RX 闩锁，`sfr[0x99]` 从不共享
 - **64B RX FIFO**：零堆分配，固定大小环形缓冲
+- **全模式支持**：
+  - Mode 0（移位寄存器）：128 机器周期/字节，`rx_fixed_rem`/`tx_fixed_rem` 直接推进，无定时器依赖
+  - Mode 2（固定波特率）：11 bit × (SMOD?16:32) 机器周期，固定周期路径
+  - Mode 1/3（UART）：Timer 1（Mode 2 自动重装）或 8052 Timer 2（`TCLK`/`RCLK`）驱动，`rx_ovf_rem`/`tx_ovf_rem` 记录剩余溢出次数
 - **Timer 1 / Timer 2 波特率发生器**：溢出计数 × 周期直接跳到字节完成点，无需轮询；8052 Timer 2（`TCLK`/`RCLK`）以 16 位周期驱动 UART Mode 1/3
+- **`rx_fixed_rem` / `tx_fixed_rem`**：Mode 0/2 固定周期字节完成时倒计时器，`sync_timers` 中扣减
 - API：`uart_on_timer1_overflows()`、`cycles_until_uart_event()`（同时处理 Timer 1 Mode 2 与 8052 Timer 2 两种时钟源）、`uart_start_tx/uart_inject_rx/uart_try_start_rx`
 
-### 2.6 内存与端口 (`memory.rs`)
+### 2.6 定时器 (`timers.rs`)
+
+- **惰性结算（lazy sync）**：`sync_timers` 仅在事件前批量推进，避免每周期逐 tick
+- **Timer 0/1**：`is_timer_running` 检查 TR/TMOD；`is_timer2_running` 检查 TR2/T2C
+- **Timer 0 Mode 3**（双 8 位拆分）：TL0 由 TR0/TF0 驱动（独立 8 位）；TH0 借用 TR1/TF1 作为独立 8 位定时器；`sync_timers` 中 TH0 推进逻辑独立于 T0 的 TR0 门控
+- **外部脉冲计数（C/T=1）**：P3.4 下降沿递增 T0，P3.5 下降沿递增 T1；按模式宽度处理溢出（13-bit Mode 0，16-bit Mode 1，8-bit Mode 3 仅 T0）；`update_ext_pulse_counters` 只读取 `prev_int_pins`，不提交（提交由 `update_ext_interrupts` 统一负责）
+- **Timer 2（8052）**：16 位自动重装（CP/RL=0）或 16 位计数（CP/RL=1）；T2 波特率发生器模式（TCLK/RCLK=1）由 `is_timer2_baud_gen` 判断
+- **`recalc_next_event_cycle`**：取所有定时器溢出与 UART 事件的最近唤醒点，避免无谓唤醒
+
+### 2.7 内存与端口 (`memory.rs`)
 
 - **IRAM 256B**：0x00–0x7F 直接寻址，0x80–0xFF 为 SFR 映射区
 - **PortState**：`latch` (输出闩锁) + `external_in` (外部输入) + `keypad_mask` (矩阵键盘)
