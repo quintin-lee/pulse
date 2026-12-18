@@ -81,6 +81,12 @@ export class LogicAnalyzerDevice implements VirtualDevice {
     this.hoverY = -1;
   }
 
+  /** 动态更新晶振主频与机器周期分频 */
+  public setClockConfig(clockHz: number, cyclesPerMachine: number) {
+    this.cfg.clockHz = clockHz;
+    this.cfg.cyclesPerMachine = cyclesPerMachine;
+  }
+
   /** 动态切换采集端口（0..3 对应 P0..P3） */
   public setPort(port: number) {
     this.cfg.port = port & 3;

@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { EventKind, decodeEvents, decodeSnapshot, type CpuSnapshot } from "./protocol";
 import type { FramePayload } from "./wasmBackend";
 import type { CompileResult, DebugInfo } from "./index";
+import type { McuProfileInfo } from "./mcu";
 
 const SNAPSHOT_BYTES = 404;
 
@@ -223,6 +224,26 @@ export class TauriSimulatorBackend {
     const buf = await invoke<ArrayBuffer>("sim_fetch_snapshot", {});
     const raw = new Uint8Array(buf);
     return decodeSnapshot(raw.subarray(0, SNAPSHOT_BYTES));
+  }
+
+  public async listMcuProfiles(): Promise<McuProfileInfo[]> {
+    const json = await invoke<string>("sim_list_mcu_profiles", {});
+    return JSON.parse(json) as McuProfileInfo[];
+  }
+
+  public async getMcuProfile(): Promise<McuProfileInfo> {
+    const json = await invoke<string>("sim_get_mcu_profile", {});
+    return JSON.parse(json) as McuProfileInfo;
+  }
+
+  public async setMcuModel(modelId: string): Promise<McuProfileInfo> {
+    this.pause();
+    this.prevTotalCycles = 0n;
+    const json = await invoke<string>("sim_set_mcu_model", { modelId });
+    const profile = JSON.parse(json) as McuProfileInfo;
+    this.cyclesPerMachine = profile.cyclesPerMachine;
+    await this.pullFrame("sim_fetch_snapshot", {});
+    return profile;
   }
 
   private loop = (now: number) => {

@@ -6,7 +6,7 @@ export interface BoardConfig {
   id: string;
   name: string;
   mcu: {
-    model: "8051" | "8052";
+    model: string;
     clockHz: number;
     clockMode: "12T" | "6T" | "1T";
   };
