@@ -36,12 +36,24 @@ export class SevenSeg4Device implements VirtualDevice {
   public update(
     events: readonly SimEvent[],
     prevPins: Uint8Array,
-    _snapshot: CpuSnapshot,
+    snapshot: CpuSnapshot,
     frameCycles: number,
   ) {
-    if (frameCycles <= 0) return;
-
     const { segPort, digPort, digBitShift, segActiveHigh, digActiveLow } = this.cfg;
+    if (frameCycles <= 0) {
+      const curSeg = snapshot.pins[segPort];
+      const curDig = snapshot.pins[digPort];
+      for (let d = 0; d < 4; d++) {
+        const digBit = (curDig >> (digBitShift + d)) & 1;
+        const digOn = digActiveLow ? digBit === 0 : digBit === 1;
+        for (let s = 0; s < 8; s++) {
+          const segBit = (curSeg >> s) & 1;
+          this.segBright[d][s] = digOn && (segBit === 1) === segActiveHigh ? 1 : 0;
+        }
+      }
+      return;
+    }
+
     const onCycles = Array.from({ length: 4 }, () => new Float64Array(8));
     let curSeg = prevPins[segPort];
     let curDig = prevPins[digPort];

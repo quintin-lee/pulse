@@ -34,6 +34,7 @@ export class BuzzerDevice implements VirtualDevice {
   private audioCtx: AudioContext | null = null;
   private oscillator: OscillatorNode | null = null;
   private gainNode: GainNode | null = null;
+  private activeTone = false;
 
   // PWM 采样（绝对机器周期时间戳，支持跨帧周期测量）
   private hasRising = false;
@@ -156,6 +157,29 @@ export class BuzzerDevice implements VirtualDevice {
     return this.muted;
   }
 
+  /** 仿真暂停时立即停止蜂鸣器音频输出，不销毁实例 */
+  public pause() {
+    this.stopTone();
+  }
+
+  /** 切换/销毁板卡时释放 AudioContext 与节点，避免音频句柄泄漏 */
+  public dispose() {
+    this.stopTone();
+    try {
+      this.oscillator?.stop();
+    } catch {
+      // ignore if not started
+    }
+    this.oscillator?.disconnect();
+    this.gainNode?.disconnect();
+    if (this.audioCtx) {
+      void this.audioCtx.close().catch(() => {});
+    }
+    this.oscillator = null;
+    this.gainNode = null;
+    this.audioCtx = null;
+  }
+
   private ensureAudio() {
     if (this.audioCtx) return;
     try {
@@ -180,9 +204,11 @@ export class BuzzerDevice implements VirtualDevice {
     if (this.audioCtx.state === "suspended") void this.audioCtx.resume();
     this.oscillator.frequency.setValueAtTime(freq, this.audioCtx.currentTime);
     this.gainNode.gain.setValueAtTime(volume, this.audioCtx.currentTime);
+    this.activeTone = true;
   }
 
   private stopTone() {
+    this.activeTone = false;
     if (!this.oscillator || !this.gainNode || !this.audioCtx) return;
     this.gainNode.gain.setValueAtTime(0, this.audioCtx.currentTime);
   }
@@ -213,7 +239,7 @@ export class BuzzerDevice implements VirtualDevice {
     }
 
     // 发声时高亮
-    if (!this.muted && this.gainNode && this.gainNode.gain.value > 0) {
+    if (!this.muted && this.activeTone) {
       ctx.fillStyle = "rgba(251,191,36,0.25)";
       ctx.beginPath();
       ctx.arc(cx, cy, 20, 0, Math.PI * 2);
