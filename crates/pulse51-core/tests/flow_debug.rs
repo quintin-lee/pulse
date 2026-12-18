@@ -3,6 +3,7 @@
 
 use pulse51_core::cpu::Mcu;
 use pulse51_core::debug_map::{DebugMap, SourceStepMode};
+use pulse51_core::events::EventKind;
 use pulse51_core::memory::{PSW, SP};
 
 // ── LCALL + RET round-trip ───────────────────────────────────────────────
@@ -325,5 +326,28 @@ fn step_source_into_advances_one_source_line() {
     assert!(
         mcu.pc >= 0x0001,
         "PC must advance past the first instruction"
+    );
+}
+
+#[test]
+fn step_source_breakpoint_pushes_event() {
+    let cdb = "L:C$main.c$1$1$0:0000\nL:C$main.c$2$1$0:0002\n";
+    let map = DebugMap::parse_cdb(cdb);
+
+    let mut mcu = Mcu::new();
+    mcu.rom[0x0000] = 0x00; // NOP
+    mcu.rom[0x0001] = 0x00; // NOP
+    mcu.rom[0x0002] = 0x00; // NOP
+    mcu.pc = 0x0000;
+    mcu.set_breakpoint(0x0002, true);
+
+    let status = mcu.step_source(&map, SourceStepMode::Into, 100);
+    assert_eq!(status, pulse51_core::cpu::RunStatus::BreakpointHit(0x0002));
+    assert!(
+        mcu.events
+            .as_slice()
+            .iter()
+            .any(|ev| ev.kind == EventKind::BreakpointHit),
+        "step_source hitting breakpoint must emit BreakpointHit event"
     );
 }

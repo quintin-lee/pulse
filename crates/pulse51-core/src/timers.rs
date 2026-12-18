@@ -62,7 +62,7 @@ impl Mcu {
         if (t2con & T2CON_TR2) == 0 {
             return false;
         }
-        // T2C=1 为外部脉冲计数（P3.5），不由机器周期驱动
+        // T2C=1 为外部脉冲计数（P1.0 T2），不由机器周期驱动
         (t2con & T2CON_T2C) == 0
     }
 
@@ -222,8 +222,7 @@ impl Mcu {
     ///
     /// - 16 位自动重装模式（CP/RL=0，波特率发生器）：RCAP2H:RCAP2L 作为重装值，
     ///   溢出后 TL2:TH2 ← RCAP2H:RCAP2L，周期为 65536 - RCAP2。
-    /// - 16 位计数模式（CP/RL=1，定时）：首次从 TL2:TH2 计满 0xFFFF 后溢出（TF2 置位）；
-    ///   本简化实现中 16 位非重装模式溢出后停止（与硬件一致：无自动重装），需软件重装。
+    /// - 16 位捕获/计数模式（CP/RL=1，定时）：连续 16 位向上计数，计满 0xFFFF 后溢出回绕 0x0000 并置 TF2。
     fn advance_timer2(&mut self, delta: u64) -> u64 {
         let t2con = self.sfr[(T2CON - 0x80) as usize];
         let tl2_idx = (TL2 - 0x80) as usize;
@@ -257,18 +256,15 @@ impl Mcu {
                 th2 = ((rem >> 8) & 0xFF) as u8;
             }
         } else if t2con & T2CON_CPRL != 0 {
-            // 16 位捕获/计数模式（CP/RL2=1）：计满 0xFFFF 后溢出，置 TF2，不自动重装
-            let first_ovf = 65536 - cur;
-            if delta >= first_ovf {
-                ovf_count = 1;
+            // 16 位捕获/计数模式（CP/RL2=1）：连续 16 位向上计数，溢出回绕 0x0000 并置 TF2
+            let total = cur + delta;
+            ovf_count = total / 65536;
+            if ovf_count > 0 {
                 self.sfr[(T2CON - 0x80) as usize] |= T2CON_TF2;
-                tl2 = 0;
-                th2 = 0;
-            } else {
-                let total = cur + delta;
-                tl2 = (total & 0xFF) as u8;
-                th2 = ((total >> 8) & 0xFF) as u8;
             }
+            let next = total % 65536;
+            tl2 = (next & 0xFF) as u8;
+            th2 = ((next >> 8) & 0xFF) as u8;
         } else {
             // 16 位自动重装定时模式（CP/RL2=0 且非波特率发生器）：
             let first_ovf = 65536 - cur;
