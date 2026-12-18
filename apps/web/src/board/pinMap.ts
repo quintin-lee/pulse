@@ -1,4 +1,11 @@
-import { parsePin, parsePinRange, parsePort, type BoardConfig, type DeviceConfig } from "./schema";
+import {
+  namedDevicePins,
+  parsePin,
+  parsePinRange,
+  parsePort,
+  type BoardConfig,
+  type DeviceConfig,
+} from "./schema";
 
 export interface PinAttachment {
   deviceId: string;
@@ -30,6 +37,15 @@ const DEVICE_STYLE: Record<DeviceConfig["type"], { label: string; tag: string; c
   "dip-switch": { label: "拨码开关", tag: "SW", color: "#6366f1" },
   buzzer: { label: "蜂鸣器", tag: "BZZ", color: "#f43f5e" },
   "logic-analyzer": { label: "逻辑分析仪", tag: "LA", color: "#64748b" },
+  "led-matrix-8x8": { label: "8×8 点阵", tag: "MTX", color: "#ef4444" },
+  "shift-595": { label: "74HC595", tag: "595", color: "#10b981" },
+  stepper: { label: "步进电机", tag: "STP", color: "#f97316" },
+  "rgb-led": { label: "RGB LED", tag: "RGB", color: "#ec4899" },
+  "dc-motor": { label: "直流电机", tag: "MOT", color: "#0ea5e9" },
+  "rotary-encoder": { label: "旋转编码器", tag: "ENC", color: "#8b5cf6" },
+  ds18b20: { label: "DS18B20 温度", tag: "1W", color: "#eab308" },
+  at24c02: { label: "AT24C02 EEPROM", tag: "I2C", color: "#14b8a6" },
+  ds1302: { label: "DS1302 时钟", tag: "RTC", color: "#84cc16" },
 };
 
 export function extractBoardPinMap(config: BoardConfig | null): BoardPinMap {
@@ -159,6 +175,23 @@ export function extractBoardPinMap(config: BoardConfig | null): BoardPinMap {
           const lp = parsePort(dev.pins.port);
           for (let b = 0; b < 8; b++) {
             attach(`P${lp}.${b}`, dev, `CH${b}`, style.tag, style.color, devPins);
+          }
+          break;
+        }
+        case "led-matrix-8x8": {
+          const rp = parsePort(dev.pins.rows);
+          const cp = parsePort(dev.pins.cols);
+          for (let b = 0; b < 8; b++) {
+            attach(`P${rp}.${b}`, dev, `ROW${b}`, style.tag, style.color, devPins);
+            attach(`P${cp}.${b}`, dev, `COL${b}`, style.tag, style.color, devPins);
+          }
+          break;
+        }
+        default: {
+          // 单引脚外设：信号名即引脚角色（SER / SCK / DQ / SDA …）
+          for (const [sig, pin] of namedDevicePins(dev)) {
+            const parsed = parsePin(pin);
+            attach(`P${parsed.port}.${parsed.bit}`, dev, sig.toUpperCase(), style.tag, style.color, devPins);
           }
           break;
         }

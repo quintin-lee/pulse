@@ -29,7 +29,96 @@ const PALETTE_ITEMS: Array<{
   { type: "dip-switch", label: "拨码开关", color: "#6366f1", w: 190, h: 60 },
   { type: "buzzer", label: "蜂鸣器", color: "#f43f5e", w: 96, h: 60 },
   { type: "logic-analyzer", label: "板载逻辑分析仪", color: "#64748b", w: 260, h: 120 },
+  { type: "led-matrix-8x8", label: "8×8 LED 点阵", color: "#ef4444", w: 176, h: 200 },
+  { type: "shift-595", label: "74HC595 移位寄存器", color: "#10b981", w: 300, h: 92 },
+  { type: "stepper", label: "步进电机 ULN2003", color: "#f97316", w: 200, h: 150 },
+  { type: "rgb-led", label: "RGB LED", color: "#ec4899", w: 150, h: 96 },
+  { type: "dc-motor", label: "直流电机 (PWM)", color: "#0ea5e9", w: 170, h: 120 },
+  { type: "rotary-encoder", label: "旋转编码器 EC11", color: "#8b5cf6", w: 170, h: 110 },
+  { type: "ds18b20", label: "DS18B20 温度 (1-Wire)", color: "#eab308", w: 180, h: 96 },
+  { type: "at24c02", label: "AT24C02 EEPROM (I2C)", color: "#14b8a6", w: 284, h: 120 },
+  { type: "ds1302", label: "DS1302 实时时钟", color: "#84cc16", w: 210, h: 96 },
 ];
+
+/** 新版外设的通用属性表单描述：引脚 / 端口选择 + 布尔开关 + 数值 */
+interface GenericForm {
+  pins: Array<{ key: string; label: string; kind: "pin" | "port"; optional?: boolean }>;
+  flags?: Array<{ key: string; label: string; def: boolean }>;
+  numbers?: Array<{ key: string; label: string; def: number; min: number; max: number; step: number }>;
+}
+
+const GENERIC_FORMS: Partial<Record<DeviceConfig["type"], GenericForm>> = {
+  "led-matrix-8x8": {
+    pins: [
+      { key: "rows", label: "行端口 (ROW0–7)", kind: "port" },
+      { key: "cols", label: "列端口 (COL0–7)", kind: "port" },
+    ],
+    flags: [
+      { key: "rowActiveHigh", label: "行高电平有效（接阳极）", def: true },
+      { key: "colActiveLow", label: "列低电平有效（接阴极）", def: true },
+    ],
+  },
+  "shift-595": {
+    pins: [
+      { key: "ser", label: "SER 串行数据 (DS)", kind: "pin" },
+      { key: "sck", label: "SRCLK 移位时钟 (SHCP)", kind: "pin" },
+      { key: "rck", label: "RCLK 锁存时钟 (STCP)", kind: "pin" },
+    ],
+    flags: [{ key: "activeLow", label: "输出低电平点亮 LED", def: false }],
+  },
+  stepper: {
+    pins: [
+      { key: "a", label: "IN1 → 线圈 A", kind: "pin" },
+      { key: "b", label: "IN2 → 线圈 B", kind: "pin" },
+      { key: "c", label: "IN3 → 线圈 C", kind: "pin" },
+      { key: "d", label: "IN4 → 线圈 D", kind: "pin" },
+    ],
+    flags: [{ key: "activeHigh", label: "高电平使能线圈 (ULN2003)", def: true }],
+    numbers: [{ key: "stepsPerRev", label: "每圈整步数", def: 2048, min: 4, max: 10000, step: 1 }],
+  },
+  "rgb-led": {
+    pins: [
+      { key: "r", label: "R 引脚", kind: "pin" },
+      { key: "g", label: "G 引脚", kind: "pin" },
+      { key: "b", label: "B 引脚", kind: "pin" },
+    ],
+    flags: [{ key: "commonAnode", label: "共阳极（低电平点亮）", def: true }],
+  },
+  "dc-motor": {
+    pins: [
+      { key: "pwm", label: "PWM 使能引脚", kind: "pin" },
+      { key: "dir", label: "方向引脚（可选）", kind: "pin", optional: true },
+    ],
+    flags: [{ key: "activeHigh", label: "PWM 高电平有效", def: true }],
+    numbers: [{ key: "maxRpm", label: "满占空比转速 (rpm)", def: 3000, min: 10, max: 30000, step: 10 }],
+  },
+  "rotary-encoder": {
+    pins: [
+      { key: "a", label: "A 相 (CLK)", kind: "pin" },
+      { key: "b", label: "B 相 (DT)", kind: "pin" },
+      { key: "sw", label: "按压开关 SW", kind: "pin" },
+    ],
+  },
+  ds18b20: {
+    pins: [{ key: "dq", label: "DQ 单总线数据", kind: "pin" }],
+    numbers: [{ key: "tempC", label: "初始温度 (°C)", def: 25, min: -55, max: 125, step: 0.5 }],
+  },
+  at24c02: {
+    pins: [
+      { key: "scl", label: "SCL 时钟", kind: "pin" },
+      { key: "sda", label: "SDA 数据", kind: "pin" },
+    ],
+    numbers: [{ key: "addr", label: "地址引脚 A2..A0", def: 0, min: 0, max: 7, step: 1 }],
+  },
+  ds1302: {
+    pins: [
+      { key: "rst", label: "RST / CE", kind: "pin" },
+      { key: "sclk", label: "SCLK 时钟", kind: "pin" },
+      { key: "io", label: "I/O 数据", kind: "pin" },
+    ],
+    flags: [{ key: "syncHostTime", label: "加载时同步电脑时间", def: true }],
+  },
+};
 
 function getDeviceMeta(type: DeviceConfig["type"]) {
   return PALETTE_ITEMS.find((p) => p.type === type) ?? PALETTE_ITEMS[0];
@@ -51,6 +140,12 @@ function summarizeDevicePins(dev: DeviceConfig): string {
       return dev.pins.switches.join(", ");
     case "buzzer":
       return dev.pins.pin;
+    case "led-matrix-8x8":
+      return `行 ${dev.pins.rows} / 列 ${dev.pins.cols}`;
+    default:
+      return Object.entries(dev.pins)
+        .map(([k, v]) => `${k.toUpperCase()}:${v}`)
+        .join(" ");
   }
 }
 
@@ -79,6 +174,24 @@ function createDefaultDevice(type: DeviceConfig["type"], existing: DeviceConfig[
       return { id, type, x, y, pins: { pin: "P1.5" }, props: { type: "passive", muted: true } };
     case "logic-analyzer":
       return { id, type, x, y, pins: { port: "P1" }, props: { width: 420, height: 160 } };
+    case "led-matrix-8x8":
+      return { id, type, x, y, pins: { rows: "P2", cols: "P0" } };
+    case "shift-595":
+      return { id, type, x, y, pins: { ser: "P3.4", sck: "P3.6", rck: "P3.5" } };
+    case "stepper":
+      return { id, type, x, y, pins: { a: "P1.0", b: "P1.1", c: "P1.2", d: "P1.3" } };
+    case "rgb-led":
+      return { id, type, x, y, pins: { r: "P1.0", g: "P1.1", b: "P1.2" }, props: { commonAnode: true } };
+    case "dc-motor":
+      return { id, type, x, y, pins: { pwm: "P1.4", dir: "P1.5" } };
+    case "rotary-encoder":
+      return { id, type, x, y, pins: { a: "P3.2", b: "P3.4", sw: "P3.3" } };
+    case "ds18b20":
+      return { id, type, x, y, pins: { dq: "P3.7" } };
+    case "at24c02":
+      return { id, type, x, y, pins: { scl: "P2.1", sda: "P2.0" }, props: { addr: 0 } };
+    case "ds1302":
+      return { id, type, x, y, pins: { rst: "P3.5", sclk: "P3.6", io: "P3.4" } };
   }
 }
 
@@ -915,6 +1028,14 @@ export default function BoardBuilderModal({
                     </FieldRow>
                   )}
 
+                  {GENERIC_FORMS[selectedDev.type] && (
+                    <GenericDeviceFields
+                      dev={selectedDev}
+                      form={GENERIC_FORMS[selectedDev.type]!}
+                      onChange={(next) => updateDevice(selectedIdx, () => next)}
+                    />
+                  )}
+
                   <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
                     <button
                       type="button"
@@ -984,6 +1105,72 @@ export default function BoardBuilderModal({
         </div>
       </div>
     </div>
+  );
+}
+
+function GenericDeviceFields({
+  dev,
+  form,
+  onChange,
+}: {
+  dev: DeviceConfig;
+  form: GenericForm;
+  onChange: (next: DeviceConfig) => void;
+}) {
+  const pins = dev.pins as Record<string, string | undefined>;
+  const props = (("props" in dev && dev.props) || {}) as Record<string, unknown>;
+  const setPin = (key: string, value: string) => {
+    const nextPins = { ...pins };
+    if (value) nextPins[key] = value;
+    else delete nextPins[key];
+    onChange({ ...dev, pins: nextPins } as DeviceConfig);
+  };
+  const setProp = (key: string, value: unknown) => {
+    onChange({ ...dev, props: { ...props, [key]: value } } as DeviceConfig);
+  };
+
+  return (
+    <>
+      {form.pins.map((f) => (
+        <FieldRow key={f.key} label={f.label}>
+          <DarkSelect
+            width="100%"
+            value={pins[f.key] ?? ""}
+            onChange={(v) => setPin(f.key, v)}
+            options={[
+              ...(f.optional ? [{ value: "", label: "（不连接）" }] : []),
+              ...(f.kind === "port" ? PORTS : ALL_PINS).map((p) => ({ value: p, label: p })),
+            ]}
+          />
+        </FieldRow>
+      ))}
+      {form.numbers?.map((n) => (
+        <FieldRow key={n.key} label={n.label}>
+          <input
+            type="number"
+            min={n.min}
+            max={n.max}
+            step={n.step}
+            value={typeof props[n.key] === "number" ? (props[n.key] as number) : n.def}
+            onInput={(e) => {
+              const raw = Number(e.currentTarget.value);
+              if (Number.isFinite(raw)) setProp(n.key, Math.max(n.min, Math.min(n.max, raw)));
+            }}
+            style={inputStyle("100%")}
+          />
+        </FieldRow>
+      ))}
+      {form.flags?.map((fl) => (
+        <label key={fl.key} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12 }}>
+          <input
+            type="checkbox"
+            checked={typeof props[fl.key] === "boolean" ? (props[fl.key] as boolean) : fl.def}
+            onChange={(e) => setProp(fl.key, e.currentTarget.checked)}
+          />
+          <span>{fl.label}</span>
+        </label>
+      ))}
+    </>
   );
 }
 

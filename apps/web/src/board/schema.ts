@@ -78,7 +78,117 @@ export type DeviceConfig =
       y: number;
       pins: { pin: PinName };
       props?: { type?: "passive" | "active"; muted?: boolean; maxFreq?: number };
+    }
+  | {
+      id: string;
+      type: "led-matrix-8x8";
+      x: number;
+      y: number;
+      pins: { rows: PortName; cols: PortName };
+      props?: { rowActiveHigh?: boolean; colActiveLow?: boolean; color?: string };
+    }
+  | {
+      id: string;
+      type: "shift-595";
+      x: number;
+      y: number;
+      pins: { ser: PinName; sck: PinName; rck: PinName };
+      props?: { activeLow?: boolean; color?: string };
+    }
+  | {
+      id: string;
+      type: "stepper";
+      x: number;
+      y: number;
+      pins: { a: PinName; b: PinName; c: PinName; d: PinName };
+      props?: { activeHigh?: boolean; stepsPerRev?: number };
+    }
+  | {
+      id: string;
+      type: "rgb-led";
+      x: number;
+      y: number;
+      pins: { r: PinName; g: PinName; b: PinName };
+      props?: { commonAnode?: boolean };
+    }
+  | {
+      id: string;
+      type: "dc-motor";
+      x: number;
+      y: number;
+      pins: { pwm: PinName; dir?: PinName };
+      props?: { activeHigh?: boolean; maxRpm?: number };
+    }
+  | {
+      id: string;
+      type: "rotary-encoder";
+      x: number;
+      y: number;
+      pins: { a: PinName; b: PinName; sw: PinName };
+    }
+  | {
+      id: string;
+      type: "ds18b20";
+      x: number;
+      y: number;
+      pins: { dq: PinName };
+      props?: { tempC?: number };
+    }
+  | {
+      id: string;
+      type: "at24c02";
+      x: number;
+      y: number;
+      pins: { scl: PinName; sda: PinName };
+      props?: { addr?: number };
+    }
+  | {
+      id: string;
+      type: "ds1302";
+      x: number;
+      y: number;
+      pins: { rst: PinName; sclk: PinName; io: PinName };
+      props?: { syncHostTime?: boolean };
     };
+
+export type DeviceType = DeviceConfig["type"];
+
+/** 由仿真核心执行协议时序的双向总线器件 */
+export const BUS_DEVICE_TYPES = ["ds18b20", "at24c02", "ds1302"] as const;
+export type BusDeviceConfig = Extract<DeviceConfig, { type: (typeof BUS_DEVICE_TYPES)[number] }>;
+
+export function isBusDevice(dev: DeviceConfig): dev is BusDeviceConfig {
+  return (BUS_DEVICE_TYPES as readonly string[]).includes(dev.type);
+}
+
+/** 生成传给核心 setBusDevices 的规格文本（行顺序即器件索引） */
+export function busDeviceSpecLine(dev: BusDeviceConfig): string {
+  switch (dev.type) {
+    case "ds18b20":
+      return `ds18b20 dq=${dev.pins.dq}`;
+    case "at24c02":
+      return `at24c02 scl=${dev.pins.scl} sda=${dev.pins.sda} addr=${Math.max(0, Math.min(7, dev.props?.addr ?? 0))}`;
+    case "ds1302":
+      return `ds1302 rst=${dev.pins.rst} sclk=${dev.pins.sclk} io=${dev.pins.io}`;
+  }
+}
+
+/** 返回外设占用的全部单引脚（用于引脚图、冲突检测） */
+export function namedDevicePins(dev: DeviceConfig): Array<[string, PinName]> {
+  switch (dev.type) {
+    case "shift-595":
+    case "stepper":
+    case "rgb-led":
+    case "dc-motor":
+    case "rotary-encoder":
+    case "ds18b20":
+    case "at24c02":
+    case "ds1302":
+      return Object.entries(dev.pins).filter((e): e is [string, PinName] => typeof e[1] === "string");
+    default:
+      return [];
+  }
+}
 
 export function parsePort(name: string): number {
   const m = /^P([0-3])$/.exec(name);
@@ -158,6 +268,21 @@ export function validateBoardConfig(cfg: BoardConfig): ValidationResult {
         parsePin(dev.pins.pin); // 纯输出外设，不计入端口冲突
         break;
       }
+      case "led-matrix-8x8":
+        track(parsePort(dev.pins.rows), `${dev.id}(行)`);
+        track(parsePort(dev.pins.cols), `${dev.id}(列)`);
+        break;
+      // 以下外设按单引脚连接：只校验引脚名，并在下方按引脚粒度检测冲突
+      case "shift-595":
+      case "stepper":
+      case "rgb-led":
+      case "dc-motor":
+      case "rotary-encoder":
+      case "ds18b20":
+      case "at24c02":
+      case "ds1302":
+        for (const [, pin] of namedDevicePins(dev)) parsePin(pin);
+        break;
       default:
         warnings.push(`未知外设类型已忽略: ${(dev as { type?: string }).type}`);
     }
@@ -167,6 +292,19 @@ export function validateBoardConfig(cfg: BoardConfig): ValidationResult {
     if (users.length > 1) {
       warnings.push(`端口 P${port} 被多个外设共用: ${users.join("、")}`);
     }
+  }
+
+  // 单引脚外设：同一引脚被多个外设使用时提示（同一外设内部重复也提示）
+  const pinUsers = new Map<string, string[]>();
+  for (const dev of cfg.devices) {
+    for (const [sig, pin] of namedDevicePins(dev)) {
+      const list = pinUsers.get(pin) ?? [];
+      list.push(`${dev.id}.${sig}`);
+      pinUsers.set(pin, list);
+    }
+  }
+  for (const [pin, users] of pinUsers) {
+    if (users.length > 1) warnings.push(`引脚 ${pin} 被多个信号共用: ${users.join("、")}`);
   }
   return { warnings };
 }

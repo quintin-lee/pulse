@@ -378,6 +378,9 @@ export default function App() {
         cyclesPerMachine: cpm,
         setPortKeypadMask: (port, mask) => sim.setPortKeypadMask(port, mask),
         setPortIn: (port, value) => sim.setPortIn(port, value),
+        setBusDevices: (spec) => sim.setBusDevices(spec),
+        setBusDeviceParam: (index, key, value) => sim.setBusDeviceParam(index, key, value),
+        getBusDeviceState: (index) => sim.getBusDeviceState(index),
       });
       boardRef.current = loaded;
       setBoardRev((r) => r + 1);
@@ -1703,7 +1706,7 @@ export default function App() {
                   <strong>多通道逻辑分析仪与板卡编辑器：</strong> 底部抽屉可在反汇编、跨端口多通道波形采集（支持边沿触发与 A/B 游标测频）与 SDCC 编译输出之间切换；顶部“编辑板卡”支持可视化拖拽编排外设并导出 board.json
                 </li>
                 <li>
-                  <strong>虚拟外设：</strong> led-array、seven-seg-4、lcd1602、matrix-keypad、push-buttons、dip-switch、buzzer、logic-analyzer（滚轮缩放时间轴）
+                  <strong>虚拟外设：</strong> led-array、seven-seg-4、lcd1602、matrix-keypad、push-buttons、dip-switch、buzzer、logic-analyzer（滚轮缩放时间轴）、led-matrix-8x8、shift-595、stepper、rgb-led、dc-motor、rotary-encoder、ds18b20、at24c02、ds1302
                 </li>
                 <li>
                   <strong>本地与桌面编译：</strong> 拖拽 .hex/.ihx/.cdb/.c/.json 到窗口即可导入；桌面端支持 sdcc 一键编译及固件变更热重载
