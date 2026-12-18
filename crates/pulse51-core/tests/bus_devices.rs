@@ -49,7 +49,10 @@ fn ds18b20_thermometer_end_to_end() {
 
     // 转换耗时 750ms：0.6s 内不应出现温度结果
     let early = run_uart(&mut sim, 0.6);
-    assert!(early.contains("ROM=285F1C77910A02"), "ROM 未读出: {early:?}");
+    assert!(
+        early.contains("ROM=285F1C77910A02"),
+        "ROM 未读出: {early:?}"
+    );
     assert!(early.contains("CRC OK"), "ROM CRC 校验失败: {early:?}");
     assert!(!early.contains("T="), "转换时间未建模: {early:?}");
 
@@ -62,7 +65,10 @@ fn ds18b20_thermometer_end_to_end() {
     assert!(out.contains("T=-10.1250C"), "负温输出错误: {out:?}");
 
     let st = sim.bus_device_state(0);
-    assert!(st.starts_with("type=ds18b20;temp_mc=-10125;res=12;converting="), "{st}");
+    assert!(
+        st.starts_with("type=ds18b20;temp_mc=-10125;res=12;converting="),
+        "{st}"
+    );
     assert_eq!(sim.bus_device_state(1), "");
 
     // 无器件时：读时隙全 1 / 无存在脉冲
@@ -129,7 +135,10 @@ fn ds1302_clock_end_to_end() {
     assert!(out.contains("RAM0=001"), "{out:?}");
     assert!(!out.contains("halted"), "{out:?}");
     assert!(out.contains("2026-12-18 Fri 18:30:00"), "{out:?}");
-    assert!(out.contains("2026-12-18 Fri 18:30:02"), "RTC 未随仿真时间走时: {out:?}");
+    assert!(
+        out.contains("2026-12-18 Fri 18:30:02"),
+        "RTC 未随仿真时间走时: {out:?}"
+    );
 
     // MCU 复位不影响 RTC 时间与 RAM
     sim.reset();
@@ -146,7 +155,10 @@ fn ds1302_clock_end_to_end() {
 
     let st = sim.bus_device_state(0);
     assert_eq!(state_kv(&st, "type"), "ds1302");
-    assert!(state_kv(&st, "time").starts_with("2026-12-18 18:30:0"), "{st}");
+    assert!(
+        state_kv(&st, "time").starts_with("2026-12-18 18:30:0"),
+        "{st}"
+    );
     assert_eq!(state_kv(&st, "halt"), "0");
     assert_eq!(state_kv(&st, "wp"), "1");
     let ram = state_kv(&st, "ram");
@@ -160,7 +172,10 @@ fn ds1302_default_time_and_midnight_rollover() {
     let mut sim = load_example("ds1302_clock");
     sim.set_bus_devices("ds1302 rst=P3.5 sclk=P3.6 io=P3.4");
     let st = sim.bus_device_state(0);
-    assert!(state_kv(&st, "time").starts_with("2026-01-01 00:00:0"), "{st}");
+    assert!(
+        state_kv(&st, "time").starts_with("2026-01-01 00:00:0"),
+        "{st}"
+    );
 
     // 2026-12-20 23:59:59 周日 -> 跨午夜到周一
     sim.set_bus_device_param(0, "epoch", 1_797_811_199.0);

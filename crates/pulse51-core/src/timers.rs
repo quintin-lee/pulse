@@ -416,7 +416,10 @@ impl Mcu {
             min_rem = min_rem.min(rem);
         }
         if self.wdt_is_ticking() {
-            let rem = self.wdt_period_cycles().saturating_sub(self.wdt_counter).max(1);
+            let rem = self
+                .wdt_period_cycles()
+                .saturating_sub(self.wdt_counter)
+                .max(1);
             min_rem = min_rem.min(rem);
         }
 

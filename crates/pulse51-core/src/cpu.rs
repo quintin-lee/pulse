@@ -4,8 +4,8 @@ use crate::events::{EventKind, EventRingBuffer};
 use crate::loader::{load_intel_hex, HexError};
 use crate::mcu_profile::{find_mcu_profile, McuProfile, PROFILE_GENERIC_8052};
 use crate::memory::{
-    PortState, PCON, PCON_IDL, PCON_PD, RCAP2H, RCAP2L, SP, T2CON, TCON, TH0, TH1, TH2, TL0,
-    TL1, TL2, TMOD, WDT_CONTR_STC12, WDT_CONTR_STC89,
+    PortState, PCON, PCON_IDL, PCON_PD, RCAP2H, RCAP2L, SP, T2CON, TCON, TH0, TH1, TH2, TL0, TL1,
+    TL2, TMOD, WDT_CONTR_STC12, WDT_CONTR_STC89,
 };
 use crate::opcodes::OPCODE_TABLE;
 use crate::timers::{
