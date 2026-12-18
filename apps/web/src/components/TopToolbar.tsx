@@ -142,7 +142,7 @@ export default function TopToolbar({
           width={tight ? 140 : compact ? 176 : 204}
           title="加载内置经典 C 示例固件（含源码与 .cdb）"
           options={[
-            { value: "", label: "选择示例固件 (10)…" },
+            { value: "", label: `选择示例固件 (${EXAMPLE_FIRMWARE.length})…` },
             ...EXAMPLE_FIRMWARE.map((ex) => ({
               value: ex.id,
               label: ex.name,
