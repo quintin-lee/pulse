@@ -33,7 +33,7 @@
   - [ ] Task 3.6：C 源码级调试与 Watch 面板
 - [ ] **M4：8052 外设完整度与虚拟硬件升级**
   - [ ] Task 4.1：实现 8052 Timer 2 及其中断与波特率模式
-  - [ ] Task 4.2：补齐定时器与 UART 剩余硬件模式
+  - [x] Task 4.2：补齐定时器与 UART 剩余硬件模式
   - [ ] Task 4.3：升级虚拟 LCD1602 与逻辑分析仪控制能力
   - [ ] Task 4.4：扩展 `board.json` 常用 51 交互外设
 - [ ] **M5：CLI 扩展、工程 CI 与文档对齐**
@@ -246,7 +246,7 @@
 - **验收标准**：
   - 单元测试覆盖 Timer 2 自动重装定时中断与 Timer 2 作为 UART 115200/9600bps 波特率发生器收发。
 
-### - [ ] Task 4.2：补齐定时器与 UART 剩余硬件模式
+### - [x] Task 4.2：补齐定时器与 UART 剩余硬件模式
 - **依赖**：Task 1.3, Task 4.1
 - **涉及文件**：[timers.rs](../crates/pulse51-core/src/timers.rs)、[uart.rs](../crates/pulse51-core/src/uart.rs)
 - **具体内容**：
