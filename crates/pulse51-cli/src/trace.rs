@@ -39,7 +39,8 @@ impl TraceFrame {
 /// 运行 pulse51-core 并采集逐条指令轨迹；遇到 SJMP -2 (while(1)) 自动结束
 pub fn capture_pulse51(hex: &str, max_steps: usize) -> Result<(Mcu, Vec<TraceFrame>), String> {
     let mut mcu = Mcu::new();
-    mcu.load_hex(hex).map_err(|e| format!("HEX 加载失败: {e:?}"))?;
+    mcu.load_hex(hex)
+        .map_err(|e| format!("HEX 加载失败: {e:?}"))?;
 
     let mut frames = Vec::with_capacity(max_steps.min(8192));
     for step in 0..max_steps {
@@ -105,15 +106,24 @@ pub fn diff_traces(
                 prev_pc,
                 ins.mnemonic,
                 ins.operands,
-                a.pc, r.pc,
-                a.a, a.b, r.a, r.b,
-                a.sp, r.sp,
-                a.dptr, r.dptr,
-                a.psw, fmt_psw_bits(a.psw),
-                r.psw, fmt_psw_bits(r.psw),
+                a.pc,
+                r.pc,
+                a.a,
+                a.b,
+                r.a,
+                r.b,
+                a.sp,
+                r.sp,
+                a.dptr,
+                r.dptr,
+                a.psw,
+                fmt_psw_bits(a.psw),
+                r.psw,
+                fmt_psw_bits(r.psw),
                 a.regs,
                 r.regs,
-                a.cycles, r.cycles
+                a.cycles,
+                r.cycles
             ));
         }
     }

@@ -23,12 +23,30 @@ struct IrqDesc {
 /// enable_bit 对应 IE / IP 寄存器中的标准 8051/8052 位定义：
 /// EX0=0x01(IE.0), ET0=0x02(IE.1), EX1=0x04(IE.2), ET1=0x08(IE.3), ES=0x10(IE.4), ET2=0x20(IE.5, 8052)
 const IRQ_TABLE: [IrqDesc; 6] = [
-    IrqDesc { enable_bit: 0x01, vector: 0x0003 }, // External 0 (EX0, IE bit 0)
-    IrqDesc { enable_bit: 0x02, vector: 0x000B }, // Timer 0 (ET0, IE bit 1)
-    IrqDesc { enable_bit: 0x04, vector: 0x0013 }, // External 1 (EX1, IE bit 2)
-    IrqDesc { enable_bit: 0x08, vector: 0x001B }, // Timer 1 (ET1, IE bit 3)
-    IrqDesc { enable_bit: 0x10, vector: 0x0023 }, // Serial (ES, IE bit 4)
-    IrqDesc { enable_bit: 0x20, vector: 0x002B }, // Timer 2 (ET2, IE bit 5, 8052)
+    IrqDesc {
+        enable_bit: 0x01,
+        vector: 0x0003,
+    }, // External 0 (EX0, IE bit 0)
+    IrqDesc {
+        enable_bit: 0x02,
+        vector: 0x000B,
+    }, // Timer 0 (ET0, IE bit 1)
+    IrqDesc {
+        enable_bit: 0x04,
+        vector: 0x0013,
+    }, // External 1 (EX1, IE bit 2)
+    IrqDesc {
+        enable_bit: 0x08,
+        vector: 0x001B,
+    }, // Timer 1 (ET1, IE bit 3)
+    IrqDesc {
+        enable_bit: 0x10,
+        vector: 0x0023,
+    }, // Serial (ES, IE bit 4)
+    IrqDesc {
+        enable_bit: 0x20,
+        vector: 0x002B,
+    }, // Timer 2 (ET2, IE bit 5, 8052)
 ];
 
 impl Mcu {
@@ -79,6 +97,7 @@ impl Mcu {
     /// 更新 TCON.IE0 / IE1 外部中断请求标志：
     ///   - ITx == 1（下降沿触发）：检测到 1 -> 0 下降沿时置位 IEx（ISR 内硬件自动清零）。
     ///   - ITx == 0（低电平触发）：IEx 实时镜像引脚电平（拉低置位，拉高清零，持续保持）。
+    ///
     /// 硬件行为，与 IE.EA / EXx 使能位无关，故在 check_interrupts 入口处始终执行。
     #[inline(always)]
     pub fn update_ext_interrupts(&mut self) {
@@ -161,7 +180,11 @@ impl Mcu {
         self.push_u8((pc >> 8) as u8);
 
         self.clear_hardware_irq_flag(idx);
-        self.irq_active_mask |= if is_high { PRIO_HIGH_MASK } else { PRIO_LOW_MASK };
+        self.irq_active_mask |= if is_high {
+            PRIO_HIGH_MASK
+        } else {
+            PRIO_LOW_MASK
+        };
         self.pc = IRQ_TABLE[idx].vector;
 
         // 8051 硬件响应中断（类似 LCALL）耗时 2 个机器周期

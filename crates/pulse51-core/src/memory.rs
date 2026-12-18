@@ -57,6 +57,7 @@ impl PortState {
     /// 两种扫描模式都能正确工作：
     ///   - 行扫描：行拉低 -> 对应列被拉低
     ///   - 列扫描（线翻转）：列拉低 -> 对应行被拉低
+    ///
     /// 无按键时（keypad_mask == 0）直接返回 latch & external_in，热路径零开销。
     #[inline(always)]
     pub fn read_pin(&self) -> u8 {
@@ -68,7 +69,7 @@ impl PortState {
         while r < 4 {
             let row_keys = ((self.keypad_mask >> (r * 4)) & 0x0F) as u8;
             if row_keys != 0 {
-                let col_mask = (row_keys as u8) << 4;
+                let col_mask = row_keys << 4;
                 // 行被拉低 -> 该行按下的对应列被拉低
                 if (pin & (1 << r)) == 0 {
                     pin &= !col_mask;
@@ -86,6 +87,12 @@ impl PortState {
     #[inline(always)]
     pub fn set_keypad_mask(&mut self, mask: u16) {
         self.keypad_mask = mask;
+    }
+}
+
+impl Default for PortState {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -178,7 +185,8 @@ impl Mcu {
                 let new_pin = self.ports[idx].read_pin();
                 if old_pin != new_pin {
                     let offset = (self.total_cycles - self.frame_start_cycle) as u32;
-                    self.events.push(offset, EventKind::PinChange, idx as u8, new_pin);
+                    self.events
+                        .push(offset, EventKind::PinChange, idx as u8, new_pin);
                     if idx == 3 {
                         self.update_ext_pulse_counters();
                         self.recalc_next_event_cycle();
@@ -305,13 +313,21 @@ impl Mcu {
         let mask = 1u8 << (bit_addr & 0x07);
         if bit_addr < 0x80 {
             let idx = (0x20 + (bit_addr >> 3)) as usize;
-            if val { self.iram[idx] |= mask; } else { self.iram[idx] &= !mask; }
+            if val {
+                self.iram[idx] |= mask;
+            } else {
+                self.iram[idx] &= !mask;
+            }
         } else {
             // 对 SFR 位：读-改-写必须使用同步锁存器值，避免用过期 TCON/SCON 快照覆盖
             // 硬件新置位的 TF0/TF1/RI/TI。
             let sfr_addr = bit_addr & 0xF8;
             let mut byte = self.read_sfr_rmw_sync(sfr_addr);
-            if val { byte |= mask; } else { byte &= !mask; }
+            if val {
+                byte |= mask;
+            } else {
+                byte &= !mask;
+            }
             self.write_sfr(sfr_addr, byte);
         }
     }

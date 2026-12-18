@@ -4,7 +4,7 @@
 //! `Mcu::check_interrupts()`, and `Mcu::execute_reti()` directly.
 
 use pulse51_core::cpu::Mcu;
-use pulse51_core::memory::{ACC, IE, P3, PSW, PSW_CY, SCON, SBUF, TCON, TH1, TL1};
+use pulse51_core::memory::{ACC, IE, P3, PSW, PSW_CY, SBUF, SCON, TCON, TH1, TL1};
 use pulse51_core::timers::{TCON_TF0, TCON_TR0};
 
 // ── Timer 0 overflow sets TF0 ─────────────────────────────────────────────
@@ -13,9 +13,9 @@ use pulse51_core::timers::{TCON_TF0, TCON_TR0};
 fn timer0_mode1_overflow_sets_tf0() {
     let mut mcu = Mcu::new();
     // T0 Mode 1 (16-bit): TH0=0xFF, TL0=0xFE → overflows after 2 machine cycles
-    mcu.write_sfr(0x89, 0x01);           // TMOD: T0 Mode 1
-    mcu.write_sfr(TCON, TCON_TR0);       // Start T0
-    mcu.write_sfr(0x8C, 0xFF);          // TH0 = 0xFF
+    mcu.write_sfr(0x89, 0x01); // TMOD: T0 Mode 1
+    mcu.write_sfr(TCON, TCON_TR0); // Start T0
+    mcu.write_sfr(0x8C, 0xFF); // TH0 = 0xFF
     mcu.sfr[(0x8A - 0x80) as usize] = 0xFE; // TL0 = 0xFE
 
     // Step 2 machine cycles to trigger overflow
@@ -24,7 +24,11 @@ fn timer0_mode1_overflow_sets_tf0() {
     }
 
     let tcon = mcu.read_sfr(TCON);
-    assert_ne!(tcon & TCON_TF0, 0, "TF0 must be set after Timer 0 Mode-1 overflow");
+    assert_ne!(
+        tcon & TCON_TF0,
+        0,
+        "TF0 must be set after Timer 0 Mode-1 overflow"
+    );
 }
 
 // ── Timer 1 Mode 2 auto-reload (UART baud-rate generator) ───────────────
@@ -33,7 +37,7 @@ fn timer0_mode1_overflow_sets_tf0() {
 fn timer1_mode2_auto_reload() {
     let mut mcu = Mcu::new();
     // T1 Mode 2 (8-bit auto-reload): TH1=0xFF, TL1=0xFC → reloads after 4 cycles
-    mcu.write_sfr(0x89, 0x22);           // TMOD: T1 Mode 2
+    mcu.write_sfr(0x89, 0x22); // TMOD: T1 Mode 2
     mcu.write_sfr(TCON, TCON_TR0 | 0x40); // Start T0 and T1 (TR1=0x40)
     mcu.write_sfr(TH1, 0xFF);
     mcu.sfr[(TL1 - 0x80) as usize] = 0xFC;
@@ -44,7 +48,11 @@ fn timer1_mode2_auto_reload() {
     }
 
     let tcon = mcu.read_sfr(TCON);
-    assert_ne!(tcon & 0x80, 0, "TF1 must be set after Timer 1 Mode-2 overflow");
+    assert_ne!(
+        tcon & 0x80,
+        0,
+        "TF1 must be set after Timer 1 Mode-2 overflow"
+    );
 }
 
 // ── INT0 edge-triggered: falling edge sets IE0 ────────────────────────────
@@ -57,18 +65,30 @@ fn int0_falling_edge_sets_ie0_flag() {
 
     // Initial P3.2 = high (default 0xFF on external_in)
     mcu.update_ext_interrupts();
-    assert_eq!(mcu.read_sfr(TCON) & 0x02, 0, "IE0 must be clear before edge");
+    assert_eq!(
+        mcu.read_sfr(TCON) & 0x02,
+        0,
+        "IE0 must be clear before edge"
+    );
 
     // Drive P3.2 low (falling edge)
     mcu.set_port_external_in(3, 0xFB); // P3.2 = 0
     mcu.update_ext_interrupts();
-    assert_ne!(mcu.read_sfr(TCON) & 0x02, 0, "IE0 must be set on P3.2 falling edge");
+    assert_ne!(
+        mcu.read_sfr(TCON) & 0x02,
+        0,
+        "IE0 must be set on P3.2 falling edge"
+    );
 
     // Drive P3.2 back high
     mcu.set_port_external_in(3, 0xFF);
     mcu.update_ext_interrupts();
     // Edge-triggered: IE0 stays set until ISR clears it (or RETI clears it)
-    assert_ne!(mcu.read_sfr(TCON) & 0x02, 0, "IE0 persists after edge (edge-triggered)");
+    assert_ne!(
+        mcu.read_sfr(TCON) & 0x02,
+        0,
+        "IE0 persists after edge (edge-triggered)"
+    );
 }
 
 // ── INT0 level-triggered: mirrors P3.2 low level ──────────────────────────
@@ -87,12 +107,20 @@ fn int0_level_triggered_mirrors_pin() {
     // P3.2 low → IE0 set
     mcu.set_port_external_in(3, 0xFB);
     mcu.update_ext_interrupts();
-    assert_ne!(mcu.read_sfr(TCON) & 0x02, 0, "IE0 must be set while P3.2 is low (level)");
+    assert_ne!(
+        mcu.read_sfr(TCON) & 0x02,
+        0,
+        "IE0 must be set while P3.2 is low (level)"
+    );
 
     // P3.2 high again → IE0 cleared (level-triggered: mirrors pin)
     mcu.set_port_external_in(3, 0xFF);
     mcu.update_ext_interrupts();
-    assert_eq!(mcu.read_sfr(TCON) & 0x02, 0, "IE0 must clear when P3.2 goes high (level)");
+    assert_eq!(
+        mcu.read_sfr(TCON) & 0x02,
+        0,
+        "IE0 must clear when P3.2 goes high (level)"
+    );
 }
 
 // ── check_interrupts: INT0 fires at vector 0x0003 ────────────────────────
@@ -103,7 +131,7 @@ fn int0_irq_enters_vector_0x03() {
     // Set IT0=1 (edge-triggered) so IE0 persists after update_ext_interrupts()
     // (level-triggered mode would clear IE0 when P3.2 is high)
     mcu.write_sfr(TCON, 0x01 | 0x02); // IT0 | IE0
-    // Enable EA + EX0 (IE bit 0 = 0x01)
+                                      // Enable EA + EX0 (IE bit 0 = 0x01)
     mcu.write_sfr(IE, 0x81); // EA | EX0
 
     mcu.pc = 0x100;
@@ -115,7 +143,7 @@ fn int0_irq_enters_vector_0x03() {
 // ── check_interrupts: Timer 0 fires at vector 0x000B ────────────────────
 
 #[test]
-fn timer0_irq_enters_vector_0x0B() {
+fn timer0_irq_enters_vector_0x0b() {
     let mut mcu = Mcu::new();
     // Manually set TF0
     mcu.write_sfr(TCON, TCON_TF0 | TCON_TR0);
@@ -126,7 +154,11 @@ fn timer0_irq_enters_vector_0x0B() {
     mcu.check_interrupts();
     assert_eq!(mcu.pc, 0x000B, "Timer 0 must vector to 0x000B");
     // TF0 is hardware-cleared on entry
-    assert_eq!(mcu.read_sfr(TCON) & TCON_TF0, 0, "TF0 must be cleared on ISR entry");
+    assert_eq!(
+        mcu.read_sfr(TCON) & TCON_TF0,
+        0,
+        "TF0 must be cleared on ISR entry"
+    );
 }
 
 // ── check_interrupts: UART fires at vector 0x0023 ───────────────────────
@@ -150,7 +182,7 @@ fn uart_irq_enters_vector_0x23() {
 fn high_priority_t0_preempts_low_priority_t1() {
     let mut mcu = Mcu::new();
     mcu.write_sfr(0xB8, 0x02); // PT0 = 1 (IP bit 1): T0 = high priority
-    // Enable EA + ET0 (IE bit 1 = 0x02) + ET1 (IE bit 3 = 0x08)
+                               // Enable EA + ET0 (IE bit 1 = 0x02) + ET1 (IE bit 3 = 0x08)
     mcu.write_sfr(IE, 0x80 | 0x02 | 0x08); // EA | ET0 | ET1
 
     // Simulate: T1 low-priority ISR already running (irq_active_mask = 0x01)
@@ -160,8 +192,15 @@ fn high_priority_t0_preempts_low_priority_t1() {
 
     mcu.check_interrupts();
     // T0 (high) must preempt T1 (low): PC → 0x000B
-    assert_eq!(mcu.pc, 0x000B, "High-priority T0 must preempt low-priority T1 ISR");
-    assert_eq!(mcu.irq_active_mask, 0x01 | 0x02, "Both low and high IRQ active");
+    assert_eq!(
+        mcu.pc, 0x000B,
+        "High-priority T0 must preempt low-priority T1 ISR"
+    );
+    assert_eq!(
+        mcu.irq_active_mask,
+        0x01 | 0x02,
+        "Both low and high IRQ active"
+    );
 }
 
 // ── RETI clears active priority and sets 1-instruction delay ─────────────
@@ -205,10 +244,10 @@ fn uart_tx_complete_sets_ti_flag() {
     // Configure UART Mode 1: SCON = 0x50 (REN=1, SMOD=0, RXEN, SMOD)
     mcu.write_sfr(SCON, 0x50);
     // Set up Timer 1 Mode 2 as baud-rate generator: TH1=0xFD (reload)
-    mcu.write_sfr(0x89, 0x22);           // TMOD: T1 Mode 2
+    mcu.write_sfr(0x89, 0x22); // TMOD: T1 Mode 2
     mcu.write_sfr(TH1, 0xFD);
     mcu.sfr[(TL1 - 0x80) as usize] = 0xFD;
-    mcu.write_sfr(TCON, 0x40);           // TR1 = start Timer 1
+    mcu.write_sfr(TCON, 0x40); // TR1 = start Timer 1
 
     // Write to SBUF to start TX
     mcu.write_sfr(SBUF, 0xAB);
@@ -228,9 +267,11 @@ fn uart_tx_complete_sets_ti_flag() {
 fn addc_uses_prior_cy_flag() {
     let mut mcu = Mcu::new();
     // MOV A, #0x0F ; CLR C ; ADDC A, #0x01 → 0x10, CY=0
-    mcu.rom[0] = 0x74; mcu.rom[1] = 0x0F;
-    mcu.rom[2] = 0xC3;                        // CLR C
-    mcu.rom[3] = 0x34; mcu.rom[4] = 0x01;   // ADDC A, #0x01
+    mcu.rom[0] = 0x74;
+    mcu.rom[1] = 0x0F;
+    mcu.rom[2] = 0xC3; // CLR C
+    mcu.rom[3] = 0x34;
+    mcu.rom[4] = 0x01; // ADDC A, #0x01
     mcu.pc = 0;
     mcu.step();
     mcu.step();
@@ -246,8 +287,10 @@ fn addc_uses_prior_cy_flag() {
 fn orl_dir_a_modifies_direct_byte() {
     let mut mcu = Mcu::new();
     mcu.iram[0x30] = 0x0F;
-    mcu.rom[0] = 0x74; mcu.rom[1] = 0xF0;   // MOV A, #0xF0
-    mcu.rom[2] = 0x42; mcu.rom[3] = 0x30;   // ORL 0x30, A → 0x0F | 0xF0 = 0xFF
+    mcu.rom[0] = 0x74;
+    mcu.rom[1] = 0xF0; // MOV A, #0xF0
+    mcu.rom[2] = 0x42;
+    mcu.rom[3] = 0x30; // ORL 0x30, A → 0x0F | 0xF0 = 0xFF
     mcu.pc = 0;
     mcu.step();
     mcu.step();
@@ -258,7 +301,9 @@ fn orl_dir_a_modifies_direct_byte() {
 fn anl_dir_imm_modifies_direct_byte() {
     let mut mcu = Mcu::new();
     mcu.iram[0x30] = 0xFF;
-    mcu.rom[0] = 0x53; mcu.rom[1] = 0x30; mcu.rom[2] = 0x0F; // ANL 0x30, #0x0F
+    mcu.rom[0] = 0x53;
+    mcu.rom[1] = 0x30;
+    mcu.rom[2] = 0x0F; // ANL 0x30, #0x0F
     mcu.pc = 0;
     let cycles = mcu.step();
     assert_eq!(cycles, 2, "ANL dir,#imm is 2 cycles");
@@ -272,7 +317,8 @@ fn jz_jumps_when_acc_zero() {
     let mut mcu = Mcu::new();
     // JZ +2 at PC=0: fetch opcode (PC→1), fetch rel (PC→2)
     // ACC=0 (initial) → JZ taken: PC = 2 + 2 = 4
-    mcu.rom[0] = 0x60; mcu.rom[1] = 0x02;   // JZ +2
+    mcu.rom[0] = 0x60;
+    mcu.rom[1] = 0x02; // JZ +2
     mcu.pc = 0;
     mcu.step();
     assert_eq!(mcu.pc, 0x04, "JZ must jump when ACC=0");
@@ -283,8 +329,10 @@ fn jz_does_not_jump_when_acc_nonzero() {
     let mut mcu = Mcu::new();
     // MOV A, #0x01 at PC=0 (PC→2); JZ +2 at PC=2:
     //   fetch opcode (PC→3), fetch rel (PC→4); ACC≠0 → no jump, PC=4
-    mcu.rom[0] = 0x74; mcu.rom[1] = 0x01;
-    mcu.rom[2] = 0x60; mcu.rom[3] = 0x02;
+    mcu.rom[0] = 0x74;
+    mcu.rom[1] = 0x01;
+    mcu.rom[2] = 0x60;
+    mcu.rom[3] = 0x02;
     mcu.pc = 0;
     mcu.step();
     mcu.step();
@@ -296,8 +344,10 @@ fn jnz_jumps_when_acc_nonzero() {
     let mut mcu = Mcu::new();
     // MOV A, #0x01 at PC=0 (PC→2); JNZ +2 at PC=2:
     //   fetch opcode (PC→3), fetch rel (PC→4); ACC≠0 → jump: PC = 4+2 = 6
-    mcu.rom[0] = 0x74; mcu.rom[1] = 0x01;
-    mcu.rom[2] = 0x70; mcu.rom[3] = 0x02;
+    mcu.rom[0] = 0x74;
+    mcu.rom[1] = 0x01;
+    mcu.rom[2] = 0x70;
+    mcu.rom[3] = 0x02;
     mcu.pc = 0;
     mcu.step();
     mcu.step();
@@ -322,7 +372,8 @@ fn djnz_loops_until_zero() {
     let mut mcu = Mcu::new();
     // R0 = 3, DJNZ R0, -3 (loop back to DJNZ)
     mcu.iram[0x00] = 3;
-    mcu.rom[0] = 0xD8; mcu.rom[1] = 0xFB;   // DJNZ R0, rel=-5 (0xFB = -5)
+    mcu.rom[0] = 0xD8;
+    mcu.rom[1] = 0xFB; // DJNZ R0, rel=-5 (0xFB = -5)
     mcu.rom[2] = 0x00;
     mcu.pc = 0;
     // After 3 iterations R0=0, DJNZ falls through
@@ -330,7 +381,9 @@ fn djnz_loops_until_zero() {
     while mcu.iram[0x00] > 0 {
         mcu.step();
         steps += 1;
-        if steps > 10 { break; }
+        if steps > 10 {
+            break;
+        }
     }
     assert_eq!(mcu.iram[0x00], 0, "DJNZ must count down to 0");
 }

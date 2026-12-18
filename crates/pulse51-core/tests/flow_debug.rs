@@ -3,7 +3,7 @@
 
 use pulse51_core::cpu::Mcu;
 use pulse51_core::debug_map::{DebugMap, SourceStepMode};
-use pulse51_core::memory::{ACC, SP, PSW};
+use pulse51_core::memory::{PSW, SP};
 
 // ── LCALL + RET round-trip ───────────────────────────────────────────────
 
@@ -15,12 +15,18 @@ fn lcall_pushes_return_pc_and_ret_pops_it() {
     //   fetch opcode (PC→1), fetch hi (PC→2), fetch lo (PC→3)
     //   ret_pc = 3, push lo then hi, SP += 2
     //   target = 0x0100
-    mcu.rom[0] = 0x12; mcu.rom[1] = 0x01; mcu.rom[2] = 0x00;
+    mcu.rom[0] = 0x12;
+    mcu.rom[1] = 0x01;
+    mcu.rom[2] = 0x00;
     mcu.pc = 0;
     let cycles = mcu.step();
     assert_eq!(cycles, 2, "LCALL is 2 machine cycles");
     assert_eq!(mcu.pc, 0x0100, "LCALL must jump to target");
-    assert_eq!(mcu.read_sfr(SP), sp_before.wrapping_add(2), "SP must advance by 2");
+    assert_eq!(
+        mcu.read_sfr(SP),
+        sp_before.wrapping_add(2),
+        "SP must advance by 2"
+    );
 
     // RET pops high then low byte → PC = 0x0003 (ret_pc was 3)
     mcu.rom[0x0100] = 0x22;
@@ -37,7 +43,8 @@ fn ajmp_stays_within_2k_page() {
     let mut mcu = Mcu::new();
     // AJMP page 0x01: opcode = 0x21, lo = 0x00
     // At PC = 0x0000, target = (0x0000 & 0xF800) | 0x0100 | 0x00 = 0x0100
-    mcu.rom[0] = 0x21; mcu.rom[1] = 0x00;
+    mcu.rom[0] = 0x21;
+    mcu.rom[1] = 0x00;
     mcu.pc = 0;
     mcu.step();
     assert_eq!(mcu.pc, 0x0100);
@@ -52,7 +59,8 @@ fn acall_pushes_return_and_jumps() {
     // ACALL page 2: opcode = 0x51 (bind_page_ops base 0x11: 0x11=pg0,0x31=pg1,0x51=pg2)
     // At PC=0: fetch opcode (PC→1), fetch lo (PC→2)
     // ret_pc = 2, push lo=0x02 then hi=0x00, target = (0x02 & 0xF800) | 0x0200 | 0x00 = 0x0200
-    mcu.rom[0] = 0x51; mcu.rom[1] = 0x00;
+    mcu.rom[0] = 0x51;
+    mcu.rom[1] = 0x00;
     mcu.pc = 0;
     mcu.step();
     assert_eq!(mcu.pc, 0x0200);
@@ -68,14 +76,20 @@ fn cjne_a_imm_jumps_when_unequal() {
     // CJNE A, #0x03, +2 at PC=2:
     //   fetch opcode (PC→3), fetch imm (PC→4), fetch rel (PC→5)
     //   0x05 > 0x03 → CC=0, jump taken: PC = 5 + 2 = 7
-    mcu.rom[0] = 0x74; mcu.rom[1] = 0x05;
-    mcu.rom[2] = 0xB4; mcu.rom[3] = 0x03; mcu.rom[4] = 0x02;
+    mcu.rom[0] = 0x74;
+    mcu.rom[1] = 0x05;
+    mcu.rom[2] = 0xB4;
+    mcu.rom[3] = 0x03;
+    mcu.rom[4] = 0x02;
     mcu.rom[5] = 0x00;
     mcu.pc = 0;
     mcu.step();
     let cycles = mcu.step();
     assert_eq!(cycles, 2);
-    assert_eq!(mcu.pc, 0x07, "CJNE taken: 0x05 ≠ 0x03, CC cleared (A>B), PC=5+2=7");
+    assert_eq!(
+        mcu.pc, 0x07,
+        "CJNE taken: 0x05 ≠ 0x03, CC cleared (A>B), PC=5+2=7"
+    );
     let psw = mcu.read_sfr(PSW);
     assert_eq!(psw & 0x80, 0, "CC must be clear when A > B");
 }
@@ -84,8 +98,11 @@ fn cjne_a_imm_jumps_when_unequal() {
 fn cjne_a_imm_sets_cc_when_a_lt_b() {
     let mut mcu = Mcu::new();
     // MOV A, #0x01 ; CJNE A, #0x03, +4 → A < B → CC=1, jump taken
-    mcu.rom[0] = 0x74; mcu.rom[1] = 0x01;
-    mcu.rom[2] = 0xB4; mcu.rom[3] = 0x03; mcu.rom[4] = 0x04;
+    mcu.rom[0] = 0x74;
+    mcu.rom[1] = 0x01;
+    mcu.rom[2] = 0xB4;
+    mcu.rom[3] = 0x03;
+    mcu.rom[4] = 0x04;
     mcu.rom[5] = 0x00;
     mcu.pc = 0;
     mcu.step();
@@ -99,7 +116,9 @@ fn cjne_rn_imm_uses_register() {
     let mut mcu = Mcu::new();
     // R0 = 0x09, CJNE R0, #0x09, +2 → equal → no jump, CC=0
     mcu.iram[0x00] = 0x09;
-    mcu.rom[0] = 0xB8; mcu.rom[1] = 0x09; mcu.rom[2] = 0x02;
+    mcu.rom[0] = 0xB8;
+    mcu.rom[1] = 0x09;
+    mcu.rom[2] = 0x02;
     mcu.pc = 0;
     mcu.step();
     assert_eq!(mcu.pc, 0x03, "CJNE equal: no jump, pc advances by 3");
@@ -112,8 +131,9 @@ fn jc_jumps_when_cy_set() {
     let mut mcu = Mcu::new();
     // SETB C at PC=0 (PC→1); JC +2 at PC=1:
     //   fetch opcode (PC→2), fetch rel (PC→3); jump: PC = 3 + 2 = 5
-    mcu.rom[0] = 0xD3;                        // SETB C
-    mcu.rom[1] = 0x40; mcu.rom[2] = 0x02;    // JC +2
+    mcu.rom[0] = 0xD3; // SETB C
+    mcu.rom[1] = 0x40;
+    mcu.rom[2] = 0x02; // JC +2
     mcu.pc = 0;
     mcu.step();
     mcu.step();
@@ -125,8 +145,9 @@ fn jnc_jumps_when_cy_clear() {
     let mut mcu = Mcu::new();
     // CLR C at PC=0 (PC→1); JNC +2 at PC=1:
     //   fetch opcode (PC→2), fetch rel (PC→3); jump: PC = 3 + 2 = 5
-    mcu.rom[0] = 0xC3;                        // CLR C
-    mcu.rom[1] = 0x50; mcu.rom[2] = 0x02;    // JNC +2
+    mcu.rom[0] = 0xC3; // CLR C
+    mcu.rom[1] = 0x50;
+    mcu.rom[2] = 0x02; // JNC +2
     mcu.pc = 0;
     mcu.step();
     mcu.step();
@@ -140,7 +161,9 @@ fn djnz_dir_decrements_and_jumps() {
     let mut mcu = Mcu::new();
     // dir 0x30 = 1, DJNZ 0x30, -3 (back to DJNZ at 0x00)
     mcu.iram[0x30] = 1;
-    mcu.rom[0] = 0xD5; mcu.rom[1] = 0x30; mcu.rom[2] = 0xFD; // rel=-3
+    mcu.rom[0] = 0xD5;
+    mcu.rom[1] = 0x30;
+    mcu.rom[2] = 0xFD; // rel=-3
     mcu.pc = 0;
     mcu.step();
     // val = 0, no jump, pc = 0x03
@@ -152,7 +175,9 @@ fn djnz_dir_decrements_and_jumps() {
 fn djnz_dir_jumps_when_nonzero() {
     let mut mcu = Mcu::new();
     mcu.iram[0x30] = 2;
-    mcu.rom[0] = 0xD5; mcu.rom[1] = 0x30; mcu.rom[2] = 0xFD;
+    mcu.rom[0] = 0xD5;
+    mcu.rom[1] = 0x30;
+    mcu.rom[2] = 0xFD;
     mcu.pc = 0;
     mcu.step();
     // val = 1, jump: pc = 0x03 + (-3) = 0x00
@@ -167,8 +192,10 @@ fn push_then_pop_preserves_direct_value() {
     mcu.iram[0x30] = 0xCA;
     let sp = mcu.read_sfr(SP);
     // PUSH 0x30 ; POP 0x30
-    mcu.rom[0] = 0xC0; mcu.rom[1] = 0x30;
-    mcu.rom[2] = 0xD0; mcu.rom[3] = 0x30;
+    mcu.rom[0] = 0xC0;
+    mcu.rom[1] = 0x30;
+    mcu.rom[2] = 0xD0;
+    mcu.rom[3] = 0x30;
     mcu.pc = 0;
     mcu.step();
     assert_eq!(mcu.read_sfr(SP), sp.wrapping_add(1));
@@ -183,9 +210,12 @@ fn push_then_pop_preserves_direct_value() {
 fn jmp_a_dptr_jumps_to_computed_target() {
     let mut mcu = Mcu::new();
     // DPTR = 0x0004, ACC = 0x02 → target = 0x0004 + 0x02 = 0x0006
-    mcu.rom[0] = 0x90; mcu.rom[1] = 0x00; mcu.rom[2] = 0x04; // DPTR = 0x0004
-    mcu.rom[3] = 0x74; mcu.rom[4] = 0x02;                       // A = 0x02
-    mcu.rom[5] = 0x73;                                           // JMP A,@DPTR
+    mcu.rom[0] = 0x90;
+    mcu.rom[1] = 0x00;
+    mcu.rom[2] = 0x04; // DPTR = 0x0004
+    mcu.rom[3] = 0x74;
+    mcu.rom[4] = 0x02; // A = 0x02
+    mcu.rom[5] = 0x73; // JMP A,@DPTR
     mcu.pc = 0;
     mcu.step();
     mcu.step();
@@ -199,7 +229,9 @@ fn jmp_a_dptr_jumps_to_computed_target() {
 fn inc_dptr_increments_full_16bit() {
     let mut mcu = Mcu::new();
     // DPTR = 0x00FF → INC DPTR → 0x0100
-    mcu.rom[0] = 0x90; mcu.rom[1] = 0x00; mcu.rom[2] = 0xFF;
+    mcu.rom[0] = 0x90;
+    mcu.rom[1] = 0x00;
+    mcu.rom[2] = 0xFF;
     mcu.rom[3] = 0xA3;
     mcu.pc = 0;
     mcu.step();
@@ -228,7 +260,10 @@ fn parse_cdb_unknown_pc_returns_none() {
     let cdb = "L:C$main.c$10$1$3:004B\n";
     let map = DebugMap::parse_cdb(cdb);
     // 0x0000 is before the first entry → no match
-    assert!(map.lookup_pc(0x0000).is_none(), "PC before first entry must be None");
+    assert!(
+        map.lookup_pc(0x0000).is_none(),
+        "PC before first entry must be None"
+    );
 }
 
 #[test]
@@ -282,7 +317,13 @@ fn step_source_into_advances_one_source_line() {
     mcu.pc = 0x0000;
 
     let status = mcu.step_source(&map, SourceStepMode::Into, 100);
-    assert!(matches!(status, pulse51_core::cpu::RunStatus::BudgetReached));
+    assert!(matches!(
+        status,
+        pulse51_core::cpu::RunStatus::BudgetReached
+    ));
     // PC should have advanced past line 1's region
-    assert!(mcu.pc >= 0x0001, "PC must advance past the first instruction");
+    assert!(
+        mcu.pc >= 0x0001,
+        "PC must advance past the first instruction"
+    );
 }

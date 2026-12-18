@@ -71,13 +71,23 @@ fn apply_alu<const OP: u8>(mcu: &mut Mcu, rhs: u8) {
 
     let res = match OP {
         ALU_ADD | ALU_ADDC => {
-            let c = if OP == ALU_ADDC && (psw & PSW_CY) != 0 { 1u16 } else { 0 };
+            let c = if OP == ALU_ADDC && (psw & PSW_CY) != 0 {
+                1u16
+            } else {
+                0
+            };
             let sum = (a as u16) + (rhs as u16) + c;
             let r = sum as u8;
             psw &= !(PSW_CY | PSW_AC | PSW_OV);
-            if sum > 0xFF { psw |= PSW_CY; }
-            if ((a & 0x0F) as u16) + ((rhs & 0x0F) as u16) + c > 0x0F { psw |= PSW_AC; }
-            if ((!(a ^ rhs) & (a ^ r)) & 0x80) != 0 { psw |= PSW_OV; }
+            if sum > 0xFF {
+                psw |= PSW_CY;
+            }
+            if ((a & 0x0F) as u16) + ((rhs & 0x0F) as u16) + c > 0x0F {
+                psw |= PSW_AC;
+            }
+            if ((!(a ^ rhs) & (a ^ r)) & 0x80) != 0 {
+                psw |= PSW_OV;
+            }
             mcu.write_sfr(PSW, psw);
             r
         }
@@ -86,9 +96,15 @@ fn apply_alu<const OP: u8>(mcu: &mut Mcu, rhs: u8) {
             let rhs_c = (rhs as u16) + c;
             let r = (a as u16).wrapping_sub(rhs_c) as u8;
             psw &= !(PSW_CY | PSW_AC | PSW_OV);
-            if (a as u16) < rhs_c { psw |= PSW_CY; }
-            if ((a & 0x0F) as u16) < ((rhs & 0x0F) as u16) + c { psw |= PSW_AC; }
-            if (((a ^ rhs) & (a ^ r)) & 0x80) != 0 { psw |= PSW_OV; }
+            if (a as u16) < rhs_c {
+                psw |= PSW_CY;
+            }
+            if ((a & 0x0F) as u16) < ((rhs & 0x0F) as u16) + c {
+                psw |= PSW_AC;
+            }
+            if (((a ^ rhs) & (a ^ r)) & 0x80) != 0 {
+                psw |= PSW_OV;
+            }
             mcu.write_sfr(PSW, psw);
             r
         }
@@ -173,7 +189,9 @@ fn op_mul_ab(mcu: &mut Mcu) -> u8 {
     let hi = (prod >> 8) as u8;
     let lo = prod as u8;
     let mut psw = mcu.read_sfr(PSW) & !(PSW_CY | PSW_OV);
-    if hi != 0 { psw |= PSW_OV; }
+    if hi != 0 {
+        psw |= PSW_OV;
+    }
     mcu.write_sfr(PSW, psw);
     mcu.write_sfr(B, hi);
     mcu.write_sfr(ACC, lo);
@@ -184,11 +202,11 @@ fn op_div_ab(mcu: &mut Mcu) -> u8 {
     let a = mcu.read_sfr(ACC);
     let b = mcu.read_sfr(B);
     let mut psw = mcu.read_sfr(PSW) & !(PSW_CY | PSW_OV);
-    if b == 0 {
-        psw |= PSW_OV;
-    } else {
-        mcu.write_sfr(ACC, a / b);
+    if let Some(q) = a.checked_div(b) {
+        mcu.write_sfr(ACC, q);
         mcu.write_sfr(B, a % b);
+    } else {
+        psw |= PSW_OV;
     }
     mcu.write_sfr(PSW, psw);
     4
@@ -206,7 +224,11 @@ fn get_cy(mcu: &mut Mcu) -> bool {
 #[inline(always)]
 fn set_cy(mcu: &mut Mcu, val: bool) {
     let mut psw = mcu.read_sfr(PSW);
-    if val { psw |= PSW_CY; } else { psw &= !PSW_CY; }
+    if val {
+        psw |= PSW_CY;
+    } else {
+        psw &= !PSW_CY;
+    }
     mcu.write_sfr(PSW, psw);
 }
 
@@ -217,14 +239,22 @@ fn rel_jump(mcu: &mut Mcu, rel: u8) {
 
 // MODE: 0 = CLR, 1 = SETB, 2 = CPL
 fn op_cy_mod<const MODE: u8>(mcu: &mut Mcu) -> u8 {
-    let next = match MODE { 0 => false, 1 => true, _ => !get_cy(mcu) };
+    let next = match MODE {
+        0 => false,
+        1 => true,
+        _ => !get_cy(mcu),
+    };
     set_cy(mcu, next);
     1
 }
 
 fn op_bit_mod<const MODE: u8>(mcu: &mut Mcu) -> u8 {
     let bit = mcu.fetch_u8();
-    let next = match MODE { 0 => false, 1 => true, _ => !mcu.read_bit_latch(bit) };
+    let next = match MODE {
+        0 => false,
+        1 => true,
+        _ => !mcu.read_bit_latch(bit),
+    };
     mcu.write_bit(bit, next);
     1
 }
@@ -247,7 +277,9 @@ fn op_mov_bit_c(mcu: &mut Mcu) -> u8 {
 fn op_cy_logic_bit<const IS_OR: bool, const INVERT: bool>(mcu: &mut Mcu) -> u8 {
     let bit = mcu.fetch_u8();
     let mut b = mcu.read_bit(bit);
-    if INVERT { b = !b; }
+    if INVERT {
+        b = !b;
+    }
     let c = get_cy(mcu);
     set_cy(mcu, if IS_OR { c | b } else { c & b });
     2
@@ -256,7 +288,9 @@ fn op_cy_logic_bit<const IS_OR: bool, const INVERT: bool>(mcu: &mut Mcu) -> u8 {
 /// JC (EXPECT=true) / JNC (EXPECT=false)
 fn op_j_cy<const EXPECT: bool>(mcu: &mut Mcu) -> u8 {
     let rel = mcu.fetch_u8();
-    if get_cy(mcu) == EXPECT { rel_jump(mcu, rel); }
+    if get_cy(mcu) == EXPECT {
+        rel_jump(mcu, rel);
+    }
     2
 }
 
@@ -265,9 +299,15 @@ fn op_j_bit<const EXPECT: bool, const CLEAR: bool>(mcu: &mut Mcu) -> u8 {
     let bit = mcu.fetch_u8();
     let rel = mcu.fetch_u8();
     // JBC 为读-改-写指令，读锁存器；JB/JNB 读引脚
-    let val = if CLEAR { mcu.read_bit_latch(bit) } else { mcu.read_bit(bit) };
+    let val = if CLEAR {
+        mcu.read_bit_latch(bit)
+    } else {
+        mcu.read_bit(bit)
+    };
     if val == EXPECT {
-        if CLEAR { mcu.write_bit(bit, false); }
+        if CLEAR {
+            mcu.write_bit(bit, false);
+        }
         rel_jump(mcu, rel);
     }
     2
@@ -311,13 +351,17 @@ fn op_ret(mcu: &mut Mcu) -> u8 {
 
 fn op_j_acc_zero<const IS_ZERO: bool>(mcu: &mut Mcu) -> u8 {
     let rel = mcu.fetch_u8();
-    if (mcu.read_sfr(ACC) == 0) == IS_ZERO { rel_jump(mcu, rel); }
+    if (mcu.read_sfr(ACC) == 0) == IS_ZERO {
+        rel_jump(mcu, rel);
+    }
     2
 }
 
 fn do_cjne(mcu: &mut Mcu, lhs: u8, rhs: u8, rel: u8) -> u8 {
     set_cy(mcu, lhs < rhs);
-    if lhs != rhs { rel_jump(mcu, rel); }
+    if lhs != rhs {
+        rel_jump(mcu, rel);
+    }
     2
 }
 
@@ -513,7 +557,7 @@ pub fn op_cpl_a(mcu: &mut Mcu) -> u8 {
 
 pub fn op_swap_a(mcu: &mut Mcu) -> u8 {
     let a = mcu.read_sfr(ACC);
-    mcu.write_sfr(ACC, (a << 4) | (a >> 4));
+    mcu.write_sfr(ACC, a.rotate_right(4));
     1
 }
 
@@ -544,7 +588,7 @@ pub fn op_rlc_a(mcu: &mut Mcu) -> u8 {
     let a = mcu.read_sfr(ACC);
     let c = get_cy(mcu) as u8;
     let new_c = (a >> 7) & 1;
-    mcu.write_sfr(ACC, ((a << 1) | c) & 0xFF);
+    mcu.write_sfr(ACC, (a << 1) | c);
     set_cy(mcu, new_c != 0);
     1
 }
@@ -611,7 +655,11 @@ fn op_dec_rn<const N: usize>(mcu: &mut Mcu) -> u8 {
 
 pub fn op_inc_dptr(mcu: &mut Mcu) -> u8 {
     let lo = mcu.read_sfr(DPL).wrapping_add(1);
-    let hi = if lo == 0 { mcu.read_sfr(DPH).wrapping_add(1) } else { mcu.read_sfr(DPH) };
+    let hi = if lo == 0 {
+        mcu.read_sfr(DPH).wrapping_add(1)
+    } else {
+        mcu.read_sfr(DPH)
+    };
     mcu.write_sfr(DPL, lo);
     mcu.write_sfr(DPH, hi);
     2
@@ -777,18 +825,31 @@ pub const fn build_opcode_table() -> [OpHandler; 256] {
     bind_alu_family!(t, 0x64, ALU_XRL);
     bind_alu_family!(t, 0x94, ALU_SUBB);
 
-    t[0x42] = op_logic_dir_a::<ALU_ORL>;  t[0x43] = op_logic_dir_imm::<ALU_ORL>;
-    t[0x52] = op_logic_dir_a::<ALU_ANL>;  t[0x53] = op_logic_dir_imm::<ALU_ANL>;
-    t[0x62] = op_logic_dir_a::<ALU_XRL>;  t[0x63] = op_logic_dir_imm::<ALU_XRL>;
-    t[0x84] = op_div_ab;  t[0xA4] = op_mul_ab;  t[0xD4] = op_da_a;
+    t[0x42] = op_logic_dir_a::<ALU_ORL>;
+    t[0x43] = op_logic_dir_imm::<ALU_ORL>;
+    t[0x52] = op_logic_dir_a::<ALU_ANL>;
+    t[0x53] = op_logic_dir_imm::<ALU_ANL>;
+    t[0x62] = op_logic_dir_a::<ALU_XRL>;
+    t[0x63] = op_logic_dir_imm::<ALU_XRL>;
+    t[0x84] = op_div_ab;
+    t[0xA4] = op_mul_ab;
+    t[0xD4] = op_da_a;
 
     // 2. 位操作与布尔跳转（17 条）
-    t[0xC3] = op_cy_mod::<0>;  t[0xD3] = op_cy_mod::<1>;  t[0xB3] = op_cy_mod::<2>;
-    t[0xC2] = op_bit_mod::<0>; t[0xD2] = op_bit_mod::<1>; t[0xB2] = op_bit_mod::<2>;
-    t[0xA2] = op_mov_c_bit;    t[0x92] = op_mov_bit_c;
-    t[0x82] = op_cy_logic_bit::<false, false>; t[0xB0] = op_cy_logic_bit::<false, true>;
-    t[0x72] = op_cy_logic_bit::<true, false>;  t[0xA0] = op_cy_logic_bit::<true, true>;
-    t[0x40] = op_j_cy::<true>; t[0x50] = op_j_cy::<false>;
+    t[0xC3] = op_cy_mod::<0>;
+    t[0xD3] = op_cy_mod::<1>;
+    t[0xB3] = op_cy_mod::<2>;
+    t[0xC2] = op_bit_mod::<0>;
+    t[0xD2] = op_bit_mod::<1>;
+    t[0xB2] = op_bit_mod::<2>;
+    t[0xA2] = op_mov_c_bit;
+    t[0x92] = op_mov_bit_c;
+    t[0x82] = op_cy_logic_bit::<false, false>;
+    t[0xB0] = op_cy_logic_bit::<false, true>;
+    t[0x72] = op_cy_logic_bit::<true, false>;
+    t[0xA0] = op_cy_logic_bit::<true, true>;
+    t[0x40] = op_j_cy::<true>;
+    t[0x50] = op_j_cy::<false>;
     t[0x20] = op_j_bit::<true, false>;
     t[0x30] = op_j_bit::<false, false>;
     t[0x10] = op_j_bit::<true, true>;
@@ -796,8 +857,10 @@ pub const fn build_opcode_table() -> [OpHandler; 256] {
     // 3. 转移、调用与 CJNE（33 条）
     bind_page_ops!(t, 0x01, op_ajmp);
     bind_page_ops!(t, 0x11, op_acall);
-    t[0x02] = op_ljmp;  t[0x12] = op_lcall;
-    t[0x22] = op_ret;   t[0x32] = op_reti;
+    t[0x02] = op_ljmp;
+    t[0x12] = op_lcall;
+    t[0x22] = op_ret;
+    t[0x32] = op_reti;
     t[0x60] = op_j_acc_zero::<true>;
     t[0x70] = op_j_acc_zero::<false>;
     t[0x80] = op_sjmp;
@@ -815,22 +878,32 @@ pub const fn build_opcode_table() -> [OpHandler; 256] {
     t[0xF5] = op_mov_direct_a;
 
     // 5. 旋转与累加器操作
-    t[0x03] = op_rr_a;  t[0x13] = op_rrc_a;
-    t[0x23] = op_rl_a;  t[0x33] = op_rlc_a;
+    t[0x03] = op_rr_a;
+    t[0x13] = op_rrc_a;
+    t[0x23] = op_rl_a;
+    t[0x33] = op_rlc_a;
     t[0xC4] = op_swap_a;
-    t[0xE4] = op_clr_a;  t[0xF4] = op_cpl_a;
+    t[0xE4] = op_clr_a;
+    t[0xF4] = op_cpl_a;
 
     // 6. XCH / XCHD
     t[0xC5] = op_xch_a_dir;
-    t[0xC6] = op_xch_a_ri::<0>;  t[0xC7] = op_xch_a_ri::<1>;   // XCH A,@R0/@R1
-    t[0xC8] = op_xch_a_rn::<0>;  t[0xC9] = op_xch_a_rn::<1>;
-    t[0xCA] = op_xch_a_rn::<2>;  t[0xCB] = op_xch_a_rn::<3>;
-    t[0xCC] = op_xch_a_rn::<4>;  t[0xCD] = op_xch_a_rn::<5>;
-    t[0xCE] = op_xch_a_rn::<6>;  t[0xCF] = op_xch_a_rn::<7>;
-    t[0xD6] = op_xchd_a_ri::<0>;  t[0xD7] = op_xchd_a_ri::<1>;
+    t[0xC6] = op_xch_a_ri::<0>;
+    t[0xC7] = op_xch_a_ri::<1>; // XCH A,@R0/@R1
+    t[0xC8] = op_xch_a_rn::<0>;
+    t[0xC9] = op_xch_a_rn::<1>;
+    t[0xCA] = op_xch_a_rn::<2>;
+    t[0xCB] = op_xch_a_rn::<3>;
+    t[0xCC] = op_xch_a_rn::<4>;
+    t[0xCD] = op_xch_a_rn::<5>;
+    t[0xCE] = op_xch_a_rn::<6>;
+    t[0xCF] = op_xch_a_rn::<7>;
+    t[0xD6] = op_xchd_a_ri::<0>;
+    t[0xD7] = op_xchd_a_ri::<1>;
 
     // 7. 堆栈
-    t[0xC0] = op_push;  t[0xD0] = op_pop;
+    t[0xC0] = op_push;
+    t[0xD0] = op_pop;
 
     // 8. 外部数据存储器（MOVX）与代码查表（MOVC）
     t[0xE0] = op_movx_a_dptr;
@@ -839,25 +912,29 @@ pub const fn build_opcode_table() -> [OpHandler; 256] {
     t[0xE3] = op_movx_a_ri::<1>;
     t[0xF2] = op_movx_ri_a::<0>;
     t[0xF3] = op_movx_ri_a::<1>;
-    t[0x93] = op_movc_a_a_dptr;  t[0x83] = op_movc_a_a_pc;
+    t[0x93] = op_movc_a_a_dptr;
+    t[0x83] = op_movc_a_a_pc;
 
     // 9. 内部数据传送（MOV 变体）
     t[0xE5] = op_mov_a_dir;
     bind_ri!(t, 0xE6, op_mov_a_ri);
-    bind_rn!(t, 0xE8, op_mov_a_rn);          // MOV A, R0-R7
+    bind_rn!(t, 0xE8, op_mov_a_rn); // MOV A, R0-R7
     bind_ri!(t, 0xF6, op_mov_ri_a);
-    bind_rn!(t, 0xF8, op_mov_rn_a);           // MOV R0-R7, A
+    bind_rn!(t, 0xF8, op_mov_rn_a); // MOV R0-R7, A
     t[0x85] = op_mov_dir_dir;
     t[0x90] = op_mov_dp_imm;
-    bind_rn!(t, 0xA8, op_mov_rn_dir);        // MOV R0-R7, direct
-    bind_ri!(t, 0x86, op_mov_dir_ri);        // MOV direct, @R0/@R1
-    bind_rn!(t, 0x88, op_mov_dir_rn);        // MOV direct, R0-R7
-    bind_ri!(t, 0xA6, op_mov_ri_dir);        // MOV @R0/@R1, direct
-    t[0x76] = op_mov_ri_imm::<0>;  t[0x77] = op_mov_ri_imm::<1>;  // MOV @R0/@R1, #imm
+    bind_rn!(t, 0xA8, op_mov_rn_dir); // MOV R0-R7, direct
+    bind_ri!(t, 0x86, op_mov_dir_ri); // MOV direct, @R0/@R1
+    bind_rn!(t, 0x88, op_mov_dir_rn); // MOV direct, R0-R7
+    bind_ri!(t, 0xA6, op_mov_ri_dir); // MOV @R0/@R1, direct
+    t[0x76] = op_mov_ri_imm::<0>;
+    t[0x77] = op_mov_ri_imm::<1>; // MOV @R0/@R1, #imm
 
     // 10. INC / DEC 族
-    t[0x04] = op_inc_a;  t[0x14] = op_dec_a;
-    t[0x05] = op_inc_dir;  t[0x15] = op_dec_dir;
+    t[0x04] = op_inc_a;
+    t[0x14] = op_dec_a;
+    t[0x05] = op_inc_dir;
+    t[0x15] = op_dec_dir;
     bind_ri!(t, 0x06, op_inc_ri);
     bind_ri!(t, 0x16, op_dec_ri);
     bind_rn!(t, 0x08, op_inc_rn);

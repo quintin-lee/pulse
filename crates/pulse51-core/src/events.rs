@@ -72,3 +72,9 @@ impl EventRingBuffer {
         self.dropped = 0;
     }
 }
+
+impl Default for EventRingBuffer {
+    fn default() -> Self {
+        Self::new()
+    }
+}

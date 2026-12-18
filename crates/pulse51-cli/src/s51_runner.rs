@@ -55,7 +55,9 @@ pub fn capture_s51(ihx_path: &Path, steps: usize) -> Result<Vec<TraceFrame>, Str
         .map_err(|e| format!("启动参考模拟器 {bin} 失败（请确认已安装 sdcc/ucsim）: {e}"))?;
 
     if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(script.as_bytes()).map_err(|e| e.to_string())?;
+        stdin
+            .write_all(script.as_bytes())
+            .map_err(|e| e.to_string())?;
     }
 
     let output = child.wait_with_output().map_err(|e| e.to_string())?;
@@ -95,9 +97,7 @@ fn parse_s51_stdout(out: &str) -> Result<Vec<TraceFrame>, String> {
             continue;
         }
 
-        let Some(f) = pending.as_mut() else {
-            continue
-        };
+        let Some(f) = pending.as_mut() else { continue };
 
         // R0..R7 裸 8 字节 dump 行（8 个 2 位十六进制 token，须先于 PC/键值解析）
         if !f.regs_set && is_bare_reg_dump(line) {

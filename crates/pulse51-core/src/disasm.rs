@@ -161,7 +161,11 @@ pub fn disasm_at(rom: &[u8; 65536], addr: u16) -> DisasmLine {
 
         // 位条件跳转 (JBC / JB / JNB)
         0x10 | 0x20 | 0x30 => {
-            let mn = match b0 { 0x10 => "JBC", 0x20 => "JB", _ => "JNB" };
+            let mn = match b0 {
+                0x10 => "JBC",
+                0x20 => "JB",
+                _ => "JNB",
+            };
             let t = rel_target(addr, 3, b2);
             target = Some(t);
             (3, mn, format!("{}, {t:04X}H", fmt_bit(b1)))
@@ -187,19 +191,27 @@ pub fn disasm_at(rom: &[u8; 65536], addr: u16) -> DisasmLine {
 
         // ORL / ANL / XRL direct 目标
         0x42 | 0x52 | 0x62 => {
-            let mn = match b0 >> 4 { 0x4 => "ORL", 0x5 => "ANL", _ => "XRL" };
+            let mn = match b0 >> 4 {
+                0x4 => "ORL",
+                0x5 => "ANL",
+                _ => "XRL",
+            };
             (2, mn, format!("{}, A", fmt_dir(b1)))
         }
         0x43 | 0x53 | 0x63 => {
-            let mn = match b0 >> 4 { 0x4 => "ORL", 0x5 => "ANL", _ => "XRL" };
+            let mn = match b0 >> 4 {
+                0x4 => "ORL",
+                0x5 => "ANL",
+                _ => "XRL",
+            };
             (3, mn, format!("{}, #{b2:02X}H", fmt_dir(b1)))
         }
 
         // INC / DEC 族
         // 旋转 / 累加器操作
-        0x03 => (1, "RR",  "A".into()),
+        0x03 => (1, "RR", "A".into()),
         0x13 => (1, "RRC", "A".into()),
-        0x23 => (1, "RL",  "A".into()),
+        0x23 => (1, "RL", "A".into()),
         0x33 => (1, "RLC", "A".into()),
         0xC4 => (1, "SWAP", "A".into()),
         0xE4 => (1, "CLR", "A".into()),
@@ -229,7 +241,11 @@ pub fn disasm_at(rom: &[u8; 65536], addr: u16) -> DisasmLine {
         0x85 => (3, "MOV", format!("{}, {}", fmt_dir(b2), fmt_dir(b1))),
         0x86..=0x87 => (2, "MOV", format!("{}, @R{}", fmt_dir(b1), b0 & 1)),
         0x88..=0x8F => (2, "MOV", format!("{}, R{}", fmt_dir(b1), b0 & 7)),
-        0x90 => (3, "MOV", format!("DPTR, #{:04X}H", ((b1 as u16) << 8) | (b2 as u16))),
+        0x90 => (
+            3,
+            "MOV",
+            format!("DPTR, #{:04X}H", ((b1 as u16) << 8) | (b2 as u16)),
+        ),
         0xA6..=0xA7 => (2, "MOV", format!("@R{}, {}", b0 & 1, fmt_dir(b1))),
         0xA8..=0xAF => (2, "MOV", format!("R{}, {}", b0 & 7, fmt_dir(b1))),
         0xE5 => (2, "MOV", format!("A, {}", fmt_dir(b1))),
@@ -294,10 +310,10 @@ pub fn disasm_at(rom: &[u8; 65536], addr: u16) -> DisasmLine {
         0xA2 => (2, "MOV", format!("C, {}", fmt_bit(b1))),
         0x92 => (2, "MOV", format!("{}, C", fmt_bit(b1))),
         // 位逻辑（CY 与位地址）
-        0x72 => (2, "ORL",  format!("C, {}", fmt_bit(b1))),
-        0xA0 => (2, "ORL",  format!("C, /{}", fmt_bit(b1))),
-        0x82 => (2, "ANL",  format!("C, {}", fmt_bit(b1))),
-        0xB0 => (2, "ANL",  format!("C, /{}", fmt_bit(b1))),
+        0x72 => (2, "ORL", format!("C, {}", fmt_bit(b1))),
+        0xA0 => (2, "ORL", format!("C, /{}", fmt_bit(b1))),
+        0x82 => (2, "ANL", format!("C, {}", fmt_bit(b1))),
+        0xB0 => (2, "ANL", format!("C, /{}", fmt_bit(b1))),
         0xC0 => (2, "PUSH", fmt_dir(b1)),
         0xD0 => (2, "POP", fmt_dir(b1)),
         0x84 => (1, "DIV", "AB".into()),
@@ -340,11 +356,11 @@ pub fn disasm_window_tsv(rom: &[u8; 65536], start_pc: u16, count: usize) -> Stri
     let mut out = String::with_capacity(lines.len() * 36);
     for l in lines {
         let mut hex_bytes = String::with_capacity(8);
-        for i in 0..(l.len as usize) {
+        for (i, &byte) in l.bytes.iter().take(l.len as usize).enumerate() {
             if i > 0 {
                 hex_bytes.push(' ');
             }
-            hex_bytes.push_str(&format!("{:02X}", l.bytes[i]));
+            hex_bytes.push_str(&format!("{:02X}", byte));
         }
         let tgt = l.target.map(|t| format!("{t:04X}")).unwrap_or_default();
         out.push_str(&format!(

@@ -13,15 +13,15 @@ pub const SCON_RI: u8 = 0x01;
 const RX_FIFO_CAP: usize = 64;
 
 pub struct UartState {
-    pub rx_buf: u8,              // 供 CPU 读 SBUF 的接收锁存器
+    pub rx_buf: u8, // 供 CPU 读 SBUF 的接收锁存器
     pub tx_active: bool,
-    pub tx_shift: u8,            // 当前正在发送的字节
-    pub tx_ovf_rem: u32,         // 距离发送完成还需多少次 Timer1 溢出（Mode 0/2 为 0）
-    pub tx_fixed_rem: u64,       // 距离发送完成还需多少机器周期（Mode 0/2 专用）
+    pub tx_shift: u8,      // 当前正在发送的字节
+    pub tx_ovf_rem: u32,   // 距离发送完成还需多少次 Timer1 溢出（Mode 0/2 为 0）
+    pub tx_fixed_rem: u64, // 距离发送完成还需多少机器周期（Mode 0/2 专用）
     pub rx_active: bool,
-    pub rx_shift: u8,            // 当前正在接收的字节
-    pub rx_ovf_rem: u32,         // 距离接收完成还需多少次 Timer1 溢出（Mode 0/2 为 0）
-    pub rx_fixed_rem: u64,       // 距离接收完成还需多少机器周期（Mode 0/2 专用）
+    pub rx_shift: u8,      // 当前正在接收的字节
+    pub rx_ovf_rem: u32,   // 距离接收完成还需多少次 Timer1 溢出（Mode 0/2 为 0）
+    pub rx_fixed_rem: u64, // 距离接收完成还需多少机器周期（Mode 0/2 专用）
 
     // 宿主机 -> 单片机的零堆分配接收队列
     rx_fifo: [u8; RX_FIFO_CAP],
@@ -90,7 +90,11 @@ impl Mcu {
             16u32
         } else {
             let smod = (self.sfr[(PCON - 0x80) as usize] & PCON_SMOD) != 0;
-            if smod { 16u32 } else { 32u32 }
+            if smod {
+                16u32
+            } else {
+                32u32
+            }
         };
         Some(bits * ovf_per_bit)
     }
@@ -219,7 +223,8 @@ impl Mcu {
                 self.uart.tx_ovf_rem = 0;
                 self.sfr[(SCON - 0x80) as usize] |= SCON_TI;
                 let offset = (self.total_cycles - self.frame_start_cycle) as u32;
-                self.events.push(offset, EventKind::UartTx, 0, self.uart.tx_shift);
+                self.events
+                    .push(offset, EventKind::UartTx, 0, self.uart.tx_shift);
             } else {
                 self.uart.tx_ovf_rem -= ovf_count as u32;
             }
@@ -281,7 +286,7 @@ impl Mcu {
             let period = 65536 - rcap2;
             let t2_ticks = first_ovf + ((ovf_rem - 1) as u64) * period;
             // Timer 2 波特率模式每 12T 机器周期走 6 ticks，向上取整为机器周期
-            return Some(((t2_ticks + 5) / 6).max(1));
+            return Some(t2_ticks.div_ceil(6).max(1));
         }
 
         let tmod = self.sfr[(TMOD - 0x80) as usize];
@@ -322,18 +327,32 @@ impl Mcu {
         if self.uart.tx_active {
             if self.uart.tx_ovf_rem == 0 {
                 min_cycles = min_cycles.min(self.uart.tx_fixed_rem.max(1));
-            } else if let Some(c) = self.cycles_for_uart_ovfs(self.uart.tx_ovf_rem, self.is_timer2_tx_baud()) {
+            } else if let Some(c) =
+                self.cycles_for_uart_ovfs(self.uart.tx_ovf_rem, self.is_timer2_tx_baud())
+            {
                 min_cycles = min_cycles.min(c);
             }
         }
         if self.uart.rx_active {
             if self.uart.rx_ovf_rem == 0 {
                 min_cycles = min_cycles.min(self.uart.rx_fixed_rem.max(1));
-            } else if let Some(c) = self.cycles_for_uart_ovfs(self.uart.rx_ovf_rem, self.is_timer2_rx_baud()) {
+            } else if let Some(c) =
+                self.cycles_for_uart_ovfs(self.uart.rx_ovf_rem, self.is_timer2_rx_baud())
+            {
                 min_cycles = min_cycles.min(c);
             }
         }
 
-        if min_cycles == u64::MAX { None } else { Some(min_cycles) }
+        if min_cycles == u64::MAX {
+            None
+        } else {
+            Some(min_cycles)
+        }
+    }
+}
+
+impl Default for UartState {
+    fn default() -> Self {
+        Self::new()
     }
 }

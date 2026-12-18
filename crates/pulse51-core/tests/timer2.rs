@@ -6,9 +6,9 @@
 //! - Timer 2 as UART baud-rate generator (Mode 1, TX + RX)
 
 use pulse51_core::cpu::Mcu;
-use pulse51_core::memory::{ACC, IE, P1, PCON, SCON, SBUF, T2CON, RCAP2H, RCAP2L, TH2, TL2, TCON, TH1, TL1, TMOD};
+use pulse51_core::memory::{IE, PCON, RCAP2H, RCAP2L, SBUF, SCON, T2CON, TCON, TH2, TL2};
 use pulse51_core::timers::{
-    T2CON_TF2, T2CON_EXF2, T2CON_TR2, T2CON_CPRL, T2CON_RCLK, T2CON_TCLK, TCON_TR0, TCON_TF0,
+    T2CON_CPRL, T2CON_EXF2, T2CON_RCLK, T2CON_TCLK, T2CON_TF2, T2CON_TR2, TCON_TF0, TCON_TR0,
 };
 use pulse51_core::uart::{SCON_RI, SCON_TI};
 
@@ -32,7 +32,11 @@ fn timer2_mode2_auto_reload_sets_tf2() {
     mcu.sync_timers();
 
     let t2con = mcu.read_sfr(T2CON);
-    assert_ne!(t2con & T2CON_TF2, 0, "TF2 must be set after Timer 2 16-bit auto-reload overflow");
+    assert_ne!(
+        t2con & T2CON_TF2,
+        0,
+        "TF2 must be set after Timer 2 16-bit auto-reload overflow"
+    );
 }
 
 #[test]
@@ -54,8 +58,14 @@ fn timer2_auto_reload_advances_to_rcap2_plus_delta() {
 
     let tl2 = mcu.read_sfr(TL2);
     let th2 = mcu.read_sfr(TH2);
-    assert_eq!(tl2, 0xFF, "TL2 must be at 0xFF after RCAP2(0xFF00)+255 cycles");
-    assert_eq!(th2, 0xFF, "TH2 must be at 0xFF after RCAP2(0xFF00)+255 cycles");
+    assert_eq!(
+        tl2, 0xFF,
+        "TL2 must be at 0xFF after RCAP2(0xFF00)+255 cycles"
+    );
+    assert_eq!(
+        th2, 0xFF,
+        "TH2 must be at 0xFF after RCAP2(0xFF00)+255 cycles"
+    );
     assert_ne!(mcu.read_sfr(T2CON) & T2CON_TF2, 0, "TF2 must be set");
 }
 
@@ -73,7 +83,11 @@ fn timer2_16bit_count_mode_single_overflow() {
     mcu.sync_timers();
 
     let t2con = mcu.read_sfr(T2CON);
-    assert_ne!(t2con & T2CON_TF2, 0, "TF2 must be set after Timer 2 16-bit count overflow");
+    assert_ne!(
+        t2con & T2CON_TF2,
+        0,
+        "TF2 must be set after Timer 2 16-bit count overflow"
+    );
     // 16-bit non-reload mode wraps to 0 after overflow
     assert_eq!(mcu.read_sfr(TL2), 0);
     assert_eq!(mcu.read_sfr(TH2), 0);
@@ -93,7 +107,11 @@ fn timer2_irq_enters_vector_0x2b() {
     mcu.check_interrupts();
     assert_eq!(mcu.pc, 0x002B, "Timer 2 must vector to 0x002B");
     // TF2 is software-cleared (not hardware-cleared on entry)
-    assert_ne!(mcu.read_sfr(T2CON) & T2CON_TF2, 0, "TF2 must NOT be hardware-cleared on ISR entry");
+    assert_ne!(
+        mcu.read_sfr(T2CON) & T2CON_TF2,
+        0,
+        "TF2 must NOT be hardware-cleared on ISR entry"
+    );
 }
 
 #[test]
@@ -144,14 +162,25 @@ fn timer2_baud_gen_uart_tx_sets_ti() {
     mcu.write_sfr(SBUF, 0xAB);
 
     let target = mcu.next_event_cycle;
-    assert!(target > 0 && target < u64::MAX, "next_event_cycle must be scheduled");
+    assert!(
+        target > 0 && target < u64::MAX,
+        "next_event_cycle must be scheduled"
+    );
     assert!(target < 10_000, "Timer 2 runs at fosc/2 (6 ticks/cycle)");
 
     // Run enough cycles for TX to complete
     mcu.run_cycles(target - mcu.total_cycles + 1);
     let scon = mcu.read_sfr(SCON);
-    assert_ne!(scon & SCON_TI, 0, "TI must be set after UART TX complete (Timer 2 baud gen)");
-    assert_eq!(mcu.read_sfr(T2CON) & T2CON_TF2, 0, "Baud gen mode must NOT set TF2");
+    assert_ne!(
+        scon & SCON_TI,
+        0,
+        "TI must be set after UART TX complete (Timer 2 baud gen)"
+    );
+    assert_eq!(
+        mcu.read_sfr(T2CON) & T2CON_TF2,
+        0,
+        "Baud gen mode must NOT set TF2"
+    );
 }
 
 #[test]
@@ -171,11 +200,18 @@ fn timer2_baud_gen_uart_rx_sets_ri() {
 
     // RX requires 10 bits * 32 ovf/bit = 320 overflows = 320 * 256 = 81920 cycles.
     let target = mcu.next_event_cycle;
-    assert!(target > 0 && target < u64::MAX, "next_event_cycle must be scheduled for RX");
+    assert!(
+        target > 0 && target < u64::MAX,
+        "next_event_cycle must be scheduled for RX"
+    );
 
     mcu.run_cycles(target - mcu.total_cycles + 1);
     let scon = mcu.read_sfr(SCON);
-    assert_ne!(scon & SCON_RI, 0, "RI must be set after UART RX complete (Timer 2 baud gen)");
+    assert_ne!(
+        scon & SCON_RI,
+        0,
+        "RI must be set after UART RX complete (Timer 2 baud gen)"
+    );
     assert_eq!(mcu.read_sfr(SBUF), b'Z', "SBUF must read the received byte");
 }
 
@@ -191,7 +227,11 @@ fn timer2_baud_gen_not_active_when_neither_tx_nor_rx() {
     mcu.write_sfr(T2CON, T2CON_TR2 | T2CON_TCLK);
 
     // No TX/RX active → no UART event scheduled
-    assert_eq!(mcu.next_event_cycle, u64::MAX, "No UART event when TX/RX idle");
+    assert_eq!(
+        mcu.next_event_cycle,
+        u64::MAX,
+        "No UART event when TX/RX idle"
+    );
 }
 
 // ── Timer 2 high-priority preemption ───────────────────────────────────
@@ -213,5 +253,8 @@ fn timer2_high_priority_preempts_low_priority() {
 
     mcu.check_interrupts();
     // T2 (high) must preempt T0 (low): PC → 0x002B
-    assert_eq!(mcu.pc, 0x002B, "High-priority T2 must preempt low-priority T0 ISR");
+    assert_eq!(
+        mcu.pc, 0x002B,
+        "High-priority T2 must preempt low-priority T0 ISR"
+    );
 }
