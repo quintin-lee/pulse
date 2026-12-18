@@ -1,6 +1,6 @@
 use crate::cpu::Mcu;
 use crate::events::EventKind;
-use crate::memory::{PCON, SCON, TH1, TL1, TMOD};
+use crate::memory::{PCON, RCAP2H, RCAP2L, SCON, TH1, TL1, TMOD};
 
 pub const PCON_SMOD: u8 = 0x80;
 pub const SCON_REN: u8 = 0x10;
@@ -161,17 +161,10 @@ impl Mcu {
         }
     }
 
-    /// 计算下一次 UART TX 或 RX 完成还需多少机器周期（供 next_event_cycle 调度）
+    /// 计算下一次 UART TX 或 RX 完成还需多少机器周期（供 next_event_cycle 调度）。
+    /// UART Mode 1/3 可由 Timer 1（Mode 2）或 8052 Timer 2（16 位自动重装）驱动。
     pub fn cycles_until_uart_event(&self) -> Option<u64> {
         if !self.uart.tx_active && !self.uart.rx_active {
-            return None;
-        }
-        // UART Mode 1/3 依赖 Timer 1 运行在 Mode 2
-        if !self.is_timer_running(1) {
-            return None;
-        }
-        let t1_mode = (self.sfr[(TMOD - 0x80) as usize] >> 4) & 0x03;
-        if t1_mode != 2 {
             return None;
         }
 
@@ -184,6 +177,28 @@ impl Mcu {
         }
         if min_ovf == 0 {
             return Some(0);
+        }
+
+        // 8052：若 Timer 2 作为波特率发生器（TCLK|RCLK=1），用其 16 位周期计算
+        if self.is_timer2_baud_gen() {
+            let rcap2l = self.sfr[(RCAP2L - 0x80) as usize] as u64;
+            let rcap2h = self.sfr[(RCAP2H - 0x80) as usize] as u64;
+            let rcap2 = ((rcap2h as u64) << 8) | rcap2l;
+            let tl2 = self.sfr[(crate::memory::TL2 - 0x80) as usize] as u64;
+            let th2 = self.sfr[(crate::memory::TH2 - 0x80) as usize] as u64;
+            let cur = ((th2 as u64) << 8) | tl2;
+            let first_ovf = 65536 - cur;
+            let period = 65536 - rcap2; // 恒在 1..=65536
+            return Some(first_ovf + ((min_ovf - 1) as u64) * period);
+        }
+
+        // 经典 8051：UART Mode 1/3 依赖 Timer 1 运行在 Mode 2
+        if !self.is_timer_running(1) {
+            return None;
+        }
+        let t1_mode = (self.sfr[(TMOD - 0x80) as usize] >> 4) & 0x03;
+        if t1_mode != 2 {
+            return None;
         }
 
         let tl1 = self.sfr[(TL1 - 0x80) as usize] as u64;

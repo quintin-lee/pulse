@@ -31,6 +31,11 @@ fn fmt_dir(addr: u8) -> String {
         IE => "IE".into(),
         P3 => "P3".into(),
         IP => "IP".into(),
+        T2CON => "T2CON".into(),
+        RCAP2L => "RCAP2L".into(),
+        RCAP2H => "RCAP2H".into(),
+        TL2 => "TL2".into(),
+        TH2 => "TH2".into(),
         PSW => "PSW".into(),
         ACC => "ACC".into(),
         B => "B".into(),
@@ -58,6 +63,12 @@ fn fmt_bit(bit: u8) -> String {
         0xAD => "ET1".into(), // IE bit 5 = 0x20
         0xAE => "ES".into(),  // IE bit 6 = 0x40
         0xAF => "EA".into(),  // IE bit 7 = 0x80
+        0xC8 => "TR2".into(), // T2CON bit 0 = 0x01
+        0xC9 => "T2C".into(), // T2CON bit 2 = 0x04
+        0xCA => "RCLK".into(),// T2CON bit 4 = 0x10
+        0xCB => "TCLK".into(),// T2CON bit 5 = 0x20
+        0xCC => "TF2".into(), // T2CON bit 7 = 0x80
+        0xCD => "EXF2".into(),// T2CON bit 6 = 0x40
         0xD7 => "CY".into(),
         _ => format!("{bit:02X}H"),
     }
