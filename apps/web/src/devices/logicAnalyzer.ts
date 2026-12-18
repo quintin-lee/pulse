@@ -14,6 +14,8 @@ export interface LogicAnalyzerConfig {
   width?: number;
   height?: number;
   windowCycles?: number; // 视口宽度对应的机器周期数（默认 10,000 ≈ 10.8ms @11.0592MHz）
+  clockHz?: number;
+  cyclesPerMachine?: number;
 }
 
 const CHANNEL_COLORS = [
@@ -21,8 +23,15 @@ const CHANNEL_COLORS = [
   "#a78bfa", "#2dd4bf", "#fb923c", "#f472b6",
 ];
 
+interface CtrlBtnRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  label: string;
+}
+
 const CTRL_BAR_H = 28; // 控制条高度
-const BTN_W = 30;
 
 // 用于 handlePointerDown 中测量文本宽度的离屏 2D 上下文
 let _btnCtx: CanvasRenderingContext2D | null = null;
@@ -56,6 +65,8 @@ export class LogicAnalyzerDevice implements VirtualDevice {
       width: config.width ?? 520,
       height: config.height ?? 192,
       windowCycles: config.windowCycles ?? 10_000,
+      clockHz: config.clockHz ?? 11_059_200,
+      cyclesPerMachine: config.cyclesPerMachine ?? 12,
     };
     this.id = this.cfg.id;
     this.windowCycles = this.cfg.windowCycles;
@@ -68,6 +79,15 @@ export class LogicAnalyzerDevice implements VirtualDevice {
     this.triggerChannel = null;
     this.hoverX = -1;
     this.hoverY = -1;
+  }
+
+  /** 动态切换采集端口（0..3 对应 P0..P3） */
+  public setPort(port: number) {
+    this.cfg.port = port & 3;
+    this.history = [];
+    this.latestCycle = 0;
+    this.triggerChannel = null;
+    this.frozen = false;
   }
 
   /** 支持滚轮缩放时间轴（500 周期 .. 200,000 周期） */
@@ -106,75 +126,93 @@ export class LogicAnalyzerDevice implements VirtualDevice {
     this.hoverY = cy;
   }
 
-  /** 控制条按钮点击检测（canvas 逻辑像素坐标）。返回 true 表示命中按钮。 */
-  public handlePointerDown(cx: number, cy: number): boolean {
-    const { x, y, width } = this.cfg;
-    const barY = y + 8 + 2;
-    const barH = CTRL_BAR_H - 4;
-    if (cy < barY || cy > barY + barH) return false;
-    if (cx < x + 4 || cx > x + width - 4) return false;
-
-    const ctx2 = getBtnCtx();
-    ctx2.font = "11px ui-monospace, monospace";
-    let bx = x + 10;
+  /** 控制条统一步调布局（绘制与点击命中共用，保证像素对齐） */
+  private computeControlLayout(ctx: CanvasRenderingContext2D, x: number, ctrlY: number) {
+    ctx.font = "11px ui-monospace, monospace";
+    const bgY = ctrlY + 2;
+    const cy = bgY + (CTRL_BAR_H - 4) / 2;
     const gap = 6;
+    let bx = x + 10;
+
+    const pushBox = (label: string, padX: number): CtrlBtnRect => {
+      const w = ctx.measureText(label).width + padX;
+      const rect: CtrlBtnRect = { x: bx, y: cy - 9, w, h: 18, label };
+      bx += w + gap;
+      return rect;
+    };
+
+    const portBtn = pushBox(`P${this.cfg.port}`, 10);
 
     const trigLabel = this.triggerChannel !== null
       ? `TRIG P${this.cfg.port}.${this.triggerChannel}`
       : this.frozen ? "FROZEN" : "ARMED";
-    bx += ctx2.measureText(trigLabel).width + gap;
+    const trigPos = { x: bx, y: cy, label: trigLabel };
+    bx += ctx.measureText(trigLabel).width + gap;
 
     const edgeLabel = this.triggerEdge === "rising" ? "↑Rising" : "↓Falling";
-    const edgeStart = bx;
-    bx += ctx2.measureText(edgeLabel).width + gap;
+    const edgeBtn = pushBox(edgeLabel, 4);
 
-    // 按钮组
-    const hitBtn = (label: string): boolean => {
-      const tw = ctx2.measureText(label).width;
-      if (cx >= bx && cx <= bx + tw + 10) {
-        bx += tw + 10 + gap;
-        return true;
-      }
-      bx += tw + 10 + gap;
-      return false;
+    const armBtn = pushBox("Arm", 10);
+    const freezeBtn = pushBox("Freeze", 10);
+    const resumeBtn = pushBox("Resume", 10);
+
+    bx += 4;
+    const zoomOutBtn = pushBox("−", 8);
+    const zoomInBtn = pushBox("+", 8);
+
+    return {
+      bgY,
+      cy,
+      portBtn,
+      trigPos,
+      edgeBtn,
+      armBtn,
+      freezeBtn,
+      resumeBtn,
+      zoomOutBtn,
+      zoomInBtn,
+      infoX: bx,
     };
+  }
 
-    if (hitBtn("Arm")) {
+  /** 控制条按钮点击检测（canvas 逻辑像素坐标）。返回 true 表示命中按钮。 */
+  public handlePointerDown(cx: number, cy: number): boolean {
+    const { x, y, width } = this.cfg;
+    const ctrlY = y + 8;
+    const barY = ctrlY + 2;
+    const barH = CTRL_BAR_H - 4;
+    if (cy < barY || cy > barY + barH) return false;
+    if (cx < x + 4 || cx > x + width - 4) return false;
+
+    const layout = this.computeControlLayout(getBtnCtx(), x, ctrlY);
+    const hit = (r: CtrlBtnRect) => cx >= r.x && cx <= r.x + r.w && cy >= r.y && cy <= r.y + r.h;
+
+    if (hit(layout.portBtn)) {
+      this.setPort((this.cfg.port + 1) & 3);
+      return true;
+    }
+    if (hit(layout.armBtn)) {
       if (this.triggerChannel === null) this.armTrigger(0, this.triggerEdge);
       else this.armTrigger((this.triggerChannel + 1) % 8, this.triggerEdge);
       return true;
     }
-    if (hitBtn("Freeze")) {
+    if (hit(layout.freezeBtn)) {
       this.freeze();
       return true;
     }
-    if (hitBtn("Resume")) {
+    if (hit(layout.resumeBtn)) {
       this.resume();
       return true;
     }
-
-    // 缩放按钮
-    bx += 4;
-    const hitZoom = (label: string): boolean => {
-      const tw = ctx2.measureText(label).width;
-      if (cx >= bx && cx <= bx + tw + 8) {
-        bx += tw + 8 + gap;
-        return true;
-      }
-      bx += tw + 8 + gap;
-      return false;
-    };
-    if (hitZoom("−")) {
+    if (hit(layout.zoomOutBtn)) {
       this.zoomStep(-1);
       return true;
     }
-    if (hitZoom("+")) {
+    if (hit(layout.zoomInBtn)) {
       this.zoomStep(1);
       return true;
     }
-
-    // 点击边沿标签切换边沿
-    if (cx >= edgeStart && cx <= edgeStart + ctx2.measureText(edgeLabel).width) {
+    if (hit(layout.edgeBtn)) {
       this.triggerEdge = this.triggerEdge === "rising" ? "falling" : "rising";
       return true;
     }
@@ -337,95 +375,94 @@ export class LogicAnalyzerDevice implements VirtualDevice {
     ctx.restore();
   }
 
-  /** 轻量控制条：触发通道/边沿选择 + Arm/Freeze/Resume + 缩放按钮 + 状态标签 */
+  /** 轻量控制条：端口切换 + 触发通道/边沿选择 + Arm/Freeze/Resume + 缩放按钮 + 状态标签 */
   private renderControlBar(ctx: CanvasRenderingContext2D, x: number, y: number, w: number) {
-    const bgY = y + 2;
+    const layout = this.computeControlLayout(ctx, x, y);
+
     ctx.fillStyle = "#1e2430";
     ctx.beginPath();
-    ctx.roundRect(x + 4, bgY, w - 8, CTRL_BAR_H - 4, 6);
+    ctx.roundRect(x + 4, layout.bgY, w - 8, CTRL_BAR_H - 4, 6);
     ctx.fill();
 
-    const cy = bgY + (CTRL_BAR_H - 4) / 2;
-    let bx = x + 10;
-    const gap = 6;
-
-    // 触发通道选择（0..7，点击循环切换）
     ctx.font = "11px ui-monospace, monospace";
-    ctx.textAlign = "left";
     ctx.textBaseline = "middle";
-    const trigLabel = this.triggerChannel !== null
-      ? `TRIG P${this.cfg.port}.${this.triggerChannel}`
-      : this.frozen ? "FROZEN" : "ARMED";
+
+    // 端口切换按钮
+    ctx.fillStyle = "#0f172a";
+    ctx.beginPath();
+    ctx.roundRect(layout.portBtn.x, layout.portBtn.y, layout.portBtn.w, layout.portBtn.h, 4);
+    ctx.fill();
+    ctx.strokeStyle = "#38bdf8";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(layout.portBtn.x, layout.portBtn.y, layout.portBtn.w, layout.portBtn.h);
+    ctx.fillStyle = "#38bdf8";
+    ctx.textAlign = "center";
+    ctx.fillText(layout.portBtn.label, layout.portBtn.x + layout.portBtn.w / 2, layout.cy);
+
+    // 状态标签
+    ctx.textAlign = "left";
     ctx.fillStyle = this.triggerChannel !== null ? "#fbbf24" : this.frozen ? "#ef4444" : "#34d399";
-    ctx.fillText(trigLabel, bx, cy);
-    bx += ctx.measureText(trigLabel).width + gap;
+    ctx.fillText(layout.trigPos.label, layout.trigPos.x, layout.trigPos.y);
 
     // 边沿选择
-    const edgeLabel = this.triggerEdge === "rising" ? "↑Rising" : "↓Falling";
     ctx.fillStyle = "#94a3b8";
-    ctx.fillText(edgeLabel, bx, cy);
-    bx += ctx.measureText(edgeLabel).width + gap;
+    ctx.textAlign = "center";
+    ctx.fillText(layout.edgeBtn.label, layout.edgeBtn.x + layout.edgeBtn.w / 2, layout.cy);
 
-    // 按钮组
-    const drawBtn = (label: string, active: boolean, color: string) => {
-      const tw = ctx.measureText(label).width;
+    const drawBtn = (rect: CtrlBtnRect, active: boolean, color: string) => {
       ctx.fillStyle = active ? color : "#0f172a";
       ctx.beginPath();
-      ctx.roundRect(bx, cy - 9, tw + 10, 18, 4);
+      ctx.roundRect(rect.x, rect.y, rect.w, rect.h, 4);
       ctx.fill();
       ctx.fillStyle = active ? "#fff" : "#94a3b8";
-      ctx.fillText(label, bx + 5, cy);
-      bx += tw + 10 + gap;
+      ctx.textAlign = "center";
+      ctx.fillText(rect.label, rect.x + rect.w / 2, layout.cy);
     };
-    drawBtn("Arm", !this.frozen && this.triggerChannel !== null, "#3b82f6");
-    drawBtn("Freeze", this.frozen, "#ef4444");
-    drawBtn("Resume", this.frozen, "#22c55e");
+    drawBtn(layout.armBtn, !this.frozen && this.triggerChannel !== null, "#3b82f6");
+    drawBtn(layout.freezeBtn, this.frozen, "#ef4444");
+    drawBtn(layout.resumeBtn, this.frozen, "#22c55e");
 
-    // 缩放按钮
-    bx += 4;
-    const drawZoom = (label: string, color: string) => {
-      const tw = ctx.measureText(label).width;
+    const drawZoom = (rect: CtrlBtnRect, color: string) => {
       ctx.fillStyle = "#0f172a";
       ctx.beginPath();
-      ctx.roundRect(bx, cy - 9, tw + 8, 18, 4);
+      ctx.roundRect(rect.x, rect.y, rect.w, rect.h, 4);
       ctx.fill();
       ctx.strokeStyle = color;
       ctx.lineWidth = 1;
-      ctx.strokeRect(bx, cy - 9, tw + 8, 18);
+      ctx.strokeRect(rect.x, rect.y, rect.w, rect.h);
       ctx.fillStyle = color;
       ctx.textAlign = "center";
-      ctx.fillText(label, bx + (tw + 8) / 2, cy);
-      ctx.textAlign = "left";
-      bx += tw + 8 + gap;
+      ctx.fillText(rect.label, rect.x + rect.w / 2, layout.cy);
     };
-    drawZoom("−", "#38bdf8");
-    drawZoom("+", "#38bdf8");
+    drawZoom(layout.zoomOutBtn, "#38bdf8");
+    drawZoom(layout.zoomInBtn, "#38bdf8");
 
     // 窗口周期标签
+    ctx.textAlign = "left";
     ctx.fillStyle = "#64748b";
     ctx.font = "10px ui-monospace, monospace";
-    const wLabel = `${(this.windowCycles).toLocaleString()} cys`;
-    ctx.fillText(wLabel, bx, cy);
+    const wLabel = `${this.windowCycles.toLocaleString()} cys`;
+    ctx.fillText(wLabel, layout.infoX, layout.cy);
   }
 
-  /** 鼠标悬停十字光标：显示 Δcycles / Δms */
+  /** 鼠标悬停十字光标：显示 cycles + 等效 ms，并在靠近边缘时自动翻转防裁切 */
   private renderCrosshair(
     ctx: CanvasRenderingContext2D,
     plotX: number, plotW: number,
     waveY: number, waveH: number,
-    toX: (cycle: number) => number,
-    viewStart: number, viewEnd: number,
+    _toX: (cycle: number) => number,
+    viewStart: number, _viewEnd: number,
   ) {
     if (this.hoverX < 0 || this.hoverY < 0) return;
-    // 将 canvas 坐标转换为控件内部坐标
-    const relX = this.hoverX; // 已经是 canvas 内部坐标
+    const relX = this.hoverX;
     const relY = this.hoverY;
 
-    // 仅当悬停在波形区内
     if (relX < plotX || relX > plotX + plotW) return;
     if (relY < waveY || relY > waveY + waveH) return;
 
     const cycleAtHover = viewStart + ((relX - plotX) / plotW) * this.windowCycles;
+    const { clockHz, cyclesPerMachine } = this.cfg;
+    const ms = clockHz > 0 ? (cycleAtHover * cyclesPerMachine * 1000) / clockHz : 0;
 
     // 垂直线
     ctx.strokeStyle = "rgba(56,189,248,0.7)";
@@ -443,18 +480,28 @@ export class LogicAnalyzerDevice implements VirtualDevice {
     ctx.lineTo(plotX + plotW, relY);
     ctx.stroke();
 
-    // 周期标签
+    // 周期 + 等效毫秒标签（边界自动翻转）
     ctx.font = "10px ui-monospace, monospace";
     ctx.textAlign = "left";
     ctx.textBaseline = "bottom";
-    const label = `t=${Math.round(cycleAtHover)} cys`;
+    const label = `t=${Math.round(cycleAtHover)} cys (${ms.toFixed(2)} ms)`;
     const lw = ctx.measureText(label).width;
+    const boxW = lw + 8;
+    const boxH = 14;
+    let boxX = relX + 4;
+    if (boxX + boxW > plotX + plotW) {
+      boxX = Math.max(plotX + 2, relX - boxW - 4);
+    }
+    let boxY = relY - boxH - 2;
+    if (boxY < waveY + 6) {
+      boxY = Math.min(waveY + waveH - boxH - 2, relY + 4);
+    }
     ctx.fillStyle = "#0f172a";
-    ctx.fillRect(relX + 4, relY - 14, lw + 8, 14);
+    ctx.fillRect(boxX, boxY, boxW, boxH);
     ctx.strokeStyle = "#38bdf8";
     ctx.lineWidth = 1;
-    ctx.strokeRect(relX + 4, relY - 14, lw + 8, 14);
+    ctx.strokeRect(boxX, boxY, boxW, boxH);
     ctx.fillStyle = "#38bdf8";
-    ctx.fillText(label, relX + 8, relY - 2);
+    ctx.fillText(label, boxX + 4, boxY + boxH - 2);
   }
 }

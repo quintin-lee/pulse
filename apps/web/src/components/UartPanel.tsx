@@ -106,6 +106,7 @@ interface Props {
   backend: SimulatorBackend;
   snapshot: CpuSnapshot | null;
   clockHz: number;
+  onTxBytes?: (count: number) => void;
 }
 
 interface UartEntry {
@@ -115,7 +116,7 @@ interface UartEntry {
   text?: string;
 }
 
-export default function UartPanel({ backend, snapshot, clockHz }: Props) {
+export default function UartPanel({ backend, snapshot, clockHz, onTxBytes }: Props) {
   /** 按收发时间顺序合并存储 TX 与 RX 记录 */
   const [entries, setEntries] = useState<UartEntry[]>([]);
   const nextIdRef = useRef(1);
@@ -144,11 +145,14 @@ export default function UartPanel({ backend, snapshot, clockHz }: Props) {
   }, []);
 
   /** 接入 backend.onUartTx（挂载时注册，卸载时注销） */
+  const onTxBytesRef = useRef(onTxBytes);
+  onTxBytesRef.current = onTxBytes;
   useEffect(() => {
     const prev = backend.onUartTx;
     backend.onUartTx = (_text: string, rawBytes: Uint8Array) => {
       appendEntry({ dir: "tx", raw: new Uint8Array(rawBytes) });
       setTxBytes((n) => n + rawBytes.length);
+      onTxBytesRef.current?.(rawBytes.length);
       prev?.(_text, rawBytes);
     };
     return () => {

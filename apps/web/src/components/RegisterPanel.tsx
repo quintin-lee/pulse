@@ -8,6 +8,7 @@ const SFR = {
   TL0: 0x0a, TL1: 0x0b, TH0: 0x0c, TH1: 0x0d,
   SCON: 0x18, SBUF: 0x19,
   IE: 0x28, IP: 0x38,
+  T2CON: 0x48, RCAP2L: 0x4a, RCAP2H: 0x4b, TL2: 0x4c, TH2: 0x4d,
   PSW: 0x50, ACC: 0x60, B: 0x70,
 } as const;
 
@@ -24,6 +25,11 @@ const SFR_WATCH: Array<{ name: string; off: number; editable: boolean }> = [
   { name: "SCON", off: SFR.SCON, editable: true },
   { name: "IE", off: SFR.IE, editable: true },
   { name: "IP", off: SFR.IP, editable: true },
+  { name: "T2CON", off: SFR.T2CON, editable: true },
+  { name: "RCAP2H", off: SFR.RCAP2H, editable: true },
+  { name: "RCAP2L", off: SFR.RCAP2L, editable: true },
+  { name: "TH2", off: SFR.TH2, editable: true },
+  { name: "TL2", off: SFR.TL2, editable: true },
 ];
 
 /** 速度倍率档位（0.1x ~ 5x） */
@@ -157,16 +163,27 @@ export default function RegisterPanel({
 
   const psw = snapshot.sfr[SFR.PSW];
   const rs = (psw >> 3) & 0x03;
-  const pswBits = [
-    { label: "CY", on: (psw & 0x80) !== 0 },
-    { label: "AC", on: (psw & 0x40) !== 0 },
-    { label: "F0", on: (psw & 0x20) !== 0 },
-    { label: "RS1", on: (psw & 0x10) !== 0 },
-    { label: "RS0", on: (psw & 0x08) !== 0 },
-    { label: "OV", on: (psw & 0x04) !== 0 },
-    { label: "-", on: false },
-    { label: "P", on: (psw & 0x01) !== 0 },
+  const pswBits: Array<{ label: string; on: boolean; mask: number | null }> = [
+    { label: "CY", on: (psw & 0x80) !== 0, mask: 0x80 },
+    { label: "AC", on: (psw & 0x40) !== 0, mask: 0x40 },
+    { label: "F0", on: (psw & 0x20) !== 0, mask: 0x20 },
+    { label: "RS1", on: (psw & 0x10) !== 0, mask: 0x10 },
+    { label: "RS0", on: (psw & 0x08) !== 0, mask: 0x08 },
+    { label: "OV", on: (psw & 0x04) !== 0, mask: 0x04 },
+    { label: "-", on: false, mask: null },
+    { label: "P", on: (psw & 0x01) !== 0, mask: null },
   ];
+
+  const togglePswBit = (bitMask: number | null) => {
+    if (running || bitMask === null) return;
+    backend.writeRegisterOrMem(1, 0xd0, (psw ^ bitMask) & 0xff);
+    void backend
+      .fetchSnapshot()
+      .then((snap) => {
+        onSnapshotRefresh?.(snap);
+      })
+      .catch(() => {});
+  };
 
   const totalCycles = Number(snapshot.totalCycles);
   const clockHz = backend.clockHz;
@@ -264,9 +281,36 @@ export default function RegisterPanel({
             <span style={{ color: "#94a3b8" }}>SP</span>
             {regFlash("SP", hex(snapshot.sfr[SFR.SP]))}
           </div>
-          <div style={{ display: "flex", justifyContent: "space-between", gridColumn: "1 / -1" }}>
+          <div
+            onDblClick={() =>
+              startEdit(
+                "DPTR",
+                (v) => {
+                  backend.writeRegisterOrMem(1, 0x83, (v >> 8) & 0xff);
+                  backend.writeRegisterOrMem(1, 0x82, v & 0xff);
+                },
+                0xffff,
+              )
+            }
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              gridColumn: "1 / -1",
+              cursor: running ? "default" : "pointer",
+            }}
+            title="双击编辑 DPTR (0000–FFFF)"
+          >
             <span style={{ color: "#94a3b8" }}>DPTR ({hex(snapshot.sfr[SFR.DPH])}:{hex(snapshot.sfr[SFR.DPL])})</span>
-            {regFlash("DPL", hex(dptr, 4))}
+            <span style={{
+              display: "inline-block",
+              minWidth: 56,
+              padding: "1px 6px",
+              borderRadius: 4,
+              background: changed.has("DPH") || changed.has("DPL") ? "rgba(234,179,8,0.25)" : "transparent",
+              color: changed.has("DPH") || changed.has("DPL") ? "#facc15" : "#e2e8f0",
+              fontVariantNumeric: "tabular-nums",
+              transition: "background 0.2s",
+            }}>{hex(dptr, 4)}</span>
           </div>
         </div>
       </div>
@@ -277,19 +321,29 @@ export default function RegisterPanel({
           PSW {regFlash("PSW", hex(psw))} · 组{rs}
         </div>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(8, 1fr)", gap: 3 }}>
-          {pswBits.map((b) => (
-            <div key={b.label} style={{
-              textAlign: "center",
-              padding: "4px 0",
-              borderRadius: 4,
-              fontSize: 11,
-              background: b.on ? "rgba(59,130,246,0.25)" : "#161b22",
-              color: b.on ? "#60a5fa" : "#64748b",
-            }}>
-              <div>{b.label}</div>
-              <div style={{ fontWeight: 600 }}>{b.on ? 1 : 0}</div>
-            </div>
-          ))}
+          {pswBits.map((b) => {
+            const clickable = !running && b.mask !== null;
+            return (
+              <div
+                key={b.label}
+                onClick={() => clickable && togglePswBit(b.mask)}
+                title={b.mask !== null ? "暂停态点击切换位" : "只读奇偶/保留位"}
+                style={{
+                  textAlign: "center",
+                  padding: "4px 0",
+                  borderRadius: 4,
+                  fontSize: 11,
+                  background: b.on ? "rgba(59,130,246,0.25)" : "#161b22",
+                  color: b.on ? "#60a5fa" : "#64748b",
+                  cursor: clickable ? "pointer" : "default",
+                  userSelect: "none",
+                }}
+              >
+                <div>{b.label}</div>
+                <div style={{ fontWeight: 600 }}>{b.on ? 1 : 0}</div>
+              </div>
+            );
+          })}
         </div>
       </div>
 
