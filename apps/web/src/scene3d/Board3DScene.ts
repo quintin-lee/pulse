@@ -1,0 +1,364 @@
+import * as THREE from "three";
+import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
+import type { LoadedBoard, LoadedDeviceEntry } from "../board/loader";
+import type { BoardConfig } from "../board/schema";
+import type { BuzzerDevice } from "../devices/buzzer";
+import type { At24c02Device, Ds1302Device, Ds18b20Device } from "../devices/busDevices";
+import type { DcMotorDevice } from "../devices/dcMotor";
+import type { DipSwitchDevice } from "../devices/dipSwitch";
+import type { Lcd1602Device } from "../devices/lcd1602";
+import type { LedArrayDevice } from "../devices/ledArray";
+import type { LedMatrixDevice } from "../devices/ledMatrix";
+import type { LogicAnalyzerDevice } from "../devices/logicAnalyzer";
+import type { MatrixKeypadDevice } from "../devices/matrixKeypad";
+import type { PushButtonsDevice } from "../devices/pushButtons";
+import type { RgbLedDevice } from "../devices/rgbLed";
+import type { RotaryEncoderDevice } from "../devices/rotaryEncoder";
+import type { SevenSeg4Device } from "../devices/sevenSeg4";
+import type { Shift595Device } from "../devices/shift595";
+import type { StepperDevice } from "../devices/stepper";
+import { SharedMaterials } from "./materials";
+import { buildPcbAndMcu } from "./pcbBuilder";
+import { boardDimensions, type Device3DWidget, type Interactable3D, type WidgetContext } from "./types";
+import {
+  buildBuzzer3D,
+  buildDipSwitch3D,
+  buildLcd16023D,
+  buildLedArray3D,
+  buildLogicAnalyzer3D,
+  buildMatrixKeypad3D,
+  buildPushButtons3D,
+  buildSevenSeg43D,
+} from "./widgetsBasic";
+import {
+  buildAt24c023D,
+  buildDcMotor3D,
+  buildDs13023D,
+  buildDs18b203D,
+  buildLedMatrix3D,
+  buildRgbLed3D,
+  buildRotaryEncoder3D,
+  buildShift5953D,
+  buildStepper3D,
+} from "./widgetsExtended";
+
+export type CameraPreset = "iso" | "top";
+
+function createWidget(entry: LoadedDeviceEntry, ctx: WidgetContext): Device3DWidget | null {
+  const { config, device } = entry;
+  switch (config.type) {
+    case "led-array":
+      return buildLedArray3D(config, device as LedArrayDevice, ctx);
+    case "seven-seg-4":
+      return buildSevenSeg43D(config, device as SevenSeg4Device, ctx);
+    case "lcd1602":
+      return buildLcd16023D(config, device as Lcd1602Device, ctx);
+    case "matrix-keypad":
+      return buildMatrixKeypad3D(config, device as MatrixKeypadDevice, ctx);
+    case "push-buttons":
+      return buildPushButtons3D(config, device as PushButtonsDevice, ctx);
+    case "dip-switch":
+      return buildDipSwitch3D(config, device as DipSwitchDevice, ctx);
+    case "buzzer":
+      return buildBuzzer3D(config, device as BuzzerDevice, ctx);
+    case "logic-analyzer":
+      return buildLogicAnalyzer3D(config, device as LogicAnalyzerDevice, ctx);
+    case "led-matrix-8x8":
+      return buildLedMatrix3D(config, device as LedMatrixDevice, ctx);
+    case "shift-595":
+      return buildShift5953D(config, device as Shift595Device, ctx);
+    case "stepper":
+      return buildStepper3D(config, device as StepperDevice, ctx);
+    case "rgb-led":
+      return buildRgbLed3D(config, device as RgbLedDevice, ctx);
+    case "dc-motor":
+      return buildDcMotor3D(config, device as DcMotorDevice, ctx);
+    case "rotary-encoder":
+      return buildRotaryEncoder3D(config, device as RotaryEncoderDevice, ctx);
+    case "ds18b20":
+      return buildDs18b203D(config, device as Ds18b20Device, ctx);
+    case "at24c02":
+      return buildAt24c023D(config, device as At24c02Device, ctx);
+    case "ds1302":
+      return buildDs13023D(config, device as Ds1302Device, ctx);
+  }
+}
+
+export class Board3DScene {
+  private renderer: THREE.WebGLRenderer;
+  private scene: THREE.Scene;
+  private camera: THREE.PerspectiveCamera;
+  private controls: OrbitControls;
+  private mats = new SharedMaterials();
+  private envRT: THREE.WebGLRenderTarget;
+  private boardGroup = new THREE.Group();
+  private widgets: Device3DWidget[] = [];
+  private interactables: Interactable3D[] = [];
+  private interactObjects: THREE.Object3D[] = [];
+  private objToInteractable = new Map<THREE.Object3D, Interactable3D>();
+  private pcbCleanup: (() => void) | null = null;
+  private currentBoardSize = { pcbW: 6, pcbD: 5 };
+
+  private raycaster = new THREE.Raycaster();
+  private ndc = new THREE.Vector2();
+  private activeDown: Interactable3D | null = null;
+  private rafId = 0;
+  private resizeObserver: ResizeObserver;
+  private disposed = false;
+
+  constructor(private container: HTMLElement) {
+    const w = Math.max(1, container.clientWidth);
+    const h = Math.max(1, container.clientHeight);
+
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setSize(w, h);
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.domElement.style.display = "block";
+    this.renderer.domElement.style.width = "100%";
+    this.renderer.domElement.style.height = "100%";
+    container.appendChild(this.renderer.domElement);
+
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color(0x0b0e14);
+
+    // 离线程序化室内反射环境（不依赖外部 HDR 网络请求）
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    const roomEnv = new RoomEnvironment();
+    this.envRT = pmrem.fromScene(roomEnv, 0.04);
+    this.scene.environment = this.envRT.texture;
+    roomEnv.dispose();
+    pmrem.dispose();
+
+    // 灯光布置：半球环境光 + 主暖色投影光 + 冷色轮廓背光
+    const hemi = new THREE.HemisphereLight(0xdbeafe, 0x1e293b, 0.6);
+    this.scene.add(hemi);
+
+    const key = new THREE.DirectionalLight(0xfff7ed, 1.55);
+    key.position.set(4.5, 7.5, 5.2);
+    key.castShadow = true;
+    key.shadow.mapSize.set(2048, 2048);
+    key.shadow.camera.near = 1;
+    key.shadow.camera.far = 24;
+    key.shadow.camera.left = -6;
+    key.shadow.camera.right = 6;
+    key.shadow.camera.top = 6;
+    key.shadow.camera.bottom = -6;
+    key.shadow.bias = -0.0006;
+    this.scene.add(key);
+
+    const rim = new THREE.DirectionalLight(0x60a5fa, 0.55);
+    rim.position.set(-5, 4, -5);
+    this.scene.add(rim);
+
+    this.scene.add(this.boardGroup);
+
+    this.camera = new THREE.PerspectiveCamera(38, w / h, 0.1, 60);
+    this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+    this.controls.enableDamping = true;
+    this.controls.dampingFactor = 0.08;
+    this.controls.maxPolarAngle = Math.PI * 0.48;
+    this.controls.minDistance = 2.0;
+    this.controls.maxDistance = 20;
+
+    this.setCameraPreset("iso");
+
+    // 绑定交互事件（capture 拦截滚轮以便在编码器/温度计/分析仪上操作而不缩放相机）
+    const dom = this.renderer.domElement;
+    dom.addEventListener("pointerdown", this.onPointerDown);
+    dom.addEventListener("pointermove", this.onPointerMove);
+    window.addEventListener("pointerup", this.onPointerUp);
+    dom.addEventListener("wheel", this.onWheel, { passive: false, capture: true });
+
+    this.resizeObserver = new ResizeObserver(() => this.handleResize());
+    this.resizeObserver.observe(container);
+
+    this.animate(0);
+  }
+
+  public setBoard(
+    board: LoadedBoard,
+    config: BoardConfig,
+    mcuLabel: string,
+    clockLabel: string,
+    resetCamera = true,
+  ) {
+    this.clearBoard();
+
+    const { pcbW, pcbD } = boardDimensions(config.canvas.width, config.canvas.height);
+    this.currentBoardSize = { pcbW, pcbD };
+
+    const pcb = buildPcbAndMcu(
+      config.canvas.width,
+      config.canvas.height,
+      config.name,
+      mcuLabel,
+      clockLabel,
+      this.mats,
+    );
+    this.boardGroup.add(pcb.group);
+    this.pcbCleanup = () => pcb.dispose();
+
+    const wctx: WidgetContext = {
+      boardW: config.canvas.width,
+      boardH: config.canvas.height,
+      syncInputs: board.syncInputs,
+      pollBusNow: board.pollBusNow,
+      mats: this.mats,
+    };
+
+    for (const entry of board.devices) {
+      const widget = createWidget(entry, wctx);
+      if (!widget) continue;
+      this.widgets.push(widget);
+      this.boardGroup.add(widget.group);
+      for (const inter of widget.interactables) {
+        this.interactables.push(inter);
+        this.interactObjects.push(inter.object);
+        inter.object.traverse((child) => {
+          this.objToInteractable.set(child, inter);
+        });
+      }
+    }
+
+    if (resetCamera) {
+      this.setCameraPreset("iso");
+    }
+  }
+
+  public setCameraPreset(preset: CameraPreset) {
+    const { pcbW, pcbD } = this.currentBoardSize;
+    const vFov = THREE.MathUtils.degToRad(this.camera.fov);
+    const aspect = Math.max(0.5, this.camera.aspect || 1.4);
+    const hFov = 2 * Math.atan(Math.tan(vFov * 0.5) * aspect);
+
+    // 根据舞台宽高比计算能完整包住整个 PCB 矩形的相机距离（含底栏提示留白）
+    const fitD = (pcbD * 0.5) / Math.tan(vFov * 0.5);
+    const fitW = (pcbW * 0.5) / Math.tan(hFov * 0.5);
+    const dist = Math.max(5.2, Math.max(fitD, fitW) * 1.18);
+
+    this.controls.target.set(0, 0, 0.04);
+    if (preset === "top") {
+      this.camera.position.set(0, dist * 1.05, 0.08);
+    } else {
+      // 3/4 斜视视角：稍微抬高俯仰并留出前方余量，确保 PCB 前后边沿均不被裁切
+      this.camera.position.set(0, dist * 0.78, dist * 0.74);
+    }
+    this.controls.update();
+  }
+
+  private clearBoard() {
+    this.activeDown = null;
+    this.controls.enabled = true;
+    for (const w of this.widgets) {
+      this.boardGroup.remove(w.group);
+      w.dispose();
+    }
+    this.widgets = [];
+    this.interactables = [];
+    this.interactObjects = [];
+    this.objToInteractable.clear();
+    if (this.pcbCleanup) {
+      this.pcbCleanup();
+      this.pcbCleanup = null;
+    }
+    while (this.boardGroup.children.length > 0) {
+      this.boardGroup.remove(this.boardGroup.children[0]);
+    }
+  }
+
+  private raycastHit(clientX: number, clientY: number): {
+    inter: Interactable3D;
+    uv?: THREE.Vector2;
+  } | null {
+    if (this.interactObjects.length === 0) return null;
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    this.ndc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    this.ndc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    this.raycaster.setFromCamera(this.ndc, this.camera);
+    const hits = this.raycaster.intersectObjects(this.interactObjects, true);
+    for (const hit of hits) {
+      let cur: THREE.Object3D | null = hit.object;
+      while (cur) {
+        const inter = this.objToInteractable.get(cur);
+        if (inter) return { inter, uv: hit.uv };
+        cur = cur.parent;
+      }
+    }
+    return null;
+  }
+
+  private onPointerDown = (e: PointerEvent) => {
+    if (e.button !== 0) return;
+    const hit = this.raycastHit(e.clientX, e.clientY);
+    if (!hit) return;
+    this.controls.enabled = false;
+    this.activeDown = hit.inter;
+    hit.inter.onDown?.(hit.uv);
+  };
+
+  private onPointerMove = (e: PointerEvent) => {
+    if (this.activeDown) return;
+    const hit = this.raycastHit(e.clientX, e.clientY);
+    this.renderer.domElement.style.cursor = hit ? "pointer" : "grab";
+  };
+
+  private onPointerUp = () => {
+    if (this.activeDown) {
+      this.activeDown.onUp?.();
+      this.activeDown = null;
+    }
+    this.controls.enabled = true;
+  };
+
+  private onWheel = (e: WheelEvent) => {
+    const hit = this.raycastHit(e.clientX, e.clientY);
+    if (hit?.inter.onWheel) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      hit.inter.onWheel(e.deltaY);
+    }
+  };
+
+  private handleResize() {
+    if (this.disposed) return;
+    const w = Math.max(1, this.container.clientWidth);
+    const h = Math.max(1, this.container.clientHeight);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h);
+  }
+
+  private animate = (timeMs: number) => {
+    if (this.disposed) return;
+    this.rafId = requestAnimationFrame(this.animate);
+    const nowSec = timeMs * 0.001;
+    for (const w of this.widgets) {
+      w.sync(nowSec);
+    }
+    this.controls.update();
+    this.renderer.render(this.scene, this.camera);
+  };
+
+  public dispose() {
+    this.disposed = true;
+    cancelAnimationFrame(this.rafId);
+    this.resizeObserver.disconnect();
+    const dom = this.renderer.domElement;
+    dom.removeEventListener("pointerdown", this.onPointerDown);
+    dom.removeEventListener("pointermove", this.onPointerMove);
+    window.removeEventListener("pointerup", this.onPointerUp);
+    dom.removeEventListener("wheel", this.onWheel, { capture: true });
+    this.clearBoard();
+    this.controls.dispose();
+    this.envRT.dispose();
+    this.mats.dispose();
+    this.renderer.dispose();
+    dom.remove();
+  }
+}
