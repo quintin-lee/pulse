@@ -50,6 +50,10 @@ interface Props {
   onJumpTo: (addr: number) => void;
   /** 手动跳转目标地址（非 null 时围绕该地址渲染而非当前 PC） */
   jumpAddr?: number | null;
+  /** ROM 地址 -> C 源码位置映射（双向联动） */
+  addrToLoc?: ReadonlyMap<number, { file: string; line: number }>;
+  /** 点击指令关联源码行时跳到源码面板对应行 */
+  onJumpToSource?: (file: string, line: number) => void;
 }
 
 export default function DisasmPanel({
@@ -62,6 +66,8 @@ export default function DisasmPanel({
   onClearBreakpoints,
   onJumpTo,
   jumpAddr,
+  addrToLoc,
+  onJumpToSource,
 }: Props) {
   const [rows, setRows] = useState<DisasmRow[]>([]);
   const [loading, setLoading] = useState(false);
@@ -176,6 +182,7 @@ export default function DisasmPanel({
               {rows.map((row) => {
                 const isCenter = row.addr === centerAddr;
                 const hasBp = breakpoints.has(row.addr);
+                const srcLoc = addrToLoc?.get(row.addr);
                 return (
                   <tr
                     key={row.addr}
@@ -231,6 +238,26 @@ export default function DisasmPanel({
                         </>
                       ) : (
                         <span style={{ color: "#94a3b8" }}>{row.operands}</span>
+                      )}
+                      {srcLoc && onJumpToSource && (
+                        <button
+                          type="button"
+                          onClick={() => onJumpToSource(srcLoc.file, srcLoc.line)}
+                          title={`跳转到 ${srcLoc.file}:${srcLoc.line}`}
+                          style={{
+                            marginLeft: 10,
+                            padding: "0 5px",
+                            borderRadius: 3,
+                            border: "1px solid #243041",
+                            background: "#11161f",
+                            color: "#64748b",
+                            fontSize: 10,
+                            fontFamily: "inherit",
+                            cursor: "pointer",
+                          }}
+                        >
+                          {srcLoc.file}:{srcLoc.line}
+                        </button>
                       )}
                     </td>
                   </tr>
