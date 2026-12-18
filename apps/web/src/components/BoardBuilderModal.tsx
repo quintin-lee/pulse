@@ -111,6 +111,8 @@ export default function BoardBuilderModal({
   const [viewMode, setViewMode] = useState<"visual" | "json">("visual");
   const [jsonText, setJsonText] = useState("");
   const [jsonError, setJsonError] = useState<string | null>(null);
+  const [pinListDraft, setPinListDraft] = useState("");
+  const [draggingDevice, setDraggingDevice] = useState(false);
 
   const stageRef = useRef<HTMLDivElement>(null);
   const importRef = useRef<HTMLInputElement>(null);
@@ -141,6 +143,47 @@ export default function BoardBuilderModal({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, onClose]);
+
+  useEffect(() => {
+    if (!draggingDevice) return;
+    const onMove = (e: PointerEvent) => {
+      const drag = dragRef.current;
+      if (!drag) return;
+      const dx = (e.clientX - drag.startClientX) / drag.scale;
+      const dy = (e.clientY - drag.startClientY) / drag.scale;
+      setDraft((prev) => {
+        const nx = Math.max(0, Math.min(prev.canvas.width - 40, Math.round((drag.origX + dx) / 8) * 8));
+        const ny = Math.max(0, Math.min(prev.canvas.height - 30, Math.round((drag.origY + dy) / 8) * 8));
+        return {
+          ...prev,
+          devices: prev.devices.map((d, i) => (i === drag.idx ? { ...d, x: nx, y: ny } : d)),
+        };
+      });
+    };
+    const onUp = () => {
+      dragRef.current = null;
+      setDraggingDevice(false);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+  }, [draggingDevice]);
+
+  const currentSelDev = draft.devices[selectedIdx];
+  useEffect(() => {
+    if (!currentSelDev) {
+      setPinListDraft("");
+      return;
+    }
+    if (currentSelDev.type === "push-buttons") {
+      setPinListDraft(currentSelDev.pins.buttons.join(", "));
+    } else if (currentSelDev.type === "dip-switch") {
+      setPinListDraft(currentSelDev.pins.switches.join(", "));
+    }
+  }, [selectedIdx, currentSelDev?.id, currentSelDev?.type]);
 
   const validation = useMemo(() => {
     try {
@@ -180,6 +223,21 @@ export default function BoardBuilderModal({
     setDraft((prev) => {
       const nextDevices = prev.devices.filter((_, i) => i !== selectedIdx);
       setSelectedIdx(Math.max(0, Math.min(selectedIdx, nextDevices.length - 1)));
+      return { ...prev, devices: nextDevices };
+    });
+  };
+
+  const duplicateSelected = () => {
+    if (!selectedDev) return;
+    setDraft((prev) => {
+      const copy = structuredClone(selectedDev);
+      let n = 2;
+      while (prev.devices.some((d) => d.id === `${selectedDev.id}_${n}`)) n++;
+      copy.id = `${selectedDev.id}_${n}`;
+      copy.x = Math.min(prev.canvas.width - 40, selectedDev.x + 16);
+      copy.y = Math.min(prev.canvas.height - 30, selectedDev.y + 16);
+      const nextDevices = [...prev.devices, copy];
+      setSelectedIdx(nextDevices.length - 1);
       return { ...prev, devices: nextDevices };
     });
   };
@@ -439,18 +497,6 @@ export default function BoardBuilderModal({
             >
               <div
                 ref={stageRef}
-                onPointerMove={(e) => {
-                  const drag = dragRef.current;
-                  if (!drag) return;
-                  const dx = (e.clientX - drag.startClientX) / drag.scale;
-                  const dy = (e.clientY - drag.startClientY) / drag.scale;
-                  const nx = Math.max(0, Math.min(draft.canvas.width - 40, Math.round((drag.origX + dx) / 8) * 8));
-                  const ny = Math.max(0, Math.min(draft.canvas.height - 30, Math.round((drag.origY + dy) / 8) * 8));
-                  updateDevice(drag.idx, (d) => ({ ...d, x: nx, y: ny }));
-                }}
-                onPointerUp={() => {
-                  dragRef.current = null;
-                }}
                 style={{
                   position: "relative",
                   width: Math.round(draft.canvas.width * scale),
@@ -490,6 +536,7 @@ export default function BoardBuilderModal({
                           origY: dev.y,
                           scale,
                         };
+                        setDraggingDevice(true);
                       }}
                       style={{
                         position: "absolute",
@@ -669,6 +716,34 @@ export default function BoardBuilderModal({
                           ])}
                         />
                       </FieldRow>
+                      <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12 }}>
+                        <input
+                          type="checkbox"
+                          checked={selectedDev.props?.segActiveHigh ?? true}
+                          onChange={(e) =>
+                            updateDevice(selectedIdx, (d) =>
+                              d.type === "seven-seg-4"
+                                ? { ...d, props: { ...d.props, segActiveHigh: e.currentTarget.checked } }
+                                : d,
+                            )
+                          }
+                        />
+                        <span>段选高电平有效 (segActiveHigh)</span>
+                      </label>
+                      <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12 }}>
+                        <input
+                          type="checkbox"
+                          checked={selectedDev.props?.digActiveLow ?? true}
+                          onChange={(e) =>
+                            updateDevice(selectedIdx, (d) =>
+                              d.type === "seven-seg-4"
+                                ? { ...d, props: { ...d.props, digActiveLow: e.currentTarget.checked } }
+                                : d,
+                            )
+                          }
+                        />
+                        <span>位选低电平有效 (digActiveLow)</span>
+                      </label>
                     </>
                   )}
 
@@ -707,30 +782,106 @@ export default function BoardBuilderModal({
                     </>
                   )}
 
+                  {selectedDev.type === "logic-analyzer" && (
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
+                      <FieldRow label="宽度 (px)">
+                        <input
+                          type="number"
+                          min={180}
+                          max={1200}
+                          step={10}
+                          value={selectedDev.props?.width ?? 420}
+                          onInput={(e) => {
+                            const width = Math.max(180, Number(e.currentTarget.value) || 420);
+                            updateDevice(selectedIdx, (d) =>
+                              d.type === "logic-analyzer"
+                                ? { ...d, props: { ...d.props, width } }
+                                : d,
+                            );
+                          }}
+                          style={inputStyle("100%")}
+                        />
+                      </FieldRow>
+                      <FieldRow label="高度 (px)">
+                        <input
+                          type="number"
+                          min={100}
+                          max={600}
+                          step={10}
+                          value={selectedDev.props?.height ?? 160}
+                          onInput={(e) => {
+                            const height = Math.max(100, Number(e.currentTarget.value) || 160);
+                            updateDevice(selectedIdx, (d) =>
+                              d.type === "logic-analyzer"
+                                ? { ...d, props: { ...d.props, height } }
+                                : d,
+                            );
+                          }}
+                          style={inputStyle("100%")}
+                        />
+                      </FieldRow>
+                    </div>
+                  )}
+
                   {selectedDev.type === "buzzer" && (
-                    <FieldRow label="驱动引脚">
-                      <DarkSelect
-                        width="100%"
-                        value={selectedDev.pins.pin}
-                        onChange={(pin) =>
-                          updateDevice(selectedIdx, (d) =>
-                            d.type === "buzzer" ? { ...d, pins: { pin: pin as PinName } } : d,
-                          )
-                        }
-                        options={ALL_PINS.map((p) => ({ value: p, label: p }))}
-                      />
-                    </FieldRow>
+                    <>
+                      <FieldRow label="驱动引脚">
+                        <DarkSelect
+                          width="100%"
+                          value={selectedDev.pins.pin}
+                          onChange={(pin) =>
+                            updateDevice(selectedIdx, (d) =>
+                              d.type === "buzzer" ? { ...d, pins: { pin: pin as PinName } } : d,
+                            )
+                          }
+                          options={ALL_PINS.map((p) => ({ value: p, label: p }))}
+                        />
+                      </FieldRow>
+                      <FieldRow label="蜂鸣器类型">
+                        <DarkSelect
+                          width="100%"
+                          value={selectedDev.props?.type ?? "passive"}
+                          onChange={(t) =>
+                            updateDevice(selectedIdx, (d) =>
+                              d.type === "buzzer"
+                                ? { ...d, props: { ...d.props, type: t as "passive" | "active" } }
+                                : d,
+                            )
+                          }
+                          options={[
+                            { value: "passive", label: "无源 (PWM/方波变频)" },
+                            { value: "active", label: "有源 (电平触发固定音)" },
+                          ]}
+                        />
+                      </FieldRow>
+                      <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12 }}>
+                        <input
+                          type="checkbox"
+                          checked={selectedDev.props?.muted ?? true}
+                          onChange={(e) =>
+                            updateDevice(selectedIdx, (d) =>
+                              d.type === "buzzer"
+                                ? { ...d, props: { ...d.props, muted: e.currentTarget.checked } }
+                                : d,
+                            )
+                          }
+                        />
+                        <span>默认静音 (点击板卡可切换)</span>
+                      </label>
+                    </>
                   )}
 
                   {selectedDev.type === "push-buttons" && (
                     <FieldRow label="按键引脚列表 (逗号分隔)">
                       <input
-                        value={selectedDev.pins.buttons.join(",")}
-                        onChange={(e) => {
-                          const list = e.currentTarget.value
+                        value={pinListDraft}
+                        onInput={(e) => {
+                          const raw = e.currentTarget.value;
+                          setPinListDraft(raw);
+                          const list = raw
                             .split(",")
                             .map((s) => s.trim())
-                            .filter(Boolean) as PinName[];
+                            .filter((s): s is PinName => /^P[0-3]\.[0-7]$/.test(s));
                           if (list.length > 0) {
                             updateDevice(selectedIdx, (d) =>
                               d.type === "push-buttons" ? { ...d, pins: { buttons: list } } : d,
@@ -745,12 +896,14 @@ export default function BoardBuilderModal({
                   {selectedDev.type === "dip-switch" && (
                     <FieldRow label="拨码引脚列表 (逗号分隔)">
                       <input
-                        value={selectedDev.pins.switches.join(",")}
-                        onChange={(e) => {
-                          const list = e.currentTarget.value
+                        value={pinListDraft}
+                        onInput={(e) => {
+                          const raw = e.currentTarget.value;
+                          setPinListDraft(raw);
+                          const list = raw
                             .split(",")
                             .map((s) => s.trim())
-                            .filter(Boolean) as PinName[];
+                            .filter((s): s is PinName => /^P[0-3]\.[0-7]$/.test(s));
                           if (list.length > 0) {
                             updateDevice(selectedIdx, (d) =>
                               d.type === "dip-switch" ? { ...d, pins: { switches: list } } : d,
@@ -762,14 +915,24 @@ export default function BoardBuilderModal({
                     </FieldRow>
                   )}
 
-                  <button
-                    type="button"
-                    className="btn btn-danger btn-sm"
-                    style={{ marginTop: 6 }}
-                    onClick={deleteSelected}
-                  >
-                    删除选中外设
-                  </button>
+                  <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      style={{ flex: 1 }}
+                      onClick={duplicateSelected}
+                    >
+                      复制外设
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-danger btn-sm"
+                      style={{ flex: 1 }}
+                      onClick={deleteSelected}
+                    >
+                      删除外设
+                    </button>
+                  </div>
                 </>
               )}
             </div>
@@ -789,7 +952,9 @@ export default function BoardBuilderModal({
           }}
         >
           <div style={{ fontSize: 12, flex: 1, minWidth: 0 }}>
-            {!validation.ok ? (
+            {jsonError ? (
+              <span style={{ color: "#fca5a5" }}>JSON 错误: {jsonError}</span>
+            ) : !validation.ok ? (
               <span style={{ color: "#fca5a5" }}>配置错误: {validation.error}</span>
             ) : validation.warnings.length > 0 ? (
               <span style={{ color: "#fbbf24" }}>

@@ -117,6 +117,7 @@ export default function LogicAnalyzerDrawer({
   const [cursorB, setCursorB] = useState<number | null>(null);
   const [hoverX, setHoverX] = useState<number | null>(null);
   const [canvasSize, setCanvasSize] = useState({ w: 600, h: 160 });
+  const [localTick, setLocalTick] = useState(0);
 
   const panRef = useRef<{ startX: number; startOffset: number; moved: boolean } | null>(null);
 
@@ -245,10 +246,11 @@ export default function LogicAnalyzerDrawer({
       ctx.lineTo(w, top + rowH + 0.5);
       ctx.stroke();
 
-      // 左侧通道标签
+      // 左侧通道标签（当前触发源显示琥珀色指示点）
+      const isTrigPin = ch.id === trigPinId;
       ctx.fillStyle = ch.color;
       ctx.font = "bold 11px ui-monospace, SFMono-Regular, Menlo, monospace";
-      ctx.fillText(ch.id, 8, midY - (rowH >= 28 ? 5 : 0));
+      ctx.fillText(isTrigPin ? `${ch.id} ⚡` : ch.id, 8, midY - (rowH >= 28 ? 5 : 0));
 
       const atts = pinMap.byPin.get(ch.id);
       if (rowH >= 28 && atts && atts.length > 0) {
@@ -257,11 +259,16 @@ export default function LogicAnalyzerDrawer({
         ctx.fillText(`${atts[0].shortTag}:${atts[0].role}`, 8, midY + 7);
       }
 
-      // 当前右侧末端电平显示
+      // 当前右侧末端电平与移除按钮 ×
       const curBit = capture.sampleBitAt(ch.port, ch.bit, endCycle);
       ctx.fillStyle = curBit ? "#4ade80" : "#64748b";
       ctx.font = "bold 10px ui-monospace, monospace";
-      ctx.fillText(String(curBit), GUTTER_W - 16, midY);
+      ctx.fillText(String(curBit), channels.length > 1 ? GUTTER_W - 28 : GUTTER_W - 16, midY);
+      if (channels.length > 1) {
+        ctx.fillStyle = "#475569";
+        ctx.font = "11px ui-sans-serif, system-ui, sans-serif";
+        ctx.fillText("×", GUTTER_W - 14, midY);
+      }
 
       // 波形轨迹
       const samples = capture.getPortSamples(ch.port);
@@ -353,17 +360,28 @@ export default function LogicAnalyzerDrawer({
     drawCursor(cursorA, "#38bdf8", "A");
     drawCursor(cursorB, "#fbbf24", "B");
 
-    // 悬停十字参考线
+    // 悬停十字参考线与时间戳读数
     if (hoverX !== null && hoverX >= GUTTER_W && hoverX <= w) {
       ctx.strokeStyle = "rgba(148, 163, 184, 0.35)";
       ctx.beginPath();
       ctx.moveTo(hoverX + 0.5, RULER_H);
       ctx.lineTo(hoverX + 0.5, h);
       ctx.stroke();
+
+      const hoverCyc = Math.round(startCycle + ((hoverX - GUTTER_W) / waveW) * span);
+      const hoverLabel = fmtDuration(hoverCyc, clockHz, cyclesPerMachine);
+      ctx.font = "10px ui-monospace, monospace";
+      const tw = ctx.measureText(hoverLabel).width + 8;
+      const bx = Math.min(w - tw - 2, Math.max(GUTTER_W + 2, hoverX + 4));
+      ctx.fillStyle = "rgba(15, 23, 42, 0.9)";
+      ctx.fillRect(bx, 3, tw, 15);
+      ctx.fillStyle = "#e2e8f0";
+      ctx.fillText(hoverLabel, bx + 4, RULER_H / 2);
     }
   }, [
     capture,
     revision,
+    localTick,
     channels,
     canvasSize,
     startCycle,
@@ -371,6 +389,7 @@ export default function LogicAnalyzerDrawer({
     clockHz,
     cyclesPerMachine,
     pinMap,
+    trigPinId,
     cursorA,
     cursorB,
     hoverX,
@@ -416,6 +435,7 @@ export default function LogicAnalyzerDrawer({
             } else {
               capture.freeze();
             }
+            setLocalTick((t) => t + 1);
           }}
         >
           {capture.frozen ? "恢复采集" : "冻结波形"}
@@ -429,6 +449,7 @@ export default function LogicAnalyzerDrawer({
             setViewEndOffset(0);
             setCursorA(null);
             setCursorB(null);
+            setLocalTick((t) => t + 1);
           }}
         >
           清空
@@ -472,6 +493,7 @@ export default function LogicAnalyzerDrawer({
             if (parsed) {
               capture.armTrigger(parsed.port, parsed.bit, trigEdge);
               setViewEndOffset(0);
+              setLocalTick((t) => t + 1);
             }
           }}
         >
@@ -617,11 +639,15 @@ export default function LogicAnalyzerDrawer({
             const rect = e.currentTarget.getBoundingClientRect();
             const px = e.clientX - rect.left;
             if (px < GUTTER_W) {
-              // 点击左侧某通道末尾可移除该通道
-              if (channels.length > 1) {
-                const idx = Math.floor((e.clientY - rect.top - RULER_H) / Math.max(20, (canvasSize.h - RULER_H) / channels.length));
-                if (idx >= 0 && idx < channels.length) {
+              const idx = Math.floor(
+                (e.clientY - rect.top - RULER_H) /
+                  Math.max(20, (canvasSize.h - RULER_H) / Math.max(1, channels.length)),
+              );
+              if (idx >= 0 && idx < channels.length) {
+                if (channels.length > 1 && px >= GUTTER_W - 22) {
                   toggleChannel(channels[idx].id);
+                } else {
+                  setTrigPinId(channels[idx].id);
                 }
               }
               return;
