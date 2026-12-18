@@ -1,13 +1,28 @@
 import { BoardRenderer } from "../devices/boardRenderer";
 import { BuzzerDevice } from "../devices/buzzer";
+import {
+  At24c02Device,
+  Ds1302Device,
+  Ds18b20Device,
+  localNaiveEpoch,
+  type BusDeviceBase,
+} from "../devices/busDevices";
+import { DcMotorDevice } from "../devices/dcMotor";
 import { DipSwitchDevice } from "../devices/dipSwitch";
 import { Lcd1602Device } from "../devices/lcd1602";
 import { LedArrayDevice } from "../devices/ledArray";
+import { LedMatrixDevice } from "../devices/ledMatrix";
 import { LogicAnalyzerDevice } from "../devices/logicAnalyzer";
 import { MatrixKeypadDevice } from "../devices/matrixKeypad";
 import { PushButtonsDevice } from "../devices/pushButtons";
+import { RgbLedDevice } from "../devices/rgbLed";
+import { RotaryEncoderDevice } from "../devices/rotaryEncoder";
 import { SevenSeg4Device } from "../devices/sevenSeg4";
+import { Shift595Device } from "../devices/shift595";
+import { StepperDevice } from "../devices/stepper";
 import {
+  busDeviceSpecLine,
+  isBusDevice,
   parsePin,
   parsePinRange,
   parsePort,
@@ -21,7 +36,20 @@ export interface BoardBackendHooks {
   setPortKeypadMask(port: number, mask: number): void;
   /** 将外部引脚电平写回 MCU（按位与合并后全量同步） */
   setPortIn(port: number, value: number): void;
+  /** 核心总线器件（DS18B20 / AT24C02 / DS1302）：替换全部器件，行顺序即索引 */
+  setBusDevices?(spec: string): void;
+  setBusDeviceParam?(index: number, key: string, value: number): void;
+  getBusDeviceState?(index: number): Promise<string>;
 }
+
+/** 可交互输入外设：对所拥有端口的 external_in 按位合并（AND） */
+interface PortInputSource {
+  ownedPorts(): number[];
+  portContribution(port: number): number;
+}
+
+/** 总线器件状态轮询间隔（ms） */
+const BUS_POLL_MS = 250;
 
 export interface LoadedBoard {
   renderer: BoardRenderer;
@@ -51,6 +79,19 @@ export function loadBoardFromConfig(
   const pushButtons: PushButtonsDevice[] = [];
   const dipSwitches: DipSwitchDevice[] = [];
   const buzzers: BuzzerDevice[] = [];
+  const encoders: RotaryEncoderDevice[] = [];
+  const busDevices: Array<{ index: number; dev: BusDeviceBase }> = [];
+  /** 需要晶振配置换算真实时间的外设 */
+  const clockAware: Array<{ setClockConfig(hz: number, cpm: number): void }> = [];
+  // syncPortInputs 在下方定义（函数声明提升），编码器等输入外设通过它回写端口
+  const requestSync = () => syncPortInputs();
+
+  // 总线器件必须先在核心中挂载，再创建前端显示对象（构造时会下发初始参数）
+  const busConfigs = config.devices.filter(isBusDevice);
+  backend.setBusDevices?.(busConfigs.map(busDeviceSpecLine).join("\n"));
+  const busHooks = (index: number) => ({
+    setParam: (key: string, value: number) => backend.setBusDeviceParam?.(index, key, value),
+  });
 
   for (const dev of config.devices) {
     switch (dev.type) {
@@ -180,6 +221,100 @@ export function loadBoardFromConfig(
         renderer.addDevice(buzz);
         break;
       }
+
+      case "led-matrix-8x8":
+        renderer.addDevice(
+          new LedMatrixDevice({
+            id: dev.id,
+            rowPort: parsePort(dev.pins.rows),
+            colPort: parsePort(dev.pins.cols),
+            rowActiveHigh: dev.props?.rowActiveHigh,
+            colActiveLow: dev.props?.colActiveLow,
+            color: dev.props?.color,
+            x: dev.x,
+            y: dev.y,
+          }),
+        );
+        break;
+
+      case "shift-595":
+        renderer.addDevice(
+          new Shift595Device({
+            id: dev.id,
+            ...dev.pins,
+            activeLow: dev.props?.activeLow,
+            color: dev.props?.color,
+            x: dev.x,
+            y: dev.y,
+          }),
+        );
+        break;
+
+      case "stepper": {
+        const st = new StepperDevice({
+          id: dev.id,
+          pins: [dev.pins.a, dev.pins.b, dev.pins.c, dev.pins.d],
+          activeHigh: dev.props?.activeHigh,
+          stepsPerRev: dev.props?.stepsPerRev,
+          clockHz: config.mcu.clockHz,
+          cyclesPerMachine,
+          x: dev.x,
+          y: dev.y,
+        });
+        clockAware.push(st);
+        renderer.addDevice(st);
+        break;
+      }
+
+      case "rgb-led":
+        renderer.addDevice(
+          new RgbLedDevice({ id: dev.id, ...dev.pins, commonAnode: dev.props?.commonAnode, x: dev.x, y: dev.y }),
+        );
+        break;
+
+      case "dc-motor": {
+        const motor = new DcMotorDevice({
+          id: dev.id,
+          pwm: dev.pins.pwm,
+          dir: dev.pins.dir,
+          activeHigh: dev.props?.activeHigh,
+          maxRpm: dev.props?.maxRpm,
+          clockHz: config.mcu.clockHz,
+          cyclesPerMachine,
+          x: dev.x,
+          y: dev.y,
+        });
+        clockAware.push(motor);
+        renderer.addDevice(motor);
+        break;
+      }
+
+      case "rotary-encoder": {
+        const enc = new RotaryEncoderDevice({ id: dev.id, ...dev.pins, x: dev.x, y: dev.y, requestSync });
+        encoders.push(enc);
+        renderer.addDevice(enc);
+        break;
+      }
+
+      case "ds18b20":
+      case "at24c02":
+      case "ds1302": {
+        const index = busConfigs.indexOf(dev);
+        const hooks = busHooks(index);
+        let bus: BusDeviceBase;
+        if (dev.type === "ds18b20") {
+          const tempMc = Math.round((dev.props?.tempC ?? 25) * 1000);
+          bus = new Ds18b20Device(dev.id, dev.x, dev.y, dev.pins.dq, hooks, tempMc);
+        } else if (dev.type === "at24c02") {
+          bus = new At24c02Device(dev.id, dev.x, dev.y, dev.pins.scl, dev.pins.sda, dev.props?.addr ?? 0, hooks);
+        } else {
+          bus = new Ds1302Device(dev.id, dev.x, dev.y, dev.pins.rst, dev.pins.sclk, dev.pins.io, hooks);
+          if (dev.props?.syncHostTime ?? true) hooks.setParam("epoch", localNaiveEpoch());
+        }
+        busDevices.push({ index, dev: bus });
+        renderer.addDevice(bus);
+        break;
+      }
     }
   }
 
@@ -220,6 +355,17 @@ export function loadBoardFromConfig(
     for (const bz of buzzers) {
       if (bz.handlePointerDown(px, py)) { dirty = true; break; }
     }
+    for (const enc of encoders) {
+      if (enc.onPointerDown(px, py)) { dirty = true; break; }
+    }
+    for (const { dev } of busDevices) {
+      if (dev.onPointerDown(px, py)) {
+        dirty = true;
+        // 参数写入后立即拉取一次状态，避免等待下一个轮询周期
+        void pollBusDevices();
+        break;
+      }
+    }
     if (dirty) renderer.renderOnly();
   };
   const onPointerMove = (e: PointerEvent) => {
@@ -246,9 +392,30 @@ export function loadBoardFromConfig(
         dirty = true;
       }
     }
+    for (const enc of encoders) {
+      if (enc.onPointerUp()) dirty = true;
+    }
     if (dirty) renderer.renderOnly();
   };
   const onWheel = (e: WheelEvent) => {
+    const rect = canvas.getBoundingClientRect();
+    const px = (e.clientX - rect.left) * (config.canvas.width / (rect.width || 1));
+    const py = (e.clientY - rect.top) * (config.canvas.height / (rect.height || 1));
+    // 编码器 / 温度传感器优先响应悬停在其上的滚轮，其余留给逻辑分析仪缩放
+    for (const enc of encoders) {
+      if (enc.onWheel(px, py, e.deltaY)) {
+        e.preventDefault();
+        renderer.renderOnly();
+        return;
+      }
+    }
+    for (const { dev } of busDevices) {
+      if (dev.onWheel(px, py, e.deltaY)) {
+        e.preventDefault();
+        renderer.renderOnly();
+        return;
+      }
+    }
     if (analyzers.length === 0) return;
     e.preventDefault();
     const factor = e.deltaY > 0 ? 1.25 : 0.8;
@@ -256,23 +423,44 @@ export function loadBoardFromConfig(
     renderer.renderOnly();
   };
 
+  /** 轮询核心内总线器件状态（暂停态也刷新，便于查看 EEPROM / RTC 内容） */
+  let disposed = false;
+  let polling = false;
+  async function pollBusDevices(): Promise<void> {
+    if (polling || disposed || !backend.getBusDeviceState) return;
+    polling = true;
+    try {
+      let changed = false;
+      for (const { index, dev } of busDevices) {
+        const text = await backend.getBusDeviceState(index);
+        if (disposed) return;
+        if (dev.applyState(text)) changed = true;
+      }
+      if (changed) renderer.renderOnly();
+    } catch {
+      // 后端切换或未实现时忽略
+    } finally {
+      polling = false;
+    }
+  }
+  const busTimer =
+    busDevices.length > 0 ? window.setInterval(() => void pollBusDevices(), BUS_POLL_MS) : null;
+  if (busDevices.length > 0) void pollBusDevices();
+
   /**
    * 按键组 / 拨码开关对所拥有端口的 external_in 按位合并（AND），
    * 松开按键或拨回开关后也必须显式回写 0xFF，恢复高电平。
    */
+  const inputSources: PortInputSource[] = [...pushButtons, ...dipSwitches, ...encoders];
   const ownedPorts = new Set<number>();
-  for (const pb of pushButtons) {
-    for (const port of pb.ownedPorts()) ownedPorts.add(port);
-  }
-  for (const ds of dipSwitches) {
-    for (const port of ds.ownedPorts()) ownedPorts.add(port);
+  for (const src of inputSources) {
+    for (const port of src.ownedPorts()) ownedPorts.add(port);
   }
 
   function syncPortInputs(): void {
     for (const port of ownedPorts) {
       let merged = 0xFF;
-      for (const pb of pushButtons) merged &= pb.portContribution(port);
-      for (const ds of dipSwitches) merged &= ds.portContribution(port);
+      for (const src of inputSources) merged &= src.portContribution(port);
       backend.setPortIn(port, merged);
     }
   }
@@ -298,9 +486,12 @@ export function loadBoardFromConfig(
     setClockConfig: (clockHz: number, cpm: number) => {
       for (const la of analyzers) la.setClockConfig(clockHz, cpm);
       for (const bz of buzzers) bz.setClockConfig(clockHz, cpm);
+      for (const dev of clockAware) dev.setClockConfig(clockHz, cpm);
       renderer.renderOnly();
     },
     dispose: () => {
+      disposed = true;
+      if (busTimer !== null) window.clearInterval(busTimer);
       canvas.removeEventListener("pointerdown", onPointerDown);
       canvas.removeEventListener("pointermove", onPointerMove);
       canvas.removeEventListener("pointerleave", onPointerLeave);
@@ -311,8 +502,10 @@ export function loadBoardFromConfig(
       for (const pb of pushButtons) pb.reset();
       for (const ds of dipSwitches) ds.reset();
       for (const bz of buzzers) bz.dispose();
+      for (const enc of encoders) enc.reset();
       // 切离当前板卡前释放由按键/拨码拉低的外部引脚，避免新板卡遗留低电平
       for (const port of ownedPorts) backend.setPortIn(port, 0xFF);
+      if (busDevices.length > 0) backend.setBusDevices?.("");
     },
   };
 }
