@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "preact/hooks";
+import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import type { CpuSnapshot, McuProfileInfo, SimulatorBackend } from "../backend/index";
 import { formatMemorySize } from "../backend/mcu";
 
@@ -59,6 +59,9 @@ export default function MemoryPanel({
   const [editingAddr, setEditingAddr] = useState<number | null>(null);
   const [editVal, setEditVal] = useState("");
   const [jumpAddr, setJumpAddr] = useState("");
+  const [highlightedAddr, setHighlightedAddr] = useState<number | null>(null);
+  const cancelEditRef = useRef(false);
+  const scrollBoxRef = useRef<HTMLDivElement>(null);
 
   const iramSize = mcuProfile?.iramSize ?? 256;
   const romSize = mcuProfile?.romSize ?? 65536;
@@ -119,15 +122,23 @@ export default function MemoryPanel({
   /** 单击字节编辑（仅暂停态） */
   const startEdit = useCallback((addr: number, currentByte: number) => {
     if (running) return;
+    cancelEditRef.current = false;
     setEditingAddr(addr);
     setEditVal(currentByte.toString(16).toUpperCase().padStart(2, "0"));
   }, [running]);
 
   const commitEdit = useCallback(async () => {
     if (editingAddr === null) return;
+    if (cancelEditRef.current) {
+      cancelEditRef.current = false;
+      setEditingAddr(null);
+      setEditVal("");
+      return;
+    }
     const v = parseInt(editVal, 16);
     if (Number.isNaN(v) || v < 0 || v > 0xff) {
       setEditingAddr(null);
+      setEditVal("");
       return;
     }
     const sp = space as MemSpace;
@@ -155,22 +166,30 @@ export default function MemoryPanel({
     }
   }, [editingAddr, editVal, space, page, backend, fetchPage, onSnapshotRefresh]);
 
-  /** 地址跳转 */
+  /** 地址跳转与高亮定位 */
   const handleJump = useCallback(() => {
     const raw = jumpAddr.trim().replace(/^0[xX]/i, "");
     const v = raw === "" ? 0 : parseInt(raw, 16);
     if (Number.isNaN(v) || v < 0) return;
+    let targetAddr = v;
     if (space === "iram") {
-      // IRAM 固定 0-255
+      targetAddr = Math.min(iramSize - 1, v);
       setPage(0);
     } else if (space === "sfr") {
+      targetAddr = Math.min(0xff, Math.max(0x80, v < 0x80 ? v + 0x80 : v));
       setPage(0);
     } else {
-      const pg = Math.min(Math.floor(v / PAGE_SIZE), maxPage);
+      targetAddr = Math.min(maxPage * PAGE_SIZE + PAGE_SIZE - 1, v);
+      const pg = Math.min(Math.floor(targetAddr / PAGE_SIZE), maxPage);
       setPage(pg);
     }
+    setHighlightedAddr(targetAddr);
     setJumpAddr("");
-  }, [jumpAddr, space, maxPage]);
+    requestAnimationFrame(() => {
+      const el = scrollBoxRef.current?.querySelector(`[data-mem-addr="${targetAddr}"]`);
+      if (el) (el as HTMLElement).scrollIntoView({ block: "center", behavior: "auto" });
+    });
+  }, [jumpAddr, space, iramSize, maxPage]);
 
   /** 当前显示数据 */
   let displayData: Uint8Array | null = null;
@@ -203,7 +222,7 @@ export default function MemoryPanel({
         {SPACES.map((sp) => (
           <button
             key={sp}
-            onClick={() => { setSpace(sp); setPage(0); }}
+            onClick={() => { setSpace(sp); setPage(0); setHighlightedAddr(null); setEditingAddr(null); }}
             style={{
               padding: "3px 8px",
               fontSize: 11,
@@ -219,57 +238,59 @@ export default function MemoryPanel({
         ))}
       </div>
 
-      {/* 页导航（XRAM/ROM）+ 地址跳转 */}
-      {(space === "xram" || space === "rom") && (
-        <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
-          <button
-            onClick={() => setPage((p) => Math.max(0, p - 1))}
-            disabled={page === 0}
-            style={{
-              padding: "2px 6px", fontSize: 11, background: "#334155",
-              color: page === 0 ? "#475569" : "#cbd5e1",
-              border: "none", borderRadius: 3, cursor: page === 0 ? "default" : "pointer",
-            }}
-          >
-            ◀ 上页
-          </button>
-          <span style={{ fontSize: 11, color: "#94a3b8" }}>
-            页 {page} / {maxPage}（{fmtAddr4(page * PAGE_SIZE)}–{fmtAddr4(page * PAGE_SIZE + 255)}）
-          </span>
-          <button
-            onClick={() => setPage((p) => Math.min(maxPage, p + 1))}
-            disabled={page >= maxPage}
-            style={{
-              padding: "2px 6px", fontSize: 11, background: "#334155",
-              color: page >= maxPage ? "#475569" : "#cbd5e1",
-              border: "none", borderRadius: 3, cursor: page >= maxPage ? "default" : "pointer",
-            }}
-          >
-            下页 ▶
-          </button>
-          <span style={{ marginLeft: "auto" }} />
-          <input
-            value={jumpAddr}
-            onChange={(e) => setJumpAddr(e.currentTarget.value)}
-            onKeyDown={(e) => e.key === "Enter" && handleJump()}
-            placeholder="hex addr"
-            style={{
-              width: 70, padding: "2px 6px", background: "#0b0d11",
-              border: "1px solid #334155", borderRadius: 3,
-              color: "#e2e8f0", fontSize: 11, fontFamily: "ui-monospace, monospace",
-            }}
-          />
-          <button
-            onClick={handleJump}
-            style={{
-              padding: "2px 8px", background: "#3b82f6", color: "#fff",
-              border: "none", borderRadius: 3, fontSize: 11, cursor: "pointer",
-            }}
-          >
-            Go
-          </button>
-        </div>
-      )}
+      {/* 页导航（XRAM/ROM）+ 地址跳转（全空间） */}
+      <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+        {(space === "xram" || space === "rom") && (
+          <>
+            <button
+              onClick={() => setPage((p) => Math.max(0, p - 1))}
+              disabled={page === 0}
+              style={{
+                padding: "2px 6px", fontSize: 11, background: "#334155",
+                color: page === 0 ? "#475569" : "#cbd5e1",
+                border: "none", borderRadius: 3, cursor: page === 0 ? "default" : "pointer",
+              }}
+            >
+              ◀ 上页
+            </button>
+            <span style={{ fontSize: 11, color: "#94a3b8" }}>
+              页 {page} / {maxPage}（{fmtAddr4(page * PAGE_SIZE)}–{fmtAddr4(page * PAGE_SIZE + 255)}）
+            </span>
+            <button
+              onClick={() => setPage((p) => Math.min(maxPage, p + 1))}
+              disabled={page >= maxPage}
+              style={{
+                padding: "2px 6px", fontSize: 11, background: "#334155",
+                color: page >= maxPage ? "#475569" : "#cbd5e1",
+                border: "none", borderRadius: 3, cursor: page >= maxPage ? "default" : "pointer",
+              }}
+            >
+              下页 ▶
+            </button>
+          </>
+        )}
+        <span style={{ marginLeft: "auto" }} />
+        <input
+          value={jumpAddr}
+          onChange={(e) => setJumpAddr(e.currentTarget.value)}
+          onKeyDown={(e) => e.key === "Enter" && handleJump()}
+          placeholder={space === "sfr" ? "80–FF" : "hex addr"}
+          style={{
+            width: 74, padding: "2px 6px", background: "#0b0d11",
+            border: "1px solid #334155", borderRadius: 3,
+            color: "#e2e8f0", fontSize: 11, fontFamily: "ui-monospace, monospace",
+          }}
+        />
+        <button
+          onClick={handleJump}
+          style={{
+            padding: "2px 8px", background: "#3b82f6", color: "#fff",
+            border: "none", borderRadius: 3, fontSize: 11, cursor: "pointer",
+          }}
+        >
+          Go
+        </button>
+      </div>
 
       {/* IRAM 特殊标记说明 */}
       {space === "iram" && (
@@ -298,6 +319,7 @@ export default function MemoryPanel({
 
       {/* 数据区（可滚动） */}
       <div
+        ref={scrollBoxRef}
         style={{
           overflowY: "auto",
           overflowX: "auto",
@@ -335,27 +357,46 @@ export default function MemoryPanel({
                 const cellAddr = row.addr + ci;
                 const isSp = isSpAddr(cellAddr);
                 const isR = isRBank(cellAddr);
+                const isJump = highlightedAddr !== null && cellAddr === highlightedAddr;
                 const isEditing = editingAddr !== null && cellAddr === editingAddr;
 
-                const bg = isSp
+                const bg = isEditing
+                  ? "rgba(239,68,68,0.25)"
+                  : isSp
                   ? "rgba(245,158,11,0.25)"
+                  : isJump
+                  ? "rgba(56,189,248,0.25)"
                   : isR
                   ? "rgba(59,130,246,0.18)"
-                  : isEditing
-                  ? "rgba(239,68,68,0.25)"
                   : "transparent";
 
-                const color = isSp ? "#f59e0b" : isR ? "#60a5fa" : isEditing ? "#ef4444" : "#e2e8f0";
+                const color = isEditing
+                  ? "#ef4444"
+                  : isSp
+                  ? "#f59e0b"
+                  : isJump
+                  ? "#38bdf8"
+                  : isR
+                  ? "#60a5fa"
+                  : "#e2e8f0";
 
                 if (isEditing) {
                   return (
                     <input
                       key={ci}
+                      data-mem-addr={cellAddr}
                       autoFocus
                       value={editVal}
                       onChange={(e) => setEditVal(e.currentTarget.value)}
-                      onBlur={commitEdit}
-                      onKeyDown={(e) => e.key === "Enter" && commitEdit()}
+                      onBlur={() => void commitEdit()}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") void commitEdit();
+                        else if (e.key === "Escape") {
+                          cancelEditRef.current = true;
+                          setEditingAddr(null);
+                          setEditVal("");
+                        }
+                      }}
                       style={{
                         width: 22, padding: "0 1px",
                         background: "#1e293b", border: "1px solid #ef4444",
@@ -378,6 +419,7 @@ export default function MemoryPanel({
                 return (
                   <span
                     key={ci}
+                    data-mem-addr={cellAddr}
                     onClick={() => canEdit && startEdit(cellAddr, byteVal)}
                     title={title}
                     style={{
@@ -386,6 +428,7 @@ export default function MemoryPanel({
                       background: bg,
                       color,
                       borderRadius: 2,
+                      outline: isJump ? "1px solid #38bdf8" : undefined,
                       cursor,
                       userSelect: "none",
                     }}

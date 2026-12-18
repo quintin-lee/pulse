@@ -154,13 +154,44 @@ export default function UartPanel({ backend, snapshot, clockHz, mcuProfile, onTx
     });
   }, []);
 
+  const appendTxChunk = useCallback((chunk: Uint8Array) => {
+    if (chunk.length === 0) return;
+    setEntries((prev) => {
+      const next = [...prev];
+      let offset = 0;
+      while (offset < chunk.length) {
+        const nlIdx = chunk.indexOf(0x0a, offset);
+        const end = nlIdx >= 0 ? nlIdx + 1 : chunk.length;
+        const slice = chunk.subarray(offset, end);
+        offset = end;
+
+        const last = next[next.length - 1];
+        if (
+          last &&
+          last.dir === "tx" &&
+          last.raw &&
+          last.raw[last.raw.length - 1] !== 0x0a &&
+          last.raw.length + slice.length <= 512
+        ) {
+          const merged = new Uint8Array(last.raw.length + slice.length);
+          merged.set(last.raw, 0);
+          merged.set(slice, last.raw.length);
+          next[next.length - 1] = { ...last, raw: merged };
+        } else {
+          next.push({ id: nextIdRef.current++, dir: "tx", raw: new Uint8Array(slice) });
+        }
+      }
+      return next.length > 500 ? next.slice(-500) : next;
+    });
+  }, []);
+
   /** 接入 backend.onUartTx（挂载时注册，卸载时注销） */
   const onTxBytesRef = useRef(onTxBytes);
   onTxBytesRef.current = onTxBytes;
   useEffect(() => {
     const prev = backend.onUartTx;
     backend.onUartTx = (_text: string, rawBytes: Uint8Array) => {
-      appendEntry({ dir: "tx", raw: new Uint8Array(rawBytes) });
+      appendTxChunk(rawBytes);
       setTxBytes((n) => n + rawBytes.length);
       onTxBytesRef.current?.(rawBytes.length);
       prev?.(_text, rawBytes);
@@ -168,7 +199,7 @@ export default function UartPanel({ backend, snapshot, clockHz, mcuProfile, onTx
     return () => {
       backend.onUartTx = prev;
     };
-  }, [backend, appendEntry]);
+  }, [backend, appendTxChunk]);
 
   /** 新数据到达时自动滚底 */
   useEffect(() => {
@@ -200,6 +231,7 @@ export default function UartPanel({ backend, snapshot, clockHz, mcuProfile, onTx
         setRxBytes((n) => n + bytes.length);
       } else {
         const payload = text + newline;
+        if (payload.length === 0) return;
         backend.sendUartText(payload);
         appendEntry({
           dir: "rx",
@@ -207,7 +239,7 @@ export default function UartPanel({ backend, snapshot, clockHz, mcuProfile, onTx
         });
         setRxBytes((n) => n + new TextEncoder().encode(payload).length);
       }
-      setHistory((h) => [...h, text]);
+      if (text !== "") setHistory((h) => [...h, text]);
       setHistIdx(-1);
       setInput("");
     },
@@ -219,7 +251,7 @@ export default function UartPanel({ backend, snapshot, clockHz, mcuProfile, onTx
     (e: KeyboardEvent) => {
       if (e.key === "Enter") {
         e.preventDefault();
-        if (input.trim() !== "") doSend(input);
+        if (input.trim() !== "" || (!sendHex && newline !== "none")) doSend(input);
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
         if (history.length === 0) return;
@@ -396,7 +428,7 @@ export default function UartPanel({ backend, snapshot, clockHz, mcuProfile, onTx
           ]}
         />
         <button
-          onClick={() => input.trim() !== "" && doSend(input)}
+          onClick={() => (input.trim() !== "" || (!sendHex && newline !== "none")) && doSend(input)}
           style={{
             padding: "4px 10px",
             background: "#22c55e",
