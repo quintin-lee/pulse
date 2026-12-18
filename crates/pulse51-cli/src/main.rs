@@ -9,7 +9,7 @@ use std::process::{self, Command};
 
 use pulse51_core::disasm::{disasm_at, disasm_window};
 use pulse51_core::memory::{ACC, B, DPH, DPL, IE, IP, PSW, SP};
-use pulse51_core::{EventKind, Mcu, RunStatus};
+use pulse51_core::{find_mcu_profile, EventKind, Mcu, RunStatus, MCU_PROFILES};
 
 fn main() {
     let args: Vec<String> = env::args().collect();
@@ -28,12 +28,34 @@ fn main() {
         Some("disasm") => {
             cmd_disasm(&args[2..]);
         }
+        Some("mcus") => {
+            cmd_mcus();
+        }
         _ => {
             println!("Usage:");
             println!("  pulse51-cli diff <firmware.c|firmware.ihx> [max_steps]");
-            println!("  pulse51-cli run <fw.ihx|fw.ihex> [--max-cycles N] [--uart-rx \"...\"]");
+            println!("  pulse51-cli run <fw.ihx|fw.ihex> [--mcu ID] [--max-cycles N] [--uart-rx \"...\"]");
             println!("  pulse51-cli disasm <fw.ihx|fw.ihex> [start_hex] [count]");
+            println!("  pulse51-cli mcus");
         }
+    }
+}
+
+fn cmd_mcus() {
+    println!(
+        "{:<16}  {:<20}  {:<4}  {:<8}  {:<8}  {:<8}",
+        "ID", "NAME", "MODE", "ROM", "IRAM", "XRAM"
+    );
+    for p in MCU_PROFILES {
+        println!(
+            "{:<16}  {:<20}  {:<4}  {:<8}  {:<8}  {:<8}",
+            p.id,
+            p.name,
+            p.clock_mode.as_str(),
+            p.rom_size,
+            p.iram_size,
+            p.xram_size
+        );
     }
 }
 
@@ -123,12 +145,17 @@ fn cmd_diff(firmware: &str, max_steps: usize) -> ! {
 
 fn cmd_run(args: &[String]) {
     let mut firmware: Option<String> = None;
+    let mut mcu_id: Option<String> = None;
     let mut max_cycles: u64 = 10_000_000;
     let mut uart_rx: Option<String> = None;
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--mcu" => {
+                i += 1;
+                mcu_id = args.get(i).cloned();
+            }
             "--max-cycles" => {
                 i += 1;
                 max_cycles = args
@@ -159,7 +186,9 @@ fn cmd_run(args: &[String]) {
     let fw_path = match firmware {
         Some(p) => p,
         None => {
-            eprintln!("Usage: pulse51-cli run <fw.ihx> [--max-cycles N] [--uart-rx \"...\"]");
+            eprintln!(
+                "Usage: pulse51-cli run <fw.ihx> [--mcu ID] [--max-cycles N] [--uart-rx \"...\"]"
+            );
             process::exit(1);
         }
     };
@@ -172,7 +201,17 @@ fn cmd_run(args: &[String]) {
         }
     };
 
-    let mut mcu = Mcu::new();
+    let mut mcu = if let Some(id) = mcu_id.as_deref() {
+        match find_mcu_profile(id) {
+            Some(profile) => Mcu::with_profile(profile),
+            None => {
+                eprintln!("Unknown MCU model: {id} (run `pulse51-cli mcus` to list models)");
+                process::exit(1);
+            }
+        }
+    } else {
+        Mcu::new()
+    };
     let loaded = match mcu.load_hex(&hex_text) {
         Ok(n) => n,
         Err(e) => {
@@ -284,7 +323,10 @@ fn cmd_run(args: &[String]) {
 
     println!();
     println!(
-        "Loaded {loaded} bytes, executed {cycles_executed} cycles in {} ms",
+        "MCU: {} ({}, {}) · Loaded {loaded} bytes, executed {cycles_executed} cycles in {} ms",
+        mcu.profile.name,
+        mcu.profile.id,
+        mcu.profile.clock_mode.as_str(),
         elapsed.as_millis()
     );
 }

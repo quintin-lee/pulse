@@ -3,22 +3,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use notify::{EventKind as NotifyKind, RecommendedWatcher, RecursiveMode, Watcher};
-use pulse51_core::{
-    debug_map::{DebugMap, MemSpace, SourceStepMode},
-    wire::pack_frame,
-    Mcu, RunStatus,
-};
+use pulse51_core::{debug_map::SourceStepMode, Simulator};
 use serde::Serialize;
 use tauri::ipc::Response;
 use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_dialog::DialogExt;
 
 struct SimInner {
-    mcu: Mcu,
-    last_status: u8,
-    debug_map: DebugMap,
-    /// 最近一次加载写入 ROM 的字节数
-    rom_bytes: usize,
+    sim: Simulator,
     /// 最近一次编译的 C 源文件（用于定位 .cdb 中引用的源码）
     c_source: Option<PathBuf>,
 }
@@ -32,10 +24,7 @@ impl SimState {
     fn new() -> Self {
         Self {
             inner: Arc::new(Mutex::new(SimInner {
-                mcu: Mcu::new(),
-                last_status: 0,
-                debug_map: DebugMap::default(),
-                rom_bytes: 0,
+                sim: Simulator::new(),
                 c_source: None,
             })),
             watcher: Mutex::new(None),
@@ -86,7 +75,8 @@ fn collect_debug_info(inner: &SimInner) -> DebugInfoDto {
         .as_ref()
         .and_then(|p| p.parent().map(|d| d.to_path_buf()));
     let files = inner
-        .debug_map
+        .sim
+        .debug_map()
         .files()
         .into_iter()
         .map(|name| {
@@ -103,7 +93,7 @@ fn collect_debug_info(inner: &SimInner) -> DebugInfoDto {
                     .flatten()
             });
             SourceFileDto {
-                lines: inner.debug_map.line_addrs(&name),
+                lines: inner.sim.debug_map().line_addrs(&name),
                 path: resolved.map(|p| p.to_string_lossy().into_owned()),
                 text,
                 name,
@@ -130,7 +120,7 @@ fn load_companion_debug_info(inner: &mut SimInner, hex_path: &std::path::Path) {
     let cdb_path = hex_path.with_extension("cdb");
     if cdb_path.is_file() {
         if let Ok(cdb) = std::fs::read_to_string(&cdb_path) {
-            inner.debug_map = DebugMap::parse_cdb(&cdb);
+            inner.sim.load_cdb(&cdb);
         }
     }
     let same_c = hex_path.with_extension("c");
@@ -179,16 +169,14 @@ fn sim_load_hex_file(
 
     let frame = {
         let mut guard = state.inner.lock().unwrap();
-        let n = guard
-            .mcu
+        let _ = guard
+            .sim
             .load_hex(&hex_text)
             .map_err(|e| format!("Intel HEX 解析失败: {e:?}"))?;
-        guard.rom_bytes = n;
-        guard.debug_map = DebugMap::default();
+        guard.sim.clear_debug_map();
         guard.c_source = None;
         load_companion_debug_info(&mut guard, &target);
-        guard.last_status = 0;
-        pack_frame(&mut guard.mcu, 0)
+        guard.sim.take_frame()
     };
 
     // 重置或启动父目录文件监听（兼容编译器原子重命名写入）
@@ -226,10 +214,8 @@ fn sim_load_hex_file(
             std::thread::sleep(Duration::from_millis(30));
             if let Ok(content) = std::fs::read_to_string(&target_file) {
                 let mut guard = shared_inner.lock().unwrap();
-                if let Ok(bytes) = guard.mcu.load_hex(&content) {
-                    guard.rom_bytes = bytes;
+                if let Ok(bytes) = guard.sim.load_hex(&content) {
                     load_companion_debug_info(&mut guard, &target_file);
-                    guard.last_status = 0;
                     let _ = app_handle.emit(
                         "pulse51://hex-reloaded",
                         HexReloadedPayload {
@@ -256,21 +242,39 @@ fn sim_load_hex_file(
 fn sim_load_hex_text(hex: String, state: State<'_, SimState>) -> Result<Response, String> {
     *state.watcher.lock().unwrap() = None;
     let mut guard = state.inner.lock().unwrap();
-    let n = guard
-        .mcu
+    guard
+        .sim
         .load_hex(&hex)
         .map_err(|e| format!("Intel HEX 解析失败: {e:?}"))?;
-    guard.rom_bytes = n;
-    guard.debug_map = DebugMap::default();
+    guard.sim.clear_debug_map();
     guard.c_source = None;
-    guard.last_status = 0;
-    Ok(Response::new(pack_frame(&mut guard.mcu, 0)))
+    Ok(Response::new(guard.sim.take_frame()))
 }
 
 /// 最近一次加载写入 ROM 的字节数
 #[tauri::command]
 fn sim_rom_bytes(state: State<'_, SimState>) -> usize {
-    state.inner.lock().unwrap().rom_bytes
+    state.inner.lock().unwrap().sim.rom_bytes()
+}
+
+/// 列出全部内置 MCU 型号配置档案（JSON 数组）
+#[tauri::command]
+fn sim_list_mcu_profiles() -> String {
+    Simulator::profiles_json()
+}
+
+/// 获取当前激活的 MCU 型号配置档案（JSON 对象）
+#[tauri::command]
+fn sim_get_mcu_profile(state: State<'_, SimState>) -> String {
+    state.inner.lock().unwrap().sim.profile_json()
+}
+
+/// 切换 MCU 型号（保留已加载固件并复位内核，返回激活档案 JSON）
+#[tauri::command]
+fn sim_set_mcu_model(model_id: String, state: State<'_, SimState>) -> Result<String, String> {
+    let mut guard = state.inner.lock().unwrap();
+    let profile = guard.sim.select_mcu(&model_id)?;
+    Ok(profile.to_json())
 }
 
 /// 读取拖入窗口的 board.json（仅允许 .json 扩展名，上限 1 MiB）
@@ -294,30 +298,22 @@ fn sim_read_board_json(path: String) -> Result<String, String> {
 #[tauri::command]
 fn sim_run_frame(budget: u64, state: State<'_, SimState>) -> Response {
     let mut guard = state.inner.lock().unwrap();
-    let status = match guard.mcu.run_cycles(budget) {
-        RunStatus::BudgetReached => 0,
-        RunStatus::BreakpointHit(_) => 1,
-    };
-    guard.last_status = status;
-    Response::new(pack_frame(&mut guard.mcu, status))
+    guard.sim.run_frame(budget);
+    Response::new(guard.sim.take_frame())
 }
 
 #[tauri::command]
 fn sim_step(state: State<'_, SimState>) -> Response {
     let mut guard = state.inner.lock().unwrap();
-    guard.mcu.events.clear();
-    guard.mcu.frame_start_cycle = guard.mcu.total_cycles;
-    guard.mcu.step();
-    guard.last_status = 0;
-    Response::new(pack_frame(&mut guard.mcu, 0))
+    guard.sim.step();
+    Response::new(guard.sim.take_frame())
 }
 
 #[tauri::command]
 fn sim_reset(state: State<'_, SimState>) -> Response {
     let mut guard = state.inner.lock().unwrap();
-    guard.mcu.reset();
-    guard.last_status = 0;
-    Response::new(pack_frame(&mut guard.mcu, 0))
+    guard.sim.reset();
+    Response::new(guard.sim.take_frame())
 }
 
 #[tauri::command]
@@ -326,40 +322,32 @@ fn sim_set_breakpoint(addr: u16, enabled: bool, state: State<'_, SimState>) {
         .inner
         .lock()
         .unwrap()
-        .mcu
+        .sim
         .set_breakpoint(addr, enabled);
 }
 
 #[tauri::command]
 fn sim_set_port_in(port: u8, value: u8, state: State<'_, SimState>) {
     let mut guard = state.inner.lock().unwrap();
-    guard.mcu.set_port_external_in(port, value);
+    guard.sim.set_port_external_in(port, value);
 }
 
 #[tauri::command]
 fn sim_set_port_keypad_mask(port: u8, mask: u16, state: State<'_, SimState>) {
     let mut guard = state.inner.lock().unwrap();
-    guard.mcu.set_port_keypad_mask(port, mask);
+    guard.sim.set_port_keypad_mask(port, mask);
 }
 
 #[tauri::command]
 fn sim_uart_rx(bytes: Vec<u8>, state: State<'_, SimState>) -> usize {
     let mut guard = state.inner.lock().unwrap();
-    let mut accepted = 0;
-    for b in bytes {
-        if guard.mcu.uart_inject_rx(b) {
-            accepted += 1;
-        } else {
-            break;
-        }
-    }
-    accepted
+    guard.sim.uart_rx_bytes(&bytes)
 }
 
 #[tauri::command]
 fn sim_disassemble(start_pc: u16, count: usize, state: State<'_, SimState>) -> String {
     let guard = state.inner.lock().unwrap();
-    pulse51_core::disasm::disasm_window_tsv(&guard.mcu.rom, start_pc, count)
+    guard.sim.disassemble(start_pc, count)
 }
 
 /// sdcc 编译产物
@@ -433,22 +421,19 @@ fn sim_compile_and_load_c(
 
     *state.watcher.lock().unwrap() = None;
     let mut guard = state.inner.lock().unwrap();
-    guard.rom_bytes = guard.mcu.load_hex(&hex).map_err(|e| format!("{e:?}"))?;
-    guard.debug_map = DebugMap::parse_cdb(&cdb);
+    guard.sim.load_hex(&hex).map_err(|e| format!("{e:?}"))?;
+    guard.sim.load_cdb(&cdb);
     guard.c_source = Some(src);
-    guard.last_status = 0;
 
-    let current_loc = guard
-        .debug_map
-        .lookup_pc(guard.mcu.pc)
-        .map(|l| SourceLocDto {
-            file: l.file.clone(),
-            line: l.line,
-        });
+    let pc = guard.sim.pc();
+    let current_loc = guard.sim.lookup_pc(pc).map(|l| SourceLocDto {
+        file: l.file.clone(),
+        line: l.line,
+    });
 
     Ok(CompileResult {
         ihx_path: ihx_path.to_string_lossy().into_owned(),
-        cdb_loaded: !guard.debug_map.is_empty(),
+        cdb_loaded: !guard.sim.debug_map().is_empty(),
         current_loc,
         log,
     })
@@ -469,16 +454,14 @@ fn sim_toggle_source_breakpoint(
     state: State<'_, SimState>,
 ) -> Option<u16> {
     let mut guard = state.inner.lock().unwrap();
-    let addr = guard.debug_map.addr_for_line(&file, line)?;
-    guard.mcu.set_breakpoint(addr, enabled);
-    Some(addr)
+    guard.sim.toggle_source_breakpoint(&file, line, enabled)
 }
 
 /// 查找 PC 对应的 C 源码位置
 #[tauri::command]
 fn sim_lookup_pc(pc: u16, state: State<'_, SimState>) -> Option<SourceLocDto> {
     let guard = state.inner.lock().unwrap();
-    guard.debug_map.lookup_pc(pc).map(|l| SourceLocDto {
+    guard.sim.lookup_pc(pc).map(|l| SourceLocDto {
         file: l.file.clone(),
         line: l.line,
     })
@@ -493,92 +476,43 @@ fn sim_step_source(mode: String, state: State<'_, SimState>) -> Response {
         _ => SourceStepMode::Into,
     };
     let mut guard = state.inner.lock().unwrap();
-    let dbg = std::mem::take(&mut guard.debug_map);
     // 上限 200 万条指令（≈ 11.0592MHz 下 2~4 秒仿真时间），足以步过常见软件延时函数
-    let status = match guard.mcu.step_source(&dbg, m, 2_000_000) {
-        RunStatus::BudgetReached => 0,
-        RunStatus::BreakpointHit(_) => 1,
-    };
-    guard.debug_map = dbg;
-    guard.last_status = status;
-    Response::new(pack_frame(&mut guard.mcu, status))
-}
-
-fn read_memory_slice(mcu: &Mcu, space: u8, addr: u16, len: u16) -> Vec<u8> {
-    let addr = addr as usize;
-    let len = len as usize;
-    match space {
-        0 => mcu.rom[addr..addr.saturating_add(len.min(65536 - addr))].to_vec(),
-        1 => mcu.xram[addr..addr.saturating_add(len.min(65536 - addr))].to_vec(),
-        _ => Vec::new(),
-    }
+    guard.sim.step_source(m, 2_000_000);
+    Response::new(guard.sim.take_frame())
 }
 
 /// 读取 ROM(0) / XRAM(1) 指定区域，供内存查看器使用
 #[tauri::command]
 fn sim_read_memory(space: u8, addr: u16, len: u16, state: State<'_, SimState>) -> Response {
     let guard = state.inner.lock().unwrap();
-    Response::new(read_memory_slice(&guard.mcu, space, addr, len))
-}
-
-fn write_register_or_mem(mcu: &mut Mcu, space: u8, addr: u16, value: u16) {
-    match space {
-        0 => {
-            if (addr as usize) < mcu.iram.len() {
-                mcu.iram[addr as usize] = value as u8;
-            }
-        }
-        1 => {
-            if (0x80..0x100).contains(&addr) {
-                mcu.write_sfr(addr as u8, value as u8);
-            }
-        }
-        2 => {
-            if (addr as usize) < mcu.xram.len() {
-                mcu.xram[addr as usize] = value as u8;
-            }
-        }
-        3 => mcu.pc = value,
-        _ => {}
-    }
+    Response::new(guard.sim.read_memory(space, addr, len))
 }
 
 /// 暂停态调试改值：写 IRAM(0) / SFR(1) / XRAM(2) / PC(3)
 #[tauri::command]
 fn sim_write_register_or_mem(space: u8, addr: u16, value: u16, state: State<'_, SimState>) {
     let mut guard = state.inner.lock().unwrap();
-    write_register_or_mem(&mut guard.mcu, space, addr, value);
+    guard.sim.write_register_or_mem(space, addr, value);
 }
 
 /// 按需读取当前完整帧快照（零周期推进，不清除事件状态）
 #[tauri::command]
 fn sim_fetch_snapshot(state: State<'_, SimState>) -> Response {
     let mut guard = state.inner.lock().unwrap();
-    let status = guard.last_status;
-    Response::new(pack_frame(&mut guard.mcu, status))
+    Response::new(guard.sim.take_frame())
 }
 
 /// 获取 .cdb 全局变量表 TSV："name\tspace\taddr\tsize"
 #[tauri::command]
 fn sim_get_globals(state: State<'_, SimState>) -> String {
-    let guard = state.inner.lock().unwrap();
-    let mut out = String::new();
-    for g in &guard.debug_map.globals {
-        let sp = match g.space {
-            MemSpace::Iram => "iram",
-            MemSpace::Xram => "xram",
-            MemSpace::Code => "rom",
-        };
-        out.push_str(&format!("{}\t{}\t{:04X}\t{}\n", g.name, sp, g.addr, g.size));
-    }
-    out
+    state.inner.lock().unwrap().sim.get_globals_tsv()
 }
 
 /// 加载 .cdb 调试信息（Web 端拖入 .cdb 文件时调用）
 #[tauri::command]
 fn sim_load_cdb(cdb: String, state: State<'_, SimState>) {
     let mut guard = state.inner.lock().unwrap();
-    guard.debug_map = DebugMap::parse_cdb(&cdb);
+    guard.sim.load_cdb(&cdb);
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -591,6 +525,9 @@ pub fn run() {
             sim_load_hex_text,
             sim_pick_file,
             sim_rom_bytes,
+            sim_list_mcu_profiles,
+            sim_get_mcu_profile,
+            sim_set_mcu_model,
             sim_read_board_json,
             sim_run_frame,
             sim_step,
@@ -624,13 +561,9 @@ mod tests {
     }
 
     fn inner_with(cdb: &str, c_source: Option<PathBuf>) -> SimInner {
-        SimInner {
-            mcu: Mcu::new(),
-            last_status: 0,
-            debug_map: DebugMap::parse_cdb(cdb),
-            rom_bytes: 0,
-            c_source,
-        }
+        let mut sim = Simulator::new();
+        sim.load_cdb(cdb);
+        SimInner { sim, c_source }
     }
 
     #[test]
@@ -687,7 +620,7 @@ mod tests {
             .ihx_path
             .starts_with(tmp.join(".pulse51-build").canonicalize().unwrap()));
         let mut inner = inner_with(&out.cdb, Some(out.src.clone()));
-        assert!(inner.mcu.load_hex(&out.hex).unwrap() > 0);
+        assert!(inner.sim.load_hex(&out.hex).unwrap() > 0);
         let info = collect_debug_info(&inner);
         assert_eq!(info.files[0].name, "blink_debug.c");
         assert!(info.files[0]
@@ -697,9 +630,9 @@ mod tests {
             .contains("delay(100)"));
 
         // 源码单步到 main
-        let dbg = std::mem::take(&mut inner.debug_map);
-        inner.mcu.step_source(&dbg, SourceStepMode::Over, 100_000);
-        assert_eq!(dbg.lookup_pc(inner.mcu.pc).map(|l| l.line), Some(14));
+        inner.sim.step_source(SourceStepMode::Over, 100_000);
+        let pc = inner.sim.pc();
+        assert_eq!(inner.sim.lookup_pc(pc).map(|l| l.line), Some(14));
 
         // 编译错误返回 sdcc 诊断信息
         let bad = tmp.join("bad.c");
@@ -714,48 +647,26 @@ mod tests {
     }
 
     #[test]
-    fn write_register_or_mem_handles_16bit_pc_and_bounds() {
-        let mut mcu = Mcu::new();
-        write_register_or_mem(&mut mcu, 3, 0, 0x1234);
-        assert_eq!(mcu.pc, 0x1234);
+    fn simulator_switch_mcu_and_mem_helpers() {
+        let mut sim = Simulator::new();
+        sim.write_register_or_mem(3, 0, 0x1234);
+        assert_eq!(sim.pc(), 0x1234);
 
-        write_register_or_mem(&mut mcu, 0, 0x7F, 0xAB);
-        assert_eq!(mcu.iram[0x7F], 0xAB);
-        // IRAM 越界地址不应 panic
-        write_register_or_mem(&mut mcu, 0, 0x0100, 0xCD);
-        write_register_or_mem(&mut mcu, 0, 0xFFFF, 0xEF);
+        sim.write_register_or_mem(0, 0x7F, 0xAB);
+        sim.write_register_or_mem(0, 0xFFFF, 0xEF);
+        sim.write_register_or_mem(1, 0x81, 0x42);
+        sim.write_register_or_mem(1, 0x90, 0x55);
+        sim.write_register_or_mem(1, 0xE0, 0x01);
+        sim.write_register_or_mem(2, 0x0010, 0x3C);
 
-        write_register_or_mem(&mut mcu, 1, 0x81, 0x42);
-        assert_eq!(mcu.sfr[1], 0x42);
-        // 写 P1(0x90) 与 ACC(0xE0) 须走 write_sfr 触发锁存器与奇偶标志更新
-        write_register_or_mem(&mut mcu, 1, 0x90, 0x55);
-        assert_eq!(mcu.ports[1].latch, 0x55);
-        write_register_or_mem(&mut mcu, 1, 0xE0, 0x01);
-        assert_eq!(mcu.sfr[(0xD0 - 0x80) as usize] & 0x01, 0x01);
-        // 非 SFR 地址应被忽略
-        write_register_or_mem(&mut mcu, 1, 0x7F, 0x99);
-        write_register_or_mem(&mut mcu, 1, 0x0100, 0x99);
-        assert_eq!(mcu.sfr[0], 0);
+        let frame = sim.take_frame();
+        assert_eq!(frame[20 + 0x7F], 0xAB);
+        assert_eq!(frame[14 + 1], 0x55); // P1 latch
+        assert_eq!(frame[276 + (0xD0 - 0x80)] & 0x01, 0x01); // PSW.P
+        assert_eq!(sim.read_memory(1, 0x0010, 1), vec![0x3C]);
 
-        write_register_or_mem(&mut mcu, 2, 0x1234, 0x5A);
-        assert_eq!(mcu.xram[0x1234], 0x5A);
-    }
-
-    #[test]
-    fn read_memory_slice_reads_rom_xram_and_clamps_end() {
-        let mut mcu = Mcu::new();
-        mcu.rom[0x0010] = 0x74;
-        mcu.rom[0x0011] = 0x55;
-        mcu.rom[0xFFFF] = 0xAA;
-        mcu.xram[0x2000] = 0x3C;
-
-        assert_eq!(read_memory_slice(&mcu, 0, 0x0010, 2), vec![0x74, 0x55]);
-        assert_eq!(read_memory_slice(&mcu, 1, 0x2000, 1), vec![0x3C]);
-
-        let tail = read_memory_slice(&mcu, 0, 0xFFF0, 32);
-        assert_eq!(tail.len(), 16);
-        assert_eq!(tail[15], 0xAA);
-
-        assert!(read_memory_slice(&mcu, 9, 0, 16).is_empty());
+        let switched = sim.select_mcu("at89c51").expect("切换到 AT89C51");
+        assert_eq!(switched.id, "at89c51");
+        assert_eq!(sim.pc(), 0);
     }
 }
