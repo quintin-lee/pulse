@@ -1,6 +1,7 @@
 use crate::debug_map::{DebugMap, SourceStepMode};
 use crate::events::{EventKind, EventRingBuffer};
 use crate::loader::{load_intel_hex, HexError};
+use crate::mcu_profile::{find_mcu_profile, McuProfile, PROFILE_GENERIC_8052};
 use crate::memory::{
     PortState, RCAP2H, RCAP2L, SP, T2CON, TCON, TH0, TH1, TH2, TL0, TL1, TL2, TMOD,
 };
@@ -18,6 +19,7 @@ pub enum RunStatus {
 }
 
 pub struct Mcu {
+    pub profile: &'static McuProfile,
     pub pc: u16,
     pub total_cycles: u64,
     pub frame_start_cycle: u64,
@@ -30,6 +32,12 @@ pub struct Mcu {
     pub ports: [PortState; 4],
     pub irq_active_mask: u8,
     pub irq_delay: bool,
+    /// 双 DPTR 备用组（STC89/STC12 AUXR1.DPS 切换）
+    pub dptr_alt: (u8, u8),
+    /// 1T MCU 兼容 12T 定时器时的亚机器周期分频余数（0..11 / 0..1）
+    pub t0_sub: u8,
+    pub t1_sub: u8,
+    pub t2_sub: u8,
     /// 上一采样周期的 P3 引脚电平（read_pin 结果），用于 INT0/INT1 下降沿检测（P3.2/P3.3）
     /// 以及 Timer 0/1 外部脉冲计数（C/T=1，P3.4/P3.5 下降沿）。
     pub prev_int_pins: u8,
@@ -42,7 +50,12 @@ pub struct Mcu {
 
 impl Mcu {
     pub fn new() -> Self {
+        Self::with_profile(&PROFILE_GENERIC_8052)
+    }
+
+    pub fn with_profile(profile: &'static McuProfile) -> Self {
         let mut mcu = Self {
+            profile,
             pc: 0,
             total_cycles: 0,
             frame_start_cycle: 0,
@@ -55,6 +68,10 @@ impl Mcu {
             ports: [PortState::new(); 4],
             irq_active_mask: 0,
             irq_delay: false,
+            dptr_alt: (0, 0),
+            t0_sub: 0,
+            t1_sub: 0,
+            t2_sub: 0,
             prev_int_pins: 0xFF, // P3 复位后默认高电平
             prev_p1_pins: 0xFF,  // P1 复位后默认高电平
             breakpoints: [0; 1024],
@@ -63,6 +80,15 @@ impl Mcu {
         };
         mcu.reset();
         mcu
+    }
+
+    pub fn from_model_id(id: &str) -> Option<Self> {
+        find_mcu_profile(id).map(Self::with_profile)
+    }
+
+    pub fn set_profile(&mut self, profile: &'static McuProfile) {
+        self.profile = profile;
+        self.reset();
     }
 
     pub fn reset(&mut self) {
@@ -74,9 +100,18 @@ impl Mcu {
         self.iram.fill(0);
         self.sfr.fill(0);
         self.sfr[(SP - 0x80) as usize] = 0x07; // 8051 复位后 SP 默认为 0x07
+        for sfr_desc in self.profile.extra_sfrs {
+            if sfr_desc.addr >= 0x80 && sfr_desc.reset_value != 0 {
+                self.sfr[(sfr_desc.addr - 0x80) as usize] = sfr_desc.reset_value;
+            }
+        }
         self.ports = [PortState::new(); 4];
         self.irq_active_mask = 0;
         self.irq_delay = false;
+        self.dptr_alt = (0, 0);
+        self.t0_sub = 0;
+        self.t1_sub = 0;
+        self.t2_sub = 0;
         self.prev_int_pins = 0xFF;
         self.prev_p1_pins = 0xFF;
         self.events.clear();
@@ -294,6 +329,9 @@ impl Mcu {
 
     /// 8052 Timer 2 外部引脚检测：P1.0 (T2) 下降沿计数与 P1.1 (T2EX) 下降沿捕获/重载。
     pub fn update_timer2_ext_pins(&mut self) {
+        if !self.profile.features.has_timer2 {
+            return;
+        }
         let p1 = self.ports[1].read_pin();
         let prev = self.prev_p1_pins;
         self.prev_p1_pins = p1;

@@ -4,6 +4,8 @@ pub mod disasm;
 pub mod events;
 pub mod interrupt;
 pub mod loader;
+pub mod machine;
+pub mod mcu_profile;
 pub mod memory;
 pub mod opcodes;
 pub mod timers;
@@ -13,6 +15,11 @@ pub mod wire;
 pub use cpu::{Mcu, RunStatus};
 pub use debug_map::{DebugMap, GlobalVar, MemSpace, SourceLoc, SourceStepMode};
 pub use events::{EventKind, SimEvent};
+pub use machine::{create_mcu_core, McuCore, Simulator};
+pub use mcu_profile::{
+    find_mcu_profile, profiles_json, ClockMode, McuArch, McuFeatures, McuProfile, SfrDesc,
+    MCU_PROFILES,
+};
 
 #[cfg(test)]
 mod tests {

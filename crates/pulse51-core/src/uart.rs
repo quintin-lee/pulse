@@ -1,6 +1,6 @@
 use crate::cpu::Mcu;
 use crate::events::EventKind;
-use crate::memory::{PCON, RCAP2H, RCAP2L, SCON, TH1, TL1, TMOD};
+use crate::memory::{AUXR, PCON, RCAP2H, RCAP2L, SCON, TH1, TL1, TMOD};
 
 pub const PCON_SMOD: u8 = 0x80;
 pub const SCON_SM2: u8 = 0x20;
@@ -99,14 +99,21 @@ impl Mcu {
         Some(bits * ovf_per_bit)
     }
 
-    /// Mode 0（同步移位）：8 bit × 1 机器周期/bit (fosc/12) = 8 机器周期。
-    /// Mode 2（11 bit 固定波特率）：fosc/64 (SMOD=0) 或 fosc/32 (SMOD=1)，
-    /// 折合 12T 机器周期：11 × 64 / 12 ≈ 59（SMOD=0）或 11 × 32 / 12 ≈ 29（SMOD=1）。
+    /// Mode 0（同步移位）：8 bit × fosc/12 (STC12 UART_M0x6=1 时为 fosc/2)。
+    /// Mode 2（11 bit 固定波特率）：fosc/64 (SMOD=0) 或 fosc/32 (SMOD=1)。
     #[inline(always)]
     fn uart_cycles_per_byte(&self) -> Option<u64> {
         let scon = self.sfr[(SCON - 0x80) as usize];
         let mode = scon >> 6;
         let smod = (self.sfr[(PCON - 0x80) as usize] & PCON_SMOD) != 0;
+        if self.profile.features.has_1t_timers {
+            let auxr = self.sfr[(AUXR - 0x80) as usize];
+            return match mode {
+                0 => Some(if (auxr & 0x20) != 0 { 16 } else { 96 }),
+                2 => Some(if smod { 352 } else { 704 }),
+                _ => None,
+            };
+        }
         match mode {
             0 => Some(8),
             2 => Some(if smod { 29 } else { 59 }),
@@ -285,6 +292,9 @@ impl Mcu {
             let first_ovf = 65536 - cur;
             let period = 65536 - rcap2;
             let t2_ticks = first_ovf + ((ovf_rem - 1) as u64) * period;
+            if self.profile.features.has_1t_timers {
+                return Some((t2_ticks * 2).saturating_sub(self.t2_sub as u64).max(1));
+            }
             // Timer 2 波特率模式每 12T 机器周期走 6 ticks，向上取整为机器周期
             return Some(t2_ticks.div_ceil(6).max(1));
         }
@@ -297,7 +307,7 @@ impl Mcu {
         let tl1 = self.sfr[(TL1 - 0x80) as usize] as u64;
         let th1 = self.sfr[(TH1 - 0x80) as usize] as u64;
 
-        match t1_mode {
+        let ticks = match t1_mode {
             2 => {
                 let first_ovf = 256 - tl1;
                 let period = 256 - th1;
@@ -314,6 +324,11 @@ impl Mcu {
                 Some(first_ovf + ((ovf_rem - 1) as u64) * limit)
             }
             _ => None,
+        }?;
+        if self.timer1_divider() == 12 {
+            Some((ticks * 12).saturating_sub(self.t1_sub as u64).max(1))
+        } else {
+            Some(ticks)
         }
     }
 

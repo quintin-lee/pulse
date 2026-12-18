@@ -13,13 +13,25 @@ pub const TL0: u8 = 0x8A;
 pub const TL1: u8 = 0x8B;
 pub const TH0: u8 = 0x8C;
 pub const TH1: u8 = 0x8D;
+pub const AUXR: u8 = 0x8E;
 pub const P1: u8 = 0x90;
+pub const P1M1: u8 = 0x91;
+pub const P1M0: u8 = 0x92;
+pub const P0M1: u8 = 0x93;
+pub const P0M0: u8 = 0x94;
+pub const P2M1: u8 = 0x95;
+pub const P2M0: u8 = 0x96;
 pub const SCON: u8 = 0x98;
 pub const SBUF: u8 = 0x99;
 pub const P2: u8 = 0xA0;
+pub const AUXR1: u8 = 0xA2;
 pub const IE: u8 = 0xA8;
 pub const P3: u8 = 0xB0;
+pub const P3M1: u8 = 0xB1;
+pub const P3M0: u8 = 0xB2;
+pub const IPH: u8 = 0xB7;
 pub const IP: u8 = 0xB8;
+pub const WDT_CONTR_STC12: u8 = 0xC1;
 // 8052 扩展：Timer 2 控制与数据寄存器
 pub const T2CON: u8 = 0xC8;
 pub const RCAP2L: u8 = 0xCA;
@@ -28,6 +40,7 @@ pub const TL2: u8 = 0xCC;
 pub const TH2: u8 = 0xCD;
 pub const PSW: u8 = 0xD0;
 pub const ACC: u8 = 0xE0;
+pub const WDT_CONTR_STC89: u8 = 0xE1;
 pub const B: u8 = 0xF0;
 
 // PSW 标志位掩码
@@ -112,7 +125,14 @@ impl Mcu {
                 self.sync_timers();
                 self.sfr[(SCON - 0x80) as usize]
             }
-            TCON | TL0 | TL1 | TH0 | TH1 | T2CON | TL2 | TH2 => {
+            TCON | TL0 | TL1 | TH0 | TH1 => {
+                self.sync_timers();
+                self.sfr[(addr - 0x80) as usize]
+            }
+            T2CON | TL2 | TH2 | RCAP2L | RCAP2H => {
+                if !self.profile.features.has_timer2 {
+                    return 0xFF;
+                }
                 self.sync_timers();
                 self.sfr[(addr - 0x80) as usize]
             }
@@ -129,6 +149,7 @@ impl Mcu {
             P2 => self.ports[2].read_pin(),
             P3 => self.ports[3].read_pin(),
             SBUF => self.uart.rx_buf,
+            T2CON | RCAP2L | RCAP2H | TL2 | TH2 if !self.profile.features.has_timer2 => 0xFF,
             _ => self.sfr[(addr - 0x80) as usize],
         }
     }
@@ -142,6 +163,7 @@ impl Mcu {
             P1 => self.ports[1].latch,
             P2 => self.ports[2].latch,
             P3 => self.ports[3].latch,
+            T2CON | RCAP2L | RCAP2H | TL2 | TH2 if !self.profile.features.has_timer2 => 0xFF,
             _ => self.sfr[(addr - 0x80) as usize],
         }
     }
@@ -151,7 +173,14 @@ impl Mcu {
     #[inline(always)]
     pub fn read_sfr_rmw_sync(&mut self, addr: u8) -> u8 {
         match addr {
-            TCON | TL0 | TL1 | TH0 | TH1 | T2CON | TL2 | TH2 => {
+            TCON | TL0 | TL1 | TH0 | TH1 => {
+                self.sync_timers();
+                self.sfr[(addr - 0x80) as usize]
+            }
+            T2CON | TL2 | TH2 | RCAP2L | RCAP2H => {
+                if !self.profile.features.has_timer2 {
+                    return 0xFF;
+                }
                 self.sync_timers();
                 self.sfr[(addr - 0x80) as usize]
             }
@@ -222,10 +251,38 @@ impl Mcu {
                 self.sync_timers();
                 self.recalc_next_event_cycle();
             }
-            TCON | TMOD | TL0 | TL1 | TH0 | TH1 | T2CON | TL2 | TH2 | RCAP2L | RCAP2H => {
+            TCON | TMOD | TL0 | TL1 | TH0 | TH1 => {
                 self.sync_timers();
                 self.sfr[(addr - 0x80) as usize] = val;
                 self.recalc_next_event_cycle();
+            }
+            T2CON | TL2 | TH2 | RCAP2L | RCAP2H => {
+                if !self.profile.features.has_timer2 {
+                    return;
+                }
+                self.sync_timers();
+                self.sfr[(addr - 0x80) as usize] = val;
+                self.recalc_next_event_cycle();
+            }
+            AUXR => {
+                if self.profile.features.has_auxr {
+                    self.sync_timers();
+                    self.sfr[(AUXR - 0x80) as usize] = val;
+                    self.recalc_next_event_cycle();
+                } else {
+                    self.sfr[(AUXR - 0x80) as usize] = val;
+                }
+            }
+            AUXR1 => {
+                let old = self.sfr[(AUXR1 - 0x80) as usize];
+                self.sfr[(AUXR1 - 0x80) as usize] = val;
+                if self.profile.features.has_dual_dptr && ((old ^ val) & 0x01) != 0 {
+                    let cur_dpl = self.sfr[(DPL - 0x80) as usize];
+                    let cur_dph = self.sfr[(DPH - 0x80) as usize];
+                    self.sfr[(DPL - 0x80) as usize] = self.dptr_alt.0;
+                    self.sfr[(DPH - 0x80) as usize] = self.dptr_alt.1;
+                    self.dptr_alt = (cur_dpl, cur_dph);
+                }
             }
             PSW => {
                 // 保护奇偶位 P：写入后保持 P 与当前 ACC 一致
@@ -275,14 +332,20 @@ impl Mcu {
         }
     }
 
-    /// 间接寻址（@R0/@R1 与堆栈）：始终访问完整 256B IRAM
+    /// 间接寻址（@R0/@R1 与堆栈）：若型号无高 128B IRAM（如 AT89C51），0x80..=0xFF 读返回 0xFF、写忽略
     #[inline(always)]
     pub fn read_indirect(&self, addr: u8) -> u8 {
+        if addr >= 0x80 && !self.profile.features.has_upper_iram {
+            return 0xFF;
+        }
         self.iram[addr as usize]
     }
 
     #[inline(always)]
     pub fn write_indirect(&mut self, addr: u8, val: u8) {
+        if addr >= 0x80 && !self.profile.features.has_upper_iram {
+            return;
+        }
         self.iram[addr as usize] = val;
     }
 
