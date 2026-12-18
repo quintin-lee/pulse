@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "preact/hooks";
-import type { CpuSnapshot, SimulatorBackend } from "../backend/index";
+import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
+import type { CpuSnapshot, McuProfileInfo, SimulatorBackend } from "../backend/index";
 
 /** SFR 偏移（addr - 0x80） */
 const SFR = {
@@ -12,8 +12,14 @@ const SFR = {
   PSW: 0x50, ACC: 0x60, B: 0x70,
 } as const;
 
-/** 核心 SFR 监视列表（名称, 偏移, 是否可双击编辑） */
-const SFR_WATCH: Array<{ name: string; off: number; editable: boolean }> = [
+interface SfrWatchItem {
+  name: string;
+  off: number;
+  editable: boolean;
+}
+
+/** 默认核心 SFR 监视列表（profile 未就绪时回退使用） */
+const DEFAULT_SFR_WATCH: SfrWatchItem[] = [
   { name: "SP", off: SFR.SP, editable: true },
   { name: "PCON", off: SFR.PCON, editable: true },
   { name: "TMOD", off: SFR.TMOD, editable: true },
@@ -36,7 +42,7 @@ const SFR_WATCH: Array<{ name: string; off: number; editable: boolean }> = [
 export const SPEED_STEPS = [0.1, 0.25, 0.5, 1, 2, 5] as const;
 
 /** 把 snapshot 扁平化成 key -> 数值 的监视字典（用于变化高亮对比） */
-function flattenKeys(snap: CpuSnapshot): Record<string, number> {
+function flattenKeys(snap: CpuSnapshot, sfrWatch: readonly SfrWatchItem[]): Record<string, number> {
   const psw = snap.sfr[SFR.PSW];
   const rs = (psw >> 3) & 0x03;
   const base = rs * 8;
@@ -51,7 +57,7 @@ function flattenKeys(snap: CpuSnapshot): Record<string, number> {
     P0L: snap.latches[0], P1L: snap.latches[1], P2L: snap.latches[2], P3L: snap.latches[3],
   };
   for (let i = 0; i < 8; i++) out[`R${i}`] = snap.iram[base + i];
-  for (const w of SFR_WATCH) out[w.name] = snap.sfr[w.off];
+  for (const w of sfrWatch) out[w.name] = snap.sfr[w.off];
   return out;
 }
 
@@ -70,6 +76,7 @@ interface Props {
   snapshot: CpuSnapshot | null;
   /** 后端是否处于运行态（决定双击改值是否允许） */
   running: boolean;
+  mcuProfile?: McuProfileInfo | null;
   /** 速度倍率变化回调（由父级持有 state 以便 UI 重绘） */
   onSpeedChange?: (v: number) => void;
   /** 双击改值后将最新快照回写到父级，立即刷新全界面 */
@@ -80,6 +87,7 @@ export default function RegisterPanel({
   backend,
   snapshot,
   running,
+  mcuProfile,
   onSpeedChange,
   onSnapshotRefresh,
 }: Props) {
@@ -92,8 +100,21 @@ export default function RegisterPanel({
   const [editText, setEditText] = useState("");
   const [fps, setFps] = useState(0);
 
+  const sfrWatch = useMemo<SfrWatchItem[]>(() => {
+    if (!mcuProfile) return DEFAULT_SFR_WATCH;
+    return mcuProfile.sfrs
+      .filter((s) => s.watch && s.addr >= 0x80)
+      .map((s) => ({ name: s.name, off: s.addr - 0x80, editable: s.editable }));
+  }, [mcuProfile]);
+  const portCount = mcuProfile?.portCount ?? 4;
+
   const prevRef = useRef<Record<string, number> | null>(null);
   const fpsRef = useRef({ frames: 0, t0: performance.now() });
+
+  useEffect(() => {
+    prevRef.current = null;
+    setChanged(new Set());
+  }, [mcuProfile?.id]);
 
   useEffect(() => {
     const id = setInterval(() => {
@@ -113,7 +134,7 @@ export default function RegisterPanel({
       return;
     }
     fpsRef.current.frames++;
-    const curKeys = flattenKeys(snapshot);
+    const curKeys = flattenKeys(snapshot, sfrWatch);
     const prev = prevRef.current;
     if (prev) {
       const next = new Set<string>();
@@ -123,7 +144,7 @@ export default function RegisterPanel({
       setChanged((old) => (next.size === 0 && old.size === 0 ? old : next));
     }
     prevRef.current = curKeys;
-  }, [snapshot]);
+  }, [snapshot, sfrWatch]);
 
   /** 双击改值入口：仅暂停态允许 */
   const startEdit = useCallback(
@@ -384,7 +405,7 @@ export default function RegisterPanel({
           端口 Pin / Latch
         </div>
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
-          {[0, 1, 2, 3].map((p) => {
+          {Array.from({ length: portCount }, (_, p) => {
             const pinKey = `P${p}P`, latKey = `P${p}L`;
             return (
               <div key={p} style={{ background: "#161b22", borderRadius: 6, padding: 8, fontSize: 12 }}>
@@ -409,10 +430,11 @@ export default function RegisterPanel({
           核心 SFR（暂停态双击改值）
         </div>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 5 }}>
-          {SFR_WATCH.map((w) => (
+          {sfrWatch.map((w) => (
             <div
-              key={w.name}
+              key={`${w.name}-${w.off}`}
               onDblClick={() => {
+                if (!w.editable) return;
                 const off = w.off;
                 startEdit(w.name, (v: number) => {
                   backend.writeRegisterOrMem(1, off + 0x80, v);
