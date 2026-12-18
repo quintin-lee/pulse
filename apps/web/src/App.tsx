@@ -860,6 +860,23 @@ export default function App() {
     [cdbLoaded, setJumpAddrBoth],
   );
 
+  const handleStepSource = useCallback(
+    (mode: 0 | 1 | 2) => {
+      const sim = simRef.current;
+      if (!sim) return;
+      prevStepCyclesRef.current = lastCyclesRef.current;
+      setJumpAddrBoth(null);
+      setRunning(false);
+      void sim.stepSource(mode);
+    },
+    [setJumpAddrBoth],
+  );
+
+  const handleManualSnapshotRefresh = useCallback((snap: CpuSnapshot) => {
+    setLastSnapshot(snap);
+    boardRef.current?.renderer.onFrame({ snapshot: snap, events: [], frameCycles: 0 });
+  }, []);
+
   const handleReset = useCallback(() => {
     const sim = simRef.current;
     if (!sim) return;
@@ -876,24 +893,20 @@ export default function App() {
   }, [setJumpAddrBoth]);
 
   /** 切换某地址断点 */
-  const toggleBreakpoint = useCallback(
-    (addr: number) => {
-      const sim = simRef.current;
-      setBreakpoints((prev) => {
-        const next = new Set(prev);
-        if (next.has(addr)) {
-          next.delete(addr);
-          sim?.setBreakpoint(addr, false);
-        } else {
-          next.add(addr);
-          sim?.setBreakpoint(addr, true);
-        }
-        return next;
-      });
-      setJumpAddrBoth(null);
-    },
-    [setJumpAddrBoth],
-  );
+  const toggleBreakpoint = useCallback((addr: number) => {
+    const sim = simRef.current;
+    setBreakpoints((prev) => {
+      const next = new Set(prev);
+      if (next.has(addr)) {
+        next.delete(addr);
+        sim?.setBreakpoint(addr, false);
+      } else {
+        next.add(addr);
+        sim?.setBreakpoint(addr, true);
+      }
+      return next;
+    });
+  }, []);
 
   const clearBreakpoints = useCallback(() => {
     const sim = simRef.current;
@@ -981,15 +994,12 @@ export default function App() {
         handleStep(cdbLoaded);
       } else if (e.key === "F11" && cdbLoaded) {
         e.preventDefault();
-        prevStepCyclesRef.current = lastCyclesRef.current;
-        setJumpAddrBoth(null);
-        setRunning(false);
-        void sim.stepSource(e.shiftKey ? 2 : 0);
+        handleStepSource(e.shiftKey ? 2 : 0);
       }
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [running, cdbLoaded, mcuModalOpen, boardBuilderOpen, handlePlay, handlePause, handleReset, handleStep, setJumpAddrBoth]);
+  }, [running, cdbLoaded, mcuModalOpen, boardBuilderOpen, handlePlay, handlePause, handleReset, handleStep, handleStepSource]);
 
   /** 断点命中后自动定位反汇编面板 */
   const onBreakpointHit = useCallback(
@@ -998,14 +1008,17 @@ export default function App() {
       setStatus(msg);
       pushToast("warning", msg);
       setRunning(false);
+      setBottomTab("disasm");
       setJumpAddrBoth(bpPc);
-      if (bottomCollapsed) {
-        setBottomCollapsed(false);
-        writeStored(STORAGE_KEYS.bottomCollapsed, "false");
-      }
+      setBottomCollapsed((cur) => {
+        if (cur) writeStored(STORAGE_KEYS.bottomCollapsed, "false");
+        return false;
+      });
     },
-    [setJumpAddrBoth, pushToast, bottomCollapsed],
+    [setJumpAddrBoth, pushToast],
   );
+  const onBreakpointHitRef = useRef(onBreakpointHit);
+  onBreakpointHitRef.current = onBreakpointHit;
 
   // 后端初始化
   useEffect(() => {
@@ -1065,7 +1078,7 @@ export default function App() {
       }
     };
 
-    sim.onBreakpoint = onBreakpointHit;
+    sim.onBreakpoint = (bpPc: number) => onBreakpointHitRef.current(bpPc);
 
     sim.onError = (msg: string) => {
       setStatus(`错误: ${msg}`);
@@ -1081,6 +1094,8 @@ export default function App() {
       void refreshDesktopDebugInfo(sim);
       setStepDeltaCycles(0);
       prevStepCyclesRef.current = null;
+      logicCaptureRef.current.reset();
+      setLogicRev((r) => r + 1);
       setFirmwareRev((r) => r + 1);
       const msg = `已热重载固件: ${fileName} (${bytes} B)`;
       setStatus(msg);
@@ -1091,13 +1106,14 @@ export default function App() {
 
     return () => {
       if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+      boardInitRef.current = false;
       sim.dispose();
       simRef.current = null;
       boardRef.current?.dispose();
       boardRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [onBreakpointHit]);
+  }, []);
 
   /** 桌面端原生文件拖拽支持 */
   useEffect(() => {
@@ -1189,7 +1205,7 @@ export default function App() {
         onClockHzChange={handleClockHzChange}
         onPlay={handlePlay}
         onPause={handlePause}
-        onStep={() => handleStep(false)}
+        onStep={() => handleStep(cdbLoaded)}
         onReset={handleReset}
         onSpeedChange={handleSpeedChange}
       />
@@ -1384,6 +1400,8 @@ export default function App() {
                     onToggleBreakpoint={toggleBreakpoint}
                     onClearBreakpoints={clearBreakpoints}
                     onJumpTo={handleJumpTo}
+                    onBackToPc={() => setJumpAddrBoth(null)}
+                    onStepInstruction={() => handleStep(false)}
                     jumpAddr={jumpAddr}
                     addrToLoc={addrToLoc}
                     onJumpToSource={handleJumpToSource}
@@ -1481,7 +1499,7 @@ export default function App() {
                   snapshot={lastSnapshot}
                   running={running}
                   mcuProfile={mcuProfile}
-                  onSnapshotRefresh={setLastSnapshot}
+                  onSnapshotRefresh={handleManualSnapshotRefresh}
                 />
               )}
               <div style={{ borderTop: "1px solid var(--border-subtle)", paddingTop: 12 }}>
@@ -1495,7 +1513,7 @@ export default function App() {
                     running={running}
                     mcuProfile={mcuProfile}
                     revision={firmwareRev}
-                    onSnapshotRefresh={setLastSnapshot}
+                    onSnapshotRefresh={handleManualSnapshotRefresh}
                   />
                 )}
               </div>
@@ -1518,7 +1536,7 @@ export default function App() {
                   boardConfig={activeBoardConfig}
                   clockHz={clockHz}
                   onOpenMcuPicker={() => setMcuModalOpen(true)}
-                  onSnapshotRefresh={setLastSnapshot}
+                  onSnapshotRefresh={handleManualSnapshotRefresh}
                 />
               )}
             </div>
@@ -1536,6 +1554,7 @@ export default function App() {
                   backend={backend}
                   snapshot={lastSnapshot}
                   running={running}
+                  revision={firmwareRev}
                   cSource={cSource}
                   cFile={cFile}
                   sourceFiles={sourceFiles}
@@ -1543,6 +1562,7 @@ export default function App() {
                   cdbLoaded={cdbLoaded}
                   validLines={validSourceLines.get(cFile)}
                   lineToAddr={lineToAddrMap.get(cFile)}
+                  breakpoints={breakpoints}
                   focusRequest={sourceFocusReq}
                   diagnostics={diagnostics}
                   desktopMode={desktopMode}
@@ -1550,6 +1570,7 @@ export default function App() {
                   bpResetRev={bpResetRev}
                   onSyncBreakpoint={syncBreakpointSet}
                   onJumpToDisasm={handleJumpTo}
+                  onStepSource={handleStepSource}
                   onSaveAndCompile={handleSaveAndCompileC}
                   onSourceChange={handleSourceChange}
                 />
