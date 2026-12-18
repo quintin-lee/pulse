@@ -844,6 +844,7 @@ export default function App() {
     const sim = simRef.current;
     if (!sim) return;
     sim.pause();
+    boardRef.current?.pause();
     setRunning(false);
   }, []);
 
@@ -1007,6 +1008,7 @@ export default function App() {
       const msg = `断点命中 PC=0x${bpPc.toString(16).toUpperCase().padStart(4, "0")}`;
       setStatus(msg);
       pushToast("warning", msg);
+      boardRef.current?.pause();
       setRunning(false);
       setBottomTab("disasm");
       setJumpAddrBoth(bpPc);
@@ -1084,6 +1086,7 @@ export default function App() {
       setStatus(`错误: ${msg}`);
       pushToast("error", `错误: ${msg}`);
       sim.pause();
+      boardRef.current?.pause();
       setRunning(false);
     };
 

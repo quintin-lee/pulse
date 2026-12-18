@@ -27,6 +27,7 @@ export interface LoadedBoard {
   renderer: BoardRenderer;
   warnings: string[];
   syncInputs: () => void;
+  pause: () => void;
   setClockConfig: (clockHz: number, cyclesPerMachine: number) => void;
   dispose: () => void;
 }
@@ -291,6 +292,9 @@ export function loadBoardFromConfig(
     renderer,
     warnings,
     syncInputs: syncPortInputs,
+    pause: () => {
+      for (const bz of buzzers) bz.pause();
+    },
     setClockConfig: (clockHz: number, cpm: number) => {
       for (const la of analyzers) la.setClockConfig(clockHz, cpm);
       for (const bz of buzzers) bz.setClockConfig(clockHz, cpm);
@@ -306,7 +310,7 @@ export function loadBoardFromConfig(
       for (const la of analyzers) la.reset();
       for (const pb of pushButtons) pb.reset();
       for (const ds of dipSwitches) ds.reset();
-      for (const bz of buzzers) bz.reset();
+      for (const bz of buzzers) bz.dispose();
       // 切离当前板卡前释放由按键/拨码拉低的外部引脚，避免新板卡遗留低电平
       for (const port of ownedPorts) backend.setPortIn(port, 0xFF);
     },
