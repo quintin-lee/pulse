@@ -210,7 +210,10 @@ fn sim_load_hex_file(
             if !matches!(event.kind, NotifyKind::Modify(_) | NotifyKind::Create(_)) {
                 return;
             }
-            if !event.paths.iter().any(|p| p == &target_file) {
+            let target_name = target_file.file_name();
+            if !event.paths.iter().any(|p| {
+                p == &target_file || (target_name.is_some() && p.file_name() == target_name)
+            }) {
                 return;
             }
             // 150ms 防抖，避免编译器连续写盘触发多次重载
