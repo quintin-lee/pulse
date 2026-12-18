@@ -419,15 +419,20 @@ pnpm --filter @pulse51/web build    # 生产构建 → apps/web/dist
 
 ## 9. 内置示例固件
 
-`apps/web/src/examples/firmware.ts` 内嵌 5 个 SDCC 编译的经典示例 Intel HEX，选择示例后自动加载推荐板卡并同步重置外设状态：
+`apps/web/src/examples/firmware.ts` 内嵌 10 个 SDCC 编译的经典示例 Intel HEX 与 `.cdb`（按「基础入门 / 外设交互 / 进阶硬件」分组展示），选择示例后自动加载推荐板卡并同步重置外设状态：
 
-| 示例 | 说明 | 推荐板卡 |
-|------|------|----------|
-| P1 流水灯 | P1 8 位 LED 依次点亮，P3.4/P3.5 相位信号供逻辑分析仪观察 | classic-stc89c52 |
-| 4 位数码管计数器 | Timer0 100ms 计数，Timer1 ~1ms 扫描 4 位数码管 | classic-stc89c52 |
-| LCD1602 文字 + 动态计数 | HD44780 8-bit，第一行固定文字，第二行 0-9999 循环计数 | classic-stc89c52 |
-| UART 回显 + 键盘扫描 | UART Mode 1 9600bps 回显 + P3 4×4 矩阵键盘，按键值通过串口发送 | classic-stc89c52 |
-| INT0 按键触发 + 数码管计数 | INT0 (P3.2) 下降沿中断：每按一次 K1，LED 切换 + Timer1 扫描 4 位数码管 +1 | classic-stc89c52 |
+| 分类 | 示例 | 说明 | 推荐板卡 |
+|------|------|------|----------|
+| 基础入门 | P1 流水灯 | P1 8 位 LED 依次点亮，P3.4/P3.5 相位信号供逻辑分析仪观察 | classic-stc89c52 |
+| 基础入门 | 4 位数码管计数器 | Timer0 100ms 计数，Timer1 ~1ms 扫描 4 位数码管 | classic-stc89c52 |
+| 基础入门 | LCD1602 文字 + 动态计数 | HD44780 8-bit，第一行固定文字，第二行 0-9999 循环计数 | classic-stc89c52 |
+| 外设交互 | INT0 按键触发 + 数码管计数 | INT0 (P3.2) 下降沿中断：每按一次 K1，LED 切换 + Timer1 扫描 4 位数码管 +1 | classic-stc89c52 |
+| 外设交互 | 拨码开关控制与进制显示 | 读取 P1.4..7 拨码开关，镜像到低 4 位 LED 并同步刷新数码管与 LCD | classic-stc89c52 |
+| 外设交互 | UART 回显 + 键盘扫描 | UART Mode 1 9600bps 回显 + P3 4×4 矩阵键盘，按键值通过串口发送 | classic-stc89c52 |
+| 外设交互 | 蜂鸣器音乐盒《小星星》 | Timer0 频率合成驱动 P1.0 蜂鸣器演奏，Timer1 控节拍并同步 LED/LCD 音符 | classic-stc89c52 |
+| 外设交互 | LCD1602 自定义字符 + 滚屏 | 写入 4 个 5×8 CGRAM 图标，开启闪烁光标并定时 `0x18` 整屏左滚 | classic-stc89c52 |
+| 进阶硬件 | Timer 2 串口 + PCON 空闲唤醒 | Timer 2 9600bps 波特率发生器 + `PCON.IDL` 省电休眠，定时/串口中断唤醒 | classic-stc89c52 |
+| 进阶硬件 | STC12 1T 呼吸灯 PWM + 看门狗 | `AUXR.T0x12` 1T 4 路呼吸灯 PWM + `WDT_CONTR` 喂狗（按住 K1 模拟死机复位） | stc12-1t-lab |
 
 重新生成 `.ihx` 并更新 `firmware.ts`：
 

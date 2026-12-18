@@ -59,7 +59,11 @@ python3 examples/firmware/gen_marquee_uart.py
 
 ## Web / 桌面端内置示例固件 (`apps/web/src/examples/`)
 
-Web 与桌面应用工具栏的“示例固件”下拉菜单内置了 5 个可直接体验的 C 语言示例（`blink_led.c`、`seven_seg_counter.c`、`lcd1602_hello.c`、`uart_echo_keypad.c`、`int0_button.c`），编译产物包含 `.ihx` 与 `sdcc --debug` 生成的 `.cdb` 调试映射，选中后自动载入固件、推荐板卡、C 源码全文与 Watch 全局变量表，可直接在右侧“源码/Watch”标签页中单步调试与设断点。
+Web 与桌面应用工具栏的“选择示例固件 (10)”分组下拉菜单内置了 **10 个**可直接体验的 C 语言示例，编译产物包含 `.ihx` 与 `sdcc --debug` 生成的 `.cdb` 调试映射，选中后自动载入固件、推荐板卡、C 源码全文与 Watch 全局变量表，可直接在右侧“源码”标签页中单步调试、编辑重编译与设断点：
+
+- **基础入门**：`blink_led.c`（P1 流水灯）、`seven_seg_counter.c`（4 位数码管计数器）、`lcd1602_hello.c`（LCD1602 文字 + 动态计数）
+- **外设交互**：`int0_button.c`（INT0 按键触发 + 数码管计数）、`dip_switch_logic.c`（拨码开关控制与进制显示）、`uart_echo_keypad.c`（UART 回显 + 键盘扫描）、`buzzer_melody.c`（蜂鸣器音乐盒《小星星》）、`lcd1602_marquee_cgram.c`（LCD1602 自定义字符 + 滚屏）
+- **进阶硬件**：`timer2_uart_idle.c`（Timer 2 串口 9600bps + PCON 空闲唤醒）、`stc12_1t_pwm_wdt.c`（STC12 1T 呼吸灯 PWM + 看门狗复位保护，推荐板卡 `stc12-1t-lab`）
 
 ## 编写新示例
 
