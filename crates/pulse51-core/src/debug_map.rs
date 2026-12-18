@@ -66,9 +66,12 @@ pub struct DebugMap {
 impl DebugMap {
     /// 解析 SDCC --debug 生成的 .cdb 文件文本
     pub fn parse_cdb(cdb: &str) -> Self {
+        use std::collections::HashSet;
+
         let mut map = Self::default();
         let mut sym_space: HashMap<String, (MemSpace, u8)> = HashMap::new();
-        let mut global_addrs: Vec<(String, u16)> = Vec::new();
+        // (sym_key, bare_name, mod_name_opt, addr)
+        let mut var_addrs: Vec<(String, String, Option<String>, u16)> = Vec::new();
         let mut func_starts: HashMap<String, u16> = HashMap::new();
         let mut func_ends: HashMap<String, u16> = HashMap::new();
 
@@ -99,10 +102,28 @@ impl DebugMap {
                 continue;
             }
 
-            // 2. 变量存储空间与字节宽度: S:G$sink$0$0({2}SI:U),E,0,0
+            // 2. 变量存储空间与字节宽度: S:G$sink$0$0({2}SI:U),E,0,0 或 S:Fmod$tick$0$0({1}SC:U),E,0,0
             //    排除函数记录 ({N}DF...) 与 SFR 记录 (space == 'I')
-            if let Some(rest) = line.strip_prefix("S:G$") {
-                if let Some(name) = rest.split('$').next() {
+            if let Some(rest) = line.strip_prefix("S:") {
+                let scope_key = if let Some(g_rest) = rest.strip_prefix("G$") {
+                    g_rest
+                        .split('$')
+                        .next()
+                        .filter(|n| !n.is_empty())
+                        .map(|n| format!("G:{n}"))
+                } else if let Some(f_rest) = rest.strip_prefix('F') {
+                    let mut parts = f_rest.split('$');
+                    match (parts.next(), parts.next()) {
+                        (Some(m), Some(n)) if !m.is_empty() && !n.is_empty() => {
+                            Some(format!("F:{m}${n}"))
+                        }
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+
+                if let Some(key) = scope_key {
                     if let Some((type_part, after_paren)) = rest.split_once("),") {
                         if type_part.contains("}DF") {
                             continue;
@@ -114,14 +135,14 @@ impl DebugMap {
                             _ => None,
                         };
                         if let Some(sp) = space {
-                            sym_space.insert(name.to_string(), (sp, parse_cdb_size(rest)));
+                            sym_space.insert(key, (sp, parse_cdb_size(rest)));
                         }
                     }
                 }
                 continue;
             }
 
-            // 3. 全局与静态函数起止范围 + 全局变量地址（支持乱序出现）
+            // 3. 全局与静态函数起止范围 + 全局/文件静态变量地址（支持乱序出现）
             if let Some(rest) = line.strip_prefix("L:G$") {
                 if let Some((meta, addr_hex)) = rest.split_once(':') {
                     if let (Some(name), Ok(addr)) = (
@@ -129,7 +150,7 @@ impl DebugMap {
                         u16::from_str_radix(addr_hex.trim(), 16),
                     ) {
                         func_starts.insert(format!("G:{name}"), addr);
-                        global_addrs.push((name.to_string(), addr));
+                        var_addrs.push((format!("G:{name}"), name.to_string(), None, addr));
                     }
                 }
             } else if let Some(rest) = line.strip_prefix("L:XG$") {
@@ -145,6 +166,17 @@ impl DebugMap {
                 if let Some((meta, addr_hex)) = rest.split_once(':') {
                     if let Ok(addr) = u16::from_str_radix(addr_hex.trim(), 16) {
                         func_starts.insert(format!("F:{meta}"), addr);
+                        let mut parts = meta.split('$');
+                        if let (Some(m), Some(n)) = (parts.next(), parts.next()) {
+                            if !m.is_empty() && !n.is_empty() {
+                                var_addrs.push((
+                                    format!("F:{m}${n}"),
+                                    n.to_string(),
+                                    Some(m.to_string()),
+                                    addr,
+                                ));
+                            }
+                        }
                     }
                 }
             } else if let Some(rest) = line.strip_prefix("L:XF") {
@@ -156,15 +188,32 @@ impl DebugMap {
             }
         }
 
-        for (name, addr) in global_addrs {
-            if let Some(&(space, size)) = sym_space.get(&name) {
-                map.globals.push(GlobalVar {
-                    name,
-                    space,
-                    addr,
-                    size,
-                });
+        // 先筛选出具备已知存储空间的变量并统计同名数量（用于静态变量同名消歧）
+        let mut resolved_vars: Vec<(String, Option<String>, MemSpace, u16, u8)> = Vec::new();
+        let mut name_counts: HashMap<String, usize> = HashMap::new();
+        let mut seen_keys: HashSet<(String, u16)> = HashSet::new();
+        for (sym_key, bare_name, mod_name, addr) in var_addrs {
+            if let Some(&(space, size)) = sym_space.get(&sym_key) {
+                if !seen_keys.insert((sym_key, addr)) {
+                    continue;
+                }
+                *name_counts.entry(bare_name.clone()).or_insert(0) += 1;
+                resolved_vars.push((bare_name, mod_name, space, addr, size));
             }
+        }
+
+        for (bare_name, mod_name, space, addr, size) in resolved_vars {
+            let dup = name_counts.get(&bare_name).copied().unwrap_or(0) > 1;
+            let display_name = match (dup, mod_name) {
+                (true, Some(m)) => format!("{m}::{bare_name}"),
+                _ => bare_name,
+            };
+            map.globals.push(GlobalVar {
+                name: display_name,
+                space,
+                addr,
+                size,
+            });
         }
 
         for (key, start) in func_starts {
@@ -282,15 +331,29 @@ L:G$word_var$0_0$0:20
 S:G$word_var$0_0$0({2}SI:U),E,0,0
 S:G$P1$0_0$0({1}SC:U),I,0,0
 L:G$P1$0_0$0:90
+S:Fmod$tick$0$0({2}SI:U),E,0,0
+L:Fmod$tick$0$0:24
+L:Fmod$tick$0$0:24
+S:Fmod$shared$0$0({1}SC:U),F,0,0
+L:Fmod$shared$0$0:10
+S:G$shared$0$0({1}SC:U),E,0,0
+L:G$shared$0$0:30
 L:Fmod$helper$0$0:80
 L:XFmod$helper$0$0:8F
 L:C$main.c$3$0_0$1:80
 ";
         let m = DebugMap::parse_cdb(cdb);
-        // SFR (space I) 不计入 Watch 变量；L: 先于 S: 的 2 字节变量可正常解析
-        assert_eq!(m.globals.len(), 1);
+        // SFR (space I) 与 static 函数不计入 Watch；支持 file static 变量、重复去重与同名消歧
+        assert_eq!(m.globals.len(), 4);
         assert_eq!(m.globals[0].name, "word_var");
         assert_eq!(m.globals[0].size, 2);
+        assert_eq!(m.globals[1].name, "tick");
+        assert_eq!(m.globals[1].addr, 0x24);
+        assert_eq!(m.globals[1].size, 2);
+        assert_eq!(m.globals[2].name, "mod::shared");
+        assert_eq!(m.globals[2].space, MemSpace::Xram);
+        assert_eq!(m.globals[3].name, "shared");
+        assert_eq!(m.globals[3].space, MemSpace::Iram);
         // static 函数范围内 PC 可定位源码行
         assert_eq!(m.lookup_pc(0x84).map(|l| l.line), Some(3));
         assert_eq!(m.lookup_pc(0x90), None);
