@@ -1,5 +1,7 @@
 use crate::cpu::Mcu;
-use crate::memory::{AUXR, RCAP2H, RCAP2L, T2CON, TCON, TH0, TH1, TH2, TL0, TL1, TL2, TMOD};
+use crate::memory::{
+    AUXR, PCON, PCON_PD, RCAP2H, RCAP2L, T2CON, TCON, TH0, TH1, TH2, TL0, TL1, TL2, TMOD,
+};
 
 // TCON 位掩码
 pub const TCON_TF1: u8 = 0x80;
@@ -113,6 +115,11 @@ impl Mcu {
     pub fn sync_timers(&mut self) {
         let delta = self.total_cycles.saturating_sub(self.last_timer_sync);
         if delta > 0 {
+            if (self.sfr[(PCON - 0x80) as usize] & PCON_PD) != 0 {
+                self.last_timer_sync = self.total_cycles;
+                self.recalc_next_event_cycle();
+                return;
+            }
             let tmod = self.sfr[(TMOD - 0x80) as usize];
             let t0_mode3 = (tmod & 0x03) == 3; // Timer 0 处于 Mode 3（TH0 由 TR1 驱动）
             let tcon = self.sfr[(TCON - 0x80) as usize];
@@ -169,6 +176,13 @@ impl Mcu {
             self.last_timer_sync = self.total_cycles;
             // 固定周期 UART 模式（Mode 0/2）：扣减剩余机器周期数，到达 0 后完成字节
             self.uart_advance_fixed_mode(delta);
+            if self.wdt_is_ticking() {
+                self.wdt_counter = self.wdt_counter.saturating_add(delta);
+                if self.wdt_counter >= self.wdt_period_cycles() {
+                    self.wdt_reset_mcu();
+                    return;
+                }
+            }
         }
         // Mode 0/2 固定周期结算：不依赖定时器，当到达调度点时完成字节
         self.uart_complete_fixed_mode_byte();
@@ -361,6 +375,10 @@ impl Mcu {
 
     /// 计算最近一次定时器溢出发生的绝对周期数
     pub fn recalc_next_event_cycle(&mut self) {
+        if (self.sfr[(PCON - 0x80) as usize] & PCON_PD) != 0 {
+            self.next_event_cycle = u64::MAX;
+            return;
+        }
         let ie = self.sfr[(crate::memory::IE - 0x80) as usize];
         let tmod = self.sfr[(TMOD - 0x80) as usize];
         let t0_mode3 = (tmod & 0x03) == 3;
@@ -395,6 +413,10 @@ impl Mcu {
             }
         }
         if let Some(rem) = self.cycles_until_uart_event() {
+            min_rem = min_rem.min(rem);
+        }
+        if self.wdt_is_ticking() {
+            let rem = self.wdt_period_cycles().saturating_sub(self.wdt_counter).max(1);
             min_rem = min_rem.min(rem);
         }
 
