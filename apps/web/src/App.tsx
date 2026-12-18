@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, useCallback } from "preact/hooks";
-import { createSimulatorBackend, type SimulatorBackend } from "./backend/index";
+import { createSimulatorBackend, type SimulatorBackend, type CpuSnapshot } from "./backend/index";
 import { loadBoardFromConfig, type LoadedBoard } from "./board/loader";
 import { BOARD_PRESETS } from "./board/presets";
 import { validateBoardConfig, type BoardConfig } from "./board/schema";
 import { EXAMPLE_FIRMWARE, type ExampleFirmware } from "./examples/firmware";
 import RegisterPanel from "./components/RegisterPanel";
+import DisasmPanel from "./components/DisasmPanel";
 
 const PRESET_IDS = Object.keys(BOARD_PRESETS);
 
@@ -21,8 +22,17 @@ export default function App() {
   const [status, setStatus] = useState("初始化…");
   const [pc, setPc] = useState(0);
   const [running, setRunning] = useState(false);
-  const [lastSnapshot, setLastSnapshot] = useState<import("./backend/index").CpuSnapshot | null>(null);
+  const [lastSnapshot, setLastSnapshot] = useState<CpuSnapshot | null>(null);
   const [speed, setSpeed] = useState(1);
+  /** 启用中的断点地址集合 */
+  const [breakpoints, setBreakpoints] = useState<ReadonlySet<number>>(new Set());
+  /** 手动跳转目标地址（非 null 时 DisasmPanel 围绕该地址渲染而非 PC） */
+  const [jumpAddr, setJumpAddr] = useState<number | null>(null);
+  const jumpAddrRef = useRef<number | null>(null);
+  const setJumpAddrBoth = useCallback((v: number | null) => {
+    jumpAddrRef.current = v;
+    setJumpAddr(v);
+  }, []);
 
   /** 加载板卡到画布；保留后端实例，仅重建虚拟外设 */
   const applyBoardConfig = useCallback(
@@ -104,6 +114,8 @@ export default function App() {
         try {
           const hexText = await file.text();
           sim.loadHex(hexText);
+          sim.reset();
+          clearAllBpsOnReload();
           setStatus(`已加载固件: ${file.name}`);
         } catch (err) {
           setStatus(`固件加载失败: ${err instanceof Error ? err.message : String(err)}`);
@@ -124,7 +136,7 @@ export default function App() {
       }
       setStatus("不支持的文件类型：仅支持 .json / .hex / .ihx / .cdb");
     },
-    [importBoardFromFile],
+    [importBoardFromFile, clearAllBpsOnReload],
   );
 
   /** 加载示例固件 */
@@ -141,9 +153,10 @@ export default function App() {
       }
       sim.loadHex(ex.hexText);
       sim.reset();
+      clearAllBpsOnReload();
       setStatus(`已加载示例: ${ex.name}`);
     },
-    [loadBoard, presetId],
+    [loadBoard, presetId, clearAllBpsOnReload],
   );
 
   /** 加载本地 .hex/.ihx 文件 */
@@ -154,12 +167,14 @@ export default function App() {
       try {
         const hexText = await file.text();
         sim.loadHex(hexText);
+        sim.reset();
+        clearAllBpsOnReload();
         setStatus(`已加载固件: ${file.name}`);
       } catch (err) {
         setStatus(`固件加载失败: ${err instanceof Error ? err.message : String(err)}`);
       }
     },
-    [],
+    [clearAllBpsOnReload],
   );
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -181,6 +196,82 @@ export default function App() {
     setDragActive(false);
   }, []);
 
+  /** 切换某地址断点（前端状态 + 后端同步） */
+  const toggleBreakpoint = useCallback((addr: number) => {
+    const sim = simRef.current;
+    setBreakpoints((prev) => {
+      const next = new Set(prev);
+      if (next.has(addr)) {
+        next.delete(addr);
+        sim?.setBreakpoint(addr, false);
+      } else {
+        next.add(addr);
+        sim?.setBreakpoint(addr, true);
+      }
+      return next;
+    });
+    // 断点变化后清除手动跳转，让面板回到当前 PC
+    setJumpAddrBoth(null);
+  }, []);
+
+  /** 一键清除全部断点 */
+  const clearBreakpoints = useCallback(() => {
+    const sim = simRef.current;
+    setBreakpoints((prev) => {
+      for (const addr of prev) sim?.setBreakpoint(addr, false);
+      return new Set();
+    });
+    setJumpAddrBoth(null);
+  }, [setJumpAddrBoth]);
+
+  /** 固件/板卡重载时清除全部断点与跳转 */
+  const clearAllBpsOnReload = useCallback(() => {
+    const sim = simRef.current;
+    setBreakpoints((prev) => {
+      for (const addr of prev) sim?.setBreakpoint(addr, false);
+      return new Set();
+    });
+    setJumpAddrBoth(null);
+  }, [setJumpAddrBoth]);
+
+  /** 跳转到指定地址重新渲染反汇编窗口 */
+  const handleJumpTo = useCallback((addr: number) => {
+    setJumpAddrBoth(addr);
+  }, [setJumpAddrBoth]);
+
+  /** F5 运行/暂停、F10 单步、Shift+F5 复位 */
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      const sim = simRef.current;
+      if (!sim) return;
+      if (e.key === "F5" && !e.shiftKey) {
+        e.preventDefault();
+        if (running) { sim.pause(); setRunning(false); }
+        else { sim.play(); setRunning(true); }
+      } else if (e.key === "F5" && e.shiftKey) {
+        e.preventDefault();
+        sim.reset();
+        setRunning(false);
+        setLastSnapshot(null);
+        clearAllBpsOnReload();
+      } else if (e.key === "F10") {
+        e.preventDefault();
+        sim.step();
+        setRunning(false);
+      }
+    };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, [running, clearAllBpsOnReload]);
+
+  /** 断点命中后自动定位反汇编面板到命中 PC */
+  const onBreakpointHit = useCallback((bpPc: number) => {
+    setStatus(`断点命中 PC=0x${bpPc.toString(16).padStart(4, "0")}`);
+    setRunning(false);
+    setJumpAddrBoth(bpPc);
+  }, [setJumpAddrBoth]);
+
   // 后端仅在首次挂载时创建一次；cleanup 只销毁后端，板卡清理在卸载时单独处理
   useEffect(() => {
     const sim = createSimulatorBackend();
@@ -198,7 +289,7 @@ export default function App() {
       }
     };
 
-    sim.onFrame = (payload: { snapshot: any }) => {
+    sim.onFrame = (payload: { snapshot: CpuSnapshot }) => {
       setPc(payload.snapshot.pc);
       setLastSnapshot(payload.snapshot);
       if (boardRef.current) {
@@ -206,11 +297,7 @@ export default function App() {
       }
     };
 
-    sim.onBreakpoint = (bpPc: number) => {
-      setStatus(`断点命中 PC=0x${bpPc.toString(16).padStart(4, "0")}`);
-      sim.pause();
-      setRunning(false);
-    };
+    sim.onBreakpoint = onBreakpointHit;
 
     sim.onError = (msg: string) => {
       setStatus(`错误: ${msg}`);
@@ -227,7 +314,7 @@ export default function App() {
       boardRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [onBreakpointHit]);
 
   return (
     <div style={{ display: "flex", height: "100vh", background: "#0f1216", color: "#cbd5e1", fontFamily: "ui-sans-serif, system-ui, sans-serif" }}>
@@ -344,8 +431,23 @@ export default function App() {
 
         <canvas
           ref={canvasRef}
-          style={{ border: "1px solid #334155", borderRadius: 8, background: "#0b0d11", display: "block" }}
+          style={{ border: "1px solid #334155", borderRadius: 8, background: "#0b0d11", display: "block", flex: "0 1 auto" }}
         />
+
+        {/* 反汇编面板：画布下方 */}
+        {backend && (
+          <div style={{ marginTop: 8 }}>
+            <DisasmPanel
+              backend={backend}
+              snapshot={lastSnapshot}
+              breakpoints={breakpoints}
+              onToggleBreakpoint={toggleBreakpoint}
+              onClearBreakpoints={clearBreakpoints}
+              onJumpTo={handleJumpTo}
+              jumpAddr={jumpAddr}
+            />
+          </div>
+        )}
       </div>
 
       {/* 右侧：寄存器面板 + 说明 */}
@@ -367,6 +469,8 @@ export default function App() {
             <li><strong>本地固件：</strong> 拖拽 .hex/.ihx 文件到画布，或点击"加载固件"按钮</li>
             <li><strong>调试信息：</strong> 拖拽 .cdb 文件加载 C 源码映射（Tauri 端由编译器生成）</li>
             <li><strong>双击改值：</strong> 暂停态下双击 SFR 可编辑，修改立即写入并刷新</li>
+            <li><strong>快捷键：</strong> F5 运行/暂停 · F10 单步 · Shift+F5 复位</li>
+            <li><strong>断点：</strong> 点击反汇编面板行首红点设/取消断点，命中时自动暂停并定位</li>
           </ul>
           <p style={{ fontSize: 11, color: "#64748b", marginTop: 8 }}>
             后端自动选择 Tauri（桌面）或 WASM（浏览器 Worker）。
