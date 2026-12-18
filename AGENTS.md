@@ -15,7 +15,7 @@ cargo check                                                       # Rust 工作�
 cargo test -p pulse51-core                                        # 核心库单元测试
 pnpm build:wasm                                                   # 构建 WASM 至 apps/web/src/wasm/（需 wasm32-unknown-unknown）
 pnpm dev:web                                                      # Web 开发；生产构建：pnpm --filter @pulse51/web build
-pnpm dev:desktop                                                  # Tauri 桌面开发；后端发布构建：cd apps/desktop/src-tauri && cargo build --release
+pnpm dev:desktop                                                  # Tauri 桌面开发；生产打包：pnpm build:desktop（手动 cargo build --release -p pulse51-desktop --features custom-protocol 前须先执行 pnpm --filter @pulse51/desktop build）
 cargo run -p pulse51-cli -- diff tests/firmware/alu_stress.c 5000 # 差分测试（需 sdcc + s51/ucsim_51）
 ```
 

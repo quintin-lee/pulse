@@ -19,3 +19,7 @@ tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 notify = "7"
 serde = { version = "1", features = ["derive"] }
+
+[features]
+# 生产构建启用 custom-protocol，内嵌 frontendDist 静态资源而非连接 devUrl (localhost:5173)
+custom-protocol = ["tauri/custom-protocol"]
