@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { EventKind, decodeEvents, decodeSnapshot, type CpuSnapshot } from "./protocol";
 import type { FramePayload } from "./wasmBackend";
+import type { CompileResult, DebugInfo } from "./index";
 
 const SNAPSHOT_BYTES = 404;
 
@@ -78,11 +79,39 @@ export class TauriSimulatorBackend {
     this.handleBinaryFrame(buf);
   }
 
+  /** 桌面端专属：弹出系统原生文件选择框 */
+  public async pickFile(
+    title: string,
+    filterName: string,
+    extensions: string[],
+  ): Promise<string | null> {
+    return invoke<string | null>("sim_pick_file", { title, filterName, extensions });
+  }
+
   /** 桌面端专属：加载本地 .hex 并自动监听编译器重新生成 */
   public async loadHexFile(path: string, autoReload = true) {
     this.pause();
     this.prevTotalCycles = 0n;
     await this.pullFrame("sim_load_hex_file", { path, autoReload });
+  }
+
+  /** 桌面端专属：调用本地 sdcc --debug 编译 .c 并自动加载 .ihx / .cdb */
+  public async compileAndLoadC(cPath: string): Promise<CompileResult> {
+    this.pause();
+    this.prevTotalCycles = 0n;
+    const res = await invoke<CompileResult>("sim_compile_and_load_c", { cPath });
+    await this.pullFrame("sim_fetch_snapshot", {});
+    return res;
+  }
+
+  /** 桌面端专属：读取当前 .cdb 中的所有源文件文本与可设断点行 */
+  public async getDebugInfo(): Promise<DebugInfo> {
+    return invoke<DebugInfo>("sim_debug_info", {});
+  }
+
+  /** 桌面端专属：读取拖入窗口的 .json 板卡配置文本 */
+  public async readBoardJson(path: string): Promise<string> {
+    return invoke<string>("sim_read_board_json", { path });
   }
 
   public play() {

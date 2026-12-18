@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useCallback } from "preact/hooks";
-import { createSimulatorBackend, type SimulatorBackend, type CpuSnapshot, type FramePayload } from "./backend/index";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { createSimulatorBackend, isTauriEnv, type SimulatorBackend, type CpuSnapshot, type FramePayload } from "./backend/index";
 import { loadBoardFromConfig, type LoadedBoard } from "./board/loader";
 import { BOARD_PRESETS } from "./board/presets";
 import { validateBoardConfig, type BoardConfig } from "./board/schema";
@@ -48,10 +49,12 @@ export default function App() {
     setJumpAddrBoth(null);
   }, [setJumpAddrBoth]);
 
-  /** C 源码调试状态：导入的 .c 全文、文件名、是否已加载 .cdb 映射 */
+  /** C 源码调试状态：导入的 .c 全文、文件名、多文件列表、是否已加载 .cdb 映射 */
   const [cSource, setCSource] = useState("");
   const [cFile, setCFile] = useState("");
+  const [sourceFiles, setSourceFiles] = useState<Array<{ name: string; text: string }>>([]);
   const [cdbLoaded, setCdbLoaded] = useState(false);
+  const desktopMode = isTauriEnv();
 
   /** 加载板卡到画布；保留后端实例，仅重建虚拟外设 */
   const applyBoardConfig = useCallback(
@@ -121,6 +124,107 @@ export default function App() {
     [applyBoardConfig],
   );
 
+  /** 桌面端：同步后端 .cdb 解析出的多文件源码列表 */
+  const refreshDesktopDebugInfo = useCallback(async (sim: SimulatorBackend): Promise<boolean> => {
+    if (!sim.getDebugInfo) return false;
+    try {
+      const info = await sim.getDebugInfo();
+      const loadedFiles = info.files
+        .filter((f): f is { name: string; path: string | null; text: string; lines: [number, number][] } => Boolean(f.text))
+        .map((f) => ({ name: f.name, text: f.text }));
+      setSourceFiles(loadedFiles);
+      if (loadedFiles.length > 0) {
+        setCFile(loadedFiles[0].name);
+        setCSource(loadedFiles[0].text);
+      }
+      const hasLines = info.files.some((f) => f.lines.length > 0);
+      setCdbLoaded(hasLines);
+      return hasLines;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  /** 桌面端：通过本地路径加载固件（开启编译器变更热重载 + 自动加载伴随 .cdb/.c） */
+  const loadDesktopHexPath = useCallback(
+    async (path: string) => {
+      const sim = simRef.current;
+      if (!sim?.loadHexFile) return;
+      try {
+        setRunning(false);
+        await sim.loadHexFile(path, true);
+        boardRef.current?.renderer.reset();
+        boardRef.current?.syncInputs();
+        clearAllBpsOnReload();
+        setSourceFiles([]);
+        setCSource("");
+        setCFile("");
+        const hasCdb = await refreshDesktopDebugInfo(sim);
+        setFirmwareRev((r) => r + 1);
+        const fileName = path.split(/[\\/]/).pop() ?? path;
+        setStatus(`已加载固件 (热重载已开启): ${fileName}${hasCdb ? " + .cdb" : ""}`);
+      } catch (err) {
+        setStatus(`固件加载失败: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [clearAllBpsOnReload, refreshDesktopDebugInfo],
+  );
+
+  /** 桌面端：调用本地 SDCC 编译 .c 并自动加载 .ihx / .cdb / 源码 */
+  const compileDesktopCPath = useCallback(
+    async (cPath: string) => {
+      const sim = simRef.current;
+      if (!sim?.compileAndLoadC) return;
+      const fileName = cPath.split(/[\\/]/).pop() ?? cPath;
+      setStatus(`正在使用 sdcc 编译 ${fileName}…`);
+      try {
+        setRunning(false);
+        const res = await sim.compileAndLoadC(cPath);
+        boardRef.current?.renderer.reset();
+        boardRef.current?.syncInputs();
+        clearAllBpsOnReload();
+        await refreshDesktopDebugInfo(sim);
+        setCdbLoaded(res.cdb_loaded);
+        setFirmwareRev((r) => r + 1);
+        setStatus(
+          `编译并加载成功: ${fileName}${res.cdb_loaded ? " (已加载 .cdb 源码调试)" : ""}`,
+        );
+      } catch (err) {
+        setStatus(`SDCC 编译失败: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [clearAllBpsOnReload, refreshDesktopDebugInfo],
+  );
+
+  const handleOpenFirmwareClick = useCallback(async () => {
+    const sim = simRef.current;
+    if (desktopMode && sim?.pickFile) {
+      const path = await sim.pickFile("选择 8051 固件 (.hex / .ihx)", "Intel HEX", ["hex", "ihx"]);
+      if (path) await loadDesktopHexPath(path);
+      return;
+    }
+    fileInputRef.current?.click();
+  }, [desktopMode, loadDesktopHexPath]);
+
+  const handleCompileCClick = useCallback(async () => {
+    const sim = simRef.current;
+    if (!sim?.pickFile) return;
+    const path = await sim.pickFile("选择 8051 C 源文件 (.c)", "C 源文件", ["c"]);
+    if (path) await compileDesktopCPath(path);
+  }, [compileDesktopCPath]);
+
+  /** 切换当前查看的多文件源码页签 */
+  const handleSelectSourceFile = useCallback(
+    (name: string) => {
+      const found = sourceFiles.find((f) => f.name === name);
+      if (found) {
+        setCFile(found.name);
+        setCSource(found.text);
+      }
+    },
+    [sourceFiles],
+  );
+
   /** 统一导入浏览器文件（拖拽与按钮选择共用），支持 .json / .hex / .ihx / .cdb / .c */
   const importBrowserFile = useCallback(
     async (file: File) => {
@@ -139,6 +243,7 @@ export default function App() {
           boardRef.current?.renderer.reset();
           boardRef.current?.syncInputs();
           clearAllBpsOnReload();
+          setSourceFiles([]);
           setCdbLoaded(false);
           setFirmwareRev((r) => r + 1);
           setStatus(`已加载固件: ${file.name}`);
@@ -164,6 +269,7 @@ export default function App() {
           const cText = await file.text();
           setCSource(cText);
           setCFile(file.name);
+          setSourceFiles([{ name: file.name, text: cText }]);
           setStatus(`已导入 C 源码: ${file.name}`);
         } catch (err) {
           setStatus(`C 源码导入失败: ${err instanceof Error ? err.message : String(err)}`);
@@ -359,6 +465,15 @@ export default function App() {
       setRunning(false);
     };
 
+    sim.onHexReloaded = ({ path, bytes }) => {
+      const fileName = path.split(/[\\/]/).pop() ?? path;
+      boardRef.current?.renderer.reset();
+      boardRef.current?.syncInputs();
+      void refreshDesktopDebugInfo(sim);
+      setFirmwareRev((r) => r + 1);
+      setStatus(`已热重载固件: ${fileName} (${bytes} B)`);
+    };
+
     setBackend(sim);
 
     return () => {
@@ -369,6 +484,50 @@ export default function App() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [onBreakpointHit]);
+
+  /** 桌面端原生文件拖拽支持（Tauri v2 window drag-drop） */
+  useEffect(() => {
+    if (!desktopMode) return;
+    let unlisten: (() => void) | undefined;
+    void getCurrentWebview()
+      .onDragDropEvent(async (event) => {
+        if (event.payload.type === "over" || event.payload.type === "enter") {
+          setDragActive(true);
+        } else if (event.payload.type === "leave") {
+          setDragActive(false);
+        } else if (event.payload.type === "drop") {
+          setDragActive(false);
+          const sim = simRef.current;
+          for (const path of event.payload.paths) {
+            const lower = path.toLowerCase();
+            if (lower.endsWith(".c")) {
+              await compileDesktopCPath(path);
+            } else if (lower.endsWith(".hex") || lower.endsWith(".ihx")) {
+              await loadDesktopHexPath(path);
+            } else if (lower.endsWith(".json") && sim?.readBoardJson) {
+              try {
+                const jsonText = await sim.readBoardJson(path);
+                const config = JSON.parse(jsonText) as BoardConfig;
+                const { warnings } = validateBoardConfig(config);
+                applyBoardConfig(config, null);
+                if (warnings.length > 0) {
+                  setStatus(`已导入板卡: ${config.name}（共享引脚提示：${warnings.join("；")}）`);
+                }
+              } catch (err) {
+                setStatus(`板卡导入失败: ${err instanceof Error ? err.message : String(err)}`);
+              }
+            }
+          }
+        }
+      })
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      unlisten?.();
+    };
+  }, [desktopMode, compileDesktopCPath, loadDesktopHexPath, applyBoardConfig]);
 
   return (
     <div style={{ display: "flex", height: "100vh", background: "#0f1216", color: "#cbd5e1", fontFamily: "ui-sans-serif, system-ui, sans-serif" }}>
@@ -420,13 +579,23 @@ export default function App() {
 
           {/* 本地固件文件选择 */}
           <button
-            onClick={() => fileInputRef.current?.click()}
+            onClick={() => void handleOpenFirmwareClick()}
             disabled={!backend}
             style={{ padding: "6px 12px", background: "#8b5cf6", border: "none", borderRadius: 6, color: "#fff", cursor: "pointer", fontSize: 13 }}
-            title="选择本地 .hex/.ihx 固件文件"
+            title={desktopMode ? "选择本地 .hex/.ihx 固件（开启变更热重载）" : "选择本地 .hex/.ihx/.cdb/.c/.json 文件"}
           >
             📂 加载固件
           </button>
+          {desktopMode && (
+            <button
+              onClick={() => void handleCompileCClick()}
+              disabled={!backend}
+              style={{ padding: "6px 12px", background: "#0ea5e9", border: "none", borderRadius: 6, color: "#fff", cursor: "pointer", fontSize: 13 }}
+              title="调用本地 sdcc --debug 编译 .c 并自动加载 .ihx / .cdb"
+            >
+              ⚙ 编译 .c
+            </button>
+          )}
           <input
             ref={fileInputRef}
             type="file"
@@ -557,6 +726,8 @@ export default function App() {
               running={running}
               cSource={cSource}
               cFile={cFile}
+              sourceFiles={sourceFiles}
+              onSelectFile={handleSelectSourceFile}
               cdbLoaded={cdbLoaded}
               onSyncBreakpoint={syncBreakpointSet}
             />

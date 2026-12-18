@@ -2,6 +2,30 @@ import { TauriSimulatorBackend } from "./tauriBackend";
 import { WasmSimulatorBackend, type FramePayload } from "./wasmBackend";
 import type { CpuSnapshot } from "./protocol";
 
+export interface SourceLocInfo {
+  file: string;
+  line: number;
+}
+
+export interface CompileResult {
+  ihx_path: string;
+  cdb_loaded: boolean;
+  current_loc: SourceLocInfo | null;
+  log: string;
+}
+
+export interface DebugFileInfo {
+  name: string;
+  path: string | null;
+  text: string | null;
+  lines: [number, number][];
+}
+
+export interface DebugInfo {
+  source: string | null;
+  files: DebugFileInfo[];
+}
+
 /** 统一前后端调试接口（WASM Worker 与 Tauri invoke 双实现，方法签名完全一致） */
 export interface SimulatorBackend {
   clockHz: number;
@@ -12,6 +36,7 @@ export interface SimulatorBackend {
   onFrame?: (payload: FramePayload) => void;
   onUartTx?: (text: string, rawBytes: Uint8Array) => void;
   onBreakpoint?: (pc: number) => void;
+  onHexReloaded?: (info: { path: string; bytes: number }) => void;
   onError?: (msg: string) => void;
 
   play(): void;
@@ -25,6 +50,12 @@ export interface SimulatorBackend {
   /** 注入原始字节流到 8051 串口 RX FIFO（HEX 发送模式） */
   sendUartBytes(bytes: Uint8Array): void;
   loadHex(hex: string): void | Promise<void>;
+  /** 桌面端原生能力（仅 Tauri 后端实现） */
+  pickFile?(title: string, filterName: string, extensions: string[]): Promise<string | null>;
+  loadHexFile?(path: string, autoReload?: boolean): Promise<void>;
+  compileAndLoadC?(cPath: string): Promise<CompileResult>;
+  getDebugInfo?(): Promise<DebugInfo>;
+  readBoardJson?(path: string): Promise<string>;
   /** 反汇编 start_pc 开始的 count 条指令，返回 TSV 文本（reqId 并发安全） */
   disassemble(startPc: number, count: number): Promise<string>;
   /** 读取 ROM(0) / XRAM(1) 区域，供内存查看器使用 */

@@ -44,6 +44,10 @@ interface Props {
   cSource: string;
   /** 当前 .c 文件名（用于 lookupPc 匹配与行断点定位），如 "alu_stress.c" */
   cFile: string;
+  /** 多文件项目源码列表（Tauri 调试信息提供时显示文件页签） */
+  sourceFiles?: Array<{ name: string; text: string }>;
+  /** 切换当前查看的源码文件回调 */
+  onSelectFile?: (name: string) => void;
   /** 是否已加载 .cdb 调试映射（用于提示"缺少调试信息"） */
   cdbLoaded: boolean;
   /** 与反汇编面板同步 ROM 断点集合 */
@@ -56,6 +60,8 @@ export default function SourceDebugPanel({
   running,
   cSource,
   cFile,
+  sourceFiles,
+  onSelectFile,
   cdbLoaded,
   onSyncBreakpoint,
 }: Props) {
@@ -100,14 +106,20 @@ export default function SourceDebugPanel({
           return;
         }
         const [f, ln] = tsv.split("\t");
-        if (f && f === cFile) setCurLine(parseInt(ln, 10) || 0);
-        else setCurLine(0);
+        if (f && f === cFile) {
+          setCurLine(parseInt(ln, 10) || 0);
+        } else if (f && sourceFiles?.some((sf) => sf.name === f)) {
+          onSelectFile?.(f);
+          setCurLine(parseInt(ln, 10) || 0);
+        } else {
+          setCurLine(0);
+        }
       })
       .catch(() => {});
     return () => {
       alive = false;
     };
-  }, [snapshot?.pc, running, cdbLoaded, cFile, backend]);
+  }, [snapshot?.pc, running, cdbLoaded, cFile, sourceFiles, onSelectFile, backend]);
 
   /** 拉取全局变量表（首次挂载 / cdbLoaded 变化时） */
   useEffect(() => {
@@ -268,6 +280,27 @@ export default function SourceDebugPanel({
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+      {sourceFiles && sourceFiles.length > 1 && (
+        <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+          {sourceFiles.map((sf) => (
+            <button
+              key={sf.name}
+              onClick={() => onSelectFile?.(sf.name)}
+              style={{
+                padding: "2px 8px",
+                fontSize: 11,
+                border: "none",
+                borderRadius: 4,
+                cursor: "pointer",
+                background: sf.name === cFile ? "#3b82f6" : "#334155",
+                color: sf.name === cFile ? "#fff" : "#94a3b8",
+              }}
+            >
+              {sf.name}
+            </button>
+          ))}
+        </div>
+      )}
       {/* 工具栏：源码单步 + 进制 + 清空断点 */}
       <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
         <span style={{ fontSize: 11, color: "#64748b" }}>源码单步：</span>
