@@ -4,7 +4,9 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Tests](https://img.shields.io/badge/tests-8%20passed-brightgreen.svg)](.)
 
-Pulse51 是一个用 Rust 编写的 **零外部依赖**、**WASM/no_std 友好** 的 8051 微控制器循环准确仿真器。支持帧批处理运行循环、惰性同步定时器、两级中断控制器、完整 255 条操作码分派表、UART 串行 I/O、WASM 绑定、Web 前端虚拟硬件渲染、Tauri 桌面应用、C 源码级调试及 SDCC 工具链差分测试。
+Pulse51 是一个用 Rust 编写的 **零外部依赖**、**WASM/no_std 友好** 的 8051 微控制器循环准确仿真器。支持帧批处理运行循环、惰性同步定时器、两级中断控制器、完整 255 条操作码分派表、UART 全模式串行 I/O、8052 Timer 2、WASM 绑定、Web 前端虚拟硬件渲染、Tauri 桌面应用、C 源码级调试及 SDCC 工具链差分测试。
+
+CI 工作流（`.github/workflows/ci.yml`）自动执行 Rust 测试/Clippy、Web TypeScript 构建与 SDCC + ucsim 差分测试。
 
 ## 项目结构
 
@@ -32,7 +34,11 @@ Pulse51/
 | **惰性同步定时器** | 仅在溢出、SFR 读写或显式调用时同步，`next_event_cycle` 驱动唤醒 |
 | **两级中断控制器** | 优先级 + 屏蔽掩码，`irq_delay` 防止指令后立即响应中断 |
 | **255 条操作码** | 使用 const generics + `macro_rules!` 单态化，无运行时开销 |
-| **UART 循环准确** | 基于 Timer 1 溢出计数，SBUF 物理双缓冲，64B RX FIFO 零堆分配 |
+| **8052 Timer 2** | 16 位自动重装与波特率发生器模式（TCLK/RCLK），第 6 个中断源（向量 0x002B） |
+| **Timer 0 Mode 3** | 双 8 位拆分：TL0 由 TR0/TF0 驱动，TH0 借用 TR1/TF1 |
+| **UART 全模式** | Mode 0/1/2/3，SBUF 物理双缓冲，64B RX FIFO 零堆分配 |
+| **无头运行 (CLI)** | `pulse51-cli run` 无头执行至 while(1)，输出 UART TX、最终寄存器与端口电平 |
+| **命令行反汇编** | `pulse51-cli disasm` 快速反汇编 ROM 内容，支持自定义起始地址与条数 |
 | **二进制 Wire 协议** | 404B 快照 + 8B/事件，零 JSON，WASM 与 Tauri 共用 `pack_frame()` |
 | **反汇编器** | 完整指令解码、SFR/位符号名、跳转目标计算、TSV 导出 |
 | **C 源码级调试** | 解析 SDCC `.cdb`，PC↔C 行号双向映射，步入/步过/跳出 |
@@ -84,7 +90,17 @@ pnpm dev:web
 cargo run -p pulse51-cli -- diff tests/firmware/alu_stress.c 5000
 ```
 
-### 4. Tauri 桌面应用
+### 4. 无头运行与反汇编（无需外部工具）
+
+```bash
+# 运行已编译固件至 while(1)，打印 UART TX 与最终状态
+cargo run -p pulse51-cli -- run /path/to/fw.ihx --max-cycles 500000
+
+# 反汇编 ROM 内容
+cargo run -p pulse51-cli -- disasm /path/to/fw.ihx 004E 32
+```
+
+### 5. Tauri 桌面应用
 
 ```bash
 cd apps/desktop/src-tauri
@@ -105,7 +121,7 @@ pnpm dev:desktop
 | [docs/opcodes.md](docs/opcodes.md) | 操作码分派表与指令编码 |
 | [docs/debug.md](docs/debug.md) | 反汇编、C 源码级调试、SDCC .cdb |
 | [docs/wire.md](docs/wire.md) | 二进制帧协议 (404B 快照 + 8B 事件) |
-| [docs/cli.md](docs/cli.md) | pulse51-cli 差分测试工具使用 |
+| [docs/cli.md](docs/cli.md) | pulse51-cli 差分测试 / 无头运行 / 反汇编 |
 | [docs/web.md](docs/web.md) | Web 前端集成与虚拟外设 |
 | [docs/desktop.md](docs/desktop.md) | Tauri 桌面应用集成 |
 

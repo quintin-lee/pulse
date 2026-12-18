@@ -13,7 +13,7 @@ apps/web/
     ├── main.tsx          # Preact 渲染入口
     ├── App.tsx           # 主应用：后端初始化、画布、控制按钮、寄存器面板、固件/示例加载
     ├── examples/
-    │   ├── firmware.ts   # 4 个内置示例固件（内嵌 Intel HEX 文本）
+    │   ├── firmware.ts   # 5 个内置示例固件（内嵌 Intel HEX 文本）
     │   ├── src/          # 示例 C 源文件（sdcc 编译）
     │   └── bin/          # 编译产物 .ihx（提交前由 C 源重新生成）
     ├── backend/
@@ -35,7 +35,10 @@ apps/web/
     │   ├── logicAnalyzer.ts # 8 通道逻辑分析仪
     │   ├── ledArray.ts      # LED 阵列
     │   ├── sevenSeg4.ts     # 4 位七段数码管
-    │   └── lcd1602.ts       # LCD1602 字符液晶
+    │   ├── lcd1602.ts       # LCD1602 字符液晶（4-bit 模式、CGRAM、读忙状态）
+    │   ├── pushButtons.ts   # 独立按键组（低电平有效，按位与合并）
+    │   ├── dipSwitch.ts    # 拨码开关（8/4 位保持型）
+    │   └── buzzer.ts       # 蜂鸣器（Web Audio API，基于 PinChange 频率/占空比）
     └── wasm/               # wasm-pack 生成的 WASM 绑定 (输出目录)
 ```
 
@@ -153,13 +156,35 @@ export interface VirtualDevice {
 - 记录 `PinChange` 事件的边沿，按 `cycleOffset` 排序放入滚动时间窗口。
 - 默认窗口 `windowCycles = 10,000` 个机器周期。
 - 支持滚轮缩放时间轴（放大/缩小）。
-- 上升沿 / 下降沿单次触发冻结。
+- 控制条 UI：通道触发选择（`P?.0..7`）、触发边沿（上升/下降沿）、单次触发 Arm / 冻结 / 恢复、时间窗口缩放按钮、鼠标悬停十字光标显示周期差 `Δcycles / Δms`。
 
-### 4.3 其他外设
+### 4.3 LCD1602 字符液晶 (`lcd1602.ts`)
+
+- 8-bit 与 4-bit 接口模式（Function Set 命令 `0x28` 自动检测）。
+- CGRAM 8 个自定义 5×8 字符点阵渲染。
+- `RW=1, RS=0` 读状态字（返回 `BF=0` 与当前地址），支持 `while(LCD_Busy())` 判忙循环。
+- `RS/RW/E` 可分布在任意不同端口（`schema.ts` 已放宽同端口限制）。
+
+### 4.4 独立按键组 (`pushButtons.ts`)
+
+- 支持绑定任意引脚数组（例如 `P3.2`、`P3.3`），低电平有效，按下拉低对应引脚。
+- 直接触发 `INT0`/`INT1` 外部中断或 `T0/T1` 外部脉冲计数。
+- 与同端口其他外设按位做线与合并（`syncPortInputs` 中的 `portContribution` AND 合并），互不覆盖。
+
+### 4.5 拨码开关 (`dipSwitch.ts`)
+
+- 8 位或 4 位保持型开关，适合测试引脚读取与条件分支。
+- 拨动后电平保持，与 LED/数码管等输出型外设共享端口时按位合并。
+
+### 4.6 蜂鸣器 (`buzzer.ts`)
+
+- 绑定单引脚，基于 `PinChange` 事件的频率/占空比通过 Web Audio API 发声。
+- 默认静音，可点击扬声器图标开启/关闭声音（防打扰）。
+
+### 4.7 其他外设
 
 - `ledArray.ts`：LED 阵列，根据端口引脚电平点亮/熄灭。
 - `sevenSeg4.ts`：4 位七段数码管，显示端口数值。
-- `lcd1602.ts`：LCD1602 字符液晶，渲染端口数据为字符。
 
 ## 5. 主应用 (`App.tsx`)
 
