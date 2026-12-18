@@ -436,34 +436,50 @@ fn sim_step_source(mode: String, state: State<'_, SimState>) -> Response {
     Response::new(pack_frame(&mut guard.mcu, status))
 }
 
-/// 读取 ROM(0) / XRAM(1) 指定区域，供内存查看器使用
-#[tauri::command]
-fn sim_read_memory(space: u8, addr: u16, len: u16, state: State<'_, SimState>) -> Vec<u8> {
-    let guard = state.inner.lock().unwrap();
+fn read_memory_slice(mcu: &Mcu, space: u8, addr: u16, len: u16) -> Vec<u8> {
     let addr = addr as usize;
     let len = len as usize;
     match space {
-        0 => guard.mcu.rom[addr..addr.saturating_add(len.min(65536 - addr))].to_vec(),
-        1 => guard.mcu.xram[addr..addr.saturating_add(len.min(65536 - addr))].to_vec(),
+        0 => mcu.rom[addr..addr.saturating_add(len.min(65536 - addr))].to_vec(),
+        1 => mcu.xram[addr..addr.saturating_add(len.min(65536 - addr))].to_vec(),
         _ => Vec::new(),
+    }
+}
+
+/// 读取 ROM(0) / XRAM(1) 指定区域，供内存查看器使用
+#[tauri::command]
+fn sim_read_memory(space: u8, addr: u16, len: u16, state: State<'_, SimState>) -> Response {
+    let guard = state.inner.lock().unwrap();
+    Response::new(read_memory_slice(&guard.mcu, space, addr, len))
+}
+
+fn write_register_or_mem(mcu: &mut Mcu, space: u8, addr: u16, value: u16) {
+    match space {
+        0 => {
+            if (addr as usize) < mcu.iram.len() {
+                mcu.iram[addr as usize] = value as u8;
+            }
+        }
+        1 => {
+            if (0x80..0x100).contains(&addr) {
+                mcu.sfr[(addr - 0x80) as usize] = value as u8;
+            }
+        }
+        2 => {
+            if (addr as usize) < mcu.xram.len() {
+                mcu.xram[addr as usize] = value as u8;
+            }
+        }
+        3 => mcu.pc = value,
+        _ => {}
     }
 }
 
 /// 暂停态调试改值：写 IRAM(0) / SFR(1) / XRAM(2) / PC(3)
 #[tauri::command]
-fn sim_write_register_or_mem(space: u8, addr: u16, value: u8, state: State<'_, SimState>) {
+fn sim_write_register_or_mem(space: u8, addr: u16, value: u16, state: State<'_, SimState>) {
     let mut guard = state.inner.lock().unwrap();
-    match space {
-        0 => guard.mcu.iram[addr as usize] = value,
-        1 => {
-            if addr >= 0x80 && addr < 0x100 {
-                guard.mcu.sfr[(addr - 0x80) as usize] = value;
-            }
-        }
-        2 => guard.mcu.xram[addr as usize] = value,
-        3 => guard.mcu.pc = value as u16,
-        _ => {}
-    }
+    write_register_or_mem(&mut guard.mcu, space, addr, value);
 }
 
 /// 获取 .cdb 全局变量表 TSV："name\tspace\taddr"
@@ -606,5 +622,46 @@ mod tests {
         assert!(compile_with_sdcc(tmp.join("x.txt").to_str().unwrap()).is_err());
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn write_register_or_mem_handles_16bit_pc_and_bounds() {
+        let mut mcu = Mcu::new();
+        write_register_or_mem(&mut mcu, 3, 0, 0x1234);
+        assert_eq!(mcu.pc, 0x1234);
+
+        write_register_or_mem(&mut mcu, 0, 0x7F, 0xAB);
+        assert_eq!(mcu.iram[0x7F], 0xAB);
+        // IRAM 越界地址不应 panic
+        write_register_or_mem(&mut mcu, 0, 0x0100, 0xCD);
+        write_register_or_mem(&mut mcu, 0, 0xFFFF, 0xEF);
+
+        write_register_or_mem(&mut mcu, 1, 0x81, 0x42);
+        assert_eq!(mcu.sfr[1], 0x42);
+        // 非 SFR 地址应被忽略
+        write_register_or_mem(&mut mcu, 1, 0x7F, 0x99);
+        write_register_or_mem(&mut mcu, 1, 0x0100, 0x99);
+        assert_eq!(mcu.sfr[0], 0);
+
+        write_register_or_mem(&mut mcu, 2, 0x1234, 0x5A);
+        assert_eq!(mcu.xram[0x1234], 0x5A);
+    }
+
+    #[test]
+    fn read_memory_slice_reads_rom_xram_and_clamps_end() {
+        let mut mcu = Mcu::new();
+        mcu.rom[0x0010] = 0x74;
+        mcu.rom[0x0011] = 0x55;
+        mcu.rom[0xFFFF] = 0xAA;
+        mcu.xram[0x2000] = 0x3C;
+
+        assert_eq!(read_memory_slice(&mcu, 0, 0x0010, 2), vec![0x74, 0x55]);
+        assert_eq!(read_memory_slice(&mcu, 1, 0x2000, 1), vec![0x3C]);
+
+        let tail = read_memory_slice(&mcu, 0, 0xFFF0, 32);
+        assert_eq!(tail.len(), 16);
+        assert_eq!(tail[15], 0xAA);
+
+        assert!(read_memory_slice(&mcu, 9, 0, 16).is_empty());
     }
 }

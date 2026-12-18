@@ -141,13 +141,13 @@ export class TauriSimulatorBackend {
 
   /** 桌面端专属：反汇编从 start_pc 开始的 count 条指令 */
   public async disassemble(startPc: number, count: number): Promise<string> {
-    return invoke<string>("sim_disassemble", { start_pc: startPc, count });
+    return invoke<string>("sim_disassemble", { startPc, count });
   }
 
   /** 读取 ROM(0) / XRAM(1) 指定区域，供内存查看器使用 */
   public async readMemory(space: 0 | 1, addr: number, len: number): Promise<Uint8Array> {
-    const data = await invoke<Uint8Array>("sim_read_memory", { space, addr, len });
-    return data;
+    const buf = await invoke<ArrayBuffer>("sim_read_memory", { space, addr, len });
+    return new Uint8Array(buf);
   }
 
   /** 暂停态调试改值：写 IRAM(0) / SFR(1) / XRAM(2) / PC(3) */
