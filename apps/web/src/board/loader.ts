@@ -39,7 +39,8 @@ export function loadBoardFromConfig(
   const { warnings } = validateBoardConfig(config);
 
   const cyclesPerMachine =
-    config.mcu.clockMode === "1T" ? 1 : config.mcu.clockMode === "6T" ? 6 : 12;
+    backend.cyclesPerMachine ??
+    (config.mcu.clockMode === "1T" ? 1 : config.mcu.clockMode === "6T" ? 6 : 12);
   backend.clockHz = config.mcu.clockHz;
   backend.cyclesPerMachine = cyclesPerMachine;
 
@@ -185,8 +186,8 @@ export function loadBoardFromConfig(
   // Canvas 已调用 ctx.scale(dpr, dpr)，外设绘制与 hitTest 均基于 CSS 逻辑坐标
   const toCanvasCoords = (e: PointerEvent) => {
     const rect = canvas.getBoundingClientRect();
-    const scaleX = config.canvas.width / rect.width;
-    const scaleY = config.canvas.height / rect.height;
+    const scaleX = config.canvas.width / (rect.width || 1);
+    const scaleY = config.canvas.height / (rect.height || 1);
     return {
       px: (e.clientX - rect.left) * scaleX,
       py: (e.clientY - rect.top) * scaleY,
@@ -236,8 +237,7 @@ export function loadBoardFromConfig(
   const onPointerUp = () => {
     let dirty = false;
     for (const kp of keypads) {
-      kp.onPointerUp();
-      dirty = true;
+      if (kp.onPointerUp()) dirty = true;
     }
     for (const pb of pushButtons) {
       if (pb.onPointerUp()) {
@@ -307,6 +307,8 @@ export function loadBoardFromConfig(
       for (const pb of pushButtons) pb.reset();
       for (const ds of dipSwitches) ds.reset();
       for (const bz of buzzers) bz.reset();
+      // 切离当前板卡前释放由按键/拨码拉低的外部引脚，避免新板卡遗留低电平
+      for (const port of ownedPorts) backend.setPortIn(port, 0xFF);
     },
   };
 }

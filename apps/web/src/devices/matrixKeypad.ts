@@ -74,11 +74,13 @@ export class MatrixKeypadDevice implements VirtualDevice {
     return true;
   }
 
-  public onPointerUp() {
+  public onPointerUp(): boolean {
     if (this.activeKey !== null) {
       this.setMask(this.keyMask & ~(1 << this.activeKey));
       this.activeKey = null;
+      return true;
     }
+    return false;
   }
 
   public render(ctx: CanvasRenderingContext2D) {
