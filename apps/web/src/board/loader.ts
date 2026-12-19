@@ -20,6 +20,9 @@ import { RotaryEncoderDevice } from "../devices/rotaryEncoder";
 import { SevenSeg4Device } from "../devices/sevenSeg4";
 import { Shift595Device } from "../devices/shift595";
 import { StepperDevice } from "../devices/stepper";
+import { OledSsd1306Device } from "../devices/oledSsd1306";
+import { Ws2812StripDevice } from "../devices/ws2812Strip";
+import { AdcPotDevice } from "../devices/adcPot";
 import {
   busDeviceSpecLine,
   isBusDevice,
@@ -38,6 +41,8 @@ export interface BoardBackendHooks {
   setPortKeypadMask(port: number, mask: number): void;
   /** 将外部引脚电平写回 MCU（按位与合并后全量同步） */
   setPortIn(port: number, value: number): void;
+  /** 通用单引脚外部输入（32-bit STM32/ESP32） */
+  setPinInput?(pinId: number, level: number, analogMv?: number): void;
   /** 核心总线器件（DS18B20 / AT24C02 / DS1302）：替换全部器件，行顺序即索引 */
   setBusDevices?(spec: string): void;
   setBusDeviceParam?(index: number, key: string, value: number): void;
@@ -94,6 +99,7 @@ export function loadBoardFromConfig(
   const dipSwitches: DipSwitchDevice[] = [];
   const buzzers: BuzzerDevice[] = [];
   const encoders: RotaryEncoderDevice[] = [];
+  const adcPots: AdcPotDevice[] = [];
   const busDevices: Array<{ index: number; dev: BusDeviceBase }> = [];
   /** 需要晶振配置换算真实时间的外设 */
   const clockAware: Array<{ setClockConfig(hz: number, cpm: number): void }> = [];
@@ -334,6 +340,49 @@ export function loadBoardFromConfig(
         register(dev, bus);
         break;
       }
+
+      case "oled-ssd1306": {
+        register(
+          dev,
+          new OledSsd1306Device({
+            id: dev.id,
+            x: dev.x,
+            y: dev.y,
+            i2cAddr: dev.props?.i2cAddr,
+            color: dev.props?.color,
+          }),
+        );
+        break;
+      }
+
+      case "ws2812-strip": {
+        register(
+          dev,
+          new Ws2812StripDevice({
+            id: dev.id,
+            x: dev.x,
+            y: dev.y,
+            count: dev.props?.count,
+            channel: dev.props?.channel,
+          }),
+        );
+        break;
+      }
+
+      case "adc-pot": {
+        const pot = new AdcPotDevice({
+          id: dev.id,
+          pin: dev.pins.pin,
+          x: dev.x,
+          y: dev.y,
+          label: dev.props?.label,
+          initialMv: dev.props?.initialMv,
+          onChange: (pinId, mv) => backend.setPinInput?.(pinId, 3, mv),
+        });
+        adcPots.push(pot);
+        register(dev, pot);
+        break;
+      }
     }
   }
 
@@ -377,6 +426,9 @@ export function loadBoardFromConfig(
     for (const enc of encoders) {
       if (enc.onPointerDown(px, py)) { dirty = true; break; }
     }
+    for (const pot of adcPots) {
+      if (pot.onPointerDown(px, py)) { dirty = true; break; }
+    }
     for (const { dev } of busDevices) {
       if (dev.onPointerDown(px, py)) {
         dirty = true;
@@ -388,12 +440,17 @@ export function loadBoardFromConfig(
     if (dirty) renderer.renderOnly();
   };
   const onPointerMove = (e: PointerEvent) => {
-    if (analyzers.length === 0) return;
+    if (analyzers.length === 0 && adcPots.length === 0) return;
     const { px, py } = toCanvasCoords(e);
+    let dirty = false;
     for (const la of analyzers) {
       la.setHover(px, py);
+      dirty = true;
     }
-    renderer.renderOnly();
+    for (const pot of adcPots) {
+      if (pot.onPointerMove(px)) dirty = true;
+    }
+    if (dirty) renderer.renderOnly();
   };
   const onPointerLeave = () => {
     if (analyzers.length === 0) return;
@@ -413,6 +470,9 @@ export function loadBoardFromConfig(
     }
     for (const enc of encoders) {
       if (enc.onPointerUp()) dirty = true;
+    }
+    for (const pot of adcPots) {
+      if (pot.onPointerUp()) dirty = true;
     }
     if (dirty) renderer.renderOnly();
   };
@@ -481,6 +541,16 @@ export function loadBoardFromConfig(
       let merged = 0xFF;
       for (const src of inputSources) merged &= src.portContribution(port);
       backend.setPortIn(port, merged);
+    }
+    if (backend.setPinInput) {
+      for (const pb of pushButtons) {
+        for (const { pinId, high } of pb.universalPinLevels()) {
+          backend.setPinInput(pinId, high ? 1 : 0);
+        }
+      }
+      for (const pot of adcPots) {
+        backend.setPinInput(pot.pinId, 3, pot.getMillivolts());
+      }
     }
   }
 

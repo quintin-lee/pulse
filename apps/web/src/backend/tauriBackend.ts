@@ -1,11 +1,21 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { EventKind, decodeEvents, decodeSnapshot, type CpuSnapshot } from "./protocol";
+import {
+  EventKind,
+  INVALID_BREAKPOINT_ADDR,
+  decodeFrame,
+  decodeSnapshot,
+  type CpuSnapshot,
+} from "./protocol";
 import type { FramePayload } from "./wasmBackend";
-import type { CompileResult, DebugInfo } from "./index";
+import type {
+  CompileResult,
+  DebugInfo,
+  QemuRuntimeStatus,
+  WifiControlRequest,
+  WifiControlResponse,
+} from "./index";
 import type { McuProfileInfo } from "./mcu";
-
-const SNAPSHOT_BYTES = 404;
 
 export class TauriSimulatorBackend {
   private running = false;
@@ -63,8 +73,7 @@ export class TauriSimulatorBackend {
 
   private handleBinaryFrame(buf: ArrayBuffer) {
     const raw = new Uint8Array(buf);
-    const snapshot = decodeSnapshot(raw.subarray(0, SNAPSHOT_BYTES));
-    const events = decodeEvents(raw.subarray(SNAPSHOT_BYTES));
+    const { snapshot, events } = decodeFrame(raw);
 
     // 用真实周期差驱动外设（断点暂停 / 单步时精确），而非预算值
     const deltaCycles = Number(snapshot.totalCycles - this.prevTotalCycles);
@@ -179,6 +188,11 @@ export class TauriSimulatorBackend {
     void invoke("sim_set_port_keypad_mask", { port, mask });
   }
 
+  /** 通用单引脚电平/模拟输入（level: 0=Low, 1=High, 2=Floating, 3=Analog） */
+  public setPinInput(pinId: number, level: number, analogMv = 0) {
+    void invoke("sim_set_pin_input", { pinId, level, analogMv });
+  }
+
   public sendUartText(text: string) {
     const bytes = Array.from(this.textEncoder.encode(text));
     void invoke("sim_uart_rx", { bytes });
@@ -195,6 +209,39 @@ export class TauriSimulatorBackend {
     this.prevTotalCycles = 0n;
     // 将 hex 字符串通过 Tauri 写入临时文件再走 loadHexFile 路径
     const buf = await invoke<ArrayBuffer>("sim_load_hex_text", { hex });
+    this.handleBinaryFrame(buf);
+  }
+
+  public async loadFirmwareBytes(
+    format: "ihx" | "elf" | "bin",
+    data: Uint8Array,
+    baseAddr = 0,
+  ) {
+    this.pause();
+    this.prevTotalCycles = 0n;
+    const buf = await invoke<ArrayBuffer>("sim_load_firmware_bytes", {
+      format,
+      data: Array.from(data),
+      baseAddr,
+    });
+    this.handleBinaryFrame(buf);
+  }
+
+  /** 桌面端专属：加载本地 .elf / .bin / .hex 固件路径 */
+  public async loadFirmwareFile(
+    path: string,
+    format: string,
+    modelId?: string,
+    baseAddr?: number,
+  ) {
+    this.pause();
+    this.prevTotalCycles = 0n;
+    const buf = await invoke<ArrayBuffer>("sim_load_firmware", {
+      modelId: modelId ?? null,
+      format,
+      path,
+      baseAddr: baseAddr ?? null,
+    });
     this.handleBinaryFrame(buf);
   }
 
@@ -225,14 +272,14 @@ export class TauriSimulatorBackend {
     return loc ? `${loc.file}\t${loc.line}` : "";
   }
 
-  /** C 源码行设/取消断点，返回绑定 ROM 地址（0xFFFF 表示无映射） */
+  /** C 源码行设/取消断点，返回绑定地址（INVALID_BREAKPOINT_ADDR 表示无映射） */
   public async toggleSourceBreakpoint(
     file: string,
     line: number,
     enabled: boolean,
   ): Promise<number> {
     const addr = await invoke<number | null>("sim_toggle_source_breakpoint", { file, line, enabled });
-    return addr ?? 0xffff;
+    return addr ?? INVALID_BREAKPOINT_ADDR;
   }
 
   /** C 源码级单步：0 into / 1 over / 2 out */
@@ -247,11 +294,10 @@ export class TauriSimulatorBackend {
     return invoke<string>("sim_get_globals");
   }
 
-  /** 按需拉取最新 404B 快照（零周期推进，不清除事件） */
+  /** 按需拉取最新帧快照（零周期推进，不清除事件） */
   public async fetchSnapshot(): Promise<CpuSnapshot> {
     const buf = await invoke<ArrayBuffer>("sim_fetch_snapshot", {});
-    const raw = new Uint8Array(buf);
-    return decodeSnapshot(raw.subarray(0, SNAPSHOT_BYTES));
+    return decodeSnapshot(new Uint8Array(buf));
   }
 
   public async listMcuProfiles(): Promise<McuProfileInfo[]> {
@@ -284,6 +330,18 @@ export class TauriSimulatorBackend {
 
   public getBusDeviceState(index: number): Promise<string> {
     return invoke<string>("sim_get_bus_device_state", { index });
+  }
+
+  public wifiControl(req: WifiControlRequest): Promise<WifiControlResponse> {
+    return invoke<WifiControlResponse>("sim_wifi_control", { req });
+  }
+
+  public getQemuStatus(): Promise<QemuRuntimeStatus> {
+    return invoke<QemuRuntimeStatus>("sim_qemu_status");
+  }
+
+  public setQemuPath(path: string): Promise<QemuRuntimeStatus> {
+    return invoke<QemuRuntimeStatus>("sim_set_qemu_path", { path });
   }
 
   private loop = (now: number) => {

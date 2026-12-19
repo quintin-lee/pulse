@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "preact/hooks";
-import type { McuProfileInfo } from "../backend/index";
+import { isTauriEnv, type McuProfileInfo } from "../backend/index";
 import { formatMemorySize } from "../backend/mcu";
 import DarkSelect from "./DarkSelect";
 import { IconCheck, IconChip, IconClose, IconSearch } from "./Icons";
@@ -258,9 +258,13 @@ export default function McuPickerModal({
                             </div>
                           </div>
                           <div style={{ fontSize: 11, color: "var(--text-secondary)", fontFamily: "var(--font-mono)" }}>
-                            ROM {formatMemorySize(p.romSize)} · IRAM {formatMemorySize(p.iramSize)} · XRAM {formatMemorySize(p.xramSize)}
+                            Flash {formatMemorySize(p.romSize)} · RAM {formatMemorySize(p.iramSize)}
+                            {p.xramSize > 0 ? ` · XRAM ${formatMemorySize(p.xramSize)}` : ""}
                           </div>
                           <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+                            <FeatureTag label={p.arch.toUpperCase()} accent />
+                            {p.runtimeEngine === "qemu" && <FeatureTag label="仅桌面 QEMU" />}
+                            {p.supportsWifi && <FeatureTag label="Wi-Fi" accent />}
                             {p.features.hasTimer2 && <FeatureTag label="Timer2" />}
                             {p.features.hasDualDptr && <FeatureTag label="Dual DPTR" />}
                             {p.features.has1tTimers && <FeatureTag label="1T Timers" accent />}
@@ -391,7 +395,9 @@ export default function McuPickerModal({
           }}
         >
           <span style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-            切换 MCU 将保留当前已加载固件与调试符号，并按新芯片规格复位硬件状态
+            {preview?.runtimeEngine === "qemu" && !isTauriEnv()
+              ? "⚠️ 该型号需通过 Tauri 桌面端集成 QEMU 运行（网页 WASM 端不可用）"
+              : "切换 MCU 将保留当前同架构固件与调试符号，并按新芯片规格复位硬件状态"}
           </span>
           <div style={{ display: "flex", gap: 8 }}>
             <button type="button" className="btn btn-ghost" onClick={onClose}>
@@ -400,7 +406,7 @@ export default function McuPickerModal({
             <button
               type="button"
               className="btn btn-primary"
-              disabled={!preview}
+              disabled={!preview || (preview.runtimeEngine === "qemu" && !isTauriEnv())}
               onClick={() => preview && onApply(preview.id, selectedClockHz)}
             >
               <IconCheck size={13} />

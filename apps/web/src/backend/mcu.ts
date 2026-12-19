@@ -21,17 +21,22 @@ export interface McuProfileInfo {
   name: string;
   vendor: string;
   arch: string;
+  runtimeEngine?: "rust-native" | "qemu";
   family: string;
   description: string;
   defaultClockHz: number;
   clockMode: "12T" | "6T" | "1T";
   cyclesPerMachine: number;
+  flashBase?: number;
+  ramBase?: number;
   romSize: number;
   iramSize: number;
   xramSize: number;
   hasExternalBus: boolean;
   portCount: number;
+  pinCount?: number;
   irqCount: number;
+  supportsWifi?: boolean;
   features: McuFeatures;
   sfrs: McuSfrDef[];
 }

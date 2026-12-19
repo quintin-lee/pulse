@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { CpuSnapshot, McuProfileInfo, SimulatorBackend } from "../backend/index";
+import { ArchId } from "../backend/protocol";
 import { getDecodableSfrNames, getSfrBitSchema } from "../backend/sfrBits";
 
 /** SFR 偏移（addr - 0x80） */
@@ -41,6 +42,42 @@ const DEFAULT_SFR_WATCH: SfrWatchItem[] = [
 
 /** 把 snapshot 扁平化成 key -> 数值 的监视字典（用于变化高亮对比） */
 function flattenKeys(snap: CpuSnapshot, sfrWatch: readonly SfrWatchItem[]): Record<string, number> {
+  if (snap.armCm) {
+    const out: Record<string, number> = {
+      PC: snap.pc,
+      xPSR: snap.armCm.xpsr,
+      MSP: snap.armCm.msp,
+      PSP: snap.armCm.psp,
+      PRIMASK: snap.armCm.primask,
+    };
+    for (let i = 0; i < 16; i++) out[`R${i}`] = snap.armCm.r[i] ?? 0;
+    if (snap.gpio) {
+      for (let i = 0; i < snap.gpio.levels.length; i++) out[`GPIO${i}`] = snap.gpio.levels[i] ?? 0;
+    }
+    return out;
+  }
+  if (snap.riscv32) {
+    const out: Record<string, number> = {
+      PC: snap.pc,
+      mstatus: snap.riscv32.mstatus,
+      mcause: snap.riscv32.mcause,
+      mepc: snap.riscv32.mepc,
+    };
+    for (let i = 0; i < 32; i++) out[`x${i}`] = snap.riscv32.x[i] ?? 0;
+    return out;
+  }
+  if (snap.xtensa) {
+    const out: Record<string, number> = {
+      PC: snap.pc,
+      PS: snap.xtensa.ps,
+      SAR: snap.xtensa.sar,
+    };
+    for (let i = 0; i < 16; i++) out[`A${i}`] = snap.xtensa.a[i] ?? 0;
+    return out;
+  }
+  if (snap.sfr.length < 128 || snap.iram.length < 256) {
+    return { PC: snap.pc };
+  }
   const psw = snap.sfr[SFR.PSW];
   const rs = (psw >> 3) & 0x03;
   const base = rs * 8;
@@ -172,6 +209,259 @@ export default function RegisterPanel({
     );
   }
 
+  const totalCycles = Number(snapshot.totalCycles);
+  const clockHz = backend.clockHz;
+  const equivMs = clockHz > 0 ? totalCycles * ((backend.cyclesPerMachine * 1000) / clockHz) : 0;
+  const equivStr =
+    equivMs < 1000 ? `${equivMs.toFixed(2)} ms` : `${(equivMs / 1000).toFixed(3)} s`;
+
+  const regFlash = (key: string, text: string) => (
+    <span style={{
+      display: "inline-block",
+      minWidth: 56,
+      padding: "1px 6px",
+      borderRadius: 4,
+      background: changed.has(key) ? "rgba(234,179,8,0.25)" : "transparent",
+      color: changed.has(key) ? "#facc15" : "#e2e8f0",
+      fontVariantNumeric: "tabular-nums",
+      transition: "background 0.2s",
+    }}>{text}</span>
+  );
+
+  const is32BitArch =
+    Boolean(snapshot.armCm || snapshot.riscv32 || snapshot.xtensa) ||
+    (snapshot.archId !== undefined && snapshot.archId !== ArchId.Mcs51) ||
+    (mcuProfile !== undefined && mcuProfile !== null && mcuProfile.arch !== "mcs51");
+
+  if (is32BitArch) {
+    const editModal = editing && (
+      <div style={{
+        display: "flex",
+        gap: 8,
+        alignItems: "center",
+        padding: "8px 10px",
+        background: "rgba(59,130,246,0.1)",
+        border: "1px solid #3b82f6",
+        borderRadius: 6,
+        fontSize: 13,
+      }}>
+        <span style={{ color: "#60a5fa", fontWeight: 600 }}>{editing.label} =</span>
+        <input
+          autoFocus
+          value={editText}
+          onChange={(e) => setEditText(e.currentTarget.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") confirmEdit();
+            if (e.key === "Escape") setEditing(null);
+          }}
+          placeholder="hex (0–FFFFFFFF)"
+          style={{
+            flex: 1,
+            padding: "4px 8px",
+            background: "#0b0d11",
+            border: "1px solid #334155",
+            borderRadius: 4,
+            color: "#e2e8f0",
+            fontFamily: "inherit",
+          }}
+        />
+        <button onClick={confirmEdit} style={{ padding: "4px 10px", background: "#22c55e", border: "none", borderRadius: 4, color: "#fff", cursor: "pointer" }}>确认</button>
+        <button onClick={() => setEditing(null)} style={{ padding: "4px 10px", background: "#64748b", border: "none", borderRadius: 4, color: "#fff", cursor: "pointer" }}>取消</button>
+      </div>
+    );
+
+    const arm = snapshot.armCm;
+    const rv = snapshot.riscv32;
+    const xt = snapshot.xtensa;
+    const gpio = snapshot.gpio;
+
+    const renderGpio16Banks = () => {
+      if (!gpio || gpio.levels.length < 2) return null;
+      const bankCount = Math.floor(gpio.levels.length / 2);
+      const bankNames = ["GPIOA", "GPIOB", "GPIOC", "GPIOD", "GPIOE"];
+      return (
+        <div>
+          <div style={{ fontSize: 11, color: "#64748b", marginBottom: 6, textTransform: "uppercase", letterSpacing: 1 }}>
+            GPIO 端口状态 (16-bit)
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12 }}>
+            {Array.from({ length: bankCount }, (_, b) => {
+              const val = (gpio.levels[b * 2] ?? 0) | ((gpio.levels[b * 2 + 1] ?? 0) << 8);
+              const dir = (gpio.dirs[b * 2] ?? 0) | ((gpio.dirs[b * 2 + 1] ?? 0) << 8);
+              return (
+                <div key={b} style={{ background: "#0b0d11", padding: "6px 8px", borderRadius: 6, border: "1px solid var(--border-subtle)" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
+                    <span style={{ color: "#94a3b8" }}>{bankNames[b] ?? `BANK${b}`}</span>
+                    <span style={{ color: "#e2e8f0" }}>IDR={hex(val, 4)} · DIR={hex(dir, 4)}</span>
+                  </div>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(16, 1fr)", gap: 2 }}>
+                    {Array.from({ length: 16 }, (_, idx) => {
+                      const bit = 15 - idx;
+                      const high = ((val >> bit) & 1) !== 0;
+                      const isOut = ((dir >> bit) & 1) !== 0;
+                      return (
+                        <div
+                          key={bit}
+                          title={`P${String.fromCharCode(65 + b)}${bit}: ${high ? "H" : "L"} (${isOut ? "OUT" : "IN"})`}
+                          style={{
+                            textAlign: "center",
+                            fontSize: 9,
+                            padding: "2px 0",
+                            borderRadius: 2,
+                            background: high ? "rgba(34,197,94,0.22)" : "#1e293b",
+                            color: high ? "#4ade80" : "#64748b",
+                            borderBottom: `2px solid ${isOut ? "#38bdf8" : "#475569"}`,
+                          }}
+                        >
+                          {bit}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      );
+    };
+
+    return (
+      <div style={{ display: "flex", flexDirection: "column", gap: 12, fontFamily: "var(--font-mono)" }}>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, fontSize: 12 }}>
+          <div style={{ background: "var(--bg-surface)", border: "1px solid var(--border-subtle)", borderRadius: 6, padding: "6px 10px" }}>
+            <div style={{ color: "var(--text-muted)", fontSize: 10 }}>累计周期</div>
+            <div style={{ color: "var(--text-primary)", fontWeight: 600 }}>{totalCycles.toLocaleString()}</div>
+          </div>
+          <div style={{ background: "var(--bg-surface)", border: "1px solid var(--border-subtle)", borderRadius: 6, padding: "6px 10px" }}>
+            <div style={{ color: "var(--text-muted)", fontSize: 10 }}>等效真实时间</div>
+            <div style={{ color: "var(--text-primary)", fontWeight: 600 }}>{equivStr}</div>
+          </div>
+        </div>
+
+        {arm && (
+          <>
+            <div>
+              <div style={{ fontSize: 11, color: "#64748b", marginBottom: 6, textTransform: "uppercase", letterSpacing: 1 }}>
+                ARM Cortex-M 核心寄存器（暂停态双击改值）
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6, fontSize: 12 }}>
+                {Array.from({ length: 16 }, (_, i) => {
+                  const label = i === 13 ? "SP" : i === 14 ? "LR" : i === 15 ? "PC" : `R${i}`;
+                  const v = (arm.r[i] ?? 0) >>> 0;
+                  return (
+                    <div
+                      key={i}
+                      onDblClick={() =>
+                        startEdit(
+                          label,
+                          (nv) => backend.writeRegisterOrMem(i === 15 ? 3 : 0, i === 15 ? 0 : i, nv >>> 0),
+                          0xffffffff,
+                        )
+                      }
+                      style={{ display: "flex", justifyContent: "space-between", cursor: running ? "default" : "pointer" }}
+                    >
+                      <span style={{ color: i >= 13 ? "#38bdf8" : "#94a3b8" }}>{label}</span>
+                      {regFlash(`R${i}`, hex(v, 8))}
+                    </div>
+                  );
+                })}
+                <div style={{ display: "flex", justifyContent: "space-between" }}>
+                  <span style={{ color: "#94a3b8" }}>MSP</span>
+                  {regFlash("MSP", hex(arm.msp >>> 0, 8))}
+                </div>
+                <div style={{ display: "flex", justifyContent: "space-between" }}>
+                  <span style={{ color: "#94a3b8" }}>PSP</span>
+                  {regFlash("PSP", hex(arm.psp >>> 0, 8))}
+                </div>
+              </div>
+            </div>
+            <div>
+              <div style={{ fontSize: 11, color: "#64748b", marginBottom: 6 }}>
+                xPSR = {hex(arm.xpsr >>> 0, 8)} · PRIMASK = {arm.primask & 1} · EXC = {arm.xpsr & 0x1ff}
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 4 }}>
+                {[
+                  { label: "N", on: ((arm.xpsr >>> 31) & 1) !== 0 },
+                  { label: "Z", on: ((arm.xpsr >>> 30) & 1) !== 0 },
+                  { label: "C", on: ((arm.xpsr >>> 29) & 1) !== 0 },
+                  { label: "V", on: ((arm.xpsr >>> 28) & 1) !== 0 },
+                ].map((f) => (
+                  <div
+                    key={f.label}
+                    style={{
+                      textAlign: "center",
+                      padding: "4px 2px",
+                      borderRadius: 4,
+                      background: f.on ? "rgba(59,130,246,0.22)" : "#0b0d11",
+                      color: f.on ? "#60a5fa" : "#475569",
+                      border: `1px solid ${f.on ? "#3b82f6" : "#1e293b"}`,
+                      fontSize: 11,
+                      fontWeight: 600,
+                    }}
+                  >
+                    {f.label}={f.on ? "1" : "0"}
+                  </div>
+                ))}
+              </div>
+            </div>
+          </>
+        )}
+
+        {rv && (
+          <div>
+            <div style={{ fontSize: 11, color: "#64748b", marginBottom: 6 }}>
+              RISC-V RV32 寄存器 · mstatus={hex(rv.mstatus >>> 0, 8)} mcause={hex(rv.mcause >>> 0, 8)}
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 4, fontSize: 12 }}>
+              <div style={{ display: "flex", justifyContent: "space-between" }}>
+                <span style={{ color: "#38bdf8" }}>pc</span>
+                {regFlash("PC", hex(rv.pc >>> 0, 8))}
+              </div>
+              <div style={{ display: "flex", justifyContent: "space-between" }}>
+                <span style={{ color: "#94a3b8" }}>mepc</span>
+                {regFlash("mepc", hex(rv.mepc >>> 0, 8))}
+              </div>
+              {Array.from({ length: 32 }, (_, i) => (
+                <div key={i} style={{ display: "flex", justifyContent: "space-between" }}>
+                  <span style={{ color: "#94a3b8" }}>x{i}</span>
+                  {regFlash(`x${i}`, hex((rv.x[i] ?? 0) >>> 0, 8))}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {xt && (
+          <div>
+            <div style={{ fontSize: 11, color: "#64748b", marginBottom: 6 }}>
+              Xtensa LX6/LX7 寄存器 · PS={hex(xt.ps >>> 0, 8)} SAR={xt.sar}
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 4, fontSize: 12 }}>
+              <div style={{ display: "flex", justifyContent: "space-between" }}>
+                <span style={{ color: "#38bdf8" }}>PC</span>
+                {regFlash("PC", hex(xt.pc >>> 0, 8))}
+              </div>
+              {Array.from({ length: 16 }, (_, i) => (
+                <div key={i} style={{ display: "flex", justifyContent: "space-between" }}>
+                  <span style={{ color: "#94a3b8" }}>A{i}</span>
+                  {regFlash(`A${i}`, hex((xt.a[i] ?? 0) >>> 0, 8))}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {renderGpio16Banks()}
+        {editModal}
+
+        <div style={{ display: "flex", gap: 16, fontSize: 12, color: "#94a3b8" }}>
+          <span>状态: <span style={{ color: snapshot.status ? "#ef4444" : "#22c55e" }}>{snapshot.status === 1 ? "断点命中" : snapshot.status === 2 ? "硬件异常" : running ? "运行" : "暂停"}</span></span>
+        </div>
+      </div>
+    );
+  }
+
   const psw = snapshot.sfr[SFR.PSW];
   const rs = (psw >> 3) & 0x03;
   const pswBits: Array<{ label: string; on: boolean; mask: number | null }> = [
@@ -196,12 +486,6 @@ export default function RegisterPanel({
       .catch(() => {});
   };
 
-  const totalCycles = Number(snapshot.totalCycles);
-  const clockHz = backend.clockHz;
-  const equivMs = clockHz > 0 ? totalCycles * ((backend.cyclesPerMachine * 1000) / clockHz) : 0;
-  const equivStr =
-    equivMs < 1000 ? `${equivMs.toFixed(2)} ms` : `${(equivMs / 1000).toFixed(3)} s`;
-
   const activeSchema = getSfrBitSchema(selectedSfr, mcuProfile);
   const activeSfrVal = activeSchema ? snapshot.sfr[activeSchema.addr - 0x80] ?? 0 : 0;
   const toggleDecodedBit = (bit: number) => {
@@ -213,19 +497,6 @@ export default function RegisterPanel({
       .then((snap) => onSnapshotRefresh?.(snap))
       .catch(() => {});
   };
-
-  const regFlash = (key: string, text: string) => (
-    <span style={{
-      display: "inline-block",
-      minWidth: 56,
-      padding: "1px 6px",
-      borderRadius: 4,
-      background: changed.has(key) ? "rgba(234,179,8,0.25)" : "transparent",
-      color: changed.has(key) ? "#facc15" : "#e2e8f0",
-      fontVariantNumeric: "tabular-nums",
-      transition: "background 0.2s",
-    }}>{text}</span>
-  );
 
   const dptr = ((snapshot.sfr[SFR.DPH] << 8) | snapshot.sfr[SFR.DPL]) >>> 0;
 

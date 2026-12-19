@@ -1,3 +1,4 @@
+import { parsePin } from "../board/schema";
 import type { VirtualDevice } from "./types";
 
 export interface PushButtonsConfig {
@@ -60,6 +61,23 @@ export class PushButtonsDevice implements VirtualDevice {
       if (m) ports.add(Number(m[1]));
     }
     return Array.from(ports);
+  }
+
+  /** 返回非 8051 通用引脚电平列表（供 setPinInput 同步 STM32/ESP32 按键） */
+  public universalPinLevels(): Array<{ pinId: number; high: boolean }> {
+    const out: Array<{ pinId: number; high: boolean }> = [];
+    for (let i = 0; i < this.cfg.pins.length; i++) {
+      const pin = this.cfg.pins[i];
+      if (/^P[0-3]\.[0-7]$/.test(pin)) continue;
+      try {
+        const parsed = parsePin(pin);
+        const high = this.cfg.activeLow ? !this.pressed[i] : this.pressed[i];
+        out.push({ pinId: parsed.pinId, high });
+      } catch {
+        // ignore invalid pin strings
+      }
+    }
+    return out;
   }
 
   /**

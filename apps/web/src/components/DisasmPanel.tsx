@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import type { CpuSnapshot, SimulatorBackend } from "../backend/index";
+import { ArchId } from "../backend/protocol";
 
 /** 反汇编窗口中显示在 PC 之前的行数（让 PC 居中偏上） */
 const BEFORE = 6;
@@ -33,8 +34,9 @@ function parseTsv(tsv: string): DisasmRow[] {
   return rows;
 }
 
-/** 把地址格式化为 4 位大写十六进制 */
-const fmtAddr = (a: number) => a.toString(16).toUpperCase().padStart(4, "0");
+/** 把地址格式化为 4 位或 8 位大写十六进制 */
+const fmtAddr = (a: number, wide = false) =>
+  (a >>> 0).toString(16).toUpperCase().padStart(wide || a > 0xffff ? 8 : 4, "0");
 
 interface Props {
   backend: SimulatorBackend;
@@ -82,6 +84,7 @@ export default function DisasmPanel({
 
   // 当前反汇编窗口围绕的地址：手动跳转时优先用 jumpAddr，否则跟随实际 PC
   const centerAddr = jumpAddr ?? (snapshot?.pc ?? 0);
+  const wideAddr = (snapshot?.archId !== undefined && snapshot.archId !== ArchId.Mcs51) || centerAddr > 0xffff;
 
   /** 围绕 centerAddr 拉取反汇编：以 centerAddr 为锚保证对齐不丢失，前导行仅在指令边界精准汇合时保留 */
   const fetchWindow = useCallback(async () => {
@@ -91,8 +94,9 @@ export default function DisasmPanel({
       const tailTsv = await backend.disassemble(centerAddr, AFTER);
       const tailRows = parseTsv(tailTsv);
       let prefixRows: DisasmRow[] = [];
-      if (centerAddr > 0) {
-        const headStart = Math.max(0, centerAddr - BEFORE * 3);
+      const minStart = wideAddr && centerAddr >= 0x0800_0000 ? 0x0800_0000 : 0;
+      if (centerAddr > minStart) {
+        const headStart = Math.max(minStart, centerAddr - BEFORE * (wideAddr ? 2 : 3));
         const headTsv = await backend.disassemble(headStart, BEFORE + 6);
         const headRows = parseTsv(headTsv);
         const anchorIdx = headRows.findIndex((r) => r.addr === centerAddr);
@@ -106,7 +110,7 @@ export default function DisasmPanel({
     } finally {
       setLoading(false);
     }
-  }, [backend, centerAddr, snapshot !== null]);
+  }, [backend, centerAddr, wideAddr, snapshot !== null]);
 
   useEffect(() => {
     if (running) return;
@@ -266,7 +270,7 @@ export default function DisasmPanel({
                       }}
                     >
                       {isPc ? "▶ " : ""}
-                      {fmtAddr(row.addr)}
+                      {fmtAddr(row.addr, wideAddr)}
                     </td>
                     <td style={{ color: "#64748b", padding: "1px 4px", letterSpacing: 1 }}>
                       {row.bytes}
@@ -280,10 +284,10 @@ export default function DisasmPanel({
                           <span style={{ color: "#94a3b8" }}>{row.operands}</span>{" "}
                           <span
                             style={{ color: "#38bdf8", cursor: "pointer", textDecoration: "underline" }}
-                            title={`跳转到 0x${fmtAddr(row.target)}`}
+                            title={`跳转到 0x${fmtAddr(row.target, wideAddr)}`}
                             onClick={() => handleTargetClick(row.target)}
                           >
-                            →{fmtAddr(row.target)}
+                            →{fmtAddr(row.target, wideAddr)}
                           </span>
                         </>
                       ) : (
@@ -320,7 +324,7 @@ export default function DisasmPanel({
 
       {/* 地址跳转输入框 */}
       <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-        <JumpInput onJump={onJumpTo} />
+        <JumpInput onJump={onJumpTo} wideAddr={wideAddr} />
         <span style={{ fontSize: 11, color: "#475569" }}>
           F5 运行/暂停 · F10 单步 · Shift+F5 复位
         </span>
@@ -330,13 +334,14 @@ export default function DisasmPanel({
 }
 
 /** 地址跳转输入框子组件 */
-function JumpInput({ onJump }: { onJump: (addr: number) => void }) {
+function JumpInput({ onJump, wideAddr }: { onJump: (addr: number) => void; wideAddr: boolean }) {
   const [text, setText] = useState("");
+  const maxAddr = wideAddr ? 0xffffffff : 0xffff;
   const handleConfirm = () => {
     const raw = text.trim().replace(/^0[xX]/i, "");
     const v = raw === "" ? 0 : parseInt(raw, 16);
-    if (!Number.isNaN(v) && v >= 0 && v <= 0xffff) {
-      onJump(v & 0xffff);
+    if (!Number.isNaN(v) && v >= 0 && v <= maxAddr) {
+      onJump(v >>> 0);
       setText("");
     }
   };
@@ -347,9 +352,9 @@ function JumpInput({ onJump }: { onJump: (addr: number) => void }) {
         value={text}
         onChange={(e) => setText(e.currentTarget.value)}
         onKeyDown={(e) => e.key === "Enter" && handleConfirm()}
-        placeholder="hex (0-FFFF)"
+        placeholder={wideAddr ? "hex (0-FFFFFFFF)" : "hex (0-FFFF)"}
         style={{
-          width: 80,
+          width: wideAddr ? 110 : 80,
           padding: "3px 6px",
           background: "#0b0d11",
           border: "1px solid #334155",

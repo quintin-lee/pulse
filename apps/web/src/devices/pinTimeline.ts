@@ -1,4 +1,5 @@
 import { EventKind, type SimEvent } from "../backend/protocol";
+import { parsePin, type ParsedPin } from "../board/schema";
 
 /**
  * 按时间顺序遍历一帧内 P0..P3 的引脚电平时间线。
@@ -39,11 +40,9 @@ export function pinLevel(pins: ArrayLike<number>, port: number, bit: number): nu
   return (pins[port] >> bit) & 1;
 }
 
-/** 将 "P3.7" 解析为 {port, bit}，非法输入抛错 */
-export function parsePinName(name: string): { port: number; bit: number } {
-  const m = /^P([0-3])\.([0-7])$/.exec(name);
-  if (!m) throw new Error(`无效引脚名: ${name}（应为 P0.0..P3.7）`);
-  return { port: Number(m[1]), bit: Number(m[2]) };
+/** 解析通用引脚名（P0.0..P3.7 / PA0..PE15 / GPIO0..GPIO48），非法输入抛错 */
+export function parsePinName(name: string): ParsedPin {
+  return parsePin(name);
 }
 
 /** 平滑追踪：新值按系数混合，模拟人眼余辉 / 机械惯性 */

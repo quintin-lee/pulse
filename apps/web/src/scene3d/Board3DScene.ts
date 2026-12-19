@@ -82,6 +82,10 @@ function createWidget(entry: LoadedDeviceEntry, ctx: WidgetContext): Device3DWid
       return buildAt24c023D(config, device as At24c02Device, ctx);
     case "ds1302":
       return buildDs13023D(config, device as Ds1302Device, ctx);
+    case "oled-ssd1306":
+    case "ws2812-strip":
+    case "adc-pot":
+      return null;
   }
 }
 
