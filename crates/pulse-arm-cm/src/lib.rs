@@ -625,4 +625,141 @@ mod tests {
             .iter()
             .any(|e| e.kind == EventKind::PwmDuty && e.value == 250));
     }
+
+    #[test]
+    fn stm32f1_exti_falling_edge_and_swier_fire_nvic_isr() {
+        let mut mcu = ArmCmMcu::with_profile(&PROFILE_STM32F103C8T6);
+        let mut bin = vec![0xFFu8; 0x400];
+        let write_vec = |b: &mut [u8], idx: usize, val: u32| {
+            b[idx * 4..idx * 4 + 4].copy_from_slice(&val.to_le_bytes());
+        };
+        write_vec(&mut bin, 0, 0x2000_2000);
+        write_vec(&mut bin, 1, 0x0800_0101);
+        // EXTI1 -> IRQ 7 (vector index 16 + 7 = 23)
+        write_vec(&mut bin, 16 + 7, 0x0800_0121);
+        // Main @ 0x100: B . (infinite loop)
+        bin[0x100..0x102].copy_from_slice(&0xE7FEu16.to_le_bytes());
+        // ISR @ 0x120: MOVS R7, #0x42 ; BX LR
+        bin[0x120..0x124].copy_from_slice(&[0x42, 0x27, 0x70, 0x47]);
+
+        mcu.load_firmware(FirmwareImage::RawBin {
+            data: &bin,
+            base_addr: 0x0800_0000,
+        })
+        .unwrap();
+
+        // Route EXTI1 to Port B (bank=1), enable falling-edge + IMR, enable NVIC IRQ 7
+        mcu.bus_write32(0x4001_0008, 1 << 4); // AFIO_EXTICR1[7:4] = 1 (PB1)
+        mcu.bus_write32(0x4001_040C, 1 << 1); // EXTI_FTSR bit 1
+        mcu.bus_write32(0x4001_0400, 1 << 1); // EXTI_IMR bit 1
+        mcu.bus_write32(0xE000_E100, 1 << 7); // NVIC_ISER0 bit 7
+
+        // PB1 (pin_id = 16 + 1 = 17): High -> Low triggers falling edge
+        mcu.set_pin_input(17, pulse_core::arch::PinLevel::High);
+        mcu.set_pin_input(17, pulse_core::arch::PinLevel::Low);
+        assert_ne!(mcu.periph.exti.pr & (1 << 1), 0);
+
+        mcu.run_cycles(20);
+        assert_eq!(mcu.regs.r[7], 0x42);
+
+        // SWIER software trigger also fires EXTI1 ISR when PR cleared
+        mcu.regs.r[7] = 0;
+        mcu.bus_write32(0x4001_0414, 1 << 1); // W1C PR
+        assert_eq!(mcu.periph.exti.pr & (1 << 1), 0);
+        mcu.bus_write32(0x4001_0410, 1 << 1); // SWIER
+        mcu.run_cycles(20);
+        assert_eq!(mcu.regs.r[7], 0x42);
+    }
+
+    #[test]
+    fn stm32f0_exti_and_adc1_convert_analog_pin_mv() {
+        let mut mcu = ArmCmMcu::with_profile(&PROFILE_STM32F030);
+        let mut bin = vec![0xFFu8; 0x400];
+        let write_vec = |b: &mut [u8], idx: usize, val: u32| {
+            b[idx * 4..idx * 4 + 4].copy_from_slice(&val.to_le_bytes());
+        };
+        write_vec(&mut bin, 0, 0x2000_1800);
+        write_vec(&mut bin, 1, 0x0800_0101);
+        // EXTI0_1 -> IRQ 5 (vector index 16 + 5 = 21)
+        write_vec(&mut bin, 16 + 5, 0x0800_0121);
+        bin[0x100..0x102].copy_from_slice(&0xE7FEu16.to_le_bytes());
+        bin[0x120..0x124].copy_from_slice(&[0x55, 0x26, 0x70, 0x47]); // MOVS R6, #0x55; BX LR
+
+        mcu.load_firmware(FirmwareImage::RawBin {
+            data: &bin,
+            base_addr: 0x0800_0000,
+        })
+        .unwrap();
+
+        // EXTI0 on PA0 (rising edge)
+        mcu.bus_write32(0x4001_0408, 1); // RTSR0
+        mcu.bus_write32(0x4001_0400, 1); // IMR0
+        mcu.bus_write32(0xE000_E100, 1 << 5); // NVIC IRQ 5
+        mcu.set_pin_input(0, pulse_core::arch::PinLevel::Low);
+        mcu.set_pin_input(0, pulse_core::arch::PinLevel::High);
+        mcu.run_cycles(20);
+        assert_eq!(mcu.regs.r[6], 0x55);
+
+        // ADC1 on PA3 (channel 3) @ 1650mV -> ~2047
+        mcu.set_pin_input(3, pulse_core::arch::PinLevel::Analog(1650));
+        mcu.bus_write32(0x4001_2408, 1 << 31); // ADCAL
+        assert_eq!(mcu.bus_read32(0x4001_2408) & (1 << 31), 0);
+        mcu.bus_write32(0x4001_2408, 1); // ADEN
+        assert_ne!(mcu.bus_read32(0x4001_2400) & 1, 0); // ADRDY
+        mcu.bus_write32(0x4001_2428, 1 << 3); // CHSELR = CH3
+        mcu.bus_write32(0x4001_2408, 1 | (1 << 2)); // ADSTART
+        assert_ne!(mcu.bus_read32(0x4001_2400) & (1 << 2), 0); // EOC
+        let sample = mcu.bus_read32(0x4001_2440); // DR
+        assert!((2040..=2055).contains(&sample), "sample={sample}");
+        assert_eq!(mcu.bus_read32(0x4001_2400) & (1 << 2), 0); // EOC cleared
+    }
+
+    #[test]
+    fn stm32f1_adc1_calibration_conversion_and_eoc_irq() {
+        let mut mcu = ArmCmMcu::with_profile(&PROFILE_STM32F103C8T6);
+        let mut bin = vec![0xFFu8; 0x400];
+        let write_vec = |b: &mut [u8], idx: usize, val: u32| {
+            b[idx * 4..idx * 4 + 4].copy_from_slice(&val.to_le_bytes());
+        };
+        write_vec(&mut bin, 0, 0x2000_2000);
+        write_vec(&mut bin, 1, 0x0800_0101);
+        write_vec(&mut bin, 16 + 18, 0x0800_0121); // ADC1_2 IRQ 18
+        bin[0x100..0x102].copy_from_slice(&0xE7FEu16.to_le_bytes());
+        bin[0x120..0x124].copy_from_slice(&[0x33, 0x25, 0x70, 0x47]); // MOVS R5, #0x33; BX LR
+
+        mcu.load_firmware(FirmwareImage::RawBin {
+            data: &bin,
+            base_addr: 0x0800_0000,
+        })
+        .unwrap();
+
+        // PB0 -> ADC channel 8 (pin_id = 16)
+        mcu.set_pin_input(16, pulse_core::arch::PinLevel::Analog(3300));
+        mcu.bus_write32(0x4001_2408, (1 << 2) | (1 << 3) | 1); // ADON | CAL | RSTCAL
+        assert_eq!(mcu.bus_read32(0x4001_2408) & ((1 << 2) | (1 << 3)), 0);
+        mcu.bus_write32(0x4001_2434, 8); // SQR3 SQ1 = ch8
+        mcu.bus_write32(0x4001_2404, 1 << 5); // EOCIE
+        mcu.bus_write32(0xE000_E100, 1 << 18); // NVIC IRQ 18
+        mcu.bus_write32(0x4001_2408, (1 << 22) | 1); // SWSTART | ADON
+        assert_eq!(mcu.bus_read32(0x4001_244C), 4095);
+        mcu.run_cycles(20);
+        assert_eq!(mcu.regs.r[5], 0x33);
+    }
+
+    #[test]
+    fn stm32f1_spi1_emits_event_and_transfers_rx() {
+        let mut mcu = ArmCmMcu::with_profile(&PROFILE_STM32F103C8T6);
+        mcu.periph.spi1.inject_rx(0x9E);
+        mcu.bus_write32(0x4001_3000, 0x0044); // CR1 SPE|MSTR
+        mcu.bus_write32(0x4001_300C, 0x00A5); // DR TX
+
+        assert!(mcu
+            .events
+            .as_slice()
+            .iter()
+            .any(|e| e.kind == EventKind::SpiXfer && e.value == 0xA5));
+        assert_ne!(mcu.bus_read32(0x4001_3008) & 1, 0); // RXNE set
+        assert_eq!(mcu.bus_read32(0x4001_300C), 0x9E);
+        assert_eq!(mcu.bus_read32(0x4001_3008) & 1, 0); // RXNE cleared
+    }
 }

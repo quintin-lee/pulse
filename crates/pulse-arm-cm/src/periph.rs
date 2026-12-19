@@ -1151,6 +1151,347 @@ impl I2c1 {
     }
 }
 
+/// EXTI 外部中断/事件控制器 (0x4001_0400..=0x4001_041F)
+#[derive(Debug, Clone)]
+pub struct Exti {
+    pub variant: Stm32Variant,
+    pub imr: u32,
+    pub emr: u32,
+    pub rtsr: u32,
+    pub ftsr: u32,
+    pub pr: u32,
+}
+
+impl Exti {
+    pub fn new(variant: Stm32Variant) -> Self {
+        Self {
+            variant,
+            imr: 0,
+            emr: 0,
+            rtsr: 0,
+            ftsr: 0,
+            pr: 0,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::new(self.variant);
+    }
+
+    fn pend_line_irq(&self, line: u8, nvic: &mut Nvic) {
+        match self.variant {
+            Stm32Variant::F1 => match line {
+                0..=4 => nvic.pend(6 + line),
+                5..=9 => nvic.pend(23),
+                10..=15 => nvic.pend(40),
+                _ => {}
+            },
+            Stm32Variant::F0 => match line {
+                0..=1 => nvic.pend(5),
+                2..=3 => nvic.pend(6),
+                4..=15 => nvic.pend(7),
+                _ => {}
+            },
+        }
+    }
+
+    pub fn on_pin_change(
+        &mut self,
+        bank: u8,
+        bit: u8,
+        old_high: bool,
+        new_high: bool,
+        exticr: &[u32; 4],
+        nvic: &mut Nvic,
+    ) {
+        if bit >= 16 || old_high == new_high {
+            return;
+        }
+        let reg = exticr[(bit / 4) as usize];
+        let selected_bank = ((reg >> ((bit % 4) * 4)) & 0x0F) as u8;
+        if selected_bank != bank {
+            return;
+        }
+        let m = 1u32 << bit;
+        let rising = !old_high && new_high && (self.rtsr & m) != 0;
+        let falling = old_high && !new_high && (self.ftsr & m) != 0;
+        if rising || falling {
+            self.pr |= m;
+            if (self.imr & m) != 0 {
+                self.pend_line_irq(bit, nvic);
+            }
+        }
+    }
+
+    pub fn read32(&self, off: u32) -> u32 {
+        match off {
+            0x00 => self.imr,
+            0x04 => self.emr,
+            0x08 => self.rtsr,
+            0x0C => self.ftsr,
+            0x10 => 0,
+            0x14 => self.pr,
+            _ => 0,
+        }
+    }
+
+    pub fn write32(&mut self, off: u32, val: u32, nvic: &mut Nvic) {
+        match off {
+            0x00 => self.imr = val,
+            0x04 => self.emr = val,
+            0x08 => self.rtsr = val,
+            0x0C => self.ftsr = val,
+            0x10 => {
+                // SWIER: 软件触发挂起（仅在 IMR 使能时触发）
+                let trig = val & 0xFFFF;
+                for bit in 0..16u8 {
+                    let m = 1u32 << bit;
+                    if (trig & m) != 0 && (self.imr & m) != 0 {
+                        self.pr |= m;
+                        self.pend_line_irq(bit, nvic);
+                    }
+                }
+            }
+            0x14 => self.pr &= !val,
+            _ => {}
+        }
+    }
+}
+
+/// 12-bit SAR ADC1 (0x4001_2400..=0x4001_24FF)
+#[derive(Debug, Clone)]
+pub struct Adc1 {
+    pub variant: Stm32Variant,
+    pub analog_mv: [u16; 16],
+    pub sr: u32,
+    pub cr1: u32,
+    pub cr2: u32,
+    pub smpr1: u32,
+    pub smpr2: u32,
+    pub sqr1: u32,
+    pub sqr2: u32,
+    pub sqr3: u32,
+    pub chselr: u32,
+    pub dr: u32,
+}
+
+impl Adc1 {
+    pub fn new(variant: Stm32Variant) -> Self {
+        Self {
+            variant,
+            analog_mv: [1650; 16],
+            sr: 0,
+            cr1: 0,
+            cr2: 0,
+            smpr1: 0,
+            smpr2: 0,
+            sqr1: 0,
+            sqr2: 0,
+            sqr3: 0,
+            chselr: 0,
+            dr: 0,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::new(self.variant);
+    }
+
+    pub fn pin_to_channel(bank: u8, bit: u8) -> Option<usize> {
+        match (bank, bit) {
+            (0, 0..=7) => Some(bit as usize),
+            (1, 0..=1) => Some(8 + bit as usize),
+            (2, 0..=5) => Some(10 + bit as usize),
+            _ => None,
+        }
+    }
+
+    pub fn set_channel_mv(&mut self, ch: usize, mv: u16) {
+        if let Some(slot) = self.analog_mv.get_mut(ch) {
+            *slot = mv.min(3300);
+        }
+    }
+
+    fn sample_channel(&self, ch: usize) -> u32 {
+        let mv = self.analog_mv.get(ch).copied().unwrap_or(0) as u32;
+        ((mv * 4095) / 3300).min(4095)
+    }
+
+    pub fn read32(&mut self, off: u32) -> u32 {
+        match self.variant {
+            Stm32Variant::F1 => match off {
+                0x00 => self.sr,
+                0x04 => self.cr1,
+                0x08 => self.cr2,
+                0x0C => self.smpr1,
+                0x10 => self.smpr2,
+                0x2C => self.sqr1,
+                0x30 => self.sqr2,
+                0x34 => self.sqr3,
+                0x4C => {
+                    self.sr &= !(1 << 1); // 读 DR 清除 EOC
+                    self.dr
+                }
+                _ => 0,
+            },
+            Stm32Variant::F0 => match off {
+                0x00 => self.sr,
+                0x04 => self.cr1,
+                0x08 => self.cr2,
+                0x0C => self.sqr1,
+                0x14 => self.smpr1,
+                0x28 => self.chselr,
+                0x40 => {
+                    self.sr &= !(1 << 2); // 读 DR 清除 EOC
+                    self.dr
+                }
+                _ => 0,
+            },
+        }
+    }
+
+    pub fn write32(&mut self, off: u32, val: u32, nvic: &mut Nvic) {
+        match self.variant {
+            Stm32Variant::F1 => match off {
+                0x00 => self.sr &= val,
+                0x04 => self.cr1 = val,
+                0x08 => {
+                    let prev_adon = (self.cr2 & 1) != 0;
+                    // 立即完成 CAL / RSTCAL 校准，防止 HAL 轮询死等
+                    self.cr2 = val & !((1 << 2) | (1 << 3) | (1 << 22));
+                    let adon = (val & 1) != 0;
+                    let swstart = (val & (1 << 22)) != 0;
+                    if adon && (swstart || prev_adon) {
+                        let ch = (self.sqr3 & 0x1F) as usize;
+                        self.dr = self.sample_channel(ch);
+                        self.sr |= (1 << 1) | (1 << 4); // EOC | STRT
+                        if (self.cr1 & (1 << 5)) != 0 {
+                            nvic.pend(18); // ADC1_2
+                        }
+                    }
+                }
+                0x0C => self.smpr1 = val,
+                0x10 => self.smpr2 = val,
+                0x2C => self.sqr1 = val,
+                0x30 => self.sqr2 = val,
+                0x34 => self.sqr3 = val,
+                _ => {}
+            },
+            Stm32Variant::F0 => match off {
+                0x00 => self.sr &= !val,
+                0x04 => self.cr1 = val,
+                0x08 => {
+                    if (val & 1) != 0 {
+                        self.sr |= 1; // ADRDY
+                    }
+                    if (val & (1 << 1)) != 0 {
+                        self.sr &= !1; // ADDIS
+                    }
+                    self.cr2 = val & !((1 << 31) | (1 << 2) | (1 << 1));
+                    if (val & (1 << 2)) != 0 && (self.sr & 1) != 0 {
+                        let ch = if self.chselr != 0 {
+                            (self.chselr.trailing_zeros() as usize).min(15)
+                        } else {
+                            0
+                        };
+                        self.dr = self.sample_channel(ch);
+                        self.sr |= 1 << 2; // EOC
+                        if (self.cr1 & (1 << 2)) != 0 {
+                            nvic.pend(12); // ADC1_COMP
+                        }
+                    }
+                }
+                0x0C => self.sqr1 = val,
+                0x14 => self.smpr1 = val,
+                0x28 => self.chselr = val,
+                _ => {}
+            },
+        }
+    }
+}
+
+/// SPI1 主机控制器 (0x4001_3000..=0x4001_30FF)
+#[derive(Debug, Clone)]
+pub struct Spi {
+    pub channel: u8,
+    pub irq: u8,
+    pub cr1: u32,
+    pub cr2: u32,
+    pub sr: u32,
+    pub rx_data: u16,
+    pub rx_fifo: VecDeque<u8>,
+}
+
+impl Spi {
+    pub fn new(channel: u8, irq: u8) -> Self {
+        Self {
+            channel,
+            irq,
+            cr1: 0,
+            cr2: 0,
+            sr: 0x0002, // TXE = 1
+            rx_data: 0x00FF,
+            rx_fifo: VecDeque::new(),
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.cr1 = 0;
+        self.cr2 = 0;
+        self.sr = 0x0002;
+        self.rx_data = 0x00FF;
+        self.rx_fifo.clear();
+    }
+
+    pub fn inject_rx(&mut self, byte: u8) {
+        if self.rx_fifo.len() < 128 {
+            self.rx_fifo.push_back(byte);
+        }
+    }
+
+    pub fn read32(&mut self, off: u32) -> u32 {
+        match off {
+            0x00 => self.cr1,
+            0x04 => self.cr2,
+            0x08 => self.sr,
+            0x0C => {
+                self.sr &= !1; // 读 DR 清除 RXNE
+                self.rx_data as u32
+            }
+            _ => 0,
+        }
+    }
+
+    pub fn write32(
+        &mut self,
+        off: u32,
+        val: u32,
+        nvic: &mut Nvic,
+        events: &mut EventV2Buffer,
+        cycle_offset: u32,
+    ) {
+        match off {
+            0x00 => self.cr1 = val,
+            0x04 => self.cr2 = val,
+            0x0C => {
+                events.push(
+                    cycle_offset,
+                    EventKind::SpiXfer,
+                    self.channel,
+                    0,
+                    val & 0xFFFF,
+                );
+                self.rx_data = self.rx_fifo.pop_front().map(u16::from).unwrap_or(0xFF);
+                self.sr |= 0x0003; // RXNE | TXE
+                if (self.cr2 & (1 << 6)) != 0 {
+                    nvic.pend(self.irq);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// STM32F0 / STM32F1 统一外设总成
 #[derive(Debug, Clone)]
 pub struct Stm32Peripherals {
@@ -1161,11 +1502,13 @@ pub struct Stm32Peripherals {
     pub rcc: Rcc,
     pub flash_acr: u32,
     pub afio_regs: [u32; 8],
-    pub exti_regs: [u32; 6],
+    pub exti: Exti,
     pub gpio: [GpioBank; 3],
     pub usart: [Usart; 2],
     pub tim: [BasicTimer; 2],
     pub i2c1: I2c1,
+    pub adc1: Adc1,
+    pub spi1: Spi,
 }
 
 pub type Stm32F0Peripherals = Stm32Peripherals;
@@ -1173,10 +1516,10 @@ pub type Stm32F0Peripherals = Stm32Peripherals;
 impl Stm32Peripherals {
     pub fn new(clock_hz: u32, flash_base: u32, variant: Stm32Variant) -> Self {
         let is_f1 = variant == Stm32Variant::F1;
-        let (u1_irq, u2_irq, t2_irq, t3_irq) = if is_f1 {
-            (37, 38, 28, 29)
+        let (u1_irq, u2_irq, t2_irq, t3_irq, spi1_irq) = if is_f1 {
+            (37, 38, 28, 29, 35)
         } else {
-            (27, 28, 15, 16)
+            (27, 28, 15, 16, 25)
         };
         Self {
             variant,
@@ -1186,7 +1529,7 @@ impl Stm32Peripherals {
             rcc: Rcc::new(),
             flash_acr: 0,
             afio_regs: [0; 8],
-            exti_regs: [0; 6],
+            exti: Exti::new(variant),
             gpio: [
                 GpioBank::new(0, variant),
                 GpioBank::new(1, variant),
@@ -1201,6 +1544,8 @@ impl Stm32Peripherals {
                 BasicTimer::new(3, t3_irq, false),
             ],
             i2c1: I2c1::new(variant),
+            adc1: Adc1::new(variant),
+            spi1: Spi::new(0, spi1_irq),
         }
     }
 
@@ -1211,7 +1556,7 @@ impl Stm32Peripherals {
         self.rcc.reset();
         self.flash_acr = 0;
         self.afio_regs = [0; 8];
-        self.exti_regs = [0; 6];
+        self.exti.reset();
         for g in &mut self.gpio {
             g.reset();
         }
@@ -1222,6 +1567,38 @@ impl Stm32Peripherals {
             t.reset();
         }
         self.i2c1.reset();
+        self.adc1.reset();
+        self.spi1.reset();
+    }
+
+    pub fn set_pin_input(
+        &mut self,
+        bank: usize,
+        bit: u8,
+        level: PinLevel,
+        events: &mut EventV2Buffer,
+        cycle_offset: u32,
+    ) {
+        if bank >= self.gpio.len() || bit >= 16 {
+            return;
+        }
+        if let PinLevel::Analog(mv) = level {
+            if let Some(ch) = Adc1::pin_to_channel(bank as u8, bit) {
+                self.adc1.set_channel_mv(ch, mv);
+            }
+        }
+        let mask = 1u16 << bit;
+        let old_high = (self.gpio[bank].compute_pins() & mask) != 0;
+        self.gpio[bank].set_pin_input(bit, level, events, cycle_offset);
+        let new_high = (self.gpio[bank].compute_pins() & mask) != 0;
+        let exticr: [u32; 4] = [
+            self.afio_regs[2],
+            self.afio_regs[3],
+            self.afio_regs[4],
+            self.afio_regs[5],
+        ];
+        self.exti
+            .on_pin_change(bank as u8, bit, old_high, new_high, &exticr, &mut self.nvic);
     }
 
     pub fn sync_all(&mut self, now: u64) {
@@ -1257,6 +1634,11 @@ impl Stm32Peripherals {
                 self.tim[1].read32(addr - 0x4000_0400, now, &mut self.nvic)
             }
             0x4000_5400..=0x4000_54FF => self.i2c1.read32(addr - 0x4000_5400),
+            0x4001_2400..=0x4001_24FF => self.adc1.read32(addr - 0x4001_2400),
+            0x4001_3000..=0x4001_30FF => self.spi1.read32(addr - 0x4001_3000),
+            // AFIO (F1) / SYSCFG (F0) & EXTI (F0/F1 共用)
+            0x4001_0000..=0x4001_001C => self.afio_regs[((addr - 0x4001_0000) >> 2) as usize],
+            0x4001_0400..=0x4001_041C => self.exti.read32(addr - 0x4001_0400),
             // STM32F0 GPIO
             0x4800_0000..=0x4800_00FF if self.variant == Stm32Variant::F0 => {
                 self.gpio[0].read32(addr - 0x4800_0000)
@@ -1267,13 +1649,7 @@ impl Stm32Peripherals {
             0x4800_0800..=0x4800_08FF if self.variant == Stm32Variant::F0 => {
                 self.gpio[2].read32(addr - 0x4800_0800)
             }
-            // STM32F1 AFIO / EXTI / GPIO
-            0x4001_0000..=0x4001_001C if self.variant == Stm32Variant::F1 => {
-                self.afio_regs[((addr - 0x4001_0000) >> 2) as usize]
-            }
-            0x4001_0400..=0x4001_0414 if self.variant == Stm32Variant::F1 => {
-                self.exti_regs[((addr - 0x4001_0400) >> 2) as usize]
-            }
+            // STM32F1 GPIO
             0x4001_0800..=0x4001_08FF if self.variant == Stm32Variant::F1 => {
                 self.gpio[0].read32(addr - 0x4001_0800)
             }
@@ -1335,6 +1711,20 @@ impl Stm32Peripherals {
                 self.i2c1
                     .write32(addr - 0x4000_5400, val, events, cycle_offset)
             }
+            0x4001_2400..=0x4001_24FF => self.adc1.write32(addr - 0x4001_2400, val, &mut self.nvic),
+            0x4001_3000..=0x4001_30FF => self.spi1.write32(
+                addr - 0x4001_3000,
+                val,
+                &mut self.nvic,
+                events,
+                cycle_offset,
+            ),
+            0x4001_0000..=0x4001_001C => {
+                self.afio_regs[((addr - 0x4001_0000) >> 2) as usize] = val;
+            }
+            0x4001_0400..=0x4001_041C => {
+                self.exti.write32(addr - 0x4001_0400, val, &mut self.nvic);
+            }
             0x4800_0000..=0x4800_00FF if self.variant == Stm32Variant::F0 => {
                 self.gpio[0].write32(addr - 0x4800_0000, val, events, cycle_offset)
             }
@@ -1343,12 +1733,6 @@ impl Stm32Peripherals {
             }
             0x4800_0800..=0x4800_08FF if self.variant == Stm32Variant::F0 => {
                 self.gpio[2].write32(addr - 0x4800_0800, val, events, cycle_offset)
-            }
-            0x4001_0000..=0x4001_001C if self.variant == Stm32Variant::F1 => {
-                self.afio_regs[((addr - 0x4001_0000) >> 2) as usize] = val;
-            }
-            0x4001_0400..=0x4001_0414 if self.variant == Stm32Variant::F1 => {
-                self.exti_regs[((addr - 0x4001_0400) >> 2) as usize] = val;
             }
             0x4001_0800..=0x4001_08FF if self.variant == Stm32Variant::F1 => {
                 self.gpio[0].write32(addr - 0x4001_0800, val, events, cycle_offset)
