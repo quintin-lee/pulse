@@ -417,21 +417,21 @@ impl Esp32C3Peripherals {
                     self.i2c0_ctr = val;
                     // TRANS_START (bit 5): flush queued FIFO bytes as I2cTx events
                     if (val & (1 << 5)) != 0 {
-                        if let Some(first) = self.i2c0_fifo.front().copied() {
-                            // Standard ESP-IDF puts 7-bit addr<<1 in first byte when writing raw cmd FIFO
-                            let maybe_addr = (first >> 1) as u16;
-                            if maybe_addr > 0 {
-                                self.i2c0_target_addr = maybe_addr;
-                            }
-                        }
+                        let mut first_in_tx = true;
                         while let Some(byte) = self.i2c0_fifo.pop_front() {
                             let target = self.i2c0_target_addr;
+                            let payload = if first_in_tx {
+                                first_in_tx = false;
+                                (byte as u32) | 0x100
+                            } else {
+                                byte as u32
+                            };
                             self.push_event(EventV2 {
                                 cycle_offset: cyc_off,
                                 kind: EventKind::I2cTx,
                                 channel: 0,
                                 pin_or_sub: target,
-                                value: byte as u32,
+                                value: payload,
                             });
                         }
                     }
