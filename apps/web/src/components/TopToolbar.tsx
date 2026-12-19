@@ -63,6 +63,7 @@ function useToolbarDensity(): Density {
 interface Props {
   backendReady: boolean;
   desktopMode: boolean;
+  compiling?: boolean;
   running: boolean;
   exampleId: string;
   presetId: string | null;
@@ -87,6 +88,7 @@ interface Props {
 export default function TopToolbar({
   backendReady,
   desktopMode,
+  compiling = false,
   running,
   exampleId,
   presetId,
@@ -171,11 +173,11 @@ export default function TopToolbar({
             type="button"
             className="btn btn-sky"
             onClick={onCompileC}
-            disabled={!backendReady}
+            disabled={!backendReady || compiling}
             title="调用本地 sdcc --debug 编译 .c 并自动加载"
           >
             <IconCompile size={13} />
-            <span className="btn-label">编译 .c</span>
+            <span className="btn-label">{compiling ? "编译中…" : "编译 .c"}</span>
           </button>
         )}
       </div>

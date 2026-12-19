@@ -244,6 +244,7 @@ export default function App() {
   const prevStepCyclesRef = useRef<number | null>(null);
   const lastCyclesRef = useRef<number>(0);
   const frameCountRef = useRef(0);
+  const pickingFileRef = useRef(false);
   const toastTimerRef = useRef<number | null>(null);
 
   const pushToast = useCallback((kind: ToastKind, text: string) => {
@@ -735,23 +736,33 @@ export default function App() {
   const handleOpenFirmwareClick = useCallback(async () => {
     const sim = simRef.current;
     if (desktopMode && sim?.pickFile) {
-      const path = await sim.pickFile("选择固件 (.hex / .ihx / .elf / .bin)", "MCU Firmware", ["hex", "ihx", "elf", "bin"]);
-      if (path) {
-        const lower = path.toLowerCase();
-        if ((lower.endsWith(".elf") || lower.endsWith(".bin")) && sim.loadFirmwareFile) {
-          setRunning(false);
-          const fmt = lower.endsWith(".elf") ? "elf" : "bin";
-          await sim.loadFirmwareFile(path, fmt, mcuProfile?.id, mcuProfile?.flashBase);
-          boardRef.current?.renderer.reset();
-          boardRef.current?.syncInputs();
-          clearAllBpsOnReload();
-          setLogicRev((r) => r + 1);
-          setFirmwareRev((r) => r + 1);
-          const fileName = path.split(/[\\/]/).pop() ?? path;
-          pushToast("success", `已加载固件: ${fileName}`);
-        } else {
-          await loadDesktopHexPath(path);
+      if (pickingFileRef.current) return;
+      pickingFileRef.current = true;
+      try {
+        const path = await sim.pickFile("选择固件 (.hex / .ihx / .elf / .bin)", "MCU Firmware", ["hex", "ihx", "elf", "bin"]);
+        if (path) {
+          const lower = path.toLowerCase();
+          if ((lower.endsWith(".elf") || lower.endsWith(".bin")) && sim.loadFirmwareFile) {
+            setRunning(false);
+            const fmt = lower.endsWith(".elf") ? "elf" : "bin";
+            await sim.loadFirmwareFile(path, fmt, mcuProfile?.id, mcuProfile?.flashBase);
+            boardRef.current?.renderer.reset();
+            boardRef.current?.syncInputs();
+            clearAllBpsOnReload();
+            setLogicRev((r) => r + 1);
+            setFirmwareRev((r) => r + 1);
+            const fileName = path.split(/[\\/]/).pop() ?? path;
+            pushToast("success", `已加载固件: ${fileName}`);
+          } else {
+            await loadDesktopHexPath(path);
+          }
         }
+      } catch (err) {
+        const msg = `打开固件失败: ${err instanceof Error ? err.message : String(err)}`;
+        setStatus(msg);
+        pushToast("error", msg);
+      } finally {
+        pickingFileRef.current = false;
       }
       return;
     }
@@ -760,10 +771,21 @@ export default function App() {
 
   const handleCompileCClick = useCallback(async () => {
     const sim = simRef.current;
-    if (!sim?.pickFile) return;
-    const path = await sim.pickFile("选择 8051 C 源文件 (.c)", "C 源文件", ["c"]);
+    if (!sim?.pickFile || compiling || pickingFileRef.current) return;
+    pickingFileRef.current = true;
+    let path: string | null = null;
+    try {
+      path = await sim.pickFile("选择 8051 C 源文件 (.c)", "C 源文件", ["c"]);
+    } catch (err) {
+      const msg = `打开文件选择框失败: ${err instanceof Error ? err.message : String(err)}`;
+      setStatus(msg);
+      pushToast("error", msg);
+      return;
+    } finally {
+      pickingFileRef.current = false;
+    }
     if (path) await compileDesktopCPath(path);
-  }, [compileDesktopCPath]);
+  }, [compileDesktopCPath, compiling, pushToast]);
 
   const handleSelectSourceFile = useCallback(
     (name: string) => {
@@ -1370,6 +1392,7 @@ export default function App() {
       <TopToolbar
         backendReady={backend !== null}
         desktopMode={desktopMode}
+        compiling={compiling}
         running={running}
         exampleId={exampleId}
         presetId={presetId}
