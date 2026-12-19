@@ -1,0 +1,611 @@
+use std::collections::HashSet;
+
+use pulse_core::arch::{McuArch, McuProfile, PinLevel};
+use pulse_core::debug_map::{DebugMap, SourceStepMode};
+use pulse_core::events::{EventKind, EventV2Buffer};
+use pulse_core::firmware::{load_intel_hex_into_region, FirmwareError, FirmwareImage};
+use pulse_core::machine::{McuCore, RunStatus};
+use pulse_core::scheduler::EventScheduler;
+use pulse_core::wire::{TlvType, WireV2Builder};
+use pulse_debug::ElfImage;
+
+use crate::disasm::disasm_thumb_tsv;
+use crate::periph::{Stm32Peripherals, Stm32Variant};
+use crate::profiles::PROFILE_STM32F030;
+use crate::regs::{ArmRegs, XPSR_T};
+use crate::thumb::{check_and_enter_exception, step_thumb};
+
+pub struct ArmCmMcu {
+    pub profile: &'static McuProfile,
+    pub regs: ArmRegs,
+    pub flash: Vec<u8>,
+    pub sram: Vec<u8>,
+    pub periph: Stm32Peripherals,
+    pub total_cycles: u64,
+    pub frame_start_cycle: u64,
+    pub clock_hz: u32,
+    pub scheduler: EventScheduler,
+    pub breakpoints: HashSet<u32>,
+    pub bp_count: usize,
+    pub events: EventV2Buffer,
+    pub sleeping: bool,
+    pub faulted: Option<u32>,
+    pub bkpt_hit_pending: bool,
+}
+
+impl ArmCmMcu {
+    pub fn new() -> Self {
+        Self::with_profile(&PROFILE_STM32F030)
+    }
+
+    pub fn with_profile(profile: &'static McuProfile) -> Self {
+        let variant = if profile.family == "STM32F1" {
+            Stm32Variant::F1
+        } else {
+            Stm32Variant::F0
+        };
+        let mut mcu = Self {
+            profile,
+            regs: ArmRegs::new(),
+            flash: vec![0xFF; profile.rom_size],
+            sram: vec![0; profile.iram_size],
+            periph: Stm32Peripherals::new(profile.default_clock_hz, profile.flash_base, variant),
+            total_cycles: 0,
+            frame_start_cycle: 0,
+            clock_hz: profile.default_clock_hz,
+            scheduler: EventScheduler::new(),
+            breakpoints: HashSet::new(),
+            bp_count: 0,
+            events: EventV2Buffer::new(),
+            sleeping: false,
+            faulted: None,
+            bkpt_hit_pending: false,
+        };
+        mcu.reset();
+        mcu
+    }
+
+    #[inline(always)]
+    fn cycle_offset(&self) -> u32 {
+        self.total_cycles.saturating_sub(self.frame_start_cycle) as u32
+    }
+
+    pub fn reset(&mut self) {
+        self.sram.fill(0);
+        self.periph.reset(self.clock_hz, self.profile.flash_base);
+        self.total_cycles = 0;
+        self.frame_start_cycle = 0;
+        self.scheduler.clear();
+        self.events.clear();
+        self.sleeping = false;
+        self.faulted = None;
+        self.bkpt_hit_pending = false;
+
+        let base = self.profile.flash_base;
+        let msp = self.bus_read32(base) & !0x03;
+        let reset_pc = self.bus_read32(base.wrapping_add(4)) & !1;
+        self.regs = ArmRegs::new();
+        self.regs.msp = msp;
+        self.regs.r[13] = msp;
+        self.regs.r[14] = 0xFFFF_FFFF;
+        self.regs.r[15] = reset_pc;
+        self.regs.xpsr = XPSR_T;
+    }
+
+    pub fn bus_read8(&mut self, addr: u32) -> u8 {
+        let f_start = self.profile.flash_base;
+        let f_end = f_start.saturating_add(self.flash.len() as u32);
+        if addr >= f_start && addr < f_end {
+            return self.flash[(addr - f_start) as usize];
+        }
+        // Flash aliased at 0x0000_0000 when boot from Main Flash
+        if addr < (self.flash.len() as u32) {
+            return self.flash[addr as usize];
+        }
+        let r_start = self.profile.ram_base;
+        let r_end = r_start.saturating_add(self.sram.len() as u32);
+        if addr >= r_start && addr < r_end {
+            return self.sram[(addr - r_start) as usize];
+        }
+        if addr >= 0x4000_0000 {
+            let word = self.periph.read32(addr & !3, self.total_cycles);
+            return ((word >> ((addr & 3) * 8)) & 0xFF) as u8;
+        }
+        0
+    }
+
+    pub fn bus_read16(&mut self, addr: u32) -> u16 {
+        let aligned = addr & !1;
+        let lo = self.bus_read8(aligned) as u16;
+        let hi = self.bus_read8(aligned.wrapping_add(1)) as u16;
+        lo | (hi << 8)
+    }
+
+    pub fn bus_read32(&mut self, addr: u32) -> u32 {
+        let aligned = addr & !3;
+        let f_start = self.profile.flash_base;
+        let f_end = f_start.saturating_add(self.flash.len() as u32);
+        if aligned >= f_start && aligned.saturating_add(3) < f_end {
+            let i = (aligned - f_start) as usize;
+            return u32::from_le_bytes([
+                self.flash[i],
+                self.flash[i + 1],
+                self.flash[i + 2],
+                self.flash[i + 3],
+            ]);
+        }
+        if aligned.saturating_add(3) < self.flash.len() as u32 {
+            let i = aligned as usize;
+            return u32::from_le_bytes([
+                self.flash[i],
+                self.flash[i + 1],
+                self.flash[i + 2],
+                self.flash[i + 3],
+            ]);
+        }
+        let r_start = self.profile.ram_base;
+        let r_end = r_start.saturating_add(self.sram.len() as u32);
+        if aligned >= r_start && aligned.saturating_add(3) < r_end {
+            let i = (aligned - r_start) as usize;
+            return u32::from_le_bytes([
+                self.sram[i],
+                self.sram[i + 1],
+                self.sram[i + 2],
+                self.sram[i + 3],
+            ]);
+        }
+        if aligned >= 0x4000_0000 {
+            return self.periph.read32(aligned, self.total_cycles);
+        }
+        0
+    }
+
+    /// 无副作用读取（供内存面板/反汇编使用）
+    pub fn peek8(&self, addr: u32) -> u8 {
+        let f_start = self.profile.flash_base;
+        let f_end = f_start.saturating_add(self.flash.len() as u32);
+        if addr >= f_start && addr < f_end {
+            return self.flash[(addr - f_start) as usize];
+        }
+        if addr < self.flash.len() as u32 {
+            return self.flash[addr as usize];
+        }
+        let r_start = self.profile.ram_base;
+        let r_end = r_start.saturating_add(self.sram.len() as u32);
+        if addr >= r_start && addr < r_end {
+            return self.sram[(addr - r_start) as usize];
+        }
+        0
+    }
+
+    pub fn peek16(&self, addr: u32) -> u16 {
+        let a = addr & !1;
+        (self.peek8(a) as u16) | ((self.peek8(a.wrapping_add(1)) as u16) << 8)
+    }
+
+    pub fn bus_write8(&mut self, addr: u32, val: u8) {
+        let r_start = self.profile.ram_base;
+        let r_end = r_start.saturating_add(self.sram.len() as u32);
+        if addr >= r_start && addr < r_end {
+            self.sram[(addr - r_start) as usize] = val;
+            return;
+        }
+        if addr >= 0x4000_0000 {
+            let aligned = addr & !3;
+            let shift = (addr & 3) * 8;
+            let cur = self.periph.read32(aligned, self.total_cycles);
+            let next = (cur & !(0xFF << shift)) | ((val as u32) << shift);
+            let off = self.cycle_offset();
+            self.periph
+                .write32(aligned, next, self.total_cycles, &mut self.events, off);
+            self.refresh_scheduler();
+        }
+    }
+
+    pub fn bus_write16(&mut self, addr: u32, val: u16) {
+        let a = addr & !1;
+        let r_start = self.profile.ram_base;
+        let r_end = r_start.saturating_add(self.sram.len() as u32);
+        if a >= r_start && a.saturating_add(1) < r_end {
+            let i = (a - r_start) as usize;
+            let b = val.to_le_bytes();
+            self.sram[i] = b[0];
+            self.sram[i + 1] = b[1];
+            return;
+        }
+        if a >= 0x4000_0000 {
+            let aligned = a & !3;
+            let shift = (a & 2) * 8;
+            let cur = self.periph.read32(aligned, self.total_cycles);
+            let next = (cur & !(0xFFFF << shift)) | ((val as u32) << shift);
+            let off = self.cycle_offset();
+            self.periph
+                .write32(aligned, next, self.total_cycles, &mut self.events, off);
+            self.refresh_scheduler();
+        }
+    }
+
+    pub fn bus_write32(&mut self, addr: u32, val: u32) {
+        let aligned = addr & !3;
+        let r_start = self.profile.ram_base;
+        let r_end = r_start.saturating_add(self.sram.len() as u32);
+        if aligned >= r_start && aligned.saturating_add(3) < r_end {
+            let i = (aligned - r_start) as usize;
+            self.sram[i..i + 4].copy_from_slice(&val.to_le_bytes());
+            return;
+        }
+        if aligned >= 0x4000_0000 {
+            let off = self.cycle_offset();
+            self.periph
+                .write32(aligned, val, self.total_cycles, &mut self.events, off);
+            if self.periph.scb.sysreset_requested {
+                self.periph.scb.sysreset_requested = false;
+                self.reset();
+                return;
+            }
+            self.refresh_scheduler();
+        }
+    }
+
+    #[inline(always)]
+    fn refresh_scheduler(&mut self) {
+        let next = self.periph.next_deadline(self.total_cycles);
+        self.scheduler.reset_to(next);
+    }
+
+    fn write_loaded_region(&mut self, base: u32, data: &[u8]) -> Result<(), FirmwareError> {
+        let f_start = self.profile.flash_base;
+        let f_end = f_start.saturating_add(self.flash.len() as u32);
+        let Some(end) = base.checked_add(data.len() as u32) else {
+            return Err(FirmwareError::AddressOverflow(base));
+        };
+        if base >= f_start && end <= f_end {
+            let off = (base - f_start) as usize;
+            self.flash[off..off + data.len()].copy_from_slice(data);
+            return Ok(());
+        }
+        let r_start = self.profile.ram_base;
+        let r_end = r_start.saturating_add(self.sram.len() as u32);
+        if base >= r_start && end <= r_end {
+            let off = (base - r_start) as usize;
+            self.sram[off..off + data.len()].copy_from_slice(data);
+            return Ok(());
+        }
+        Err(FirmwareError::AddressOverflow(base))
+    }
+}
+
+impl Default for ArmCmMcu {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl McuCore for ArmCmMcu {
+    fn profile(&self) -> &'static McuProfile {
+        self.profile
+    }
+
+    fn reset(&mut self) {
+        ArmCmMcu::reset(self);
+    }
+
+    fn load_firmware(&mut self, image: FirmwareImage<'_>) -> Result<usize, FirmwareError> {
+        match image {
+            FirmwareImage::Elf(bytes) => {
+                let img = ElfImage::parse(bytes)?;
+                img.machine.validate_for(McuArch::ArmCortexM)?;
+                self.flash.fill(0xFF);
+                self.reset();
+                let mut total = 0usize;
+                for seg in &img.segments {
+                    if seg.data.is_empty() {
+                        continue;
+                    }
+                    let target_addr = if seg.paddr != 0 { seg.paddr } else { seg.vaddr };
+                    self.write_loaded_region(target_addr, seg.data)?;
+                    total += seg.data.len();
+                }
+                // 重新从 Flash Vector Table 读取 MSP / PC，保留已装载的 RAM 数据后重设核心寄存器
+                let base = self.profile.flash_base;
+                let msp = self.bus_read32(base) & !0x03;
+                let pc = self.bus_read32(base.wrapping_add(4)) & !1;
+                self.regs = ArmRegs::new();
+                self.regs.msp = msp;
+                self.regs.r[13] = msp;
+                self.regs.r[14] = 0xFFFF_FFFF;
+                self.regs.r[15] = if pc != 0 && pc != 0xFFFF_FFFE {
+                    pc
+                } else {
+                    img.entry & !1
+                };
+                self.regs.xpsr = XPSR_T;
+                Ok(total)
+            }
+            FirmwareImage::IntelHex(hex) => {
+                self.flash.fill(0xFF);
+                let n = load_intel_hex_into_region(hex, self.profile.flash_base, &mut self.flash)?;
+                self.reset();
+                Ok(n)
+            }
+            FirmwareImage::RawBin { data, base_addr } => {
+                let base = if base_addr == 0 {
+                    self.profile.flash_base
+                } else {
+                    base_addr
+                };
+                self.flash.fill(0xFF);
+                self.write_loaded_region(base, data)?;
+                self.reset();
+                Ok(data.len())
+            }
+            FirmwareImage::EspFlashImage(_) => {
+                Err(FirmwareError::UnsupportedFormat("EspFlashImage"))
+            }
+        }
+    }
+
+    fn pc(&self) -> u32 {
+        self.regs.pc()
+    }
+
+    fn total_cycles(&self) -> u64 {
+        self.total_cycles
+    }
+
+    fn begin_step_frame(&mut self) {
+        self.events.clear();
+        self.frame_start_cycle = self.total_cycles;
+    }
+
+    fn step(&mut self) -> u8 {
+        if self.faulted.is_some() {
+            return 1;
+        }
+        let cycles = if self.sleeping { 1 } else { step_thumb(self) };
+        self.total_cycles += cycles as u64;
+        if self.scheduler.is_due(self.total_cycles) {
+            self.periph.sync_all(self.total_cycles);
+            self.refresh_scheduler();
+        }
+        let _ = check_and_enter_exception(self);
+        cycles
+    }
+
+    fn run_cycles(&mut self, budget: u64) -> RunStatus {
+        self.events.clear();
+        self.frame_start_cycle = self.total_cycles;
+        let target = self.total_cycles.saturating_add(budget);
+
+        while self.total_cycles < target {
+            if let Some(addr) = self.faulted {
+                self.events
+                    .push(self.cycle_offset(), EventKind::Fault, 0, 0, addr);
+                return RunStatus::Fault(addr);
+            }
+
+            if self.sleeping {
+                // WFI/WFE 周期快进至最近定时事件或帧末尾
+                self.periph.sync_all(self.total_cycles);
+                self.refresh_scheduler();
+                if check_and_enter_exception(self) {
+                    continue;
+                }
+                let next_wake = self.scheduler.wfi_skip_target(self.total_cycles, target);
+                if next_wake > self.total_cycles {
+                    self.total_cycles = next_wake;
+                    self.periph.sync_all(self.total_cycles);
+                    self.refresh_scheduler();
+                    let _ = check_and_enter_exception(self);
+                    continue;
+                } else {
+                    self.total_cycles = target;
+                    break;
+                }
+            }
+
+            self.step();
+
+            if self.bkpt_hit_pending {
+                self.bkpt_hit_pending = false;
+                let pc = self.regs.pc();
+                self.events
+                    .push(self.cycle_offset(), EventKind::BreakpointHit, 0, 0, pc);
+                return RunStatus::BreakpointHit(pc);
+            }
+            if let Some(addr) = self.faulted {
+                self.events
+                    .push(self.cycle_offset(), EventKind::Fault, 0, 0, addr);
+                return RunStatus::Fault(addr);
+            }
+            if self.bp_count > 0 && self.has_breakpoint(self.regs.pc()) {
+                let pc = self.regs.pc();
+                self.events
+                    .push(self.cycle_offset(), EventKind::BreakpointHit, 0, 0, pc);
+                return RunStatus::BreakpointHit(pc);
+            }
+        }
+        RunStatus::BudgetReached
+    }
+
+    fn step_source(&mut self, dbg: &DebugMap, mode: SourceStepMode, max_ins: usize) -> RunStatus {
+        self.events.clear();
+        self.frame_start_cycle = self.total_cycles;
+        if dbg.is_empty() {
+            self.step();
+            if self.bkpt_hit_pending {
+                self.bkpt_hit_pending = false;
+                return RunStatus::BreakpointHit(self.regs.pc());
+            }
+            return if self.bp_count > 0 && self.has_breakpoint(self.regs.pc()) {
+                RunStatus::BreakpointHit(self.regs.pc())
+            } else {
+                RunStatus::BudgetReached
+            };
+        }
+
+        let start_loc = dbg.lookup_pc(self.regs.pc()).cloned();
+        let start_sp = self.regs.sp();
+        let mode = if start_loc.is_none() {
+            SourceStepMode::Into
+        } else {
+            mode
+        };
+
+        for _ in 0..max_ins {
+            self.step();
+            if let Some(addr) = self.faulted {
+                return RunStatus::Fault(addr);
+            }
+            if self.bkpt_hit_pending || (self.bp_count > 0 && self.has_breakpoint(self.regs.pc())) {
+                self.bkpt_hit_pending = false;
+                let pc = self.regs.pc();
+                self.events
+                    .push(self.cycle_offset(), EventKind::BreakpointHit, 0, 0, pc);
+                return RunStatus::BreakpointHit(pc);
+            }
+            let cur_sp = self.regs.sp();
+            let cur_loc = dbg.lookup_pc(self.regs.pc());
+            let reached = match mode {
+                SourceStepMode::Into => cur_loc.is_some() && cur_loc != start_loc.as_ref(),
+                SourceStepMode::Over => {
+                    cur_sp >= start_sp && cur_loc.is_some() && cur_loc != start_loc.as_ref()
+                }
+                SourceStepMode::Out => cur_sp > start_sp && cur_loc.is_some(),
+            };
+            if reached {
+                return RunStatus::BudgetReached;
+            }
+        }
+        RunStatus::BudgetReached
+    }
+
+    fn set_breakpoint(&mut self, addr: u32, enabled: bool) {
+        let aligned = addr & !1;
+        if enabled {
+            if self.breakpoints.insert(aligned) {
+                self.bp_count = self.breakpoints.len();
+            }
+        } else if self.breakpoints.remove(&aligned) {
+            self.bp_count = self.breakpoints.len();
+        }
+    }
+
+    fn has_breakpoint(&self, addr: u32) -> bool {
+        self.breakpoints.contains(&(addr & !1))
+    }
+
+    fn set_port_external_in(&mut self, port: u8, value: u8) {
+        let bank = port as usize;
+        if bank >= self.periph.gpio.len() {
+            return;
+        }
+        let off = self.cycle_offset();
+        for bit in 0..8u8 {
+            let level = if (value & (1 << bit)) != 0 {
+                PinLevel::High
+            } else {
+                PinLevel::Low
+            };
+            self.periph.gpio[bank].set_pin_input(bit, level, &mut self.events, off);
+        }
+    }
+
+    fn set_port_keypad_mask(&mut self, _port: u8, _mask: u16) {}
+
+    fn set_pin_input(&mut self, pin_id: u16, level: PinLevel) {
+        let bank = (pin_id / 16) as usize;
+        let bit = (pin_id % 16) as u8;
+        if bank < self.periph.gpio.len() {
+            let off = self.cycle_offset();
+            self.periph.gpio[bank].set_pin_input(bit, level, &mut self.events, off);
+        }
+    }
+
+    fn uart_inject_rx(&mut self, byte: u8) -> bool {
+        self.periph.usart[0].inject_rx(byte, &mut self.periph.nvic)
+    }
+
+    fn read_memory(&self, space: u8, addr: u32, len: u32) -> Vec<u8> {
+        let len = (len as usize).min(65536);
+        let base_addr = match space {
+            0 if addr < self.flash.len() as u32 => self.profile.flash_base.wrapping_add(addr),
+            1 if addr < self.sram.len() as u32 => self.profile.ram_base.wrapping_add(addr),
+            _ => addr,
+        };
+        (0..len)
+            .map(|i| self.peek8(base_addr.wrapping_add(i as u32)))
+            .collect()
+    }
+
+    fn write_register_or_mem(&mut self, space: u8, addr: u32, value: u32) {
+        match space {
+            0 => match addr {
+                0..=15 => self.regs.set_reg(addr as usize, value),
+                16 => self.regs.set_xpsr_preserving_t(value),
+                17 => {
+                    self.regs.msp = value & !0x03;
+                    if !self.regs.using_psp() {
+                        self.regs.r[13] = self.regs.msp;
+                    }
+                }
+                18 => {
+                    self.regs.psp = value & !0x03;
+                    if self.regs.using_psp() {
+                        self.regs.r[13] = self.regs.psp;
+                    }
+                }
+                19 => self.regs.primask = value & 1,
+                _ => {}
+            },
+            2 => self.bus_write8(addr, value as u8),
+            3 => self.regs.set_pc(value),
+            _ => {}
+        }
+    }
+
+    fn disassemble_tsv(&self, start_pc: u32, count: usize) -> String {
+        disasm_thumb_tsv(start_pc, count, |addr| self.peek16(addr))
+    }
+
+    fn pack_frame_v2(&mut self, last_status: u8) -> Vec<u8> {
+        self.periph.sync_all(self.total_cycles);
+        self.refresh_scheduler();
+
+        let mut regs_payload = Vec::with_capacity(80);
+        for i in 0..16 {
+            regs_payload.extend_from_slice(&self.regs.reg(i).to_le_bytes());
+        }
+        regs_payload.extend_from_slice(&self.regs.xpsr.to_le_bytes());
+        regs_payload.extend_from_slice(&self.regs.msp.to_le_bytes());
+        regs_payload.extend_from_slice(&self.regs.psp.to_le_bytes());
+        regs_payload.extend_from_slice(&self.regs.primask.to_le_bytes());
+
+        // 48 pins = 3 banks × 16-bit = 6 bytes levels + 6 bytes dirs
+        let mut levels = Vec::with_capacity(6);
+        let mut dirs = Vec::with_capacity(6);
+        for bank in &self.periph.gpio {
+            levels.extend_from_slice(&bank.compute_pins().to_le_bytes());
+            dirs.extend_from_slice(&bank.dir_mask().to_le_bytes());
+        }
+
+        let mut builder = WireV2Builder::new(
+            McuArch::ArmCortexM,
+            self.regs.pc(),
+            self.total_cycles,
+            last_status,
+            self.regs.current_exception() as u8,
+            0,
+        );
+        builder.push_tlv(TlvType::CoreRegsArmCm, &regs_payload);
+        builder.push_gpio_snapshot(self.profile.pin_count, &levels, &dirs);
+        builder.extend_events(self.events.as_slice());
+        builder.finish()
+    }
+
+    fn set_clock_hz(&mut self, hz: u32) {
+        if hz > 0 {
+            self.clock_hz = hz;
+        }
+    }
+}
