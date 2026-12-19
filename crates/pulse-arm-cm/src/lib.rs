@@ -1,0 +1,628 @@
+pub mod cpu;
+pub mod disasm;
+pub mod periph;
+pub mod profiles;
+pub mod regs;
+pub mod thumb;
+
+pub use cpu::ArmCmMcu;
+pub use profiles::{
+    find_arm_cm_profile, ARM_CM_PROFILES, PROFILE_STM32F030, PROFILE_STM32F103C8T6,
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pulse_core::arch::McuArch;
+    use pulse_core::events::EventKind;
+    use pulse_core::firmware::FirmwareImage;
+    use pulse_core::machine::{McuCore, RunStatus};
+    use pulse_core::wire::{decode_wire_v2, TlvType};
+
+    fn emit16(buf: &mut Vec<u8>, ins: u16) {
+        buf.extend_from_slice(&ins.to_le_bytes());
+    }
+
+    fn emit32(buf: &mut Vec<u8>, word: u32) {
+        buf.extend_from_slice(&word.to_le_bytes());
+    }
+
+    fn ldr_pc_word(instr_off: usize, rt: u16, pool_off: usize) -> u16 {
+        let pc_aligned = (instr_off + 4) & !3;
+        let diff = pool_off
+            .checked_sub(pc_aligned)
+            .expect("pool_off >= pc_aligned");
+        assert_eq!(diff % 4, 0, "pool_off must be 4-byte aligned");
+        0x4800 | (rt << 8) | ((diff / 4) as u16)
+    }
+
+    fn emit_ldr(buf: &mut Vec<u8>, base_off: usize, rt: u16, pool_off: usize) {
+        let ins = ldr_pc_word(base_off + buf.len(), rt, pool_off);
+        emit16(buf, ins);
+    }
+
+    fn make_image(
+        reset_addr: u32,
+        systick_addr: u32,
+        tim2_addr: u32,
+        usart1_addr: u32,
+        code_at_0x100: &[u8],
+    ) -> Vec<u8> {
+        let mut bin = vec![0xFFu8; 0x400];
+        let mut write_vec = |idx: usize, val: u32| {
+            bin[idx * 4..idx * 4 + 4].copy_from_slice(&val.to_le_bytes());
+        };
+        write_vec(0, 0x2000_2000); // Initial MSP
+        write_vec(1, reset_addr | 1);
+        write_vec(15, systick_addr | 1);
+        write_vec(16 + 15, tim2_addr | 1);
+        write_vec(16 + 27, usart1_addr | 1);
+        bin[0x100..0x100 + code_at_0x100.len()].copy_from_slice(code_at_0x100);
+        bin
+    }
+
+    #[test]
+    fn thumb1_alu_shift_mul_sx_rev_stack_and_bl() {
+        // PC starts at 0x0800_0100:
+        //   0x100: MOVS R0, #0x12      (2012)
+        //   0x102: LSLS R1, R0, #4     (0101) -> R1 = 0x120
+        //   0x104: MOVS R2, #3         (2203)
+        //   0x106: MULS R1, R2         (4351) -> R1 = 0x360
+        //   0x108: MOVS R3, #0x80      (2380)
+        //   0x10A: SXTB R3, R3         (B25B) -> R3 = 0xFFFF_FF80
+        //   0x10C: REV  R4, R1         (BA0C) -> R4 = 0x6003_0000
+        //   0x10E: PUSH {R0, R1, LR}   (B503)
+        //   0x110: BL   +8 (to 0x11C)  (F000 F804)
+        //   0x114: POP  {R0, R1}       (BC03)
+        //   0x116: B    .              (E7FE)
+        //   0x11C: ADDS R0, R0, #5     (1D40)
+        //   0x11E: BX   LR             (4770)
+        let mut code = Vec::new();
+        emit16(&mut code, 0x2012);
+        emit16(&mut code, 0x0101);
+        emit16(&mut code, 0x2203);
+        emit16(&mut code, 0x4351);
+        emit16(&mut code, 0x2380);
+        emit16(&mut code, 0xB25B);
+        emit16(&mut code, 0xBA0C);
+        emit16(&mut code, 0xB503);
+        emit16(&mut code, 0xF000);
+        emit16(&mut code, 0xF804);
+        emit16(&mut code, 0xBC03);
+        emit16(&mut code, 0xE7FE);
+        while code.len() < 0x1C {
+            emit16(&mut code, 0xBF00);
+        }
+        emit16(&mut code, 0x1D40);
+        emit16(&mut code, 0x4770);
+
+        let img = make_image(0x0800_0100, 0x0800_0100, 0x0800_0100, 0x0800_0100, &code);
+        let mut mcu = ArmCmMcu::new();
+        mcu.load_firmware(FirmwareImage::RawBin {
+            data: &img,
+            base_addr: 0x0800_0000,
+        })
+        .unwrap();
+        assert_eq!(mcu.regs.msp, 0x2000_2000);
+        assert_eq!(mcu.pc(), 0x0800_0100);
+
+        mcu.run_cycles(30);
+        assert_eq!(mcu.regs.r[0], 0x12); // restored by POP
+        assert_eq!(mcu.regs.r[1], 0x360);
+        assert_eq!(mcu.regs.r[3], 0xFFFF_FF80);
+        assert_eq!(mcu.regs.r[4], 0x6003_0000);
+        assert_eq!(mcu.pc(), 0x0800_0116);
+    }
+
+    #[test]
+    fn rcc_clock_config_and_gpio_bsrr_blink() {
+        // Code @ 0x0800_0100:
+        // Uses literal pool @ 0x0800_0140..
+        //   LDR R0, [PC, #0x3C] -> 0x4002_1000 (RCC)
+        //   LDR R1, [PC, #0x3C] -> (1<<16)|(1<<24) (HSEON|PLLON)
+        //   STR R1, [R0, #0]    -> RCC->CR
+        //   LDR R2, [R0, #0]    -> read RCC->CR (HSERDY bit17 & PLLRDY bit25 must be set)
+        //   MOVS R1, #2         -> SW=PLL
+        //   STR R1, [R0, #4]    -> RCC->CFGR (SWS must mirror 2<<2 = 8)
+        //   LDR R3, [R0, #4]
+        //   LDR R4, [PC, #0x30] -> 0x4800_0800 (GPIOC)
+        //   LDR R5, [PC, #0x30] -> 1<<(13*2) (PC13 Output)
+        //   STR R5, [R4, #0]    -> GPIOC->MODER
+        //   LDR R5, [PC, #0x2C] -> 1<<13 (BS13)
+        //   STR R5, [R4, #0x18] -> GPIOC->BSRR (sets PC13 high)
+        //   STR R5, [R4, #0x28] -> GPIOC->BRR (clears PC13 low)
+        //   B .
+        let mut bin = vec![0xFFu8; 0x400];
+        bin[0..4].copy_from_slice(&0x2000_2000u32.to_le_bytes());
+        bin[4..8].copy_from_slice(&0x0800_0101u32.to_le_bytes());
+
+        let mut code = Vec::new();
+        let emit_ldr_pool = |code: &mut Vec<u8>, rt: u16, pool_off: usize| {
+            let off = 0x100 + code.len();
+            emit16(code, ldr_pc_word(off, rt, pool_off));
+        };
+        emit_ldr_pool(&mut code, 0, 0x140); // RCC
+        emit_ldr_pool(&mut code, 1, 0x144); // HSEON | PLLON
+        emit16(&mut code, 0x6001); // STR R1, [R0, #0]
+        emit16(&mut code, 0x6802); // LDR R2, [R0, #0]
+        emit16(&mut code, 0x2102); // MOVS R1, #2
+        emit16(&mut code, 0x6041); // STR R1, [R0, #4]
+        emit16(&mut code, 0x6843); // LDR R3, [R0, #4]
+        emit_ldr_pool(&mut code, 4, 0x148); // GPIOC
+        emit_ldr_pool(&mut code, 5, 0x14C); // 1<<26
+        emit16(&mut code, 0x6025); // STR R5, [R4, #0]
+        emit_ldr_pool(&mut code, 5, 0x150); // 1<<13
+        emit16(&mut code, 0x61A5); // STR R5, [R4, #0x18] (BSRR)
+        emit16(&mut code, 0x62A5); // STR R5, [R4, #0x28] (BRR)
+        emit16(&mut code, 0xE7FE); // B .
+
+        bin[0x100..0x100 + code.len()].copy_from_slice(&code);
+        let mut pool = Vec::new();
+        emit32(&mut pool, 0x4002_1000);
+        emit32(&mut pool, (1 << 16) | (1 << 24));
+        emit32(&mut pool, 0x4800_0800);
+        emit32(&mut pool, 1 << 26);
+        emit32(&mut pool, 1 << 13);
+        bin[0x140..0x140 + pool.len()].copy_from_slice(&pool);
+
+        let mut mcu = ArmCmMcu::new();
+        mcu.load_firmware(FirmwareImage::RawBin {
+            data: &bin,
+            base_addr: 0x0800_0000,
+        })
+        .unwrap();
+        mcu.run_cycles(40);
+
+        assert_ne!(mcu.regs.r[2] & (1 << 17), 0, "HSERDY 应自动就绪");
+        assert_ne!(mcu.regs.r[2] & (1 << 25), 0, "PLLRDY 应自动就绪");
+        assert_eq!((mcu.regs.r[3] >> 2) & 0x03, 2, "SWS 应反映 SW=2");
+
+        let pin_events: Vec<(u16, u32)> = mcu
+            .events
+            .as_slice()
+            .iter()
+            .filter(|e| e.kind == EventKind::PinChange)
+            .map(|e| (e.pin_or_sub, e.value))
+            .collect();
+        // PC13 pin_id = 2 * 16 + 13 = 45
+        assert_eq!(pin_events, vec![(45, 1), (45, 0)]);
+    }
+
+    #[test]
+    fn systick_exception_wfi_fast_forward_and_exc_return() {
+        // SysTick ISR @ 0x0180: adds 1 to R7, returns via BX LR (EXC_RETURN)
+        // Main @ 0x0100: sets SysTick RVR=999, CVR=0, CSR=7 (Enable+TickInt+ClkSrc), then WFI; B .
+        let mut bin = vec![0xFFu8; 0x400];
+        bin[0..4].copy_from_slice(&0x2000_2000u32.to_le_bytes());
+        bin[4..8].copy_from_slice(&0x0800_0101u32.to_le_bytes());
+        bin[15 * 4..15 * 4 + 4].copy_from_slice(&0x0800_0181u32.to_le_bytes());
+
+        let mut code = Vec::new();
+        emit_ldr(&mut code, 0x100, 0, 0x140);
+        emit_ldr(&mut code, 0x100, 1, 0x144);
+        emit16(&mut code, 0x6041); // STR R1, [R0, #4] (RVR)
+        emit16(&mut code, 0x2200); // MOVS R2, #0
+        emit16(&mut code, 0x6082); // STR R2, [R0, #8] (CVR)
+        emit16(&mut code, 0x2107); // MOVS R1, #7
+        emit16(&mut code, 0x6001); // STR R1, [R0, #0] (CSR)
+        emit16(&mut code, 0xBF30); // WFI
+        emit16(&mut code, 0xE7FD); // B -6 (back to WFI)
+        bin[0x100..0x100 + code.len()].copy_from_slice(&code);
+
+        let mut pool = Vec::new();
+        emit32(&mut pool, 0xE000_E010);
+        emit32(&mut pool, 999);
+        bin[0x140..0x140 + pool.len()].copy_from_slice(&pool);
+
+        let mut isr = Vec::new();
+        emit16(&mut isr, 0x3701); // ADDS R7, #1 (note: R7 not pushed by HW, verifies ISR ran & returned!)
+        emit16(&mut isr, 0x4770); // BX LR (EXC_RETURN 0xFFFF_FFF9)
+        bin[0x180..0x180 + isr.len()].copy_from_slice(&isr);
+
+        let mut mcu = ArmCmMcu::new();
+        mcu.load_firmware(FirmwareImage::RawBin {
+            data: &bin,
+            base_addr: 0x0800_0000,
+        })
+        .unwrap();
+        // Run 3050 cycles: WFI fast-forwards across 3 SysTick intervals (1000 cycles each)
+        mcu.run_cycles(3050);
+        assert_eq!(
+            mcu.regs.r[7], 3,
+            "WFI 快进与 SysTick 异常返回应准确触发 3 次"
+        );
+        assert!(!mcu.regs.in_handler, "EXC_RETURN 应恢复 Thread 模式");
+        assert_eq!(mcu.regs.msp, 0x2000_2000, "MSP 栈帧应完全平衡");
+    }
+
+    #[test]
+    fn usart1_tx_and_rx_irq() {
+        let mut isr = Vec::new();
+        // USART1 ISR @ 0x0180: read RDR, echo +1 to TDR, BX LR
+        // pool @ 0x1A0: 0x4001_3800
+        emit_ldr(&mut isr, 0x180, 0, 0x1A0);
+        emit16(&mut isr, 0x6A41); // LDR R1, [R0, #0x24] (RDR)
+        emit16(&mut isr, 0x3101); // ADDS R1, #1
+        emit16(&mut isr, 0x6281); // STR R1, [R0, #0x28] (TDR)
+        emit16(&mut isr, 0x4770); // BX LR
+
+        // Main @ 0x0100: enable NVIC IRQ 27 (ISER = 1<<27), USART1->CR1 = UE|RE|TE|RXNEIE, then WFI loop
+        let mut code = Vec::new();
+        emit_ldr(&mut code, 0x100, 0, 0x140);
+        emit_ldr(&mut code, 0x100, 1, 0x144);
+        emit16(&mut code, 0x6001); // STR R1, [R0, #0]
+        emit_ldr(&mut code, 0x100, 0, 0x148);
+        emit16(&mut code, 0x212D); // MOVS R1, #0x2D (RXNEIE|TE|RE|UE)
+        emit16(&mut code, 0x6001); // STR R1, [R0, #0] (CR1)
+        emit16(&mut code, 0x2241); // MOVS R2, #'A'
+        emit16(&mut code, 0x6282); // STR R2, [R0, #0x28] (TDR = 'A')
+        emit16(&mut code, 0xBF30); // WFI
+        emit16(&mut code, 0xE7FD); // B .
+
+        let mut bin = make_image(0x0800_0100, 0x0800_0100, 0x0800_0100, 0x0800_0180, &code);
+        let mut pool = Vec::new();
+        emit32(&mut pool, 0xE000_E100);
+        emit32(&mut pool, 1 << 27);
+        emit32(&mut pool, 0x4001_3800);
+        bin[0x140..0x140 + pool.len()].copy_from_slice(&pool);
+        bin[0x180..0x180 + isr.len()].copy_from_slice(&isr);
+        bin[0x1A0..0x1A4].copy_from_slice(&0x4001_3800u32.to_le_bytes());
+
+        let mut mcu = ArmCmMcu::new();
+        mcu.load_firmware(FirmwareImage::RawBin {
+            data: &bin,
+            base_addr: 0x0800_0000,
+        })
+        .unwrap();
+        mcu.run_cycles(50);
+        assert!(mcu
+            .events
+            .as_slice()
+            .iter()
+            .any(|e| e.kind == EventKind::UartTx && e.value == b'A' as u32));
+
+        assert!(mcu.uart_inject_rx(b'X'));
+        mcu.run_cycles(50);
+        assert!(mcu
+            .events
+            .as_slice()
+            .iter()
+            .any(|e| e.kind == EventKind::UartTx && e.value == b'Y' as u32));
+    }
+
+    #[test]
+    fn tim2_prescaled_overflow_interrupt() {
+        let mut isr = Vec::new();
+        // TIM2 ISR @ 0x0180: clear SR (0), ADDS R6, #1, BX LR
+        emit_ldr(&mut isr, 0x180, 0, 0x1A0);
+        emit16(&mut isr, 0x2100); // MOVS R1, #0
+        emit16(&mut isr, 0x6101); // STR R1, [R0, #0x10] (SR=0)
+        emit16(&mut isr, 0x3601); // ADDS R6, #1
+        emit16(&mut isr, 0x4770); // BX LR
+
+        // Main @ 0x0100: NVIC ISER = 1<<15; TIM2 PSC=9, ARR=4 (overflow every 50 cycles), DIER=1, CR1=1, WFI
+        let mut code = Vec::new();
+        emit_ldr(&mut code, 0x100, 0, 0x140);
+        emit_ldr(&mut code, 0x100, 1, 0x144);
+        emit16(&mut code, 0x6001); // STR R1, [R0, #0]
+        emit_ldr(&mut code, 0x100, 0, 0x148);
+        emit16(&mut code, 0x2109); // MOVS R1, #9
+        emit16(&mut code, 0x6281); // STR R1, [R0, #0x28] (PSC=9)
+        emit16(&mut code, 0x2104); // MOVS R1, #4
+        emit16(&mut code, 0x62C1); // STR R1, [R0, #0x2C] (ARR=4)
+        emit16(&mut code, 0x2101); // MOVS R1, #1
+        emit16(&mut code, 0x60C1); // STR R1, [R0, #0x0C] (DIER=UIE)
+        emit16(&mut code, 0x6001); // STR R1, [R0, #0x00] (CR1=CEN)
+        emit16(&mut code, 0xBF30); // WFI
+        emit16(&mut code, 0xE7FD); // B .
+
+        let mut bin = make_image(0x0800_0100, 0x0800_0100, 0x0800_0180, 0x0800_0100, &code);
+        let mut pool = Vec::new();
+        emit32(&mut pool, 0xE000_E100);
+        emit32(&mut pool, 1 << 15);
+        emit32(&mut pool, 0x4000_0000);
+        bin[0x140..0x140 + pool.len()].copy_from_slice(&pool);
+        bin[0x180..0x180 + isr.len()].copy_from_slice(&isr);
+        bin[0x1A0..0x1A4].copy_from_slice(&0x4000_0000u32.to_le_bytes());
+
+        let mut mcu = ArmCmMcu::new();
+        mcu.load_firmware(FirmwareImage::RawBin {
+            data: &bin,
+            base_addr: 0x0800_0000,
+        })
+        .unwrap();
+        mcu.run_cycles(200);
+        assert!(
+            mcu.regs.r[6] >= 2,
+            "TIM2 预分频溢出中断应触发多次: {}",
+            mcu.regs.r[6]
+        );
+    }
+
+    #[test]
+    fn arm_elf_load_wire_v2_and_disasm() {
+        // Minimal ARM ELF32 containing MSP + Reset Vector -> MOVS R0,#7; BKPT #0
+        let mut seg_data = vec![0u8; 12];
+        seg_data[0..4].copy_from_slice(&0x2000_1000u32.to_le_bytes());
+        seg_data[4..8].copy_from_slice(&0x0800_0009u32.to_le_bytes());
+        seg_data[8..10].copy_from_slice(&0x2007u16.to_le_bytes()); // MOVS R0, #7
+        seg_data[10..12].copy_from_slice(&0xBE00u16.to_le_bytes()); // BKPT #0
+
+        let mut elf = vec![0u8; 52 + 32];
+        let off = elf.len();
+        elf.extend_from_slice(&seg_data);
+        elf[0..4].copy_from_slice(b"\x7FELF");
+        elf[4] = 1;
+        elf[5] = 1;
+        elf[6] = 1;
+        elf[16..18].copy_from_slice(&2u16.to_le_bytes());
+        elf[18..20].copy_from_slice(&40u16.to_le_bytes()); // EM_ARM
+        elf[24..28].copy_from_slice(&0x0800_0009u32.to_le_bytes());
+        elf[28..32].copy_from_slice(&52u32.to_le_bytes());
+        elf[40..42].copy_from_slice(&52u16.to_le_bytes());
+        elf[42..44].copy_from_slice(&32u16.to_le_bytes());
+        elf[44..46].copy_from_slice(&1u16.to_le_bytes());
+        // PHDR
+        elf[52..56].copy_from_slice(&1u32.to_le_bytes());
+        elf[56..60].copy_from_slice(&(off as u32).to_le_bytes());
+        elf[60..64].copy_from_slice(&0x0800_0000u32.to_le_bytes());
+        elf[64..68].copy_from_slice(&0x0800_0000u32.to_le_bytes());
+        elf[68..72].copy_from_slice(&(seg_data.len() as u32).to_le_bytes());
+        elf[72..76].copy_from_slice(&(seg_data.len() as u32).to_le_bytes());
+        elf[76..80].copy_from_slice(&5u32.to_le_bytes());
+
+        let mut mcu = ArmCmMcu::new();
+        mcu.load_firmware(FirmwareImage::Elf(&elf)).unwrap();
+        let dis = mcu.disassemble_tsv(0x0800_0008, 2);
+        assert!(dis.contains("MOVS\tR0, #0x07"));
+        assert!(dis.contains("BKPT\t#0x00"));
+
+        let status = mcu.run_cycles(20);
+        assert_eq!(status, RunStatus::BreakpointHit(0x0800_000A));
+        let frame = mcu.pack_frame_v2(1);
+        let dec = decode_wire_v2(&frame).unwrap();
+        assert_eq!(dec.header.arch_id, McuArch::ArmCortexM.arch_id());
+        assert_eq!(dec.header.pc, 0x0800_000A);
+        assert_eq!(dec.tlvs[0].raw_type, TlvType::CoreRegsArmCm as u8);
+        assert_eq!(dec.tlvs[0].payload.len(), 80);
+        assert_eq!(dec.tlvs[1].raw_type, TlvType::GpioSnapshot as u8);
+    }
+
+    #[test]
+    fn cortex_m3_thumb2_movw_movt_it_udiv_cbz_ubfx() {
+        let mut code = Vec::new();
+        // Helper for MOVW/MOVT encoding
+        let emit_movw = |buf: &mut Vec<u8>, rd: u16, imm16: u16| {
+            let imm4 = (imm16 >> 12) & 0xF;
+            let i = (imm16 >> 11) & 1;
+            let imm3 = (imm16 >> 8) & 0x7;
+            let imm8 = imm16 & 0xFF;
+            emit16(buf, 0xF240 | (i << 10) | imm4);
+            emit16(buf, (imm3 << 12) | (rd << 8) | imm8);
+        };
+        let emit_movt = |buf: &mut Vec<u8>, rd: u16, imm16: u16| {
+            let imm4 = (imm16 >> 12) & 0xF;
+            let i = (imm16 >> 11) & 1;
+            let imm3 = (imm16 >> 8) & 0x7;
+            let imm8 = imm16 & 0xFF;
+            emit16(buf, 0xF2C0 | (i << 10) | imm4);
+            emit16(buf, (imm3 << 12) | (rd << 8) | imm8);
+        };
+
+        // 0x100: MOVW R0, #0x5678 ; MOVT R0, #0x1234 -> R0 = 0x1234_5678
+        emit_movw(&mut code, 0, 0x5678);
+        emit_movt(&mut code, 0, 0x1234);
+        // UBFX R1, R0, #4, #8 -> 0x67: hw1 = F3C0 | 0 = F3C0, hw2 = (imm3=1)<<12 | rd<<8 | (imm2=0)<<6 | (widthm1=7)
+        emit16(&mut code, 0xF3C0);
+        emit16(&mut code, (1 << 12) | (1 << 8) | 7);
+        // MOVW R2, #100 ; MOVW R3, #7 ; UDIV R4, R2, R3 -> R4 = 14
+        emit_movw(&mut code, 2, 100);
+        emit_movw(&mut code, 3, 7);
+        emit16(&mut code, 0xFBB2);
+        emit16(&mut code, 0xF4F3);
+        // CLZ R5, R4 -> 14 has 28 leading zeros
+        emit16(&mut code, 0xFAB4);
+        emit16(&mut code, 0xF584);
+        // CMP R4, #14 ; ITE EQ ; MOVS R6, #0xAA ; MOVS R6, #0xBB -> R6 = 0xAA
+        emit16(&mut code, 0x2C0E); // CMP R4, #14
+        emit16(&mut code, 0xBF0C); // ITE EQ (cond=0, mask=1100: firstcond=0 then else=1)
+        emit16(&mut code, 0x26AA); // MOVS R6, #0xAA (executed)
+        emit16(&mut code, 0x26BB); // MOVS R6, #0xBB (skipped!)
+                                   // CBNZ R6, +0 -> pc+4 lands on PUSH.W skipping next 2-byte MOVS R6, #0
+        emit16(&mut code, 0xB906);
+        emit16(&mut code, 0x2600); // skipped if CBNZ jumps
+                                   // PUSH.W {R0, R1} (0xE92D 0x0003) ; POP.W {R7, R8} (0xE8BD 0x0180)
+        emit16(&mut code, 0xE92D);
+        emit16(&mut code, 0x0003);
+        emit16(&mut code, 0xE8BD);
+        emit16(&mut code, 0x0180);
+        emit16(&mut code, 0xE7FE); // B .
+
+        let bin = make_image(0x0800_0100, 0x0800_0100, 0x0800_0100, 0x0800_0100, &code);
+        let mut mcu = ArmCmMcu::with_profile(&PROFILE_STM32F103C8T6);
+        mcu.load_firmware(FirmwareImage::RawBin {
+            data: &bin,
+            base_addr: 0x0800_0000,
+        })
+        .unwrap();
+        mcu.run_cycles(60);
+
+        assert_eq!(mcu.regs.r[0], 0x1234_5678);
+        assert_eq!(mcu.regs.r[1], 0x67);
+        assert_eq!(mcu.regs.r[4], 14);
+        assert_eq!(mcu.regs.r[5], 28);
+        assert_eq!(mcu.regs.r[6], 0xAA);
+        assert_eq!(mcu.regs.r[7], 0x1234_5678);
+        assert_eq!(mcu.regs.r[8], 0x67);
+        assert_eq!(mcu.regs.r[13], 0x2000_2000);
+        assert_eq!(mcu.periph.scb.cpuid, 0x411F_C231);
+    }
+
+    #[test]
+    fn stm32f103c8t6_bluepill_pc13_usart1_and_tim2() {
+        // STM32F1 vector table has TIM2 @ IRQ 28 (vec 44) and USART1 @ IRQ 37 (vec 53)
+        let mut bin = vec![0xFFu8; 0x400];
+        let mut wvec = |idx: usize, val: u32| {
+            bin[idx * 4..idx * 4 + 4].copy_from_slice(&val.to_le_bytes());
+        };
+        wvec(0, 0x2000_5000); // MSP (20KB SRAM)
+        wvec(1, 0x0800_0101); // Reset
+        wvec(16 + 28, 0x0800_0201); // TIM2 ISR
+        wvec(16 + 37, 0x0800_0221); // USART1 ISR
+
+        let mut code = Vec::new();
+        let emit_movw = |buf: &mut Vec<u8>, rd: u16, imm16: u16| {
+            let imm4 = (imm16 >> 12) & 0xF;
+            let i = (imm16 >> 11) & 1;
+            let imm3 = (imm16 >> 8) & 0x7;
+            let imm8 = imm16 & 0xFF;
+            emit16(buf, 0xF240 | (i << 10) | imm4);
+            emit16(buf, (imm3 << 12) | (rd << 8) | imm8);
+        };
+        let emit_movt = |buf: &mut Vec<u8>, rd: u16, imm16: u16| {
+            let imm4 = (imm16 >> 12) & 0xF;
+            let i = (imm16 >> 11) & 1;
+            let imm3 = (imm16 >> 8) & 0x7;
+            let imm8 = imm16 & 0xFF;
+            emit16(buf, 0xF2C0 | (i << 10) | imm4);
+            emit16(buf, (imm3 << 12) | (rd << 8) | imm8);
+        };
+        let emit_mov32 = |buf: &mut Vec<u8>, rd: u16, val: u32| {
+            emit_movw(buf, rd, (val & 0xFFFF) as u16);
+            emit_movt(buf, rd, (val >> 16) as u16);
+        };
+
+        // Enable TIM2 IRQ (28 -> ISER0) & USART1 IRQ (37 -> ISER1 bit 5)
+        emit_mov32(&mut code, 0, 0xE000_E100);
+        emit_mov32(&mut code, 1, 1 << 28);
+        emit16(&mut code, 0x6001); // ISER0
+        emit16(&mut code, 0x2120); // 1<<(37-32) = 0x20
+        emit16(&mut code, 0x6041); // ISER1
+
+        // GPIOC @ 0x4001_1000: CRH (off 0x04) set PC13 output push-pull (bits 23:20 = 0b0010 -> 0x0020_0000)
+        emit_mov32(&mut code, 0, 0x4001_1000);
+        emit_mov32(&mut code, 1, 0x4424_4444);
+        emit16(&mut code, 0x6041); // STR R1, [R0, #4] (CRH)
+        emit_mov32(&mut code, 1, 1 << 13);
+        emit16(&mut code, 0x6101); // STR R1, [R0, #0x10] (BSRR -> PC13=1)
+        emit16(&mut code, 0x6141); // STR R1, [R0, #0x14] (BRR -> PC13=0)
+
+        // F1 USART1 @ 0x4001_3800: CR1 (off 0x0C) = 0x202C (UE|RXNEIE|TE|RE), DR (off 0x04) = 'B'
+        emit_mov32(&mut code, 0, 0x4001_3800);
+        emit_movw(&mut code, 1, 0x202C);
+        emit16(&mut code, 0x60C1); // CR1
+        emit16(&mut code, 0x2142); // 'B'
+        emit16(&mut code, 0x6041); // DR = 'B'
+
+        // TIM2 @ 0x4000_0000: PSC=4, ARR=3 -> 20 cycles per overflow, DIER=1, CR1=1
+        emit_mov32(&mut code, 0, 0x4000_0000);
+        emit16(&mut code, 0x2104);
+        emit16(&mut code, 0x6281); // PSC=4
+        emit16(&mut code, 0x2103);
+        emit16(&mut code, 0x62C1); // ARR=3
+        emit16(&mut code, 0x2101);
+        emit16(&mut code, 0x60C1); // DIER=1
+        emit16(&mut code, 0x6001); // CR1=1
+        emit16(&mut code, 0xBF30); // WFI
+        emit16(&mut code, 0xE7FD); // B .
+        bin[0x100..0x100 + code.len()].copy_from_slice(&code);
+
+        // TIM2 ISR @ 0x200: clear SR (off 0x10 = 0), ADDS R7, #1, BX LR
+        let mut tim_isr = Vec::new();
+        emit_mov32(&mut tim_isr, 0, 0x4000_0000);
+        emit16(&mut tim_isr, 0x2100);
+        emit16(&mut tim_isr, 0x6101); // SR=0
+        emit16(&mut tim_isr, 0x3701); // R7 += 1
+        emit16(&mut tim_isr, 0x4770);
+        bin[0x200..0x200 + tim_isr.len()].copy_from_slice(&tim_isr);
+
+        // USART1 ISR @ 0x220: read DR (off 0x04), echo to DR, BX LR
+        let mut u_isr = Vec::new();
+        emit_mov32(&mut u_isr, 0, 0x4001_3800);
+        emit16(&mut u_isr, 0x6841); // R1 = DR
+        emit16(&mut u_isr, 0x6041); // DR = R1
+        emit16(&mut u_isr, 0x4770);
+        bin[0x220..0x220 + u_isr.len()].copy_from_slice(&u_isr);
+
+        let mut mcu = ArmCmMcu::with_profile(&PROFILE_STM32F103C8T6);
+        mcu.load_firmware(FirmwareImage::RawBin {
+            data: &bin,
+            base_addr: 0x0800_0000,
+        })
+        .unwrap();
+        mcu.run_cycles(120);
+
+        let pin_events: Vec<(u16, u32)> = mcu
+            .events
+            .as_slice()
+            .iter()
+            .filter(|e| e.kind == EventKind::PinChange)
+            .map(|e| (e.pin_or_sub, e.value))
+            .collect();
+        assert_eq!(pin_events, vec![(45, 1), (45, 0)]);
+        assert!(mcu
+            .events
+            .as_slice()
+            .iter()
+            .any(|e| e.kind == EventKind::UartTx && e.value == b'B' as u32));
+        assert!(
+            mcu.regs.r[7] >= 2,
+            "STM32F1 TIM2 (IRQ 28) 应多次触发: {}",
+            mcu.regs.r[7]
+        );
+
+        assert!(mcu.uart_inject_rx(b'Z'));
+        mcu.run_cycles(50);
+        assert!(mcu
+            .events
+            .as_slice()
+            .iter()
+            .any(|e| e.kind == EventKind::UartTx && e.value == b'Z' as u32));
+    }
+
+    #[test]
+    fn stm32_i2c1_and_tim2_pwm_events() {
+        let mut code = Vec::new();
+        // R0 = 0x4000_5400 (I2C1) ; write CR2 = (0x3C << 1) -> TXDR = 0xAF
+        emit_ldr(&mut code, 0x100, 0, 0x140);
+        emit16(&mut code, 0x2178); // MOVS R1, #(0x3C<<1)
+        emit16(&mut code, 0x6041); // STR R1, [R0, #0x04] (CR2)
+        emit16(&mut code, 0x21AF); // MOVS R1, #0xAF
+        emit16(&mut code, 0x6281); // STR R1, [R0, #0x28] (TXDR)
+                                   // R0 = 0x4000_0000 (TIM2) ; ARR = 999 ; CCER = 1 ; CCR1 = 250 -> PwmDuty = 250 permille
+        emit_ldr(&mut code, 0x100, 0, 0x144);
+        emit16(&mut code, 0x21FA); // MOVS R1, #250
+        emit16(&mut code, 0x0089); // LSLS R1, R1, #2 -> 1000? Wait: use #250 * 4 - 1? Let's set ARR=99 -> 25/100=250
+        emit16(&mut code, 0x2164); // MOVS R1, #100
+        emit16(&mut code, 0x62C1); // STR R1, [R0, #0x2C] (ARR=100)
+        emit16(&mut code, 0x2101); // MOVS R1, #1
+        emit16(&mut code, 0x6201); // STR R1, [R0, #0x20] (CCER=1)
+        emit16(&mut code, 0x2119); // MOVS R1, #25
+        emit16(&mut code, 0x6341); // STR R1, [R0, #0x34] (CCR1=25)
+        emit16(&mut code, 0xE7FE); // B .
+
+        let mut bin = make_image(0x0800_0100, 0x0800_0100, 0x0800_0100, 0x0800_0100, &code);
+        let mut pool = Vec::new();
+        emit32(&mut pool, 0x4000_5400);
+        emit32(&mut pool, 0x4000_0000);
+        bin[0x140..0x140 + pool.len()].copy_from_slice(&pool);
+
+        let mut mcu = ArmCmMcu::new();
+        mcu.load_firmware(FirmwareImage::RawBin {
+            data: &bin,
+            base_addr: 0x0800_0000,
+        })
+        .unwrap();
+        mcu.run_cycles(40);
+        assert!(mcu
+            .events
+            .as_slice()
+            .iter()
+            .any(|e| e.kind == EventKind::I2cTx && e.pin_or_sub == 0x3C && e.value == 0xAF));
+        assert!(mcu
+            .events
+            .as_slice()
+            .iter()
+            .any(|e| e.kind == EventKind::PwmDuty && e.value == 250));
+    }
+}
