@@ -4,15 +4,16 @@ Pulse51 是 Rust 编写的**零外部依赖**、**WASM/`no_std` 友好**的 8051
 
 ## 工作区结构
 
-- **Rust**: `crates/pulse51-core`（核心库）、`crates/pulse51-wasm`（WASM 绑定）、`crates/pulse51-cli`（差分测试 CLI）、`apps/desktop/src-tauri`（Tauri v2 后端）
-- **pnpm**: `apps/web`（Vite + Preact + TS）、`apps/desktop`
-- **其他**: `tests/firmware/`（SDCC C 验证用例）、`docs/`（项目文档）
+- **Rust**: `crates/pulse-core`（多架构公共抽象）、`crates/pulse-mcs51`（8051 内核）、`crates/pulse-arm-cm`（STM32 Cortex-M0/M3）、`crates/pulse-riscv`（ESP32-C3 RV32IMC）、`crates/pulse-debug`（ELF/DWARF）、`crates/pulse-qemu-bridge`（QEMU 桥接）、`crates/pulse51-core`（统一门面）、`crates/pulse51-wasm`（WASM 绑定）、`crates/pulse51-cli`（多架构 CLI 与差分测试）、`apps/desktop/src-tauri`（Tauri v2 后端）
+- **pnpm**: `apps/web`（Vite + Preact + TS + Vitest）、`apps/desktop`
+- **其他**: `tests/firmware/`（SDCC C 验证用例）、`examples/`（多架构示例固件）、`docs/`（项目文档）
 
 ## 常用命令
 
 ```bash
 cargo check                                                       # Rust 工作空间检查
 cargo test -p pulse51-core                                        # 核心库单元测试
+pnpm test:web                                                     # Web 前端 Vitest 单元测试
 pnpm build:wasm                                                   # 构建 WASM 至 apps/web/src/wasm/（需 wasm32-unknown-unknown）
 pnpm dev:web                                                      # Web 开发；生产构建：pnpm --filter @pulse51/web build
 pnpm dev:desktop                                                  # Tauri 桌面开发；生产打包：pnpm build:desktop（手动 cargo build --release -p pulse51-desktop --features custom-protocol 前须先执行 pnpm --filter @pulse51/desktop build）

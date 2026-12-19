@@ -20,10 +20,10 @@ sudo pacman -S sdcc ucsim
 
 | 子命令 | 用途 | 需要外部工具 |
 |--------|------|--------------|
-| `diff` | 与参考模拟器逐指令差分比对 | sdcc / s51 |
-| `run` | 无头运行 C 源码或 Intel HEX 固件至 while(1) 或周期上限（支持 `--mcu`） | 仅 `.c` 需 sdcc |
-| `disasm` | 按指定 MCU 型号反汇编 Intel HEX 固件的 ROM 内容（支持 `--mcu`） | 无 |
-| `mcus` | 列出所有已注册的内置 MCU 型号与硬件参数 | 无 |
+| `diff` | 与参考模拟器逐指令差分比对（MCS-51） | sdcc / s51 |
+| `run` | 无头运行 `.c`/`.ihx`/`.elf`/`.bin` 固件至 `while(1)` 或周期上限（支持 `--mcu`、`--base-addr`） | 仅 `.c` 需 sdcc |
+| `disasm` | 按指定 MCU 型号反汇编 `.ihx`/`.elf`/`.bin` 固件（支持 `--mcu`、`--base-addr`、32 位起始地址） | 无 |
+| `mcus` | 列出所有已注册的多架构内置 MCU 型号（8051 / STM32 / ESP32-C3 / ESP32）与硬件参数 | 无 |
 
 ## 3. diff — 差分测试
 
@@ -69,32 +69,37 @@ PASS: 1847 条指令寄存器与周期完全一致 (tests/firmware/alu_stress.ih
 ## 4. run — 无头运行
 
 ```bash
-cargo run -p pulse51-cli -- run <fw.c|fw.ihx> [--mcu ID] [--max-cycles N] [--uart-rx "..."]
+cargo run -p pulse51-cli -- run <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--max-cycles N] [--uart-rx "..."] [--base-addr HEX]
 ```
 
 | 参数 | 说明 | 默认值 |
 |------|------|--------|
-| `fw.c\|fw.ihx` | C 源码（自动调用 `sdcc` 编译）或 Intel HEX 固件路径 | 必填 |
-| `--mcu ID` | 指定 MCU 型号（如 `stc89c52rc`、`at89c51`、`stc12c5a60s2`，见 `mcus`） | `generic-8052` |
+| `fw.c\|fw.ihx\|fw.elf\|fw.bin` | C 源码（仅 MCS-51 自动调用 `sdcc` 编译）或编译后的 `.ihx`/`.elf`/`.bin` 固件 | 必填 |
+| `--mcu ID` | 指定 MCU 型号（如 `stc89c52rc`、`stm32f030`、`stm32f103c8t6`、`esp32-c3`，见 `mcus`） | `generic-8052` |
 | `--max-cycles N` | 最大机器周期数（分批执行，批大小 100 000） | `10000000` |
 | `--uart-rx "..."` | 注入 UART 接收字节（字符串逐字节写入 RX 缓冲） | 无 |
+| `--base-addr HEX` | `.bin` 原始二进制固件加载基地址（十六进制，可选 `0x` 前缀） | 型号默认 `flash_base` |
 
 ### 行为
 
-1. 加载 Intel HEX 到 64K ROM。
+1. 根据扩展名与魔数自动识别 `.ihx` / `.elf` / `.bin`，加载至目标架构内存空间。
 2. 可选注入 UART RX 字节。
-3. 分帧执行（每帧 100 000 周期），收集每帧的 UART TX 事件。
-4. 当 PC 落在 `while(1)` 死循环（`80 FE`）或达到周期上限时停止。
-5. 打印 UART TX 数据、最终寄存器（A/B/SP/DPTR/PSW/IE/IP/PCON 以及按型号输出 `IPH`/`WDT_CONTR`）与端口电平。
+3. 分帧执行（每帧 100 000 周期），收集每帧的 UART TX、GPIO 与总线事件。
+4. 当 PC 落在紧 `while(1)` 死循环（8051 `80 FE`、ARM Thumb `B .`、RV32 `c.j .` / `j .`）或达到周期上限时停止。
+5. 打印 UART TX 数据、最终架构寄存器（8051 SFR / ARM Cortex-M `R0..R15, xPSR` / RV32 `mstatus, mcause, ra, sp, a0..a7`）与端口/GPIO 电平。
+   > 注：标记为 `qemu` 引擎的经典 ESP32 / ESP32-S3 型号需在 Tauri 桌面端运行。
 
 ### 示例
 
 ```bash
-# 运行 UART 固件，注入 2 字节 RX，限 50 万周期
+# 运行 8051 UART 固件，注入 2 字节 RX，限 50 万周期
 cargo run -p pulse51-cli -- run /tmp/uart_test.ihx --max-cycles 500000 --uart-rx "hi"
 
-# 运行算术固件，限 5 万周期
-cargo run -p pulse51-cli -- run /tmp/alu_test.ihx --max-cycles 50000
+# 运行 STM32F030 示例固件
+cargo run -p pulse51-cli -- run examples/firmware/stm32f030_blink_uart.bin --mcu stm32f030 --max-cycles 200000
+
+# 运行 ESP32-C3 示例固件
+cargo run -p pulse51-cli -- run examples/firmware/esp32c3_oled_rgb_adc.bin --mcu esp32-c3 --max-cycles 200000
 ```
 
 ### 输出示例
@@ -119,24 +124,28 @@ Loaded 271 bytes, executed 50000 cycles in 0 ms
 ## 5. disasm — 反汇编
 
 ```bash
-cargo run -p pulse51-cli -- disasm <fw.ihx> [start_hex] [count] [--mcu ID]
+cargo run -p pulse51-cli -- disasm <fw.ihx|fw.elf|fw.bin> [start_hex] [count] [--mcu ID] [--base-addr HEX]
 ```
 
 | 参数 | 说明 | 默认值 |
 |------|------|--------|
-| `fw.ihx` | Intel HEX 固件文件路径 | 必填 |
-| `start_hex` | 起始地址（十六进制，如 `004E`） | `0000` |
+| `fw.ihx\|fw.elf\|fw.bin` | Intel HEX、ELF32 或原始二进制固件路径 | 必填 |
+| `start_hex` | 起始地址（十六进制，32 位架构支持 `08000008` / `0x42000000`） | 8051 默认 `0000`，32 位默认固件入口 `PC` |
 | `count` | 反汇编指令条数 | `64` |
-| `--mcu ID` | 按指定 MCU 型号解码扩展 SFR 符号（如 `stc12c5a60s2`） | `generic-8052` |
+| `--mcu ID` | 指定 MCU 型号（如 `stc12c5a60s2`、`stm32f103c8t6`、`esp32-c3`） | `generic-8052` |
+| `--base-addr HEX` | `.bin` 原始二进制加载基地址 | 型号默认 `flash_base` |
 
 ### 示例
 
 ```bash
-# 从地址 0 反汇编 32 条指令
+# 从地址 0 反汇编 8051 固件 32 条指令
 cargo run -p pulse51-cli -- disasm /tmp/alu_test.ihx 0000 32
 
-# 从地址 0x004E（main 入口）反汇编
-cargo run -p pulse51-cli -- disasm /tmp/alu_test.ihx 004E 16
+# 反汇编 STM32F103 Thumb/Thumb-2 固件
+cargo run -p pulse51-cli -- disasm examples/firmware/stm32f103_bluepill_oled_pwm.bin 08000008 16 --mcu stm32f103c8t6
+
+# 从默认入口 PC 反汇编 ESP32-C3 RV32IMC 固件
+cargo run -p pulse51-cli -- disasm examples/firmware/esp32c3_oled_rgb_adc.bin --mcu esp32-c3
 ```
 
 ### 输出示例
