@@ -339,12 +339,12 @@ graph TB
   - `RCC` + `FLASH_ACR`：**MUST** 自动置位 `HSIRDY` / `HSERDY` / `PLLRDY` / `SWS` 并响应外设时钟门控，避免 STM32Cube HAL `SystemClock_Config()` 死等；
   - `GPIOA–E`（支持 `CRL/CRH` 与 `MODER` 双变体、`IDR`/`ODR`/`BSRR`/`BRR`）+ `EXTI`；
   - `SysTick`、`TIM2–TIM4`（计数/重装/PWM 占空比事件）、`USART1–3`；
-  - **二期外设**：`I2C1`、`SPI1`、`ADC1`、`DMA1`（`0x4002_0000`，支持内存↔内存及内存↔外设突发搬运与 TCIE 中断）、`IWDG`（`0x4000_3000`，40kHz LSI 分频倒计时与看门狗喂狗/超时硬件复位）。
+  - **二期外设**：`I2C1`（双向主从通道，支持 SSD1306 显示事件并直连 `crates/pulse-core/src/i2c_bus.rs` `AT24C02` @`0x50` / `LM75` @`0x48` 读写回读）、`SPI1`、`ADC1`、`DMA1`（`0x4002_0000`，支持内存↔内存及内存↔外设突发搬运与 TCIE 中断）、`IWDG`（`0x4000_3000`，40kHz LSI 分频倒计时与看门狗喂狗/超时硬件复位）。
 
 **ESP32-C3 内核（`crates/pulse-riscv`）：**
 - **CPU**：实现 `RV32IMC` + 机器态 CSR（`mstatus`/`mtvec`/`mepc`/`mcause`/`mie`/`mip`），支持压缩指令 `C` 扩展，同时预留 `McuProfile` 扩展给 CH32V003 / GD32VF103。
 - **固件加载**：支持直接加载 **ELF**（按 `PT_LOAD` 映射至 IRAM/DRAM/IROM/DROM，跳过二级 Bootloader，适合教学与 Rust `esp-hal` 秒启），并支持标准 ESP32 `0xE9` image header 解析。
-- **最小外设集**：`GPIO` + `IO_MUX` + `GPIO Matrix`（输入/输出信号矩阵路由）、`INTERRUPT_MATRIX`、`SYSTIMER`、`TIMG0`（含 WDT 写保护寄存器 `WDTWPROTECT = 0x50D83AA1` 解锁）、`UART0`、`SPI2`（GPSPI2 @ `0x6002_4000`，支持 `EventKind::SpiXfer`、RX FIFO 注入及 `SPI2_INTR_2` 中断源 `19`）与 **`USB-Serial/JTAG`（`0x6004_3000`）**（C3 开发板大量固件默认控制台输出走此接口）。
+- **最小外设集**：`GPIO` + `IO_MUX` + `GPIO Matrix`（输入/输出信号矩阵路由）、`INTERRUPT_MATRIX`、`SYSTIMER`、`TIMG0`（含 WDT 写保护寄存器 `WDTWPROTECT = 0x50D83AA1` 解锁）、`UART0`、`I2C0`（`0x6001_3000`，支持 `I2C_CMD0..7` 双向读命令及 `AT24C02`/`LM75` 共享从机总线）、`SPI2`（GPSPI2 @ `0x6002_4000`，支持 `EventKind::SpiXfer`、RX FIFO 注入及 `SPI2_INTR_2` 中断源 `19`）与 **`USB-Serial/JTAG`（`0x6004_3000`）**（C3 开发板大量固件默认控制台输出走此接口）。
 
 **性能与休眠快进保障：**
 - `EventScheduler` 维护所有定时器、UART 波特率、PWM 边沿的最近唤醒点 `next_event_cycle`；

@@ -7,7 +7,7 @@ import { validateBoardConfig, type BoardConfig } from "../board/schema";
 import { parseSdccDiagnostics, type SdccDiagnostic } from "../components/cSyntax";
 import { activeToolchainLabel } from "../components/TopToolbar";
 import type { LogicCaptureBuffer } from "../devices/logicCapture";
-import { decodeExampleBinHex, EXAMPLE_FIRMWARE } from "../examples/firmware";
+import { decodeExampleBinHex, EXAMPLE_FIRMWARE, loadExamplePayload } from "../examples/firmware";
 import type { CompileLogState, SourceFileItem } from "./useDebuggerState";
 import type { ToastKind } from "./useToast";
 import type { RightTab } from "./useWorkbenchLayout";
@@ -509,36 +509,37 @@ export function useFirmwareActions({
       }
       try {
         setRunning(false);
-        if (ex.format === "bin" && ex.binHex) {
+        const payload = await loadExamplePayload(ex);
+        if (ex.format === "bin" && payload.binHex) {
           if (!sim.loadFirmwareBytes) {
             throw new Error("当前后端不支持加载二进制固件");
           }
-          const bytes = decodeExampleBinHex(ex.binHex);
+          const bytes = decodeExampleBinHex(payload.binHex);
           await sim.loadFirmwareBytes("bin", bytes, ex.baseAddr ?? 0);
         } else {
-          await sim.loadHex(ex.hexText);
+          await sim.loadHex(payload.hexText);
         }
         boardRef.current?.renderer.reset();
         boardRef.current?.syncInputs();
         clearAllBpsOnReload();
-        if (ex.cdbText && sim.loadCdb) {
-          sim.loadCdb(ex.cdbText);
-          applyCdbText(ex.cdbText);
+        if (payload.cdbText && sim.loadCdb) {
+          sim.loadCdb(payload.cdbText);
+          applyCdbText(payload.cdbText);
         } else {
           sim.loadCdb?.("");
           clearCdbMaps();
         }
         setDiagnostics([]);
         setCFile(ex.sourceFile);
-        setCSource(ex.sourceCode);
-        setSourceFiles([{ name: ex.sourceFile, text: ex.sourceCode }]);
+        setCSource(payload.sourceCode);
+        setSourceFiles([{ name: ex.sourceFile, text: payload.sourceCode }]);
         setCompileLog(null);
         setStepDeltaCycles(0);
         prevStepCyclesRef.current = null;
         logicCaptureRef.current.reset();
         bumpLogicRev();
         bumpFirmwareRev();
-        const msg = ex.cdbText
+        const msg = payload.cdbText
           ? `已加载示例: ${ex.name} (含 C 源码与 .cdb)`
           : `已加载示例: ${ex.name} (含 C 参考源码)`;
         setStatus(msg);

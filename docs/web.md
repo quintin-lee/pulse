@@ -15,7 +15,7 @@ apps/web/
     ├── styles.css        # CSS 变量设计令牌与可拖拽工作台分栏样式
     ├── App.tsx           # 工作台主壳：TopToolbar / 可拖拽分栏 / StatusBar / 模态弹窗
     ├── examples/
-    │   ├── firmware.ts   # 内置示例固件注册表（内嵌 .ihx + .c + .cdb 调试映射）
+    │   ├── firmware.ts   # 内置示例固件注册表（Vite glob 按需懒加载 .ihx / .bin.hex / .c / .cdb）
     │   ├── src/          # 示例 C 源文件（sdcc --debug 编译）
     │   └── bin/          # 编译产物 .ihx + .cdb（由 C 源重新生成）
     ├── backend/
@@ -482,7 +482,7 @@ pnpm --filter @pulse51/web build    # 生产构建 → apps/web/dist
 | 固定 404B 快照 + 8B 事件 | 前端可预分配缓冲区，每帧解码开销固定 |
 | `inFlight` 串行帧请求 | 避免积压过多未处理帧导致内存增长 |
 | 单帧 dt 上限 50ms | 切回标签页后避免瞬间爆发大量周期 |
-| 示例固件内嵌 `firmware.ts` 而非 `fetch()` | 无网络依赖，WASM/Tauri 双端行为一致；重新生成只需跑一次 sdcc 脚本 |
+| 示例固件通过 `import.meta.glob` 惰性分包按需加载 | 保留零外网依赖的同时避免首屏打包体积膨胀，选择示例时再加载对应 `.ihx`/`.c`/`.cdb`；Three.js 亦拆分为独立 `vendor-three` chunk |
 | 示例 C 源保留在 `src/` 目录 | 便于用户本地修改后重新编译，`bin/*.ihx` 是编译产物不直接参与逻辑 |
 | 外设构造先展开 config 再 `??` 补默认 | board.json 未写的属性以 `undefined` 传入，若默认值在前会被覆盖 |
 
