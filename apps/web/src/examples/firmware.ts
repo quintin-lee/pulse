@@ -73,7 +73,23 @@ import ds1302ClockHex from "./bin/ds1302_clock.ihx?raw";
 import ds1302ClockCdb from "./bin/ds1302_clock.cdb?raw";
 import ds1302ClockSrc from "./src/ds1302_clock.c?raw";
 
-export type ExampleCategory = "基础入门" | "外设交互" | "进阶硬件" | "显示与电机" | "总线传感器";
+import stm32f030BlinkBinHex from "./bin/stm32f030_blink_uart.bin.hex?raw";
+import stm32f030BlinkSrc from "./src/stm32f030_blink_uart.c?raw";
+
+import stm32f103OledPwmBinHex from "./bin/stm32f103_bluepill_oled_pwm.bin.hex?raw";
+import stm32f103OledPwmSrc from "./src/stm32f103_bluepill_oled_pwm.c?raw";
+
+import esp32c3OledRgbAdcBinHex from "./bin/esp32c3_oled_rgb_adc.bin.hex?raw";
+import esp32c3OledRgbAdcSrc from "./src/esp32c3_oled_rgb_adc.c?raw";
+
+export type ExampleCategory =
+  | "基础入门"
+  | "外设交互"
+  | "进阶硬件"
+  | "显示与电机"
+  | "总线传感器"
+  | "STM32 (ARM)"
+  | "ESP32 (RISC-V)";
 
 export interface ExampleFirmware {
   id: string;
@@ -82,10 +98,23 @@ export interface ExampleFirmware {
   description: string;
   /** 对应 BOARD_PRESETS 的 key */
   recommendedBoard: string;
+  /** 默认 8051 Intel HEX ("ihx")；32 位示例采用原始二进制 ("bin") */
+  format?: "ihx" | "bin";
+  baseAddr?: number;
   hexText: string;
+  binHex?: string;
   sourceFile: string;
   sourceCode: string;
   cdbText: string;
+}
+
+export function decodeExampleBinHex(binHex: string): Uint8Array {
+  const tokens = binHex.trim().split(/\s+/).filter(Boolean);
+  const out = new Uint8Array(tokens.length);
+  for (let i = 0; i < tokens.length; i++) {
+    out[i] = Number.parseInt(tokens[i], 16) & 0xff;
+  }
+  return out;
 }
 
 export const EXAMPLE_FIRMWARE: ExampleFirmware[] = [
@@ -286,5 +315,47 @@ export const EXAMPLE_FIRMWARE: ExampleFirmware[] = [
     sourceFile: "ds1302_clock.c",
     sourceCode: ds1302ClockSrc,
     cdbText: ds1302ClockCdb,
+  },
+  {
+    id: "stm32f030-blink-uart",
+    name: "STM32F030 Cortex-M0 流水灯 + 串口",
+    category: "STM32 (ARM)",
+    description: "ARMv6-M 启动并配置 GPIOA PA0..PA7 推挽输出与 USART1，输出欢迎语后循环点亮 PA0..PA7 LED 阵列",
+    recommendedBoard: "stm32f030-lab",
+    format: "bin",
+    baseAddr: 0x0800_0000,
+    hexText: "",
+    binHex: stm32f030BlinkBinHex,
+    sourceFile: "stm32f030_blink_uart.c",
+    sourceCode: stm32f030BlinkSrc,
+    cdbText: "",
+  },
+  {
+    id: "stm32f103-bluepill-oled-pwm",
+    name: "STM32F103 Blue Pill OLED + PWM 呼吸灯",
+    category: "STM32 (ARM)",
+    description: "ARMv7-M Blue Pill 通过 USART1 输出日志、I2C1 驱动 SSD1306 显示 STM32 横幅，并由 TIM2 PWM 调节 RGB 灯带亮度",
+    recommendedBoard: "stm32f103-oled-lab",
+    format: "bin",
+    baseAddr: 0x0800_0000,
+    hexText: "",
+    binHex: stm32f103OledPwmBinHex,
+    sourceFile: "stm32f103_bluepill_oled_pwm.c",
+    sourceCode: stm32f103OledPwmSrc,
+    cdbText: "",
+  },
+  {
+    id: "esp32c3-oled-rgb-adc",
+    name: "ESP32-C3 RV32IMC OLED + ADC 调光",
+    category: "ESP32 (RISC-V)",
+    description: "ESP32-C3 输出 UART0 与 USB-JTAG 日志、在 SSD1306 绘制 ESP32-C3，并实时采样 ADC 电位器经 LEDC PWM 控制 RGB 灯带",
+    recommendedBoard: "esp32-c3-supermini",
+    format: "bin",
+    baseAddr: 0x4200_0000,
+    hexText: "",
+    binHex: esp32c3OledRgbAdcBinHex,
+    sourceFile: "esp32c3_oled_rgb_adc.c",
+    sourceCode: esp32c3OledRgbAdcSrc,
+    cdbText: "",
   },
 ];
