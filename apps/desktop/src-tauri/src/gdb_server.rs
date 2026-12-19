@@ -6,7 +6,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use pulse51_core::wire_v2::{decode_wire_v2, TlvType};
-use pulse51_core::{McuArch, RuntimeEngine};
+use pulse51_core::{McuArch, RuntimeEngine, WatchpointKind};
 use serde::Serialize;
 
 use crate::SimInner;
@@ -260,12 +260,29 @@ fn run_continue(
             _ => {}
         }
 
-        let status = {
+        let (status, wp_hit) = {
             let mut guard = inner.lock().unwrap();
-            guard.sim.run_frame(50_000)
+            let status = guard.sim.run_frame(50_000);
+            let wp_hit = if status == 1 {
+                guard.sim.take_watchpoint_hit()
+            } else {
+                None
+            };
+            (status, wp_hit)
         };
         match status {
-            1 | 3 => break "S05".to_string(),
+            1 => {
+                if let Some(hit) = wp_hit {
+                    let tag = match hit.kind {
+                        WatchpointKind::Write => "watch",
+                        WatchpointKind::Read => "rwatch",
+                        WatchpointKind::Access => "awatch",
+                    };
+                    break format!("T05{tag}:{:x};", hit.addr);
+                }
+                break "S05".to_string();
+            }
+            3 => break "S05".to_string(),
             2 => break "S0B".to_string(),
             _ => thread::sleep(Duration::from_millis(1)),
         }
@@ -462,6 +479,23 @@ fn handle_command(cmd: &str, inner: &Arc<Mutex<SimInner>>) -> String {
         inner.lock().unwrap().sim.set_breakpoint(addr, false);
         return "OK".into();
     }
+    if let Some((wp_kind, enabled, rest)) = parse_watchpoint_packet(cmd) {
+        let Some((addr_hex, len_hex)) = rest.split_once(',') else {
+            return "E01".into();
+        };
+        let (Ok(addr), Ok(len)) = (
+            u32::from_str_radix(addr_hex, 16),
+            u32::from_str_radix(len_hex, 16),
+        ) else {
+            return "E01".into();
+        };
+        let ok = inner
+            .lock()
+            .unwrap()
+            .sim
+            .set_watchpoint(addr, len.max(1), wp_kind, enabled);
+        return if ok { "OK".into() } else { String::new() };
+    }
     if cmd == "s" || cmd == "vCont;s" || cmd.starts_with("vCont;s:") {
         inner.lock().unwrap().sim.step();
         return "S05".into();
@@ -488,6 +522,24 @@ fn handle_command(cmd: &str, inner: &Arc<Mutex<SimInner>>) -> String {
         return encode_hex(msg.as_bytes());
     }
     String::new()
+}
+
+fn parse_watchpoint_packet(cmd: &str) -> Option<(WatchpointKind, bool, &str)> {
+    if let Some(r) = cmd.strip_prefix("Z2,") {
+        Some((WatchpointKind::Write, true, r))
+    } else if let Some(r) = cmd.strip_prefix("Z3,") {
+        Some((WatchpointKind::Read, true, r))
+    } else if let Some(r) = cmd.strip_prefix("Z4,") {
+        Some((WatchpointKind::Access, true, r))
+    } else if let Some(r) = cmd.strip_prefix("z2,") {
+        Some((WatchpointKind::Write, false, r))
+    } else if let Some(r) = cmd.strip_prefix("z3,") {
+        Some((WatchpointKind::Read, false, r))
+    } else if let Some(r) = cmd.strip_prefix("z4,") {
+        Some((WatchpointKind::Access, false, r))
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -616,6 +668,53 @@ mod tests {
         assert_eq!(send_and_read_rsp(&mut client, "s"), "S05");
         let mmio = send_and_read_rsp(&mut client, "m600c0008,4");
         assert_eq!(mmio.len(), 8);
+
+        assert_eq!(send_and_read_rsp(&mut client, "D"), "OK");
+        drop(client);
+        stop_gdb_server(&mut handle);
+    }
+
+    #[test]
+    fn gdb_rsp_arm_cm_write_watchpoint_reports_t05_watch() {
+        // Thumb-2 program at 0x0800_0100:
+        //   LDR R0, =0x20000020
+        //   MOVS R1, #0x7A
+        //   STR R1, [R0]
+        //   B .
+        let mut bin = vec![0xFFu8; 0x200];
+        bin[0..4].copy_from_slice(&0x2000_2000u32.to_le_bytes()); // MSP
+        bin[4..8].copy_from_slice(&0x0800_0101u32.to_le_bytes()); // Reset_Handler
+        bin[0x100..0x102].copy_from_slice(&0x4801u16.to_le_bytes()); // LDR R0, [PC, #4] -> 0x0800_0108
+        bin[0x102..0x104].copy_from_slice(&0x217Au16.to_le_bytes()); // MOVS R1, #0x7A
+        bin[0x104..0x106].copy_from_slice(&0x6001u16.to_le_bytes()); // STR R1, [R0]
+        bin[0x106..0x108].copy_from_slice(&0xE7FEu16.to_le_bytes()); // B .
+        bin[0x108..0x10C].copy_from_slice(&0x2000_0020u32.to_le_bytes());
+
+        let mut sim = Simulator::new();
+        let prof = sim.select_mcu("stm32f103c8t6").unwrap();
+        sim.load_firmware(FirmwareImage::RawBin {
+            data: &bin,
+            base_addr: prof.flash_base,
+        })
+        .unwrap();
+
+        let inner = Arc::new(Mutex::new(SimInner {
+            sim: ActiveSession::Native(sim),
+            c_source: None,
+            qemu_custom_path: None,
+        }));
+        let mut handle = Some(start_gdb_server(Arc::clone(&inner), 0).unwrap());
+        let port = handle.as_ref().unwrap().port;
+
+        let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+
+        assert_eq!(send_and_read_rsp(&mut client, "Z2,20000020,4"), "OK");
+        let rsp = send_and_read_rsp(&mut client, "c");
+        assert_eq!(rsp, "T05watch:20000020;");
+        assert_eq!(send_and_read_rsp(&mut client, "z2,20000020,4"), "OK");
 
         assert_eq!(send_and_read_rsp(&mut client, "D"), "OK");
         drop(client);

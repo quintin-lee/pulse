@@ -339,12 +339,12 @@ graph TB
   - `RCC` + `FLASH_ACR`：**MUST** 自动置位 `HSIRDY` / `HSERDY` / `PLLRDY` / `SWS` 并响应外设时钟门控，避免 STM32Cube HAL `SystemClock_Config()` 死等；
   - `GPIOA–E`（支持 `CRL/CRH` 与 `MODER` 双变体、`IDR`/`ODR`/`BSRR`/`BRR`）+ `EXTI`；
   - `SysTick`、`TIM2–TIM4`（计数/重装/PWM 占空比事件）、`USART1–3`；
-  - **二期外设**：`I2C1`、`SPI1`、`ADC1`、`DMA1`（内存到外设搬运）。
+  - **二期外设**：`I2C1`、`SPI1`、`ADC1`、`DMA1`（`0x4002_0000`，支持内存↔内存及内存↔外设突发搬运与 TCIE 中断）、`IWDG`（`0x4000_3000`，40kHz LSI 分频倒计时与看门狗喂狗/超时硬件复位）。
 
 **ESP32-C3 内核（`crates/pulse-riscv`）：**
 - **CPU**：实现 `RV32IMC` + 机器态 CSR（`mstatus`/`mtvec`/`mepc`/`mcause`/`mie`/`mip`），支持压缩指令 `C` 扩展，同时预留 `McuProfile` 扩展给 CH32V003 / GD32VF103。
 - **固件加载**：支持直接加载 **ELF**（按 `PT_LOAD` 映射至 IRAM/DRAM/IROM/DROM，跳过二级 Bootloader，适合教学与 Rust `esp-hal` 秒启），并支持标准 ESP32 `0xE9` image header 解析。
-- **最小外设集**：`GPIO` + `IO_MUX` + `GPIO Matrix`（输入/输出信号矩阵路由）、`INTERRUPT_MATRIX`、`SYSTIMER`、`TIMG0`（含 WDT 写保护寄存器 `WDTWPROTECT = 0x50D83AA1` 解锁）、`UART0` 与 **`USB-Serial/JTAG`（`0x6004_3000`）**（C3 开发板大量固件默认控制台输出走此接口）。
+- **最小外设集**：`GPIO` + `IO_MUX` + `GPIO Matrix`（输入/输出信号矩阵路由）、`INTERRUPT_MATRIX`、`SYSTIMER`、`TIMG0`（含 WDT 写保护寄存器 `WDTWPROTECT = 0x50D83AA1` 解锁）、`UART0`、`SPI2`（GPSPI2 @ `0x6002_4000`，支持 `EventKind::SpiXfer`、RX FIFO 注入及 `SPI2_INTR_2` 中断源 `19`）与 **`USB-Serial/JTAG`（`0x6004_3000`）**（C3 开发板大量固件默认控制台输出走此接口）。
 
 **性能与休眠快进保障：**
 - `EventScheduler` 维护所有定时器、UART 波特率、PWM 边沿的最近唤醒点 `next_event_cycle`；
@@ -667,6 +667,6 @@ sequenceDiagram
 1. **Milestone 实施顺序 — 选项 A（已采纳）**：`Milestone 0 → Milestone 1 (STM32) → Milestone 2 (桌面 QEMU ESP32+Wi-Fi) → Milestone 3 (ESP32-C3 RV32IMC + 高级外设)`。
 2. **STM32 首发型号策略 — 选项 A（已采纳）**：先实现 `STM32F030`（Cortex-M0）跑通全链路闭环，再扩展 Thumb-2 至 `STM32F103C8T6`（Blue Pill）。
 3. **当前已实现模块**：
-   - 零外部依赖核心工作区：`crates/pulse-core`、`crates/pulse-mcs51`、`crates/pulse-debug`（含 DWARF v2–v5 `.debug_line_str` / `.debug_str`）、`crates/pulse-arm-cm`（含 EXTI、12-bit SAR ADC1 与 SPI1）、`crates/pulse-riscv`（含 INTC 优先级仲裁、TIMG0 报警定时器与 GPIO 边沿中断）、`crates/pulse51-core`；
+   - 零外部依赖核心工作区：`crates/pulse-core`、`crates/pulse-mcs51`、`crates/pulse-debug`（含 DWARF v2–v5 `.debug_line_str` / `.debug_str` 与 32 位 ELF 全局符号空间识别）、`crates/pulse-arm-cm`（含 EXTI、12-bit SAR ADC1、SPI1、DMA1 与 IWDG）、`crates/pulse-riscv`（含 INTC 优先级仲裁、TIMG0 报警定时器、SPI2 GPSPI2 与 GPIO 边沿中断）、`crates/pulse51-core`；
    - 桌面端多架构工具链与 QEMU 桥接：`crates/pulse-qemu-bridge` + `apps/desktop/src-tauri`（含 `toolchain.rs` 支持 `sdcc` / `arm-none-eabi-gcc` / `riscv32-gcc` 一键编译） + `examples/esp32/pulse_wifi_shim`；
    - 前端 32-bit 调试工作台与虚拟外设：`Wire v2` 解码、架构感知面板、`WifiNetworkPanel`、`oled-ssd1306`、`ws2812-strip`、`adc-pot` 与 `stm32f030-lab` / `stm32f103-bluepill` / `esp32-devkitc` / `esp32-c3-supermini` 板卡预设。

@@ -64,6 +64,12 @@ describe("svdCatalog", () => {
     ]) {
       const groups = getPeripheralGroupsForProfile(prof);
       expect(groups.length).toBeGreaterThanOrEqual(5);
+      if (prof.arch === "arm-cm") {
+        expect(groups.some((g) => g.id === "dma1")).toBe(true);
+        expect(groups.some((g) => g.id === "iwdg")).toBe(true);
+      } else if (prof.arch === "riscv32") {
+        expect(groups.some((g) => g.id === "spi2")).toBe(true);
+      }
       for (const g of groups) {
         expect(g.registers.length).toBeGreaterThan(0);
         for (const r of g.registers) {

@@ -205,7 +205,7 @@ cd tests/firmware && sdcc -mmcs51 --debug --model-small -o /tmp/bd/ blink_debug.
 
 对于 ARM Cortex-M (STM32)、RISC-V RV32IMC (ESP32-C3) 与 Xtensa (ESP32)，Pulse 通过零外部依赖的 `pulse-debug` crate 解析标准 ELF32：
 
-- **`elf.rs`**：解析小端序 `ELF32` 文件头、`PT_LOAD` 程序头表、`.shstrtab` / `.symtab` / `.strtab` 节表，校对 `e_machine`（`40=EM_ARM`, `243=EM_RISCV`, `94=EM_XTENSA`）防止误加载跨架构固件。
+- **`elf.rs`**：解析小端序 `ELF32` 文件头、`PT_LOAD` 程序头表、`.shstrtab` / `.symtab` / `.strtab` 节表，校对 `e_machine`（`40=EM_ARM`, `243=EM_RISCV`, `94=EM_XTENSA`）防止误加载跨架构固件；并按架构准确识别全局符号所在区域（如 RISC-V ESP32-C3 的 DRAM/IRAM 归类为 `sram`、DROM/IROM 归类为 `flash`、`0x6000_0000+` 归类为 `mmio`），供前端 Watch 面板通过统一物理总线（`space=2`）无副作用读取 32 位全局变量。
 - **`dwarf.rs`**：手写边界安全的 DWARF v2–v5 `.debug_line` 状态机解码器（含 ULEB128/SLEB128、extended/standard/special opcode），并结合 `.debug_line_str` (`DW_FORM_line_strp`)、`.debug_str` (`DW_FORM_strp`) 与 `DW_FORM_data16`（MD5 校验和跳过）完整解析现代 GCC/Rust 编译器输出的 DWARF v5 目录/文件名表，自动填充共享 `DebugMap` 以支持 32 位源码行断点与“步入/步过/跳出”。
 
 ---
@@ -216,7 +216,7 @@ cd tests/firmware && sdcc -mmcs51 --debug --model-small -o /tmp/bd/ blink_debug.
 
 桌面端可点击底栏 `GDB off / GDB :3333` 按钮启停内置 GDB Remote Serial Protocol (RSP) 服务器（仅监听 `127.0.0.1:3333`，支持纯 Rust 内核：8051 / STM32 / ESP32-C3）：
 
-- **支持命令**：`?`、`qSupported`（含 `QStartNoAckMode`）、`g` / `p` / `P`（寄存器读写）、`m` / `M`（物理内存与无副作用 MMIO 读写）、`Z0/Z1` / `z0/z1`（断点管理）、`s` / `c` / `vCont`（单步、继续运行与 `0x03` Ctrl-C 中断）、`qRcmd`（`reset` / `info`）。
+- **支持命令**：`?`、`qSupported`（含 `QStartNoAckMode`）、`g` / `p` / `P`（寄存器读写）、`m` / `M`（物理内存与无副作用 MMIO 读写）、`Z0/Z1` / `z0/z1`（指令/软件断点）、`Z2/Z3/Z4` / `z2/z3/z4`（写/读/读写硬件数据观察点，命中返回标准 `T05watch:<addr>;` / `rwatch` / `awatch` 停止包）、`s` / `c` / `vCont`（单步、继续运行与 `0x03` Ctrl-C 中断）、`qRcmd`（`reset` / `info`）。
 - **外部 IDE 接入示例**（`gdb-multiarch` / VS Code Cortex-Debug）：
 
 ```json
