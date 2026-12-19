@@ -34,6 +34,14 @@ export class LedArrayDevice implements VirtualDevice {
     return { brightness: this.brightness, color: this.cfg.color, port: this.cfg.port };
   }
 
+  private readPortByte(snapshot: CpuSnapshot, fallback: Uint8Array): number {
+    if (snapshot.wireVersion === 2 && snapshot.gpio) {
+      const idx = snapshot.archId === 2 ? this.cfg.port * 2 : this.cfg.port;
+      return snapshot.gpio.levels[idx] ?? 0;
+    }
+    return fallback[this.cfg.port] ?? 0;
+  }
+
   public update(
     events: readonly SimEvent[],
     prevPins: Uint8Array,
@@ -41,7 +49,7 @@ export class LedArrayDevice implements VirtualDevice {
     frameCycles: number,
   ) {
     if (frameCycles <= 0) {
-      const cur = snapshot.pins[this.cfg.port];
+      const cur = this.readPortByte(snapshot, snapshot.pins);
       for (let i = 0; i < 8; i++) {
         const isOn = (((cur >> i) & 1) === 0) === this.cfg.activeLow;
         this.brightness[i] = isOn ? 1 : 0;
@@ -50,7 +58,7 @@ export class LedArrayDevice implements VirtualDevice {
     }
 
     const onCycles = new Float64Array(8);
-    let curVal = prevPins[this.cfg.port];
+    let curVal = this.readPortByte(snapshot, prevPins);
     let lastCycle = 0;
 
     const accumulate = (dt: number, val: number) => {
@@ -66,7 +74,14 @@ export class LedArrayDevice implements VirtualDevice {
     for (const ev of events) {
       if (ev.kind === EventKind.PinChange && ev.port === this.cfg.port) {
         accumulate(ev.cycleOffset - lastCycle, curVal);
-        curVal = ev.value;
+        if (snapshot.wireVersion === 2 && ev.pinOrSub !== undefined) {
+          const bit = snapshot.archId === 2 ? ev.pinOrSub % 16 : ev.pinOrSub % 8;
+          if (bit < 8) {
+            curVal = ev.value ? (curVal | (1 << bit)) : (curVal & ~(1 << bit));
+          }
+        } else {
+          curVal = ev.value;
+        }
         lastCycle = ev.cycleOffset;
       }
     }

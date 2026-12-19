@@ -14,7 +14,7 @@ import { loadBoardFromConfig, type LoadedBoard } from "./board/loader";
 import { BOARD_PRESETS } from "./board/presets";
 import { validateBoardConfig, type BoardConfig } from "./board/schema";
 import { LogicCaptureBuffer } from "./devices/logicCapture";
-import { EXAMPLE_FIRMWARE } from "./examples/firmware";
+import { decodeExampleBinHex, EXAMPLE_FIRMWARE } from "./examples/firmware";
 import BoardBuilderModal from "./components/BoardBuilderModal";
 import { parseSdccDiagnostics, type SdccDiagnostic } from "./components/cSyntax";
 import DisasmPanel from "./components/DisasmPanel";
@@ -408,6 +408,7 @@ export default function App() {
         cyclesPerMachine: cpm,
         setPortKeypadMask: (port, mask) => sim.setPortKeypadMask(port, mask),
         setPortIn: (port, value) => sim.setPortIn(port, value),
+        setPinInput: (pinId, level, analogMv) => sim.setPinInput?.(pinId, level, analogMv),
         setBusDevices: (spec) => sim.setBusDevices(spec),
         setBusDeviceParam: (index, key, value) => sim.setBusDeviceParam(index, key, value),
         getBusDeviceState: (index) => sim.getBusDeviceState(index),
@@ -896,7 +897,15 @@ export default function App() {
       }
       try {
         setRunning(false);
-        await sim.loadHex(ex.hexText);
+        if (ex.format === "bin" && ex.binHex) {
+          if (!sim.loadFirmwareBytes) {
+            throw new Error("当前后端不支持加载二进制固件");
+          }
+          const bytes = decodeExampleBinHex(ex.binHex);
+          await sim.loadFirmwareBytes("bin", bytes, ex.baseAddr ?? 0);
+        } else {
+          await sim.loadHex(ex.hexText);
+        }
         boardRef.current?.renderer.reset();
         boardRef.current?.syncInputs();
         clearAllBpsOnReload();
@@ -908,6 +917,7 @@ export default function App() {
           setAddrToLoc(maps.addrToLoc);
           setCdbLoaded(true);
         } else {
+          sim.loadCdb?.("");
           setValidSourceLines(new Map());
           setLineToAddrMap(new Map());
           setAddrToLoc(new Map());
@@ -923,7 +933,9 @@ export default function App() {
         logicCaptureRef.current.reset();
         setLogicRev((r) => r + 1);
         setFirmwareRev((r) => r + 1);
-        const msg = `已加载示例: ${ex.name} (含 C 源码与 .cdb)`;
+        const msg = ex.cdbText
+          ? `已加载示例: ${ex.name} (含 C 源码与 .cdb)`
+          : `已加载示例: ${ex.name} (含 C 参考源码)`;
         setStatus(msg);
         pushToast("success", msg);
       } catch (err) {
