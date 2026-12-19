@@ -215,6 +215,8 @@ mod tests {
             Some(("src/main.c", 10))
         );
         assert_eq!(dbg.addr_for_line("src/main.c", 10), Some(0x0800_0008));
+        assert_eq!(dbg.func_at_start(0x0800_0008), Some("main"));
+        assert_eq!(dbg.lookup_func(0x0800_000A), Some(("main", 2)));
         assert_eq!(dbg.globals.len(), 1);
         assert_eq!(dbg.globals[0].name, "g_cnt");
         assert_eq!(dbg.globals[0].space, MemSpace::Sram);

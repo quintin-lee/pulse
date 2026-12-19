@@ -282,10 +282,11 @@ impl<'a> ElfImage<'a> {
             let st_type = st_info & 0x0F;
 
             if st_type == 2 && st_size > 0 {
-                // STT_FUNC: 清除 Thumb LSB
+                // STT_FUNC: 清除 Thumb LSB 并保留函数名
                 let start = st_value & !1;
                 let end = start.saturating_add(st_size.saturating_sub(1));
-                map.add_func_range(start, end);
+                let name = read_cstr(strtab, st_name as usize);
+                map.add_func_symbol(name, start, end);
             } else if st_type == 1 && st_size > 0 {
                 // STT_OBJECT
                 let name = read_cstr(strtab, st_name as usize);
