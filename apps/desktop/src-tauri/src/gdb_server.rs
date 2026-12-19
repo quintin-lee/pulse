@@ -1,0 +1,624 @@
+use std::io::{ErrorKind, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use pulse51_core::wire_v2::{decode_wire_v2, TlvType};
+use pulse51_core::{McuArch, RuntimeEngine};
+use serde::Serialize;
+
+use crate::SimInner;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GdbServerStatusDto {
+    pub running: bool,
+    pub port: u16,
+    pub address: String,
+    pub arch: String,
+    pub client_connected: bool,
+}
+
+pub struct GdbServerHandle {
+    pub port: u16,
+    pub arch: String,
+    stop_flag: Arc<AtomicBool>,
+    client_connected: Arc<AtomicBool>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl GdbServerHandle {
+    pub fn status(&self) -> GdbServerStatusDto {
+        GdbServerStatusDto {
+            running: !self.stop_flag.load(Ordering::Relaxed),
+            port: self.port,
+            address: format!("127.0.0.1:{}", self.port),
+            arch: self.arch.clone(),
+            client_connected: self.client_connected.load(Ordering::Relaxed),
+        }
+    }
+}
+
+pub fn stop_gdb_server(slot: &mut Option<GdbServerHandle>) {
+    if let Some(mut handle) = slot.take() {
+        handle.stop_flag.store(true, Ordering::Relaxed);
+        if let Some(j) = handle.join.take() {
+            let _ = j.join();
+        }
+    }
+}
+
+pub fn start_gdb_server(inner: Arc<Mutex<SimInner>>, port: u16) -> Result<GdbServerHandle, String> {
+    let arch = {
+        let guard = inner.lock().unwrap();
+        let prof = guard.sim.profile();
+        if prof.runtime_engine == RuntimeEngine::Qemu {
+            return Err(format!(
+                "当前芯片 {} 由 QEMU 托管内部调试通道，本地 GDB RSP Server 仅支持纯 Rust 内核（8051 / STM32 / ESP32-C3）",
+                prof.name
+            ));
+        }
+        prof.arch.as_str().to_string()
+    };
+
+    let listener = TcpListener::bind(("127.0.0.1", port))
+        .map_err(|e| format!("无法绑定 127.0.0.1:{port}: {e}"))?;
+    let actual_port = listener
+        .local_addr()
+        .map_err(|e| format!("读取监听端口失败: {e}"))?
+        .port();
+    listener
+        .set_nonblocking(true)
+        .map_err(|e| format!("设置非阻塞监听失败: {e}"))?;
+
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let client_connected = Arc::new(AtomicBool::new(false));
+    let stop_clone = Arc::clone(&stop_flag);
+    let conn_clone = Arc::clone(&client_connected);
+
+    let join = thread::Builder::new()
+        .name("pulse-gdb-rsp".into())
+        .spawn(move || {
+            accept_loop(listener, inner, stop_clone, conn_clone);
+        })
+        .map_err(|e| format!("启动 GDB 服务线程失败: {e}"))?;
+
+    Ok(GdbServerHandle {
+        port: actual_port,
+        arch,
+        stop_flag,
+        client_connected,
+        join: Some(join),
+    })
+}
+
+fn accept_loop(
+    listener: TcpListener,
+    inner: Arc<Mutex<SimInner>>,
+    stop_flag: Arc<AtomicBool>,
+    client_connected: Arc<AtomicBool>,
+) {
+    while !stop_flag.load(Ordering::Relaxed) {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                client_connected.store(true, Ordering::Relaxed);
+                serve_client(stream, &inner, &stop_flag);
+                client_connected.store(false, Ordering::Relaxed);
+            }
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(50));
+            }
+            Err(_) => break,
+        }
+    }
+}
+
+fn serve_client(mut stream: TcpStream, inner: &Arc<Mutex<SimInner>>, stop_flag: &Arc<AtomicBool>) {
+    let _ = stream.set_nodelay(true);
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
+    let mut no_ack = false;
+
+    while !stop_flag.load(Ordering::Relaxed) {
+        match read_rsp_packet(&mut stream, stop_flag) {
+            PacketRead::Closed => break,
+            PacketRead::CtrlC => {
+                let _ = send_rsp_packet(&mut stream, "S02", no_ack);
+            }
+            PacketRead::BadChecksum => {
+                if !no_ack {
+                    let _ = stream.write_all(b"-");
+                }
+            }
+            PacketRead::Packet(cmd) => {
+                if !no_ack {
+                    let _ = stream.write_all(b"+");
+                }
+                if cmd == "QStartNoAckMode" {
+                    let _ = send_rsp_packet(&mut stream, "OK", no_ack);
+                    no_ack = true;
+                    continue;
+                }
+                if cmd == "D" {
+                    let _ = send_rsp_packet(&mut stream, "OK", no_ack);
+                    break;
+                }
+                if cmd == "k" {
+                    break;
+                }
+                if cmd == "c" || cmd == "vCont;c" || cmd.starts_with("vCont;c:") {
+                    let reply = run_continue(&mut stream, inner, stop_flag);
+                    let _ = send_rsp_packet(&mut stream, &reply, no_ack);
+                    continue;
+                }
+                let reply = handle_command(&cmd, inner);
+                if send_rsp_packet(&mut stream, &reply, no_ack).is_err() {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+enum PacketRead {
+    Packet(String),
+    CtrlC,
+    BadChecksum,
+    Closed,
+}
+
+fn read_byte(stream: &mut TcpStream, stop_flag: &Arc<AtomicBool>) -> Option<u8> {
+    let mut b = [0u8; 1];
+    while !stop_flag.load(Ordering::Relaxed) {
+        match stream.read(&mut b) {
+            Ok(0) => return None,
+            Ok(_) => return Some(b[0]),
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => continue,
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+fn read_rsp_packet(stream: &mut TcpStream, stop_flag: &Arc<AtomicBool>) -> PacketRead {
+    loop {
+        let Some(first) = read_byte(stream, stop_flag) else {
+            return PacketRead::Closed;
+        };
+        if first == 0x03 {
+            return PacketRead::CtrlC;
+        }
+        if first != b'$' {
+            continue;
+        }
+
+        let mut payload = Vec::with_capacity(64);
+        let mut sum = 0u8;
+        loop {
+            let Some(b) = read_byte(stream, stop_flag) else {
+                return PacketRead::Closed;
+            };
+            if b == b'#' {
+                break;
+            }
+            sum = sum.wrapping_add(b);
+            payload.push(b);
+        }
+
+        let Some(c1) = read_byte(stream, stop_flag) else {
+            return PacketRead::Closed;
+        };
+        let Some(c2) = read_byte(stream, stop_flag) else {
+            return PacketRead::Closed;
+        };
+        let csum_bytes = [c1, c2];
+        let Ok(csum_str) = std::str::from_utf8(&csum_bytes) else {
+            return PacketRead::BadChecksum;
+        };
+        let Ok(expected) = u8::from_str_radix(csum_str, 16) else {
+            return PacketRead::BadChecksum;
+        };
+        if expected != sum {
+            return PacketRead::BadChecksum;
+        }
+        return PacketRead::Packet(String::from_utf8_lossy(&payload).into_owned());
+    }
+}
+
+fn send_rsp_packet(stream: &mut TcpStream, payload: &str, no_ack: bool) -> std::io::Result<()> {
+    let csum: u8 = payload
+        .as_bytes()
+        .iter()
+        .fold(0u8, |acc, &b| acc.wrapping_add(b));
+    let frame = format!("${payload}#{csum:02x}");
+    stream.write_all(frame.as_bytes())?;
+    stream.flush()?;
+    if !no_ack {
+        // 轻量等待 '+' ack（若客户端直接发下条命令也兼容）
+        let mut ack = [0u8; 1];
+        let _ = stream.read(&mut ack);
+    }
+    Ok(())
+}
+
+fn run_continue(
+    stream: &mut TcpStream,
+    inner: &Arc<Mutex<SimInner>>,
+    stop_flag: &Arc<AtomicBool>,
+) -> String {
+    let _ = stream.set_nonblocking(true);
+    let mut ctrl_buf = [0u8; 1];
+    let reason = loop {
+        if stop_flag.load(Ordering::Relaxed) {
+            break "S02".to_string();
+        }
+        match stream.read(&mut ctrl_buf) {
+            Ok(n) if n > 0 && ctrl_buf[0] == 0x03 => {
+                break "S02".to_string();
+            }
+            _ => {}
+        }
+
+        let status = {
+            let mut guard = inner.lock().unwrap();
+            guard.sim.run_frame(50_000)
+        };
+        match status {
+            1 | 3 => break "S05".to_string(),
+            2 => break "S0B".to_string(),
+            _ => thread::sleep(Duration::from_millis(1)),
+        }
+    };
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
+    reason
+}
+
+fn encode_hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+fn decode_hex(hex: &str) -> Option<Vec<u8>> {
+    if !hex.len().is_multiple_of(2) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(hex.len() / 2);
+    for i in (0..hex.len()).step_by(2) {
+        let b = u8::from_str_radix(&hex[i..i + 2], 16).ok()?;
+        out.push(b);
+    }
+    Some(out)
+}
+
+fn read_reg_bytes(inner: &mut SimInner) -> Vec<u8> {
+    let arch = inner.sim.profile().arch;
+    let frame = inner.sim.take_frame_v2();
+    let Ok(dec) = decode_wire_v2(&frame) else {
+        return vec![0; 4];
+    };
+    for tlv in &dec.tlvs {
+        match (arch, TlvType::from_u8(tlv.raw_type)) {
+            (McuArch::ArmCortexM, Some(TlvType::CoreRegsArmCm)) if tlv.payload.len() >= 68 => {
+                // R0..R15 (64B) + xPSR (4B) = 68B
+                return tlv.payload[..68].to_vec();
+            }
+            (McuArch::Riscv32, Some(TlvType::CoreRegsRiscv32)) if tlv.payload.len() >= 132 => {
+                // x0..x31 (128B) + pc (4B) = 132B
+                return tlv.payload[..132].to_vec();
+            }
+            (McuArch::Mcs51, Some(TlvType::CoreRegsMcs51)) if tlv.payload.len() >= 392 => {
+                let sfr = &tlv.payload[264..392];
+                let mut out = Vec::with_capacity(10);
+                out.extend_from_slice(&dec.header.pc.to_le_bytes());
+                out.push(sfr[0xE0 - 0x80]); // ACC
+                out.push(sfr[0xF0 - 0x80]); // B
+                out.push(sfr[0xD0 - 0x80]); // PSW
+                out.push(sfr[0x81 - 0x80]); // SP
+                out.push(sfr[0x82 - 0x80]); // DPL
+                out.push(sfr[0x83 - 0x80]); // DPH
+                return out;
+            }
+            _ => {}
+        }
+    }
+    dec.header.pc.to_le_bytes().to_vec()
+}
+
+fn handle_command(cmd: &str, inner: &Arc<Mutex<SimInner>>) -> String {
+    if cmd == "?" {
+        return "S05".into();
+    }
+    if cmd.starts_with("qSupported") {
+        return "PacketSize=4096;swbreak+;hwbreak+;vContSupported+;QStartNoAckMode+".into();
+    }
+    if cmd == "qAttached" {
+        return "1".into();
+    }
+    if cmd == "qC" {
+        return "QC1".into();
+    }
+    if cmd == "qfThreadInfo" {
+        return "m1".into();
+    }
+    if cmd == "qsThreadInfo" {
+        return "l".into();
+    }
+    if cmd == "vCont?" {
+        return "vCont;c;C;s;S".into();
+    }
+    if cmd.starts_with("Hg") || cmd.starts_with("Hc") {
+        return "OK".into();
+    }
+    if cmd == "g" {
+        let mut guard = inner.lock().unwrap();
+        let regs = read_reg_bytes(&mut guard);
+        return encode_hex(&regs);
+    }
+    if let Some(rest) = cmd.strip_prefix('p') {
+        let Ok(reg_idx) = usize::from_str_radix(rest, 16) else {
+            return "E01".into();
+        };
+        let mut guard = inner.lock().unwrap();
+        let regs = read_reg_bytes(&mut guard);
+        let off = reg_idx * 4;
+        if off + 4 <= regs.len() {
+            return encode_hex(&regs[off..off + 4]);
+        }
+        return "00000000".into();
+    }
+    if let Some(rest) = cmd.strip_prefix('P') {
+        let Some((idx_hex, val_hex)) = rest.split_once('=') else {
+            return "E01".into();
+        };
+        let (Ok(idx), Some(val_bytes)) = (usize::from_str_radix(idx_hex, 16), decode_hex(val_hex))
+        else {
+            return "E01".into();
+        };
+        if val_bytes.len() < 4 {
+            return "E01".into();
+        }
+        let val = u32::from_le_bytes([val_bytes[0], val_bytes[1], val_bytes[2], val_bytes[3]]);
+        let mut guard = inner.lock().unwrap();
+        let arch = guard.sim.profile().arch;
+        match (arch, idx) {
+            (McuArch::ArmCortexM, 15) | (McuArch::Riscv32, 32) => {
+                guard.sim.write_register_or_mem(3, 0, val);
+            }
+            (McuArch::ArmCortexM, 0..=14) => {
+                guard.sim.write_register_or_mem(0, idx as u32, val);
+            }
+            (McuArch::ArmCortexM, 16) => {
+                guard.sim.write_register_or_mem(0, 16, val);
+            }
+            (McuArch::Riscv32, 0..=31) => {
+                guard.sim.write_register_or_mem(0, idx as u32, val);
+            }
+            _ => return "E01".into(),
+        }
+        return "OK".into();
+    }
+    if let Some(rest) = cmd.strip_prefix('m') {
+        let Some((addr_hex, len_hex)) = rest.split_once(',') else {
+            return "E01".into();
+        };
+        let (Ok(addr), Ok(len)) = (
+            u32::from_str_radix(addr_hex, 16),
+            u32::from_str_radix(len_hex, 16),
+        ) else {
+            return "E01".into();
+        };
+        let safe_len = len.min(2048);
+        let guard = inner.lock().unwrap();
+        let space = if guard.sim.profile().arch == McuArch::Mcs51 {
+            0
+        } else {
+            2
+        };
+        let bytes = guard.sim.read_memory(space, addr, safe_len);
+        return encode_hex(&bytes);
+    }
+    if let Some(rest) = cmd.strip_prefix('M') {
+        let Some((head, data_hex)) = rest.split_once(':') else {
+            return "E01".into();
+        };
+        let Some((addr_hex, _)) = head.split_once(',') else {
+            return "E01".into();
+        };
+        let (Ok(addr), Some(bytes)) = (u32::from_str_radix(addr_hex, 16), decode_hex(data_hex))
+        else {
+            return "E01".into();
+        };
+        let mut guard = inner.lock().unwrap();
+        for (i, &b) in bytes.iter().enumerate() {
+            guard
+                .sim
+                .write_register_or_mem(2, addr.wrapping_add(i as u32), b as u32);
+        }
+        return "OK".into();
+    }
+    if let Some(rest) = cmd.strip_prefix("Z0,").or_else(|| cmd.strip_prefix("Z1,")) {
+        let Some((addr_hex, _)) = rest.split_once(',') else {
+            return "E01".into();
+        };
+        let Ok(addr) = u32::from_str_radix(addr_hex, 16) else {
+            return "E01".into();
+        };
+        inner.lock().unwrap().sim.set_breakpoint(addr, true);
+        return "OK".into();
+    }
+    if let Some(rest) = cmd.strip_prefix("z0,").or_else(|| cmd.strip_prefix("z1,")) {
+        let Some((addr_hex, _)) = rest.split_once(',') else {
+            return "E01".into();
+        };
+        let Ok(addr) = u32::from_str_radix(addr_hex, 16) else {
+            return "E01".into();
+        };
+        inner.lock().unwrap().sim.set_breakpoint(addr, false);
+        return "OK".into();
+    }
+    if cmd == "s" || cmd == "vCont;s" || cmd.starts_with("vCont;s:") {
+        inner.lock().unwrap().sim.step();
+        return "S05".into();
+    }
+    if let Some(hex_cmd) = cmd.strip_prefix("qRcmd,") {
+        let Some(bytes) = decode_hex(hex_cmd) else {
+            return "E01".into();
+        };
+        let text = String::from_utf8_lossy(&bytes).trim().to_ascii_lowercase();
+        let mut guard = inner.lock().unwrap();
+        let msg = if text == "reset" || text == "monitor reset" {
+            guard.sim.reset();
+            "Target reset.\n".to_string()
+        } else {
+            let prof = guard.sim.profile();
+            format!(
+                "Pulse Target: {} ({}) PC=0x{:08X} cycles={}\n",
+                prof.name,
+                prof.arch.as_str(),
+                guard.sim.pc(),
+                guard.sim.total_cycles()
+            )
+        };
+        return encode_hex(msg.as_bytes());
+    }
+    String::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ActiveSession, SimInner};
+    use pulse51_core::{FirmwareImage, Simulator};
+    use std::path::PathBuf;
+
+    fn send_and_read_rsp(stream: &mut TcpStream, cmd: &str) -> String {
+        let csum: u8 = cmd.as_bytes().iter().fold(0u8, |a, &b| a.wrapping_add(b));
+        let pkt = format!("${cmd}#{csum:02x}");
+        stream.write_all(pkt.as_bytes()).unwrap();
+        stream.flush().unwrap();
+
+        let mut buf = [0u8; 1];
+        // Consume '+' ack before '$'
+        loop {
+            stream.read_exact(&mut buf).unwrap();
+            if buf[0] == b'$' {
+                break;
+            }
+        }
+        let mut body = Vec::new();
+        loop {
+            stream.read_exact(&mut buf).unwrap();
+            if buf[0] == b'#' {
+                break;
+            }
+            body.push(buf[0]);
+        }
+        let mut cs = [0u8; 2];
+        stream.read_exact(&mut cs).unwrap();
+        stream.write_all(b"+").unwrap();
+        stream.flush().unwrap();
+        String::from_utf8(body).unwrap()
+    }
+
+    #[test]
+    fn gdb_rsp_arm_cm_registers_memory_breakpoint_and_continue() {
+        let fw_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../examples/firmware/stm32f030_blink_uart.bin");
+        let bin = std::fs::read(fw_path).unwrap();
+
+        let mut sim = Simulator::new();
+        let prof = sim.select_mcu("stm32f030").unwrap();
+        sim.load_firmware(FirmwareImage::RawBin {
+            data: &bin,
+            base_addr: prof.flash_base,
+        })
+        .unwrap();
+        let entry_pc = sim.pc();
+
+        let inner = Arc::new(Mutex::new(SimInner {
+            sim: ActiveSession::Native(sim),
+            c_source: None,
+            qemu_custom_path: None,
+        }));
+        let mut handle = Some(start_gdb_server(Arc::clone(&inner), 0).unwrap());
+        let port = handle.as_ref().unwrap().port;
+
+        let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+
+        assert_eq!(send_and_read_rsp(&mut client, "?"), "S05");
+        let regs_hex = send_and_read_rsp(&mut client, "g");
+        assert_eq!(regs_hex.len(), 136); // 17 * 4B = 68B = 136 hex chars
+
+        // Read first 4 bytes at Flash entry PC
+        let mem_hex = send_and_read_rsp(&mut client, &format!("m{:x},4", entry_pc));
+        assert_eq!(mem_hex.len(), 8);
+
+        // Set breakpoint on next instruction, continue, and verify S05 hit
+        let next_pc = entry_pc + 2;
+        assert_eq!(
+            send_and_read_rsp(&mut client, &format!("Z0,{next_pc:x},2")),
+            "OK"
+        );
+        assert_eq!(send_and_read_rsp(&mut client, "c"), "S05");
+        let pc_after = inner.lock().unwrap().sim.pc();
+        assert_eq!(pc_after, next_pc);
+
+        // Step 1 instruction + monitor reset
+        assert_eq!(send_and_read_rsp(&mut client, "s"), "S05");
+        let rst_hex = send_and_read_rsp(&mut client, &format!("qRcmd,{}", encode_hex(b"reset")));
+        let rst_msg = String::from_utf8(decode_hex(&rst_hex).unwrap()).unwrap();
+        assert!(rst_msg.contains("Target reset"));
+        assert_eq!(inner.lock().unwrap().sim.pc(), entry_pc);
+
+        assert_eq!(send_and_read_rsp(&mut client, "D"), "OK");
+        drop(client);
+        stop_gdb_server(&mut handle);
+    }
+
+    #[test]
+    fn gdb_rsp_riscv32_registers_and_step() {
+        let fw_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../examples/firmware/esp32c3_oled_rgb_adc.bin");
+        let bin = std::fs::read(fw_path).unwrap();
+
+        let mut sim = Simulator::new();
+        let prof = sim.select_mcu("esp32-c3").unwrap();
+        sim.load_firmware(FirmwareImage::RawBin {
+            data: &bin,
+            base_addr: prof.flash_base,
+        })
+        .unwrap();
+
+        let inner = Arc::new(Mutex::new(SimInner {
+            sim: ActiveSession::Native(sim),
+            c_source: None,
+            qemu_custom_path: None,
+        }));
+        let mut handle = Some(start_gdb_server(Arc::clone(&inner), 0).unwrap());
+        let port = handle.as_ref().unwrap().port;
+
+        let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+
+        let regs_hex = send_and_read_rsp(&mut client, "g");
+        assert_eq!(regs_hex.len(), 264); // 33 * 4B = 132B = 264 hex chars
+        assert_eq!(send_and_read_rsp(&mut client, "s"), "S05");
+        let mmio = send_and_read_rsp(&mut client, "m600c0008,4");
+        assert_eq!(mmio.len(), 8);
+
+        assert_eq!(send_and_read_rsp(&mut client, "D"), "OK");
+        drop(client);
+        stop_gdb_server(&mut handle);
+    }
+}
