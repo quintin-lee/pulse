@@ -13,14 +13,21 @@ CI 工作流（`.github/workflows/ci.yml`）自动执行 Rust 测试/Clippy、We
 ```
 Pulse51/
 ├── crates/
-│   ├── pulse51-core/       # 核心仿真器库 (zero-dependency, no_std friendly)
+│   ├── pulse-core/         # 多架构公共抽象层 (McuCore / Wire v2 / EventScheduler / Bus)
+│   ├── pulse-mcs51/        # MCS-51 (8051/8052/STC12) 循环准确内核
+│   ├── pulse-arm-cm/       # ARM Cortex-M0/M3 (STM32F0/F1) 内核
+│   ├── pulse-riscv/        # RISC-V RV32IMC (ESP32-C3) 内核
+│   ├── pulse-debug/        # ELF32 / DWARF v2-v5 (.debug_line/.debug_str/.debug_line_str)
+│   ├── pulse-qemu-bridge/  # 桌面端 ESP32/ESP32-S3 QEMU + 虚拟 Wi-Fi 桥接
+│   ├── pulse51-core/       # 统一 Simulator 门面与 MCU 档案注册表
 │   ├── pulse51-wasm/       # WASM 绑定层
-│   └── pulse51-cli/        # 命令行差分测试工具 (sdcc + s51)
+│   └── pulse51-cli/        # 多架构命令行运行、反汇编与 8051 差分测试工具
 ├── apps/
 │   ├── desktop/src-tauri/  # Tauri v2 桌面应用后端
-│   └── web/                # Vite + Preact + TypeScript Web 前端
+│   └── web/                # Vite + Preact + TypeScript + Three.js Web 前端
 ├── tests/
 │   └── firmware/           # SDCC C 验证用例
+├── examples/               # 8051/STM32/ESP32-C3/ESP32-IDF 示例固件与源码
 ├── docs/                   # 项目文档
 └── Cargo.toml              # 工作空间根
 ```
@@ -68,10 +75,11 @@ rustup target add wasm32-unknown-unknown
 
 ## 快速开始
 
-### 1. 运行核心库测试
+### 1. 运行核心库与前端单元测试
 
 ```bash
-cargo test -p pulse51-core
+cargo test --workspace   # 全部 Rust 核心库、多架构与 CLI 测试
+pnpm test:web            # Web 前端 Vitest 单元测试
 ```
 
 ### 2. 启动 Web 前端 (WASM 后端)

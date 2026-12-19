@@ -206,4 +206,4 @@ cd tests/firmware && sdcc -mmcs51 --debug --model-small -o /tmp/bd/ blink_debug.
 对于 ARM Cortex-M (STM32)、RISC-V RV32IMC (ESP32-C3) 与 Xtensa (ESP32)，Pulse 通过零外部依赖的 `pulse-debug` crate 解析标准 ELF32：
 
 - **`elf.rs`**：解析小端序 `ELF32` 文件头、`PT_LOAD` 程序头表、`.shstrtab` / `.symtab` / `.strtab` 节表，校对 `e_machine`（`40=EM_ARM`, `243=EM_RISCV`, `94=EM_XTENSA`）防止误加载跨架构固件。
-- **`dwarf.rs`**：手写边界安全的 DWARF v2–v5 `.debug_line` 状态机解码器（含 ULEB128/SLEB128、extended/standard/special opcode），自动填充共享 `DebugMap` 以支持 32 位源码行断点与“步入/步过/跳出”。
+- **`dwarf.rs`**：手写边界安全的 DWARF v2–v5 `.debug_line` 状态机解码器（含 ULEB128/SLEB128、extended/standard/special opcode），并结合 `.debug_line_str` (`DW_FORM_line_strp`)、`.debug_str` (`DW_FORM_strp`) 与 `DW_FORM_data16`（MD5 校验和跳过）完整解析现代 GCC/Rust 编译器输出的 DWARF v5 目录/文件名表，自动填充共享 `DebugMap` 以支持 32 位源码行断点与“步入/步过/跳出”。
