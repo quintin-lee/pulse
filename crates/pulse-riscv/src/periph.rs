@@ -2,6 +2,7 @@ use std::collections::VecDeque;
 
 use pulse_core::arch::PinLevel;
 use pulse_core::events::{EventKind, EventV2, MAX_FRAME_EVENTS_V2};
+use pulse_core::i2c_bus::I2cSlaveBus;
 use pulse_core::scheduler::EventScheduler;
 
 pub const ESP32C3_PIN_COUNT: usize = 22;
@@ -71,7 +72,10 @@ pub struct Esp32C3Peripherals {
     // I2C0 (0x6001_3000)
     pub i2c0_ctr: u32,
     pub i2c0_fifo: VecDeque<u8>,
+    pub i2c0_rx_fifo: VecDeque<u8>,
+    pub i2c0_cmd: [u32; 8],
     pub i2c0_target_addr: u16,
+    pub i2c0_bus: I2cSlaveBus,
 
     // LEDC PWM (0x6001_9000)
     pub ledc_duty: [u32; 6],
@@ -159,7 +163,10 @@ impl Esp32C3Peripherals {
 
             i2c0_ctr: 0,
             i2c0_fifo: VecDeque::new(),
+            i2c0_rx_fifo: VecDeque::new(),
+            i2c0_cmd: [0; 8],
             i2c0_target_addr: 0x3C,
+            i2c0_bus: I2cSlaveBus::default(),
 
             ledc_duty: [0; 6],
             ledc_conf0: [0; 6],
@@ -404,8 +411,18 @@ impl Esp32C3Peripherals {
             }
             0x6001_3000..=0x6001_3FFF => match addr & 0xFF {
                 0x04 => self.i2c0_ctr,
-                0x08 => 0x0000_0004,
-                0x1C => self.i2c0_fifo.front().copied().unwrap_or(0) as u32,
+                0x08 => {
+                    0x0000_0004
+                        | (((self.i2c0_rx_fifo.len() as u32) & 0x3F) << 8)
+                        | (((self.i2c0_fifo.len() as u32) & 0x3F) << 18)
+                }
+                0x1C => self
+                    .i2c0_rx_fifo
+                    .front()
+                    .or_else(|| self.i2c0_fifo.front())
+                    .copied()
+                    .unwrap_or(0) as u32,
+                off @ 0x58..=0x74 => self.i2c0_cmd[((off - 0x58) / 4) as usize],
                 0xF8 => self.i2c0_target_addr as u32,
                 _ => 0,
             },
@@ -515,7 +532,10 @@ impl Esp32C3Peripherals {
                 self.uart0_rx.pop_front().unwrap_or(0) as u32
             }
             0x6001_3000..=0x6001_3FFF if (addr & 0xFF) == 0x1C => {
-                self.i2c0_fifo.pop_front().unwrap_or(0) as u32
+                self.i2c0_rx_fifo
+                    .pop_front()
+                    .or_else(|| self.i2c0_fifo.pop_front())
+                    .unwrap_or(0) as u32
             }
             0x6004_3000..=0x6004_3FFF if (addr & 0xFF) == 0x00 => {
                 self.usb_jtag_rx.pop_front().unwrap_or(0) as u32
@@ -597,24 +617,49 @@ impl Esp32C3Peripherals {
             0x6001_3000..=0x6001_3FFF => match addr & 0xFF {
                 0x04 => {
                     self.i2c0_ctr = val;
-                    // TRANS_START (bit 5): flush queued FIFO bytes as I2cTx events
+                    // TRANS_START (bit 5): flush queued TX FIFO and execute READ commands against I2cSlaveBus
                     if (val & (1 << 5)) != 0 {
-                        let mut first_in_tx = true;
-                        while let Some(byte) = self.i2c0_fifo.pop_front() {
-                            let target = self.i2c0_target_addr;
-                            let payload = if first_in_tx {
-                                first_in_tx = false;
-                                (byte as u32) | 0x100
-                            } else {
-                                byte as u32
-                            };
-                            self.push_event(EventV2 {
-                                cycle_offset: cyc_off,
-                                kind: EventKind::I2cTx,
-                                channel: 0,
-                                pin_or_sub: target,
-                                value: payload,
-                            });
+                        let target = self.i2c0_target_addr;
+                        if !self.i2c0_fifo.is_empty() {
+                            self.i2c0_bus.begin_write(target);
+                            let mut first_in_tx = true;
+                            while let Some(byte) = self.i2c0_fifo.pop_front() {
+                                self.i2c0_bus.write_byte(target, byte);
+                                let payload = if first_in_tx {
+                                    first_in_tx = false;
+                                    (byte as u32) | 0x100
+                                } else {
+                                    byte as u32
+                                };
+                                self.push_event(EventV2 {
+                                    cycle_offset: cyc_off,
+                                    kind: EventKind::I2cTx,
+                                    channel: 0,
+                                    pin_or_sub: target,
+                                    value: payload,
+                                });
+                            }
+                        }
+                        let mut read_started = false;
+                        for cmd in &mut self.i2c0_cmd {
+                            if *cmd == 0 {
+                                continue;
+                            }
+                            let opcode = (*cmd >> 11) & 0x07;
+                            if opcode == 3 {
+                                let count = (*cmd & 0xFF) as usize;
+                                if !read_started {
+                                    self.i2c0_bus.begin_read(target);
+                                    read_started = true;
+                                }
+                                for _ in 0..count {
+                                    if self.i2c0_rx_fifo.len() < 32 {
+                                        let b = self.i2c0_bus.read_byte(target);
+                                        self.i2c0_rx_fifo.push_back(b);
+                                    }
+                                }
+                            }
+                            *cmd |= 1 << 31; // COMMAND_DONE
                         }
                     }
                 }
@@ -623,6 +668,9 @@ impl Esp32C3Peripherals {
                     if self.i2c0_fifo.len() < 32 {
                         self.i2c0_fifo.push_back(b);
                     }
+                }
+                off @ 0x58..=0x74 => {
+                    self.i2c0_cmd[((off - 0x58) / 4) as usize] = val;
                 }
                 0xF8 => {
                     self.i2c0_target_addr = (val & 0x7F) as u16;

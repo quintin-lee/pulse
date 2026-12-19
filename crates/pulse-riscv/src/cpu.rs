@@ -314,7 +314,10 @@ impl McuCore for Esp32C3Mcu {
         self.regs = Rv32Regs::new();
         self.regs.pc = self.profile.flash_base;
         self.regs.set_reg(2, INITIAL_SP);
+        let mut preserved_i2c_bus = std::mem::take(&mut self.periph.i2c0_bus);
+        preserved_i2c_bus.reset_protocol();
         self.periph = Esp32C3Peripherals::new();
+        self.periph.i2c0_bus = preserved_i2c_bus;
         self.total_cycles = 0;
         self.frame_start_cycles = 0;
         self.halted = false;

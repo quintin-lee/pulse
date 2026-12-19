@@ -38,6 +38,14 @@ pub struct GlobalVar {
     pub size: u8,
 }
 
+/// 函数符号范围（供地址标注、反汇编与调用定位使用）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FuncSymbol {
+    pub name: String,
+    pub start: u32,
+    pub end: u32,
+}
+
 /// 从 SDCC .cdb Symbol 记录 `name$0$0({N}...)` 提取字节尺寸（默认 1，限制 1..=4）
 fn parse_cdb_size(rest: &str) -> u8 {
     let Some(open) = rest.find("({") else {
@@ -60,8 +68,8 @@ pub struct DebugMap {
     addr_lines: Vec<(u32, SourceLoc)>,
     /// 反向映射：(file, line) -> 首个指令地址（前端点击源码行号设断点用）
     line_to_addr: HashMap<(String, u32), u32>,
-    /// 函数地址范围表（防止 CRT0 等无源码区误匹配到最后一行）
-    func_ranges: Vec<(u32, u32)>,
+    /// 函数符号及地址范围表（防止 CRT0 等无源码区误匹配，同时提供符号标注）
+    funcs: Vec<FuncSymbol>,
     /// 全局变量地址表
     pub globals: Vec<GlobalVar>,
 }
@@ -216,7 +224,18 @@ impl DebugMap {
         for (key, start) in func_starts {
             if let Some(&end) = func_ends.get(&key) {
                 if end >= start {
-                    map.func_ranges.push((start, end));
+                    let display_name = if let Some(g_name) = key.strip_prefix("G:") {
+                        g_name.split('$').next().unwrap_or(g_name).to_string()
+                    } else if let Some(f_rest) = key.strip_prefix("F:") {
+                        let mut parts = f_rest.split('$');
+                        match (parts.next(), parts.next()) {
+                            (Some(_m), Some(n)) if !n.is_empty() => n.to_string(),
+                            _ => f_rest.to_string(),
+                        }
+                    } else {
+                        key
+                    };
+                    map.add_func_symbol(display_name, start, end);
                 }
             }
         }
@@ -235,8 +254,16 @@ impl DebugMap {
     }
 
     pub fn add_func_range(&mut self, start: u32, end: u32) {
+        self.add_func_symbol("", start, end);
+    }
+
+    pub fn add_func_symbol(&mut self, name: impl Into<String>, start: u32, end: u32) {
         if end >= start {
-            self.func_ranges.push((start, end));
+            self.funcs.push(FuncSymbol {
+                name: name.into(),
+                start,
+                end,
+            });
         }
     }
 
@@ -251,9 +278,7 @@ impl DebugMap {
     /// 将当前 PC 映射到对应的源码文件与行号。
     /// 若 PC 位于 CRT0 启动代码等无源码区则返回 None。
     pub fn lookup_pc(&self, pc: u32) -> Option<&SourceLoc> {
-        if !self.func_ranges.is_empty()
-            && !self.func_ranges.iter().any(|&(s, e)| pc >= s && pc <= e)
-        {
+        if !self.funcs.is_empty() && !self.funcs.iter().any(|f| pc >= f.start && pc <= f.end) {
             return None;
         }
         let idx = self.addr_lines.partition_point(|(addr, _)| *addr <= pc);
@@ -262,6 +287,23 @@ impl DebugMap {
         } else {
             Some(&self.addr_lines[idx - 1].1)
         }
+    }
+
+    /// 查找 PC 所属函数符号名及函数内偏移（优先选择范围最紧凑的符号）
+    pub fn lookup_func(&self, pc: u32) -> Option<(&str, u32)> {
+        self.funcs
+            .iter()
+            .filter(|f| !f.name.is_empty() && pc >= f.start && pc <= f.end)
+            .min_by_key(|f| f.end - f.start)
+            .map(|f| (f.name.as_str(), pc - f.start))
+    }
+
+    /// 精确匹配函数入口地址对应的符号名（用于反汇编行首函数标签）
+    pub fn func_at_start(&self, addr: u32) -> Option<&str> {
+        self.funcs
+            .iter()
+            .find(|f| !f.name.is_empty() && f.start == addr)
+            .map(|f| f.name.as_str())
     }
 
     /// 前端点击源码某行时，查询对应的指令断点地址
@@ -337,6 +379,9 @@ L:C$main.c$12$1_0$5:50
         assert_eq!(m.lookup_pc(0x49).map(|l| l.line), Some(13));
         assert_eq!(m.lookup_pc(0x52).map(|l| l.line), Some(12));
         assert_eq!(m.lookup_pc(0x0010), None);
+        assert_eq!(m.func_at_start(0x40), Some("main"));
+        assert_eq!(m.lookup_func(0x49), Some(("main", 9)));
+        assert_eq!(m.lookup_func(0x34), Some(("delay", 4)));
         assert_eq!(m.globals.len(), 1);
         assert_eq!(m.globals[0].size, 1);
         assert!(DebugMap::default().is_empty());
@@ -378,12 +423,14 @@ L:C$main.c$3$0_0$1:80
     #[test]
     fn supports_32bit_addresses() {
         let mut m = DebugMap::default();
-        m.add_func_range(0x0800_0100, 0x0800_0200);
+        m.add_func_symbol("reset_handler", 0x0800_0100, 0x0800_0200);
         m.add_line(0x0800_0104, "src/main.c".into(), 12);
         m.add_line(0x0800_0110, "src/main.c".into(), 15);
         m.finalize();
 
         assert_eq!(m.lookup_pc(0x0800_0108).map(|l| l.line), Some(12));
+        assert_eq!(m.func_at_start(0x0800_0100), Some("reset_handler"));
+        assert_eq!(m.lookup_func(0x0800_0108), Some(("reset_handler", 8)));
         assert_eq!(m.addr_for_line("src/main.c", 15), Some(0x0800_0110));
     }
 }

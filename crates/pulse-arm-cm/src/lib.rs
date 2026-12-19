@@ -868,4 +868,40 @@ mod tests {
         assert_eq!(mcu.bus_read32(0x2000_0040), 0); // SRAM zeroed on IWDG reset
         assert_eq!(mcu.regs.pc(), 0x0800_0100);
     }
+
+    #[test]
+    fn stm32_i2c1_bidirectional_at24c02_and_lm75_readback() {
+        // STM32F1 write AT24C02 @0x50 word 0x10 = [0xDE, 0xAD], reset, read back
+        let mut f1 = ArmCmMcu::with_profile(&PROFILE_STM32F103C8T6);
+        f1.bus_write32(0x4000_5400, 1 << 8 | 1); // CR1 START | PE
+        f1.bus_write32(0x4000_5410, 0x50 << 1); // slave addr write
+        f1.bus_write32(0x4000_5410, 0x10); // EEPROM addr 0x10
+        f1.bus_write32(0x4000_5410, 0xDE);
+        f1.bus_write32(0x4000_5410, 0xAD);
+        f1.bus_write32(0x4000_5400, (1 << 9) | 1); // STOP
+
+        f1.reset();
+        // Set pointer to 0x10, repeated-start read
+        f1.bus_write32(0x4000_5400, (1 << 8) | 1);
+        f1.bus_write32(0x4000_5410, 0x50 << 1);
+        f1.bus_write32(0x4000_5410, 0x10);
+        f1.bus_write32(0x4000_5400, (1 << 8) | 1);
+        f1.bus_write32(0x4000_5410, (0x50 << 1) | 1); // read addr
+                                                      // peek32 does not pop RX FIFO
+        assert_eq!(f1.read_memory(2, 0x4000_5410, 4), 0xDEu32.to_le_bytes());
+        assert_eq!(f1.bus_read32(0x4000_5410), 0xDE);
+        assert_eq!(f1.bus_read32(0x4000_5410), 0xAD);
+
+        // STM32F0 read LM75 @0x48 temperature (-10.5C => 0xF5, 0x80)
+        let mut f0 = ArmCmMcu::with_profile(&PROFILE_STM32F030);
+        f0.periph.i2c1.bus.temp_sensor.temp_mc = -10_500;
+        f0.bus_write32(0x4000_5404, (0x48 << 1) | (1 << 16) | (1 << 13)); // TX 1B pointer
+        f0.bus_write32(0x4000_5428, 0x00);
+        f0.bus_write32(
+            0x4000_5404,
+            (0x48 << 1) | (1 << 10) | (2 << 16) | (1 << 13), // RD_WRN | NBYTES=2 | START
+        );
+        assert_eq!(f0.bus_read32(0x4000_5424), 0xF5);
+        assert_eq!(f0.bus_read32(0x4000_5424), 0x80);
+    }
 }
