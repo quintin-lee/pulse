@@ -1,4 +1,4 @@
-use pulse51_core::{debug_map::SourceStepMode, Simulator};
+use pulse51_core::{debug_map::SourceStepMode, FirmwareImage, PinLevel, Simulator};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
@@ -40,7 +40,38 @@ impl WasmSimulator {
             .map_err(|e| JsValue::from_str(&format!("Intel HEX 解析错误: {:?}", e)))
     }
 
-    pub fn set_breakpoint(&mut self, addr: u16, enabled: bool) {
+    /// 统一多格式固件加载：format = "ihx" | "hex" | "elf" | "bin" | "esp-flash"
+    pub fn load_firmware_bytes(
+        &mut self,
+        format: &str,
+        data: &[u8],
+        base_addr: u32,
+    ) -> Result<usize, JsValue> {
+        match format.trim().to_ascii_lowercase().as_str() {
+            "ihx" | "hex" => {
+                let s = std::str::from_utf8(data)
+                    .map_err(|e| JsValue::from_str(&format!("HEX UTF-8 解码失败: {e}")))?;
+                self.sim
+                    .load_firmware(FirmwareImage::IntelHex(s))
+                    .map_err(|e| JsValue::from_str(&format!("{e}")))
+            }
+            "elf" => self
+                .sim
+                .load_firmware(FirmwareImage::Elf(data))
+                .map_err(|e| JsValue::from_str(&format!("{e}"))),
+            "bin" => self
+                .sim
+                .load_firmware(FirmwareImage::RawBin { data, base_addr })
+                .map_err(|e| JsValue::from_str(&format!("{e}"))),
+            "esp-flash" => self
+                .sim
+                .load_firmware(FirmwareImage::EspFlashImage(data))
+                .map_err(|e| JsValue::from_str(&format!("{e}"))),
+            other => Err(JsValue::from_str(&format!("不支持的固件格式: {other}"))),
+        }
+    }
+
+    pub fn set_breakpoint(&mut self, addr: u32, enabled: bool) {
         self.sim.set_breakpoint(addr, enabled);
     }
 
@@ -52,6 +83,12 @@ impl WasmSimulator {
     /// 设置指定端口的 4×4 矩阵键盘按键掩码（bit (r*4+c) == 1: 第 r 行第 c 列按下）
     pub fn set_port_keypad_mask(&mut self, port: u8, mask: u16) {
         self.sim.set_port_keypad_mask(port, mask);
+    }
+
+    /// 通用单引脚电平/模拟输入（level: 0=Low, 1=High, 2=Floating, 3=Analog）
+    pub fn set_pin_input(&mut self, pin_id: u16, level: u8, analog_mv: u16) {
+        self.sim
+            .set_pin_input(pin_id, PinLevel::from_raw(level, analog_mv));
     }
 
     /// 宿主机串口终端批量注入字节到单片机 RX FIFO，返回成功入队字节数
@@ -72,28 +109,38 @@ impl WasmSimulator {
     /// 导出 404 字节紧凑状态快照（小端序）
     pub fn take_snapshot(&mut self) -> Vec<u8> {
         let frame = self.sim.take_frame();
-        frame[..404].to_vec()
+        let n = frame.len().min(404);
+        frame[..n].to_vec()
     }
 
     /// 导出本帧所有事件（每条 8 字节，小端序）
     pub fn take_events(&mut self) -> Vec<u8> {
         let frame = self.sim.take_frame();
-        frame[404..].to_vec()
+        if frame.len() <= 404 {
+            Vec::new()
+        } else {
+            frame[404..].to_vec()
+        }
     }
 
-    /// 统一帧传输：一次调用返回 [快照 404B | 事件 N×8B]，与 Tauri 协议完全一致
+    /// 统一帧传输：一次调用返回 [快照 | 事件]，与 Tauri 协议完全一致
     pub fn take_frame(&mut self) -> Vec<u8> {
         self.sim.take_frame()
     }
 
+    /// 导出 Wire v2 二进制帧（32B 公共头 + TLV + 12B EventV2）
+    pub fn take_frame_v2(&mut self) -> Vec<u8> {
+        self.sim.take_frame_v2()
+    }
+
     /// 暂停态调试改值：写 IRAM / SFR / XRAM / PC 指定地址。
     /// space: 0=iram, 1=sfr, 2=xram, 3=pc
-    pub fn write_register_or_mem(&mut self, space: u8, addr: u16, value: u16) {
+    pub fn write_register_or_mem(&mut self, space: u8, addr: u32, value: u32) {
         self.sim.write_register_or_mem(space, addr, value);
     }
 
     /// 读取 ROM / XRAM 指定区域，供内存查看器使用。
-    pub fn read_memory(&self, space: u8, addr: u16, len: u16) -> Vec<u8> {
+    pub fn read_memory(&self, space: u8, addr: u32, len: u32) -> Vec<u8> {
         self.sim.read_memory(space, addr, len)
     }
 
@@ -102,19 +149,19 @@ impl WasmSimulator {
         self.sim.load_cdb(cdb);
     }
 
-    /// 当前 PC 对应的 C 源码位置（TSV：file\tline，无则空串）
-    pub fn lookup_pc(&self, pc: u16) -> String {
+    /// 当前 PC 对应的源码位置（TSV：file\tline，无则空串）
+    pub fn lookup_pc(&self, pc: u32) -> String {
         match self.sim.lookup_pc(pc) {
             Some(loc) => format!("{}\t{}", loc.file, loc.line),
             None => String::new(),
         }
     }
 
-    /// 前端点击 C 源码行设/取消断点，返回绑定 ROM 地址（无映射则 0xFFFF 表示失败）
-    pub fn toggle_source_breakpoint(&mut self, file: &str, line: u32, enabled: bool) -> u16 {
+    /// 前端点击源码行设/取消断点，返回绑定 ROM/Flash 地址（无映射则 0xFFFFFFFF 表示失败）
+    pub fn toggle_source_breakpoint(&mut self, file: &str, line: u32, enabled: bool) -> u32 {
         self.sim
             .toggle_source_breakpoint(file, line, enabled)
-            .unwrap_or(0xFFFF)
+            .unwrap_or(u32::MAX)
     }
 
     /// C 源码级单步：mode = 0 into / 1 over / 2 out，返回 0=BudgetReached 1=BreakpointHit
@@ -133,7 +180,7 @@ impl WasmSimulator {
     }
 
     /// 反汇编从 start_pc 开始的 count 条指令，返回 TSV 文本
-    pub fn disassemble(&self, start_pc: u16, count: usize) -> String {
+    pub fn disassemble(&self, start_pc: u32, count: usize) -> String {
         self.sim.disassemble(start_pc, count)
     }
 

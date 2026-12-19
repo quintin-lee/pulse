@@ -2258,6 +2258,50 @@ dependencies = [
 ]
 
 [[package]]
+name = "pulse-arm-cm"
+version = "0.1.0"
+dependencies = [
+ "pulse-core",
+ "pulse-debug",
+]
+
+[[package]]
+name = "pulse-core"
+version = "0.1.0"
+
+[[package]]
+name = "pulse-debug"
+version = "0.1.0"
+dependencies = [
+ "pulse-core",
+]
+
+[[package]]
+name = "pulse-mcs51"
+version = "0.1.0"
+dependencies = [
+ "pulse-core",
+]
+
+[[package]]
+name = "pulse-qemu-bridge"
+version = "0.1.0"
+dependencies = [
+ "pulse-core",
+ "pulse-debug",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "pulse-riscv"
+version = "0.1.0"
+dependencies = [
+ "pulse-core",
+ "pulse-debug",
+]
+
+[[package]]
 name = "pulse51-cli"
 version = "0.1.0"
 dependencies = [
@@ -2267,14 +2311,23 @@ dependencies = [
 [[package]]
 name = "pulse51-core"
 version = "0.1.0"
+dependencies = [
+ "pulse-arm-cm",
+ "pulse-core",
+ "pulse-debug",
+ "pulse-mcs51",
+ "pulse-riscv",
+]
 
 [[package]]
 name = "pulse51-desktop"
 version = "0.1.0"
 dependencies = [
  "notify",
+ "pulse-qemu-bridge",
  "pulse51-core",
  "serde",
+ "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",

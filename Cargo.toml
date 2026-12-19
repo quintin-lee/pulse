@@ -1,6 +1,12 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/pulse-core",
+    "crates/pulse-mcs51",
+    "crates/pulse-debug",
+    "crates/pulse-arm-cm",
+    "crates/pulse-riscv",
+    "crates/pulse-qemu-bridge",
     "crates/pulse51-core",
     "crates/pulse51-wasm",
     "crates/pulse51-cli",

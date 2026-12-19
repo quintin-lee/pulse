@@ -277,7 +277,7 @@ fn cmd_run(args: &[String]) {
                     }
                 }
             }
-            RunStatus::BreakpointHit(_) => break,
+            RunStatus::BreakpointHit(_) | RunStatus::Fault(_) | RunStatus::Halted => break,
         }
     }
 

@@ -204,3 +204,101 @@ fn simulator_select_mcu_preserves_firmware_and_resets() {
 
     assert!(sim.select_mcu("non-existent-chip").is_err());
 }
+
+#[test]
+fn sim_session_trait_v2_raw_bin_and_pin_input() {
+    use pulse51_core::wire_v2::decode_wire_v2;
+    use pulse51_core::{FirmwareImage, PinLevel, SimSession};
+
+    let mut session: Box<dyn SimSession + Send> = Box::new(Simulator::new());
+    // 0000: MOV A, #0x42 (74 42); 0002: SJMP -2 (80 FE)
+    let bin = [0x74u8, 0x42, 0x80, 0xFE];
+    let loaded = session
+        .load_firmware(FirmwareImage::RawBin {
+            data: &bin,
+            base_addr: 0,
+        })
+        .expect("RawBin 加载应成功");
+    assert_eq!(loaded, 4);
+
+    session.set_pin_input(8, PinLevel::Low); // P1.0 = 0
+    session.run_frame(8);
+    assert_eq!(session.pc(), 0x0002);
+
+    let v2 = session.take_frame_v2();
+    let dec = decode_wire_v2(&v2).expect("Wire v2 解码应成功");
+    assert_eq!(dec.header.pc, 0x0002);
+    assert_eq!(dec.header.arch_id, 1);
+    assert_eq!(dec.tlvs.len(), 2);
+}
+
+#[test]
+fn simulator_stm32f030_cross_arch_switch_and_wire_v2() {
+    use pulse51_core::wire_v2::{decode_wire_v2, TlvType};
+    use pulse51_core::{EventKind, FirmwareImage, McuArch};
+
+    let mut sim = Simulator::new();
+    let hex_8051 = ":0300000080FE007F\n:00000001FF\n";
+    sim.load_hex(hex_8051).unwrap();
+    assert_eq!(sim.profile().arch, McuArch::Mcs51);
+
+    // 跨架构切换到 STM32F030 不应因旧 8051 固件报错
+    let stm = sim
+        .select_mcu("stm32f030")
+        .expect("切换到 STM32F030 应成功");
+    assert_eq!(stm.arch, McuArch::ArmCortexM);
+    assert_eq!(sim.rom_bytes(), 0);
+
+    // 构造极简 STM32F030 固件: 配置 PC13 输出高电平并写 USART1 TDR = 'S'
+    let mut bin = vec![0xFFu8; 0x200];
+    bin[0..4].copy_from_slice(&0x2000_2000u32.to_le_bytes());
+    bin[4..8].copy_from_slice(&0x0800_0101u32.to_le_bytes());
+    let mut code = Vec::new();
+    let push16 = |b: &mut Vec<u8>, ins: u16| b.extend_from_slice(&ins.to_le_bytes());
+    let ldr_pool = |code: &mut Vec<u8>, rt: u16, pool_off: usize| {
+        let pc_aligned = (0x100 + code.len() + 4) & !3;
+        let diff = pool_off - pc_aligned;
+        push16(code, 0x4800 | (rt << 8) | ((diff / 4) as u16));
+    };
+    ldr_pool(&mut code, 0, 0x140); // GPIOC
+    ldr_pool(&mut code, 1, 0x144); // 1<<26
+    push16(&mut code, 0x6001); // STR R1, [R0, #0] (MODER)
+    ldr_pool(&mut code, 1, 0x148); // 1<<13
+    push16(&mut code, 0x6181); // STR R1, [R0, #0x18] (BSRR)
+    ldr_pool(&mut code, 0, 0x14C); // USART1
+    push16(&mut code, 0x2153); // MOVS R1, #'S'
+    push16(&mut code, 0x6281); // STR R1, [R0, #0x28] (TDR)
+    push16(&mut code, 0xE7FE); // B .
+    bin[0x100..0x100 + code.len()].copy_from_slice(&code);
+    bin[0x140..0x144].copy_from_slice(&0x4800_0800u32.to_le_bytes());
+    bin[0x144..0x148].copy_from_slice(&(1u32 << 26).to_le_bytes());
+    bin[0x148..0x14C].copy_from_slice(&(1u32 << 13).to_le_bytes());
+    bin[0x14C..0x150].copy_from_slice(&0x4001_3800u32.to_le_bytes());
+
+    sim.load_firmware(FirmwareImage::RawBin {
+        data: &bin,
+        base_addr: 0x0800_0000,
+    })
+    .unwrap();
+    sim.run_frame(30);
+
+    let frame = sim.take_frame();
+    let dec = decode_wire_v2(&frame).expect("STM32 take_frame 应输出 Wire v2");
+    assert_eq!(dec.header.arch_id, McuArch::ArmCortexM.arch_id());
+    assert_eq!(dec.tlvs[0].raw_type, TlvType::CoreRegsArmCm as u8);
+    assert_eq!(dec.tlvs[1].raw_type, TlvType::GpioSnapshot as u8);
+    assert!(dec
+        .events
+        .iter()
+        .any(|e| e.kind == EventKind::PinChange && e.pin_or_sub == 45 && e.value == 1));
+    assert!(dec
+        .events
+        .iter()
+        .any(|e| e.kind == EventKind::UartTx && e.value == b'S' as u32));
+
+    // 切回 STC89C52RC 无异常
+    let mcs = sim
+        .select_mcu("stc89c52rc")
+        .expect("切回 STC89C52RC 应成功");
+    assert_eq!(mcs.arch, McuArch::Mcs51);
+}
