@@ -301,4 +301,20 @@ mod tests {
         assert_eq!(mcu.bus_read32(0x6000_4044), 0);
         assert_eq!(mcu.periph.highest_pending_cpu_irq(), None);
     }
+
+    #[test]
+    fn mmio_peek_reads_esp32c3_peripherals_without_side_effects() {
+        let mut mcu = Esp32C3Mcu::new();
+        assert!(mcu.uart_inject_rx(b'K'));
+        mcu.bus_write32(0x6001_F010, 0x1234); // TIMG0 alarm
+
+        let uart_rx = mcu.read_memory(2, 0x6000_0000, 4);
+        assert_eq!(u32::from_le_bytes(uart_rx.try_into().unwrap()), b'K' as u32);
+        // RX FIFO must still retain 'K' after side-effect-free peek
+        assert_eq!(mcu.periph.uart0_rx.len(), 1);
+        assert_eq!(mcu.bus_read32(0x6000_0000), b'K' as u32);
+
+        let alarm = mcu.read_memory(2, 0x6001_F010, 4);
+        assert_eq!(u32::from_le_bytes(alarm.try_into().unwrap()), 0x1234);
+    }
 }

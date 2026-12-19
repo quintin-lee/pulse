@@ -322,20 +322,19 @@ impl Esp32C3Peripherals {
         best.map(|(_, line)| line)
     }
 
-    pub fn read32(&mut self, addr: u32, now: u64) -> u32 {
+    /// 无副作用只读访问 ESP32-C3 外设寄存器（供调试器 / SVD 视图 / GDB 使用）
+    pub fn peek32(&self, addr: u32) -> u32 {
         match addr {
-            // UART0
             0x6000_0000..=0x6000_03FF => match addr & 0xFF {
-                0x00 => self.uart0_rx.pop_front().unwrap_or(0) as u32,
+                0x00 => self.uart0_rx.front().copied().unwrap_or(0) as u32,
                 0x04 => self.uart0_int_raw,
                 0x08 => self.uart0_int_raw & self.uart0_int_ena,
                 0x0C => self.uart0_int_ena,
                 0x14 => self.uart0_clkdiv,
-                0x1C => (self.uart0_rx.len() as u32) & 0xFF, // RXFIFO_CNT
+                0x1C => (self.uart0_rx.len() as u32) & 0xFF,
                 0x20 => self.uart0_conf0,
                 _ => 0,
             },
-            // GPIO
             0x6000_4000..=0x6000_4FFF => match addr & 0xFFF {
                 0x04 => self.gpio_out,
                 0x20 => self.gpio_enable,
@@ -358,26 +357,23 @@ impl Esp32C3Peripherals {
                 }
                 _ => 0,
             },
-            // RTC_CNTL (clocks ready + unlocked)
             0x6000_8000..=0x6000_8FFF => match addr & 0xFFF {
                 0x00 => 0,
                 0x90 => self.rtc_cntl_wdt_config0,
                 0xA8 => self.rtc_cntl_wdt_protect,
                 _ => 0x8000_0000,
             },
-            // IO_MUX
             0x6000_9000..=0x6000_9FFF => {
                 let idx = (((addr - 0x6000_9004) / 4) as usize).min(ESP32C3_PIN_COUNT - 1);
                 self.io_mux[idx]
             }
-            // I2C0
             0x6001_3000..=0x6001_3FFF => match addr & 0xFF {
                 0x04 => self.i2c0_ctr,
-                0x08 => 0x0000_0004, // ACK_REC=0, BUS_BUSY=0, TX_FIFO_CNT=0
-                0x1C => self.i2c0_fifo.pop_front().unwrap_or(0) as u32,
+                0x08 => 0x0000_0004,
+                0x1C => self.i2c0_fifo.front().copied().unwrap_or(0) as u32,
+                0xF8 => self.i2c0_target_addr as u32,
                 _ => 0,
             },
-            // LEDC PWM
             0x6001_9000..=0x6001_9FFF => {
                 let off = addr & 0xFF;
                 let ch = ((off / 0x14) as usize).min(5);
@@ -387,7 +383,6 @@ impl Esp32C3Peripherals {
                     _ => 0,
                 }
             }
-            // TIMG0
             0x6001_F000..=0x6001_FFFF => match addr & 0xFFF {
                 0x00 => self.timg0_config,
                 0x04 => self.timg0_latched as u32,
@@ -403,10 +398,9 @@ impl Esp32C3Peripherals {
                 0x78 => self.timg0_int_raw & self.timg0_int_ena,
                 _ => 0,
             },
-            // SYSTIMER
             0x6002_3000..=0x6002_3FFF => match addr & 0xFFF {
                 0x00 => self.systimer_conf,
-                0x04 => 1 << 29, // UNIT0_VALUE_VALID always ready after latch
+                0x04 => 1 << 29,
                 0x1C => (self.systimer_target0 >> 32) as u32,
                 0x20 => self.systimer_target0 as u32,
                 0x34 => self.systimer_target0_conf,
@@ -417,36 +411,32 @@ impl Esp32C3Peripherals {
                 0x70 => self.systimer_int_raw & self.systimer_int_ena,
                 _ => 0,
             },
-            // SAR_ADC (12-bit analog millivolts reading)
             0x6004_0000..=0x6004_0FFF => {
                 let ch = (((addr & 0xFF) / 4) as usize).min(5);
                 let mv = self.analog_mv[ch] as u32;
                 ((mv * 4095) / 3300) & 0x0FFF
             }
-            // USB-Serial/JTAG
             0x6004_3000..=0x6004_3FFF => match addr & 0xFF {
-                0x00 => self.usb_jtag_rx.pop_front().unwrap_or(0) as u32,
+                0x00 => self.usb_jtag_rx.front().copied().unwrap_or(0) as u32,
                 0x04 => {
                     let rx_avail = if self.usb_jtag_rx.is_empty() {
                         0
                     } else {
                         1 << 2
                     };
-                    0x02 | rx_avail // WR_DONE + TX_FIFO_EMPTY_READY + RX_AVAIL
+                    0x02 | rx_avail
                 }
                 0x08 => self.usb_jtag_int_raw,
                 0x0C => self.usb_jtag_int_raw & self.usb_jtag_int_ena,
                 0x10 => self.usb_jtag_int_ena,
                 _ => 0,
             },
-            // SYSTEM
             0x600C_0000..=0x600C_0FFF => match addr & 0xFFF {
                 0x08 => self.system_cpu_per_conf,
                 0x10 => self.system_perip_clk_en0,
                 0x18 => self.system_perip_rst_en0,
                 _ => 0,
             },
-            // INTERRUPT_MATRIX
             0x600C_2000..=0x600C_2FFF => {
                 let off = addr & 0xFFF;
                 if off < 0x100 {
@@ -460,11 +450,26 @@ impl Esp32C3Peripherals {
                     let line = ((off - 0x118) / 4) as usize;
                     self.cpu_int_prio[line & 31]
                 } else {
-                    let _ = now;
                     0
                 }
             }
             _ => 0,
+        }
+    }
+
+    pub fn read32(&mut self, addr: u32, now: u64) -> u32 {
+        let _ = now;
+        match addr {
+            0x6000_0000..=0x6000_03FF if (addr & 0xFF) == 0x00 => {
+                self.uart0_rx.pop_front().unwrap_or(0) as u32
+            }
+            0x6001_3000..=0x6001_3FFF if (addr & 0xFF) == 0x1C => {
+                self.i2c0_fifo.pop_front().unwrap_or(0) as u32
+            }
+            0x6004_3000..=0x6004_3FFF if (addr & 0xFF) == 0x00 => {
+                self.usb_jtag_rx.pop_front().unwrap_or(0) as u32
+            }
+            _ => self.peek32(addr),
         }
     }
 

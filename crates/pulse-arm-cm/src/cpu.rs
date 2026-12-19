@@ -175,6 +175,10 @@ impl ArmCmMcu {
         if addr >= r_start && addr < r_end {
             return self.sram[(addr - r_start) as usize];
         }
+        if addr >= 0x4000_0000 {
+            let word = self.periph.peek32(addr & !3);
+            return ((word >> ((addr & 3) * 8)) & 0xFF) as u8;
+        }
         0
     }
 

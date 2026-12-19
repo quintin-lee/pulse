@@ -90,6 +90,16 @@ impl SysTick {
         now.saturating_add(cur.saturating_mul(self.div()))
     }
 
+    pub fn peek32(&self, off: u32) -> u32 {
+        match off {
+            0x00 => self.csr,
+            0x04 => self.rvr,
+            0x08 => self.cvr,
+            0x0C => self.calib,
+            _ => 0,
+        }
+    }
+
     pub fn read32(&mut self, off: u32, now: u64) -> u32 {
         let _ = self.sync(now);
         match off {
@@ -783,6 +793,31 @@ impl Usart {
         }
     }
 
+    pub fn peek32(&self, off: u32) -> u32 {
+        let rx_front = self.rx_fifo.front().copied().unwrap_or(0) as u32;
+        match self.variant {
+            Stm32Variant::F0 => match off {
+                0x00 => self.cr1,
+                0x04 => self.cr2,
+                0x08 => self.cr3,
+                0x0C => self.brr,
+                0x1C => self.isr,
+                0x24 => rx_front,
+                _ => 0,
+            },
+            Stm32Variant::F1 => match off {
+                0x00 => self.isr & 0x3FF,
+                0x04 => rx_front,
+                0x08 => self.brr,
+                0x0C => self.cr1,
+                0x10 => self.cr2,
+                0x14 => self.cr3,
+                0x18 => self.gtpr,
+                _ => 0,
+            },
+        }
+    }
+
     pub fn read32(&mut self, off: u32) -> u32 {
         match self.variant {
             Stm32Variant::F0 => match off {
@@ -960,6 +995,25 @@ impl BasicTimer {
             .saturating_mul(div)
             .saturating_sub(self.sub_cycles);
         now.saturating_add(cycles_left.max(1))
+    }
+
+    pub fn peek32(&self, off: u32) -> u32 {
+        match off {
+            0x00 => self.cr1,
+            0x0C => self.dier,
+            0x10 => self.sr,
+            0x18 => self.ccmr1,
+            0x1C => self.ccmr2,
+            0x20 => self.ccer,
+            0x24 => self.cnt,
+            0x28 => self.psc,
+            0x2C => self.arr,
+            0x34 => self.ccr[0],
+            0x38 => self.ccr[1],
+            0x3C => self.ccr[2],
+            0x40 => self.ccr[3],
+            _ => 0,
+        }
     }
 
     pub fn read32(&mut self, off: u32, now: u64, nvic: &mut Nvic) -> u32 {
@@ -1317,6 +1371,33 @@ impl Adc1 {
         ((mv * 4095) / 3300).min(4095)
     }
 
+    pub fn peek32(&self, off: u32) -> u32 {
+        match self.variant {
+            Stm32Variant::F1 => match off {
+                0x00 => self.sr,
+                0x04 => self.cr1,
+                0x08 => self.cr2,
+                0x0C => self.smpr1,
+                0x10 => self.smpr2,
+                0x2C => self.sqr1,
+                0x30 => self.sqr2,
+                0x34 => self.sqr3,
+                0x4C => self.dr,
+                _ => 0,
+            },
+            Stm32Variant::F0 => match off {
+                0x00 => self.sr,
+                0x04 => self.cr1,
+                0x08 => self.cr2,
+                0x0C => self.sqr1,
+                0x14 => self.smpr1,
+                0x28 => self.chselr,
+                0x40 => self.dr,
+                _ => 0,
+            },
+        }
+    }
+
     pub fn read32(&mut self, off: u32) -> u32 {
         match self.variant {
             Stm32Variant::F1 => match off {
@@ -1446,6 +1527,16 @@ impl Spi {
     pub fn inject_rx(&mut self, byte: u8) {
         if self.rx_fifo.len() < 128 {
             self.rx_fifo.push_back(byte);
+        }
+    }
+
+    pub fn peek32(&self, off: u32) -> u32 {
+        match off {
+            0x00 => self.cr1,
+            0x04 => self.cr2,
+            0x08 => self.sr,
+            0x0C => self.rx_data as u32,
+            _ => 0,
         }
     }
 
@@ -1616,6 +1707,45 @@ impl Stm32Peripherals {
             d = d.min(t.next_deadline(now));
         }
         d
+    }
+
+    /// 无副作用只读访问外设寄存器（供调试器 / SVD 视图 / GDB 内存读取使用）
+    pub fn peek32(&self, addr: u32) -> u32 {
+        match addr {
+            0xE000_E010..=0xE000_E01F => self.systick.peek32(addr - 0xE000_E010),
+            0xE000_E100..=0xE000_E4FF => self.nvic.read32(addr - 0xE000_E100),
+            0xE000_ED00..=0xE000_ED3F => self.scb.read32(addr - 0xE000_ED00),
+            0x4002_1000..=0x4002_10FF => self.rcc.read32(addr - 0x4002_1000),
+            0x4002_2000 => self.flash_acr,
+            0x4001_3800..=0x4001_38FF => self.usart[0].peek32(addr - 0x4001_3800),
+            0x4000_4400..=0x4000_44FF => self.usart[1].peek32(addr - 0x4000_4400),
+            0x4000_0000..=0x4000_00FF => self.tim[0].peek32(addr - 0x4000_0000),
+            0x4000_0400..=0x4000_04FF => self.tim[1].peek32(addr - 0x4000_0400),
+            0x4000_5400..=0x4000_54FF => self.i2c1.read32(addr - 0x4000_5400),
+            0x4001_2400..=0x4001_24FF => self.adc1.peek32(addr - 0x4001_2400),
+            0x4001_3000..=0x4001_30FF => self.spi1.peek32(addr - 0x4001_3000),
+            0x4001_0000..=0x4001_001C => self.afio_regs[((addr - 0x4001_0000) >> 2) as usize],
+            0x4001_0400..=0x4001_041C => self.exti.read32(addr - 0x4001_0400),
+            0x4800_0000..=0x4800_00FF if self.variant == Stm32Variant::F0 => {
+                self.gpio[0].read32(addr - 0x4800_0000)
+            }
+            0x4800_0400..=0x4800_04FF if self.variant == Stm32Variant::F0 => {
+                self.gpio[1].read32(addr - 0x4800_0400)
+            }
+            0x4800_0800..=0x4800_08FF if self.variant == Stm32Variant::F0 => {
+                self.gpio[2].read32(addr - 0x4800_0800)
+            }
+            0x4001_0800..=0x4001_08FF if self.variant == Stm32Variant::F1 => {
+                self.gpio[0].read32(addr - 0x4001_0800)
+            }
+            0x4001_0C00..=0x4001_0CFF if self.variant == Stm32Variant::F1 => {
+                self.gpio[1].read32(addr - 0x4001_0C00)
+            }
+            0x4001_1000..=0x4001_10FF if self.variant == Stm32Variant::F1 => {
+                self.gpio[2].read32(addr - 0x4001_1000)
+            }
+            _ => 0,
+        }
     }
 
     pub fn read32(&mut self, addr: u32, now: u64) -> u32 {
