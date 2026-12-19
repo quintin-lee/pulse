@@ -10,7 +10,11 @@ use std::process::{self, Command};
 use pulse51_core::disasm::{disasm_at_for_profile, disasm_window_for_profile};
 use pulse51_core::mcu_profile::PROFILE_GENERIC_8052;
 use pulse51_core::memory::{ACC, B, DPH, DPL, IE, IP, IPH, PCON, PSW, SP};
-use pulse51_core::{find_mcu_profile, EventKind, Mcu, RunStatus, MCU_PROFILES};
+use pulse51_core::wire_v2::{decode_wire_v2, TlvType};
+use pulse51_core::{
+    find_mcu_profile, EventKind, FirmwareImage, Mcu, McuArch, McuProfile, RunStatus, RuntimeEngine,
+    Simulator, MCU_PROFILES,
+};
 
 fn main() {
     let args: Vec<String> = env::args().collect();
@@ -35,8 +39,8 @@ fn main() {
         _ => {
             println!("Usage:");
             println!("  pulse51-cli diff <firmware.c|firmware.ihx> [max_steps]");
-            println!("  pulse51-cli run <fw.c|fw.ihx|fw.ihex> [--mcu ID] [--max-cycles N] [--uart-rx \"...\"]");
-            println!("  pulse51-cli disasm <fw.ihx|fw.ihex> [start_hex] [count] [--mcu ID]");
+            println!("  pulse51-cli run <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--max-cycles N] [--uart-rx \"...\"] [--base-addr HEX]");
+            println!("  pulse51-cli disasm <fw.ihx|fw.elf|fw.bin> [start_hex] [count] [--mcu ID] [--base-addr HEX]");
             println!("  pulse51-cli mcus");
         }
     }
@@ -44,13 +48,15 @@ fn main() {
 
 fn cmd_mcus() {
     println!(
-        "{:<16}  {:<20}  {:<4}  {:<8}  {:<8}  {:<8}",
-        "ID", "NAME", "MODE", "ROM", "IRAM", "XRAM"
+        "{:<18}  {:<9}  {:<6}  {:<32}  {:<4}  {:<8}  {:<8}  {:<8}",
+        "ID", "ARCH", "ENGINE", "NAME", "MODE", "ROM", "IRAM", "XRAM"
     );
     for p in MCU_PROFILES {
         println!(
-            "{:<16}  {:<20}  {:<4}  {:<8}  {:<8}  {:<8}",
+            "{:<18}  {:<9}  {:<6}  {:<32}  {:<4}  {:<8}  {:<8}  {:<8}",
             p.id,
+            p.arch.as_str(),
+            p.runtime_engine.as_str(),
             p.name,
             p.clock_mode.as_str(),
             p.rom_size,
@@ -58,6 +64,77 @@ fn cmd_mcus() {
             p.xram_size
         );
     }
+}
+
+fn parse_hex_u32(raw: &str) -> Result<u32, String> {
+    let trimmed = raw
+        .trim()
+        .strip_prefix("0x")
+        .or_else(|| raw.trim().strip_prefix("0X"))
+        .unwrap_or(raw.trim());
+    u32::from_str_radix(trimmed, 16)
+        .map_err(|_| format!("Invalid hex address: {raw} (expected hex, e.g. 08000000)"))
+}
+
+fn resolve_profile_or_exit(mcu_id: Option<&str>) -> &'static McuProfile {
+    let profile = if let Some(id) = mcu_id {
+        match find_mcu_profile(id) {
+            Some(p) => p,
+            None => {
+                eprintln!("Unknown MCU model: {id} (run `pulse51-cli mcus` to list models)");
+                process::exit(1);
+            }
+        }
+    } else {
+        &PROFILE_GENERIC_8052
+    };
+    if profile.runtime_engine == RuntimeEngine::Qemu {
+        eprintln!(
+            "Model '{}' ({}) requires QEMU runtime and must be run in the desktop app (`apps/desktop`).",
+            profile.name, profile.id
+        );
+        process::exit(1);
+    }
+    profile
+}
+
+fn load_firmware_into_sim(
+    sim: &mut Simulator,
+    path: &Path,
+    profile: &McuProfile,
+    base_addr: Option<u32>,
+) -> Result<usize, String> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if ext == "c" {
+        return Err(format!(
+            "Automatic .c compilation only supports MCS-51 (sdcc); for {} ({}), please pass a compiled .elf, .bin, or .hex file.",
+            profile.name, profile.id
+        ));
+    }
+    let bytes = fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let is_elf = ext == "elf" || bytes.starts_with(b"\x7FELF");
+    if is_elf {
+        return sim
+            .load_firmware(FirmwareImage::Elf(&bytes))
+            .map_err(|e| format!("failed to load ELF: {e}"));
+    }
+    if matches!(ext.as_str(), "hex" | "ihx" | "ihex") {
+        let hex_text =
+            String::from_utf8(bytes).map_err(|e| format!("HEX file is not valid UTF-8: {e}"))?;
+        return sim
+            .load_firmware(FirmwareImage::IntelHex(&hex_text))
+            .map_err(|e| format!("failed to load HEX: {e}"));
+    }
+    let base = base_addr.unwrap_or(profile.flash_base);
+    sim.load_firmware(FirmwareImage::RawBin {
+        data: &bytes,
+        base_addr: base,
+    })
+    .map_err(|e| format!("failed to load BIN @ {base:#010X}: {e}"))
 }
 
 // ---------------------------------------------------------------------------
@@ -149,6 +226,7 @@ fn cmd_run(args: &[String]) {
     let mut mcu_id: Option<String> = None;
     let mut max_cycles: u64 = 10_000_000;
     let mut uart_rx: Option<String> = None;
+    let mut base_addr: Option<u32> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -167,6 +245,20 @@ fn cmd_run(args: &[String]) {
             "--uart-rx" => {
                 i += 1;
                 uart_rx = args.get(i).cloned();
+            }
+            "--base-addr" => {
+                i += 1;
+                let Some(raw) = args.get(i) else {
+                    eprintln!("Missing value for --base-addr");
+                    process::exit(1);
+                };
+                match parse_hex_u32(raw) {
+                    Ok(v) => base_addr = Some(v),
+                    Err(e) => {
+                        eprintln!("{e}");
+                        process::exit(1);
+                    }
+                }
             }
             s if s.starts_with('-') => {
                 eprintln!("Unknown flag: {s}");
@@ -188,11 +280,23 @@ fn cmd_run(args: &[String]) {
         Some(p) => p,
         None => {
             eprintln!(
-                "Usage: pulse51-cli run <fw.c|fw.ihx> [--mcu ID] [--max-cycles N] [--uart-rx \"...\"]"
+                "Usage: pulse51-cli run <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--max-cycles N] [--uart-rx \"...\"] [--base-addr HEX]"
             );
             process::exit(1);
         }
     };
+
+    let profile = resolve_profile_or_exit(mcu_id.as_deref());
+    if profile.arch != McuArch::Mcs51 {
+        cmd_run_multi_arch(
+            Path::new(&fw_path),
+            profile,
+            max_cycles,
+            uart_rx.as_deref(),
+            base_addr,
+        );
+        return;
+    }
 
     let input_path = PathBuf::from(&fw_path);
     let ihx_path = if input_path.extension().and_then(|e| e.to_str()) == Some("c") {
@@ -356,6 +460,201 @@ fn cmd_run(args: &[String]) {
     );
 }
 
+fn cmd_run_multi_arch(
+    fw_path: &Path,
+    profile: &'static McuProfile,
+    max_cycles: u64,
+    uart_rx: Option<&str>,
+    base_addr: Option<u32>,
+) {
+    let mut sim = Simulator::with_profile(profile);
+    let loaded = match load_firmware_into_sim(&mut sim, fw_path, profile, base_addr) {
+        Ok(n) => n,
+        Err(e) => {
+            eprintln!("Error: {e}");
+            process::exit(1);
+        }
+    };
+
+    if let Some(rx_str) = uart_rx {
+        sim.uart_rx_bytes(rx_str.as_bytes());
+    }
+
+    let start = std::time::Instant::now();
+    let mut tx_bytes: Vec<u8> = Vec::new();
+    let mut pin_changes = 0usize;
+    let mut i2c_events = 0usize;
+    let mut pwm_events = 0usize;
+    let mut last_frame = Vec::new();
+
+    let mut cycles_executed = 0u64;
+    let frame_budget: u64 = 100_000;
+    loop {
+        let remaining = max_cycles.saturating_sub(cycles_executed);
+        if remaining == 0 {
+            break;
+        }
+        let budget = cmp::min(frame_budget, remaining);
+        let status = sim.run_frame(budget);
+        let frame = sim.take_frame_v2();
+        if let Ok(dec) = decode_wire_v2(&frame) {
+            for ev in &dec.events {
+                match ev.kind {
+                    EventKind::UartTx => tx_bytes.push((ev.value & 0xFF) as u8),
+                    EventKind::PinChange => pin_changes += 1,
+                    EventKind::I2cTx => i2c_events += 1,
+                    EventKind::PwmDuty => pwm_events += 1,
+                    _ => {}
+                }
+            }
+        }
+        last_frame = frame;
+        cycles_executed += budget;
+
+        if status != 0 {
+            break;
+        }
+
+        // Detect tight while(1) self-branch halt loops
+        let pc = sim.pc();
+        match profile.arch {
+            McuArch::ArmCortexM => {
+                let ins = sim.read_memory(0, pc & !1, 2);
+                if ins.as_slice() == [0xFE, 0xE7] {
+                    break;
+                }
+            }
+            McuArch::Riscv32 => {
+                let ins = sim.read_memory(0, pc, 4);
+                if ins.len() >= 2 && ins[0..2] == [0x01, 0xA0] {
+                    break;
+                }
+                if ins.len() >= 4 && ins[0..4] == [0x6F, 0x00, 0x00, 0x00] {
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if last_frame.is_empty() {
+        last_frame = sim.take_frame_v2();
+    }
+    let elapsed = start.elapsed();
+
+    if !tx_bytes.is_empty() {
+        println!("UART TX ({} bytes):", tx_bytes.len());
+        println!("{}", String::from_utf8_lossy(&tx_bytes));
+    } else {
+        println!("UART TX: (no data)");
+    }
+
+    println!();
+    println!("=== Final State ===");
+    if let Ok(dec) = decode_wire_v2(&last_frame) {
+        let read_u32 = |buf: &[u8], off: usize| -> u32 {
+            u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
+        };
+        let mut gpio_payload: Option<&[u8]> = None;
+        for tlv in &dec.tlvs {
+            match TlvType::from_u8(tlv.raw_type) {
+                Some(TlvType::CoreRegsArmCm) if tlv.payload.len() >= 80 => {
+                    let sp = read_u32(tlv.payload, 13 * 4);
+                    let lr = read_u32(tlv.payload, 14 * 4);
+                    let pc = read_u32(tlv.payload, 15 * 4);
+                    let xpsr = read_u32(tlv.payload, 64);
+                    let msp = read_u32(tlv.payload, 68);
+                    let psp = read_u32(tlv.payload, 72);
+                    let primask = read_u32(tlv.payload, 76);
+                    println!(
+                        "PC={pc:08X}  SP={sp:08X}  LR={lr:08X}  xPSR={xpsr:08X}  MSP={msp:08X}  PSP={psp:08X}  PRIMASK={primask}"
+                    );
+                    for row in 0..3 {
+                        let base = row * 4;
+                        println!(
+                            "R{:<2}={:08X}  R{:<2}={:08X}  R{:<2}={:08X}  R{:<2}={:08X}",
+                            base,
+                            read_u32(tlv.payload, base * 4),
+                            base + 1,
+                            read_u32(tlv.payload, (base + 1) * 4),
+                            base + 2,
+                            read_u32(tlv.payload, (base + 2) * 4),
+                            base + 3,
+                            read_u32(tlv.payload, (base + 3) * 4),
+                        );
+                    }
+                    println!("R12={:08X}", read_u32(tlv.payload, 12 * 4));
+                }
+                Some(TlvType::CoreRegsRiscv32) if tlv.payload.len() >= 144 => {
+                    let pc = read_u32(tlv.payload, 128);
+                    let mstatus = read_u32(tlv.payload, 132);
+                    let mcause = read_u32(tlv.payload, 136);
+                    let mepc = read_u32(tlv.payload, 140);
+                    println!(
+                        "PC={pc:08X}  mstatus={mstatus:08X}  mcause={mcause:08X}  mepc={mepc:08X}"
+                    );
+                    println!(
+                        "ra={:08X}  sp={:08X}  gp={:08X}  tp={:08X}",
+                        read_u32(tlv.payload, 4),
+                        read_u32(tlv.payload, 8),
+                        read_u32(tlv.payload, 12),
+                        read_u32(tlv.payload, 16)
+                    );
+                    println!(
+                        "a0={:08X}  a1={:08X}  a2={:08X}  a3={:08X}  a4={:08X}  a5={:08X}  a6={:08X}  a7={:08X}",
+                        read_u32(tlv.payload, 10 * 4),
+                        read_u32(tlv.payload, 11 * 4),
+                        read_u32(tlv.payload, 12 * 4),
+                        read_u32(tlv.payload, 13 * 4),
+                        read_u32(tlv.payload, 14 * 4),
+                        read_u32(tlv.payload, 15 * 4),
+                        read_u32(tlv.payload, 16 * 4),
+                        read_u32(tlv.payload, 17 * 4),
+                    );
+                }
+                Some(TlvType::GpioSnapshot) if tlv.payload.len() >= 4 => {
+                    gpio_payload = Some(tlv.payload);
+                }
+                _ => {}
+            }
+        }
+
+        if let Some(gp) = gpio_payload {
+            let pin_count = u16::from_le_bytes([gp[0], gp[1]]) as usize;
+            let bank_bytes = pin_count.div_ceil(8);
+            if gp.len() >= 4 + bank_bytes * 2 {
+                println!();
+                println!("=== GPIO Levels ({pin_count} pins) ===");
+                let levels = &gp[4..4 + bank_bytes];
+                let dirs = &gp[4 + bank_bytes..4 + bank_bytes * 2];
+                for bank in 0..bank_bytes {
+                    println!(
+                        "BANK{bank}: levels=0x{:02X}  dirs=0x{:02X}",
+                        levels[bank], dirs[bank]
+                    );
+                }
+            }
+        }
+    } else {
+        println!("PC={:08X}", sim.pc());
+    }
+
+    if pin_changes > 0 || i2c_events > 0 || pwm_events > 0 {
+        println!();
+        println!("Events: PinChange={pin_changes}, I2cTx={i2c_events}, PwmDuty={pwm_events}");
+    }
+
+    println!();
+    println!(
+        "MCU: {} ({}, {}) · Loaded {loaded} bytes, executed {} cycles in {} ms",
+        profile.name,
+        profile.id,
+        profile.clock_mode.as_str(),
+        sim.total_cycles(),
+        elapsed.as_millis()
+    );
+}
+
 // ---------------------------------------------------------------------------
 // disasm sub-command
 // ---------------------------------------------------------------------------
@@ -363,7 +662,9 @@ fn cmd_run(args: &[String]) {
 fn cmd_disasm(args: &[String]) {
     let mut fw_path: Option<String> = None;
     let mut mcu_id: Option<String> = None;
-    let mut start: u16 = 0;
+    let mut base_addr: Option<u32> = None;
+    let mut start: u32 = 0;
+    let mut start_specified = false;
     let mut count: usize = 64;
     let mut positional = 0usize;
 
@@ -376,6 +677,22 @@ fn cmd_disasm(args: &[String]) {
             i += 1;
             continue;
         }
+        if a == "--base-addr" {
+            i += 1;
+            let Some(raw) = args.get(i) else {
+                eprintln!("Missing value for --base-addr");
+                process::exit(1);
+            };
+            match parse_hex_u32(raw) {
+                Ok(v) => base_addr = Some(v),
+                Err(e) => {
+                    eprintln!("{e}");
+                    process::exit(1);
+                }
+            }
+            i += 1;
+            continue;
+        }
         if a.starts_with('-') {
             eprintln!("Unexpected flag: {a}");
             process::exit(1);
@@ -384,10 +701,13 @@ fn cmd_disasm(args: &[String]) {
             0 => {
                 fw_path = Some(a.clone());
             }
-            1 => match u16::from_str_radix(a, 16) {
-                Ok(v) => start = v,
-                Err(_) => {
-                    eprintln!("Invalid start address: {a} (expected hex, e.g. 0080)");
+            1 => match parse_hex_u32(a) {
+                Ok(v) => {
+                    start = v;
+                    start_specified = true;
+                }
+                Err(e) => {
+                    eprintln!("{e}");
                     process::exit(1);
                 }
             },
@@ -403,25 +723,54 @@ fn cmd_disasm(args: &[String]) {
         i += 1;
     }
 
-    let profile = if let Some(id) = mcu_id.as_deref() {
-        match find_mcu_profile(id) {
-            Some(p) => p,
-            None => {
-                eprintln!("Unknown MCU model: {id} (run `pulse51-cli mcus` to list models)");
-                process::exit(1);
-            }
-        }
-    } else {
-        &PROFILE_GENERIC_8052
-    };
+    let profile = resolve_profile_or_exit(mcu_id.as_deref());
 
     let path_str = match fw_path {
         Some(p) => p,
         None => {
-            eprintln!("Usage: pulse51-cli disasm <fw.ihx> [start_hex] [count] [--mcu ID]");
+            eprintln!("Usage: pulse51-cli disasm <fw.ihx|fw.elf|fw.bin> [start_hex] [count] [--mcu ID] [--base-addr HEX]");
             process::exit(1);
         }
     };
+
+    if profile.arch != McuArch::Mcs51 {
+        let mut sim = Simulator::with_profile(profile);
+        if let Err(e) = load_firmware_into_sim(&mut sim, Path::new(&path_str), profile, base_addr) {
+            eprintln!("Error: {e}");
+            process::exit(1);
+        }
+        let start_pc = if start_specified { start } else { sim.pc() };
+        let tsv = sim.disassemble(start_pc, count);
+        println!(
+            "Profile: {} ({}, {})",
+            profile.name,
+            profile.id,
+            profile.arch.as_str()
+        );
+        println!(
+            "{:<10}  {:<12}  {:<12}  {:<22}  TARGET",
+            "ADDR", "BYTES", "MNEMONIC", "OPERANDS"
+        );
+        for line in tsv.lines() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let cols: Vec<&str> = line.split('\t').collect();
+            let addr = cols.first().copied().unwrap_or("");
+            let bytes = cols.get(1).copied().unwrap_or("");
+            let mnem = cols.get(2).copied().unwrap_or("");
+            let ops = cols.get(3).copied().unwrap_or("");
+            let tgt = cols.get(4).copied().unwrap_or("");
+            println!("{addr:<10}  {bytes:<12}  {mnem:<12}  {ops:<22}  {tgt}");
+        }
+        return;
+    }
+
+    if start > 0xFFFF {
+        eprintln!("Invalid 8051 start address: {start:#X} (expected 0000..=FFFF)");
+        process::exit(1);
+    }
+    let start = start as u16;
 
     let hex_text = match fs::read_to_string(&path_str) {
         Ok(t) => t,
