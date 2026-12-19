@@ -1,0 +1,9 @@
+[package]
+name = "pulse-debug"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+pulse-core = { path = "../pulse-core" }
+# 零外部 crate 依赖：手写边界安全的 ELF32 + DWARF .debug_line 解析器
