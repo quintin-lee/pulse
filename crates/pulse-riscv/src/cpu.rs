@@ -492,6 +492,20 @@ impl McuCore for Esp32C3Mcu {
                 let end = off.saturating_add(n).min(self.sram.len());
                 out.extend_from_slice(&self.sram[off..end]);
             }
+        } else if space == 2 {
+            for i in 0..n {
+                let a = addr.wrapping_add(i as u32);
+                let byte = if let Some(off) = flash_offset(a) {
+                    self.flash[off]
+                } else if let Some(off) = sram_offset(a) {
+                    self.sram[off]
+                } else if a >= 0x6000_0000 {
+                    ((self.periph.peek32(a & !3) >> ((a & 3) * 8)) & 0xFF) as u8
+                } else {
+                    0
+                };
+                out.push(byte);
+            }
         }
         out
     }

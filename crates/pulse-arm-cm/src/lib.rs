@@ -762,4 +762,24 @@ mod tests {
         assert_eq!(mcu.bus_read32(0x4001_300C), 0x9E);
         assert_eq!(mcu.bus_read32(0x4001_3008) & 1, 0); // RXNE cleared
     }
+
+    #[test]
+    fn mmio_peek_reads_peripherals_without_side_effects() {
+        let mut mcu = ArmCmMcu::with_profile(&PROFILE_STM32F103C8T6);
+        mcu.set_pin_input(0, pulse_core::arch::PinLevel::Analog(3300));
+        mcu.bus_write32(0x4001_2408, (1 << 22) | 1); // ADC1 SWSTART
+        assert_ne!(mcu.bus_read32(0x4001_2400) & (1 << 1), 0); // EOC set
+
+        let dr_bytes = mcu.read_memory(2, 0x4001_244C, 4);
+        let dr = u32::from_le_bytes(dr_bytes.try_into().unwrap());
+        assert_eq!(dr, 4095);
+        // EOC must still be set after peek!
+        assert_ne!(mcu.bus_read32(0x4001_2400) & (1 << 1), 0);
+
+        mcu.periph.spi1.inject_rx(0x7B);
+        mcu.bus_write32(0x4001_300C, 0x11);
+        let spi_bytes = mcu.read_memory(2, 0x4001_300C, 4);
+        assert_eq!(u32::from_le_bytes(spi_bytes.try_into().unwrap()), 0x7B);
+        assert_ne!(mcu.bus_read32(0x4001_3008) & 1, 0); // RXNE still set
+    }
 }
