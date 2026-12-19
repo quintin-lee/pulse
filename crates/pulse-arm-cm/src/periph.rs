@@ -1583,6 +1583,228 @@ impl Spi {
     }
 }
 
+/// 独立看门狗 IWDG (0x4000_3000..=0x4000_300F)
+#[derive(Debug, Clone)]
+pub struct Iwdg {
+    pub clock_hz: u32,
+    pub pr: u32,
+    pub rlr: u32,
+    pub unlocked: bool,
+    pub started: bool,
+    pub deadline: u64,
+    pub reset_requested: bool,
+}
+
+impl Iwdg {
+    pub fn new(clock_hz: u32) -> Self {
+        Self {
+            clock_hz: clock_hz.max(1),
+            pr: 0,
+            rlr: 0x0FFF,
+            unlocked: false,
+            started: false,
+            deadline: u64::MAX,
+            reset_requested: false,
+        }
+    }
+
+    pub fn reset(&mut self, clock_hz: u32) {
+        *self = Self::new(clock_hz);
+    }
+
+    pub fn set_clock_hz(&mut self, clock_hz: u32) {
+        if clock_hz > 0 {
+            self.clock_hz = clock_hz;
+        }
+    }
+
+    pub fn timeout_cycles(&self) -> u64 {
+        let cycles_per_lsi = (self.clock_hz as u64 / 40_000).max(1);
+        let div = 4u64 << (self.pr & 0x07).min(6);
+        ((self.rlr & 0x0FFF) as u64 + 1)
+            .saturating_mul(div)
+            .saturating_mul(cycles_per_lsi)
+    }
+
+    pub fn peek32(&self, off: u32) -> u32 {
+        match off {
+            0x04 => self.pr,
+            0x08 => self.rlr,
+            0x0C => 0, // SR: PVU/RVU always ready
+            _ => 0,
+        }
+    }
+
+    pub fn read32(&self, off: u32) -> u32 {
+        self.peek32(off)
+    }
+
+    pub fn write32(&mut self, off: u32, val: u32, now: u64) {
+        match off {
+            0x00 => match val & 0xFFFF {
+                0x5555 => self.unlocked = true,
+                0xAAAA => {
+                    self.unlocked = false;
+                    if self.started {
+                        self.deadline = now.saturating_add(self.timeout_cycles());
+                    }
+                }
+                0xCCCC => {
+                    self.unlocked = false;
+                    self.started = true;
+                    self.deadline = now.saturating_add(self.timeout_cycles());
+                }
+                _ => self.unlocked = false,
+            },
+            0x04 if self.unlocked => self.pr = val & 0x07,
+            0x08 if self.unlocked => self.rlr = val & 0x0FFF,
+            _ => {}
+        }
+    }
+
+    pub fn sync(&mut self, now: u64) -> bool {
+        if self.started && now >= self.deadline {
+            self.reset_requested = true;
+            self.deadline = u64::MAX;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn next_deadline(&self, _now: u64) -> u64 {
+        if self.started {
+            self.deadline
+        } else {
+            u64::MAX
+        }
+    }
+
+    pub fn take_reset_requested(&mut self) -> bool {
+        let req = self.reset_requested;
+        self.reset_requested = false;
+        req
+    }
+}
+
+/// DMA1 单通道状态
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DmaChannel {
+    pub ccr: u32,
+    pub cndtr: u32,
+    pub cpar: u32,
+    pub cmar: u32,
+}
+
+/// DMA1 控制器 (0x4002_0000..=0x4002_00FF，F0 为 5 通道 / F1 为 7 通道)
+#[derive(Debug, Clone)]
+pub struct Dma1 {
+    pub variant: Stm32Variant,
+    pub isr: u32,
+    pub channels: [DmaChannel; 7],
+    pending_channel: Option<usize>,
+}
+
+impl Dma1 {
+    pub fn new(variant: Stm32Variant) -> Self {
+        Self {
+            variant,
+            isr: 0,
+            channels: [DmaChannel::default(); 7],
+            pending_channel: None,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::new(self.variant);
+    }
+
+    #[inline]
+    pub fn channel_count(&self) -> usize {
+        if self.variant == Stm32Variant::F1 {
+            7
+        } else {
+            5
+        }
+    }
+
+    pub fn peek32(&self, off: u32) -> u32 {
+        match off {
+            0x00 => self.isr,
+            0x08..=0x90 => {
+                let rel = off - 0x08;
+                let ch = (rel / 0x14) as usize;
+                let reg = rel % 0x14;
+                if ch >= self.channel_count() {
+                    return 0;
+                }
+                match reg {
+                    0x00 => self.channels[ch].ccr,
+                    0x04 => self.channels[ch].cndtr,
+                    0x08 => self.channels[ch].cpar,
+                    0x0C => self.channels[ch].cmar,
+                    _ => 0,
+                }
+            }
+            _ => 0,
+        }
+    }
+
+    pub fn read32(&self, off: u32) -> u32 {
+        self.peek32(off)
+    }
+
+    pub fn write32(&mut self, off: u32, val: u32) {
+        match off {
+            0x04 => self.isr &= !val,
+            0x08..=0x90 => {
+                let rel = off - 0x08;
+                let ch = (rel / 0x14) as usize;
+                let reg = rel % 0x14;
+                if ch >= self.channel_count() {
+                    return;
+                }
+                match reg {
+                    0x00 => {
+                        let prev_ccr = self.channels[ch].ccr;
+                        self.channels[ch].ccr = val;
+                        if (prev_ccr & 1) == 0 && (val & 1) != 0 && self.channels[ch].cndtr > 0 {
+                            self.pending_channel = Some(ch);
+                        }
+                    }
+                    0x04 => self.channels[ch].cndtr = val & 0xFFFF,
+                    0x08 => self.channels[ch].cpar = val,
+                    0x0C => self.channels[ch].cmar = val,
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn take_pending_channel(&mut self) -> Option<usize> {
+        self.pending_channel.take()
+    }
+
+    pub fn complete_channel(&mut self, ch: usize, nvic: &mut Nvic) {
+        if ch >= self.channel_count() {
+            return;
+        }
+        self.isr |= 0x07u32 << (ch * 4);
+        if (self.channels[ch].ccr & (1 << 1)) != 0 {
+            let irq = match self.variant {
+                Stm32Variant::F1 => 11 + ch as u8,
+                Stm32Variant::F0 => match ch {
+                    0 => 9,
+                    1 | 2 => 10,
+                    _ => 11,
+                },
+            };
+            nvic.pend(irq);
+        }
+    }
+}
+
 /// STM32F0 / STM32F1 统一外设总成
 #[derive(Debug, Clone)]
 pub struct Stm32Peripherals {
@@ -1600,6 +1822,8 @@ pub struct Stm32Peripherals {
     pub i2c1: I2c1,
     pub adc1: Adc1,
     pub spi1: Spi,
+    pub iwdg: Iwdg,
+    pub dma1: Dma1,
 }
 
 pub type Stm32F0Peripherals = Stm32Peripherals;
@@ -1637,6 +1861,8 @@ impl Stm32Peripherals {
             i2c1: I2c1::new(variant),
             adc1: Adc1::new(variant),
             spi1: Spi::new(0, spi1_irq),
+            iwdg: Iwdg::new(clock_hz),
+            dma1: Dma1::new(variant),
         }
     }
 
@@ -1660,6 +1886,8 @@ impl Stm32Peripherals {
         self.i2c1.reset();
         self.adc1.reset();
         self.spi1.reset();
+        self.iwdg.reset(clock_hz);
+        self.dma1.reset();
     }
 
     pub fn set_pin_input(
@@ -1699,6 +1927,7 @@ impl Stm32Peripherals {
         for t in &mut self.tim {
             t.sync(now, &mut self.nvic);
         }
+        let _ = self.iwdg.sync(now);
     }
 
     pub fn next_deadline(&self, now: u64) -> u64 {
@@ -1706,7 +1935,7 @@ impl Stm32Peripherals {
         for t in &self.tim {
             d = d.min(t.next_deadline(now));
         }
-        d
+        d.min(self.iwdg.next_deadline(now))
     }
 
     /// 无副作用只读访问外设寄存器（供调试器 / SVD 视图 / GDB 内存读取使用）
@@ -1715,8 +1944,10 @@ impl Stm32Peripherals {
             0xE000_E010..=0xE000_E01F => self.systick.peek32(addr - 0xE000_E010),
             0xE000_E100..=0xE000_E4FF => self.nvic.read32(addr - 0xE000_E100),
             0xE000_ED00..=0xE000_ED3F => self.scb.read32(addr - 0xE000_ED00),
+            0x4002_0000..=0x4002_00FF => self.dma1.peek32(addr - 0x4002_0000),
             0x4002_1000..=0x4002_10FF => self.rcc.read32(addr - 0x4002_1000),
             0x4002_2000 => self.flash_acr,
+            0x4000_3000..=0x4000_300F => self.iwdg.peek32(addr - 0x4000_3000),
             0x4001_3800..=0x4001_38FF => self.usart[0].peek32(addr - 0x4001_3800),
             0x4000_4400..=0x4000_44FF => self.usart[1].peek32(addr - 0x4000_4400),
             0x4000_0000..=0x4000_00FF => self.tim[0].peek32(addr - 0x4000_0000),
@@ -1753,8 +1984,10 @@ impl Stm32Peripherals {
             0xE000_E010..=0xE000_E01F => self.systick.read32(addr - 0xE000_E010, now),
             0xE000_E100..=0xE000_E4FF => self.nvic.read32(addr - 0xE000_E100),
             0xE000_ED00..=0xE000_ED3F => self.scb.read32(addr - 0xE000_ED00),
+            0x4002_0000..=0x4002_00FF => self.dma1.read32(addr - 0x4002_0000),
             0x4002_1000..=0x4002_10FF => self.rcc.read32(addr - 0x4002_1000),
             0x4002_2000 => self.flash_acr,
+            0x4000_3000..=0x4000_300F => self.iwdg.read32(addr - 0x4000_3000),
             0x4001_3800..=0x4001_38FF => self.usart[0].read32(addr - 0x4001_3800),
             0x4000_4400..=0x4000_44FF => self.usart[1].read32(addr - 0x4000_4400),
             0x4000_0000..=0x4000_00FF => {
@@ -1805,8 +2038,10 @@ impl Stm32Peripherals {
             0xE000_E010..=0xE000_E01F => self.systick.write32(addr - 0xE000_E010, val, now),
             0xE000_E100..=0xE000_E4FF => self.nvic.write32(addr - 0xE000_E100, val),
             0xE000_ED00..=0xE000_ED3F => self.scb.write32(addr - 0xE000_ED00, val),
+            0x4002_0000..=0x4002_00FF => self.dma1.write32(addr - 0x4002_0000, val),
             0x4002_1000..=0x4002_10FF => self.rcc.write32(addr - 0x4002_1000, val),
             0x4002_2000 => self.flash_acr = val,
+            0x4000_3000..=0x4000_300F => self.iwdg.write32(addr - 0x4000_3000, val, now),
             0x4001_3800..=0x4001_38FF => self.usart[0].write32(
                 addr - 0x4001_3800,
                 val,

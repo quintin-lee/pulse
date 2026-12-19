@@ -77,6 +77,21 @@ pub struct Esp32C3Peripherals {
     pub ledc_duty: [u32; 6],
     pub ledc_conf0: [u32; 6],
 
+    // SPI2 / GPSPI2 (0x6002_4000)
+    pub spi2_cmd: u32,
+    pub spi2_addr: u32,
+    pub spi2_ctrl: u32,
+    pub spi2_clock: u32,
+    pub spi2_user: u32,
+    pub spi2_user1: u32,
+    pub spi2_user2: u32,
+    pub spi2_ms_dlen: u32,
+    pub spi2_misc: u32,
+    pub spi2_int_ena: u32,
+    pub spi2_int_raw: u32,
+    pub spi2_w: [u32; 16],
+    pub spi2_rx_fifo: VecDeque<u8>,
+
     pub events: Vec<EventV2>,
     pub scheduler: EventScheduler,
 }
@@ -149,6 +164,20 @@ impl Esp32C3Peripherals {
             ledc_duty: [0; 6],
             ledc_conf0: [0; 6],
 
+            spi2_cmd: 0,
+            spi2_addr: 0,
+            spi2_ctrl: 0,
+            spi2_clock: 0,
+            spi2_user: 0,
+            spi2_user1: 0,
+            spi2_user2: 0,
+            spi2_ms_dlen: 0,
+            spi2_misc: 0,
+            spi2_int_ena: 0,
+            spi2_int_raw: 0,
+            spi2_w: [0; 16],
+            spi2_rx_fifo: VecDeque::new(),
+
             events: Vec::new(),
             scheduler: EventScheduler::new(),
         }
@@ -157,6 +186,12 @@ impl Esp32C3Peripherals {
     pub fn push_event(&mut self, ev: EventV2) {
         if self.events.len() < MAX_FRAME_EVENTS_V2 {
             self.events.push(ev);
+        }
+    }
+
+    pub fn inject_spi2_rx(&mut self, byte: u8) {
+        if self.spi2_rx_fifo.len() < 128 {
+            self.spi2_rx_fifo.push_back(byte);
         }
     }
 
@@ -409,6 +444,22 @@ impl Esp32C3Peripherals {
                 0x64 => self.systimer_int_ena,
                 0x68 => self.systimer_int_raw,
                 0x70 => self.systimer_int_raw & self.systimer_int_ena,
+                _ => 0,
+            },
+            0x6002_4000..=0x6002_4FFF => match addr & 0xFFF {
+                0x000 => self.spi2_cmd,
+                0x004 => self.spi2_addr,
+                0x008 => self.spi2_ctrl,
+                0x00C => self.spi2_clock,
+                0x010 => self.spi2_user,
+                0x014 => self.spi2_user1,
+                0x018 => self.spi2_user2,
+                0x01C => self.spi2_ms_dlen,
+                0x020 => self.spi2_misc,
+                0x034 => self.spi2_int_ena,
+                0x03C => self.spi2_int_raw,
+                0x040 => self.spi2_int_raw & self.spi2_int_ena,
+                off @ 0x098..=0x0D4 => self.spi2_w[((off - 0x098) / 4) as usize],
                 _ => 0,
             },
             0x6004_0000..=0x6004_0FFF => {
@@ -678,6 +729,34 @@ impl Esp32C3Peripherals {
                 }
                 _ => {}
             },
+            // SPI2 (GPSPI2)
+            0x6002_4000..=0x6002_4FFF => match addr & 0xFFF {
+                0x000 => {
+                    self.spi2_cmd = val & !(1 << 24);
+                    if (val & (1 << 24)) != 0 {
+                        self.execute_spi2_transfer(cyc_off);
+                    }
+                }
+                0x004 => self.spi2_addr = val,
+                0x008 => self.spi2_ctrl = val,
+                0x00C => self.spi2_clock = val,
+                0x010 => self.spi2_user = val,
+                0x014 => self.spi2_user1 = val,
+                0x018 => self.spi2_user2 = val,
+                0x01C => self.spi2_ms_dlen = val,
+                0x020 => self.spi2_misc = val,
+                0x034 => self.spi2_int_ena = val,
+                0x038 => {
+                    self.spi2_int_raw &= !val;
+                    if (self.spi2_int_raw & (1 << 12)) == 0 {
+                        self.pending_src_mask &= !(1u64 << 19);
+                    }
+                }
+                off @ 0x098..=0x0D4 => {
+                    self.spi2_w[((off - 0x098) / 4) as usize] = val;
+                }
+                _ => {}
+            },
             // USB-Serial/JTAG
             0x6004_3000..=0x6004_3FFF => match addr & 0xFF {
                 0x00 => {
@@ -739,6 +818,37 @@ impl Esp32C3Peripherals {
                     value: u32::from((masked_next & bit) != 0),
                 });
             }
+        }
+    }
+
+    fn execute_spi2_transfer(&mut self, cyc_off: u32) {
+        let byte_len = (((self.spi2_ms_dlen & 0x3_FFFF) + 1).div_ceil(8) as usize).min(64);
+        let do_mosi = (self.spi2_user & (1 << 27)) != 0 || self.spi2_user == 0;
+        let do_miso = (self.spi2_user & (1 << 28)) != 0;
+
+        if do_mosi {
+            for i in 0..byte_len {
+                let word = self.spi2_w[i / 4];
+                let tx_byte = (word >> ((i % 4) * 8)) & 0xFF;
+                self.push_event(EventV2 {
+                    cycle_offset: cyc_off,
+                    kind: EventKind::SpiXfer,
+                    channel: 2,
+                    pin_or_sub: 0,
+                    value: tx_byte,
+                });
+            }
+        }
+        if do_miso {
+            for i in 0..byte_len {
+                let rx_byte = self.spi2_rx_fifo.pop_front().unwrap_or(0xFF) as u32;
+                let shift = (i % 4) * 8;
+                self.spi2_w[i / 4] = (self.spi2_w[i / 4] & !(0xFF << shift)) | (rx_byte << shift);
+            }
+        }
+        self.spi2_int_raw |= 1 << 12; // TRANS_DONE_INT_RAW
+        if (self.spi2_int_ena & (1 << 12)) != 0 {
+            self.pending_src_mask |= 1u64 << 19; // SPI2_INTR_2
         }
     }
 }

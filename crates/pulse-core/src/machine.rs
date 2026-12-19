@@ -12,6 +12,21 @@ pub enum RunStatus {
     Halted,
 }
 
+/// 硬件数据观察点类型（对应 GDB RSP Z2/Z3/Z4）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WatchpointKind {
+    Write,
+    Read,
+    Access,
+}
+
+/// 命中的数据观察点信息
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WatchpointHit {
+    pub kind: WatchpointKind,
+    pub addr: u32,
+}
+
 impl RunStatus {
     pub const fn as_status_byte(&self) -> u8 {
         match self {
@@ -46,6 +61,18 @@ pub trait McuCore: Send {
     fn step_source(&mut self, dbg: &DebugMap, mode: SourceStepMode, max_ins: usize) -> RunStatus;
     fn set_breakpoint(&mut self, addr: u32, enabled: bool);
     fn has_breakpoint(&self, addr: u32) -> bool;
+    fn set_watchpoint(
+        &mut self,
+        _addr: u32,
+        _len: u32,
+        _kind: WatchpointKind,
+        _enabled: bool,
+    ) -> bool {
+        false
+    }
+    fn take_watchpoint_hit(&mut self) -> Option<WatchpointHit> {
+        None
+    }
 
     /// 兼容 8051 端口式外部电平输入；32 位核可使用 `set_pin_input`
     fn set_port_external_in(&mut self, port: u8, value: u8);
@@ -104,6 +131,18 @@ pub trait SimSession: Send {
     fn toggle_source_breakpoint(&mut self, file: &str, line: u32, enabled: bool) -> Option<u32>;
     fn get_globals_tsv(&self) -> String;
     fn set_breakpoint(&mut self, addr: u32, enabled: bool);
+    fn set_watchpoint(
+        &mut self,
+        _addr: u32,
+        _len: u32,
+        _kind: WatchpointKind,
+        _enabled: bool,
+    ) -> bool {
+        false
+    }
+    fn take_watchpoint_hit(&mut self) -> Option<WatchpointHit> {
+        None
+    }
     fn set_port_external_in(&mut self, port: u8, value: u8);
     fn set_port_keypad_mask(&mut self, port: u8, mask: u16);
     fn set_pin_input(&mut self, pin_id: u16, level: PinLevel);
