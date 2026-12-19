@@ -1,3 +1,4 @@
+mod gdb_server;
 mod toolchain;
 
 use std::ops::{Deref, DerefMut};
@@ -19,6 +20,7 @@ use tauri::ipc::Response;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
+use gdb_server::{start_gdb_server, stop_gdb_server, GdbServerHandle, GdbServerStatusDto};
 use toolchain::{
     compile_c_for_profile, detect_toolchains, resolve_safe_source_file,
     toolchain_label_for_profile, CompiledArtifact, ToolchainInfoDto,
@@ -26,7 +28,7 @@ use toolchain::{
 #[cfg(test)]
 use toolchain::{compile_with_sdcc_artifact, run_command_with_timeout};
 
-enum ActiveSession {
+pub(crate) enum ActiveSession {
     Native(Simulator),
     Qemu(Box<QemuSession>),
 }
@@ -51,16 +53,17 @@ impl DerefMut for ActiveSession {
     }
 }
 
-struct SimInner {
-    sim: ActiveSession,
+pub(crate) struct SimInner {
+    pub(crate) sim: ActiveSession,
     /// 最近一次编译的 C 源文件（用于定位 .cdb 中引用的源码）
-    c_source: Option<PathBuf>,
-    qemu_custom_path: Option<PathBuf>,
+    pub(crate) c_source: Option<PathBuf>,
+    pub(crate) qemu_custom_path: Option<PathBuf>,
 }
 
 pub struct SimState {
     inner: Arc<Mutex<SimInner>>,
     watcher: Mutex<Option<RecommendedWatcher>>,
+    gdb_server: Mutex<Option<GdbServerHandle>>,
 }
 
 impl SimState {
@@ -72,6 +75,7 @@ impl SimState {
                 qemu_custom_path: None,
             })),
             watcher: Mutex::new(None),
+            gdb_server: Mutex::new(None),
         }
     }
 }
@@ -846,6 +850,59 @@ fn sim_load_cdb(cdb: String, state: State<'_, SimState>) {
     guard.sim.load_cdb(&cdb);
 }
 
+fn idle_gdb_status(state: &SimState, port: u16) -> GdbServerStatusDto {
+    let arch = state
+        .inner
+        .lock()
+        .unwrap()
+        .sim
+        .profile()
+        .arch
+        .as_str()
+        .to_string();
+    GdbServerStatusDto {
+        running: false,
+        port,
+        address: format!("127.0.0.1:{port}"),
+        arch,
+        client_connected: false,
+    }
+}
+
+/// 启动本地 GDB RSP Server（默认端口 3333，供 VS Code Cortex-Debug / gdb-multiarch 连接）
+#[tauri::command]
+fn sim_gdb_server_start(
+    port: Option<u16>,
+    state: State<'_, SimState>,
+) -> Result<GdbServerStatusDto, String> {
+    let mut slot = state.gdb_server.lock().unwrap();
+    stop_gdb_server(&mut slot);
+    let handle = start_gdb_server(Arc::clone(&state.inner), port.unwrap_or(3333))?;
+    let status = handle.status();
+    *slot = Some(handle);
+    Ok(status)
+}
+
+/// 停止本地 GDB RSP Server
+#[tauri::command]
+fn sim_gdb_server_stop(state: State<'_, SimState>) -> GdbServerStatusDto {
+    let mut slot = state.gdb_server.lock().unwrap();
+    let prev_port = slot.as_ref().map(|h| h.port).unwrap_or(3333);
+    stop_gdb_server(&mut slot);
+    idle_gdb_status(&state, prev_port)
+}
+
+/// 查询本地 GDB RSP Server 当前运行状态
+#[tauri::command]
+fn sim_gdb_server_status(state: State<'_, SimState>) -> GdbServerStatusDto {
+    let slot = state.gdb_server.lock().unwrap();
+    if let Some(handle) = slot.as_ref() {
+        handle.status()
+    } else {
+        idle_gdb_status(&state, 3333)
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -890,12 +947,18 @@ pub fn run() {
             sim_wifi_control,
             sim_qemu_status,
             sim_set_qemu_path,
+            sim_gdb_server_start,
+            sim_gdb_server_stop,
+            sim_gdb_server_status,
         ])
         .build(tauri::generate_context!())
         .expect("构建 Pulse51 桌面端失败")
         .run(|app_handle, event| {
             if let tauri::RunEvent::Exit = event {
                 if let Some(st) = app_handle.try_state::<SimState>() {
+                    if let Ok(mut slot) = st.gdb_server.lock() {
+                        stop_gdb_server(&mut slot);
+                    }
                     if let Ok(mut guard) = st.inner.lock() {
                         guard.sim = ActiveSession::Native(Simulator::new());
                     }
