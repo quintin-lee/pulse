@@ -6,3 +6,4 @@ apps/dist/
 apps/*/dist/
 apps/web/src/wasm/
 .pulse51-build/
+local/

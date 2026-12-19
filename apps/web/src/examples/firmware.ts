@@ -1,5 +1,5 @@
-// 内置 21 个经典示例固件元数据（二进制 / .cdb / 源码改用 Vite 惰性分包按需加载，显著降低首屏主包体积）
-// 重新生成 8051 产物: mkdir -p /tmp/pulse51-examples-build && for f in blink_led seven_seg_counter lcd1602_hello uart_echo_keypad int0_button buzzer_melody dip_switch_logic lcd1602_marquee_cgram timer2_uart_idle stc12_1t_pwm_wdt led_matrix_scroll hc595_marquee stepper_control rgb_motor_pwm encoder_counter ds18b20_thermometer at24c02_boot_counter ds1302_clock; do sdcc -mmcs51 --debug --model-small --out-fmt-ihx -o /tmp/pulse51-examples-build/${f}.ihx apps/web/src/examples/src/${f}.c && cp /tmp/pulse51-examples-build/${f}.ihx /tmp/pulse51-examples-build/${f}.cdb apps/web/src/examples/bin/; done
+// 内置 22 个经典示例固件元数据（二进制 / .cdb / 源码改用 Vite 惰性分包按需加载，显著降低首屏主包体积）
+// 重新生成 8051 产物: mkdir -p /tmp/pulse51-examples-build && for f in blink_led seven_seg_counter lcd1602_hello uart_echo_keypad int0_button buzzer_melody dip_switch_logic lcd1602_marquee_cgram timer2_uart_idle stc12_1t_pwm_wdt led_matrix_scroll hc595_marquee stepper_control rgb_motor_pwm encoder_counter ds18b20_thermometer at24c02_boot_counter ds1302_clock ucos8051; do sdcc -mmcs51 --debug --model-small --out-fmt-ihx -o /tmp/pulse51-examples-build/${f}.ihx apps/web/src/examples/src/${f}.c && cp /tmp/pulse51-examples-build/${f}.ihx /tmp/pulse51-examples-build/${f}.cdb apps/web/src/examples/bin/; done
 
 const RAW_BIN_LOADERS = import.meta.glob<string>("./bin/*", {
   query: "?raw",
@@ -231,6 +231,14 @@ export const EXAMPLE_FIRMWARE: ExampleFirmwareMeta[] = [
     description: "三线突发读时钟寄存器并在 LCD/串口输出日期时间，RAM[0] 记录复位次数，按 K1 切换 12/24 小时制",
     recommendedBoard: "sensor-lab",
     sourceFile: "ds1302_clock.c",
+  },
+  {
+    id: "ucos8051-os",
+    name: "uCos/8051 微型操作系统",
+    category: "进阶硬件",
+    description: "8051 微型 RTOS：Timer0 100ms 系统节拍 + 静态任务表轮转调度 + 字符邮箱 + 空闲 PCON.IDL 休眠；P1 流水灯、LCD 显示内核 tick、键盘按键经邮箱输出串口",
+    recommendedBoard: "classic-stc89c52",
+    sourceFile: "ucos8051.c",
   },
   {
     id: "stm32f030-blink-uart",

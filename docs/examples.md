@@ -59,15 +59,15 @@ python3 examples/firmware/gen_marquee_uart.py
 
 ## Web / 桌面端内置示例固件 (`apps/web/src/examples/`)
 
-Web 与桌面应用工具栏的“选择示例固件 (21)”分组下拉菜单内置了 **21 个**可直接体验的示例：
+Web 与桌面应用工具栏的“选择示例固件 (22)”分组下拉菜单内置了 **22 个**可直接体验的示例：
 
-### 8051 C 语言示例（18 个，含 `.ihx` 与 `.cdb` 源码调试映射）
+### 8051 C 语言示例（19 个，含 `.ihx` 与 `.cdb` 源码调试映射）
 
 选中后自动载入固件、推荐板卡、C 源码全文与 Watch 全局变量表，可直接在右侧“源码”标签页中单步调试、编辑重编译与设断点：
 
 - **基础入门**：`blink_led.c`（P1 流水灯）、`seven_seg_counter.c`（4 位数码管计数器）、`lcd1602_hello.c`（LCD1602 文字 + 动态计数）
 - **外设交互**：`int0_button.c`（INT0 按键触发 + 数码管计数）、`dip_switch_logic.c`（拨码开关控制与进制显示）、`uart_echo_keypad.c`（UART 回显 + 键盘扫描）、`buzzer_melody.c`（蜂鸣器音乐盒《小星星》）、`lcd1602_marquee_cgram.c`（LCD1602 自定义字符 + 滚屏）
-- **进阶硬件**：`timer2_uart_idle.c`（Timer 2 串口 9600bps + PCON 空闲唤醒）、`stc12_1t_pwm_wdt.c`（STC12 1T 呼吸灯 PWM + 看门狗复位保护，推荐板卡 `stc12-1t-lab`）
+- **进阶硬件**：`timer2_uart_idle.c`（Timer 2 串口 9600bps + PCON 空闲唤醒）、`stc12_1t_pwm_wdt.c`（STC12 1T 呼吸灯 PWM + 看门狗复位保护，推荐板卡 `stc12-1t-lab`）、`ucos8051.c`（uCos/8051 微型 RTOS：Timer0 100ms 系统节拍 + 静态任务表轮转调度 + 字符邮箱 + 空闲 PCON.IDL 休眠）
 - **显示与电机**：`led_matrix_scroll.c`（8×8 点阵动态扫描滚动字幕 + 心跳动画，推荐板卡 `display-lab`）、`hc595_marquee.c`（74HC595 三线扩展 8 路流水灯，推荐板卡 `display-lab`）、`stepper_control.c`（28BYJ-48 + ULN2003 步进电机 8 拍正反转与调速，推荐板卡 `motor-lab`）、`rgb_motor_pwm.c`（软件 32 级 PWM 驱动 RGB 色环渐变 + 直流电机调速，推荐板卡 `motor-lab`）、`encoder_counter.c`（EC11 旋转编码器 INT0 正交计数与按压清零，推荐板卡 `motor-lab`）
 - **总线传感器**：`ds18b20_thermometer.c`（DS18B20 1-Wire 单总线温度计与 ROM/Scratchpad CRC8 校验，推荐板卡 `sensor-lab`）、`at24c02_boot_counter.c`（AT24C02 I2C EEPROM 开机计数持久化与页写校验，推荐板卡 `sensor-lab`）、`ds1302_clock.c`（DS1302 三线实时时钟突发读、RAM 计数与 12/24 小时制切换，推荐板卡 `sensor-lab`）
 
