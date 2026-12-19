@@ -74,6 +74,9 @@ apps/desktop/
 | `sim_compile_and_load_c` | `{ cPath }` → `CompileResult` | 编译结果（含输出路径、`cdbLoaded`、`toolchain`、编译器 `log`） | 按当前激活 MCU 架构调用 `sdcc`（8051）/ `arm-none-eabi-gcc`（STM32）/ `riscv32-gcc`（ESP32-C3）编译 `.c` 并自动加载 `.ihx+.cdb` 或 `.elf`（含 DWARF 调试映射） |
 | `sim_save_and_compile_c` | `{ fileName, content, filePath }` → `CompileResult` | 编译结果（含编译器 `log` 与 `toolchain`） | 将内置编辑器中的 C 源码写盘（未传 `filePath` 时安全写入临时 `pulse51-scratch` 目录）并立即调用当前架构编译器编译加载 |
 | `sim_detect_toolchains` | `{}` → `Vec<ToolchainInfoDto>` | 各架构编译器可用性与版本 | 探测宿主机 `sdcc`、`arm-none-eabi-gcc` 与 `riscv32-esp-elf-gcc` / `riscv32-unknown-elf-gcc` 安装状态 |
+| `sim_gdb_server_start` | `{ port?: u16 }` → `GdbServerStatusDto` | 服务地址、端口与架构 | 在 `127.0.0.1` 启动本地 GDB RSP Server（默认 `3333`，支持 8051 / STM32 / ESP32-C3） |
+| `sim_gdb_server_stop` | `{}` → `GdbServerStatusDto` | 停服后的状态 | 停止本地 GDB RSP Server |
+| `sim_gdb_server_status` | `{}` → `GdbServerStatusDto` | 当前运行与连接状态 | 查询本地 GDB RSP Server 状态 |
 | `sim_toggle_source_breakpoint` | `{ file, line, enabled }` → `Option<u16>` | 实际绑定的 ROM 地址 | 点击 C 源码行号设置/取消源码断点 |
 | `sim_lookup_pc` | `{ pc: u16 }` → `Option<SourceLocDto>` | C 源码位置 | PC 反查 C 源码文件与行号 |
 | `sim_step_source` | `{ mode: String }` → `Response(ArrayBuffer)` | 二进制帧 | C 源码级单步 (into/over/out) |

@@ -57,6 +57,14 @@ export interface WifiControlResponse {
   activeForwards: string[];
 }
 
+export interface GdbServerStatus {
+  running: boolean;
+  port: number;
+  address: string;
+  arch: string;
+  clientConnected: boolean;
+}
+
 export interface QemuRuntimeStatus {
   installed: boolean;
   xtensaPath: string | null;
@@ -97,12 +105,15 @@ export interface SimulatorBackend {
   compileAndLoadC?(cPath: string): Promise<CompileResult>;
   saveAndCompileC?(fileName: string, content: string, filePath?: string | null): Promise<CompileResult>;
   detectToolchains?(): Promise<ToolchainInfo[]>;
+  startGdbServer?(port?: number): Promise<GdbServerStatus>;
+  stopGdbServer?(): Promise<GdbServerStatus>;
+  getGdbServerStatus?(): Promise<GdbServerStatus>;
   getDebugInfo?(): Promise<DebugInfo>;
   readBoardJson?(path: string): Promise<string>;
   /** 反汇编 start_pc 开始的 count 条指令，返回 TSV 文本（reqId 并发安全） */
   disassemble(startPc: number, count: number): Promise<string>;
-  /** 读取 ROM(0) / XRAM(1) 区域，供内存查看器使用 */
-  readMemory(space: 0 | 1, addr: number, len: number): Promise<Uint8Array>;
+  /** 读取 ROM/Flash(0) / XRAM/SRAM(1) / 物理总线及MMIO(2) 指定区域 */
+  readMemory(space: 0 | 1 | 2, addr: number, len: number): Promise<Uint8Array>;
   /** 暂停态调试改值：写 IRAM(0) / SFR(1) / XRAM(2) / PC(3) */
   writeRegisterOrMem(space: 0 | 1 | 2 | 3, addr: number, value: number): void;
   /** 加载 .cdb 调试信息（Web 端拖入，Tauri 端由 sim_compile_and_load_c 完成） */

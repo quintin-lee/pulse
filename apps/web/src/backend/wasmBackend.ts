@@ -361,8 +361,8 @@ export class WasmSimulatorBackend {
     );
   }
 
-  /** 读取 ROM(0) / XRAM(1) 指定区域，供内存查看器使用 */
-  public readMemory(space: 0 | 1, addr: number, len: number): Promise<Uint8Array> {
+  /** 读取 ROM/Flash(0) / XRAM/SRAM(1) / 物理总线及MMIO(2) 指定区域 */
+  public readMemory(space: 0 | 1 | 2, addr: number, len: number): Promise<Uint8Array> {
     return this.withReq(
       "readMemory",
       (reqId) => ({ type: "readMemory", space, addr, len, reqId }),
