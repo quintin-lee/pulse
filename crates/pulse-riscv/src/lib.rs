@@ -353,4 +353,34 @@ mod tests {
         mcu.bus_write32(0x6002_4038, 1 << 12);
         assert_eq!(mcu.periph.highest_pending_cpu_irq(), None);
     }
+
+    #[test]
+    fn esp32c3_i2c0_bidirectional_at24c02_and_lm75_readback() {
+        let mut mcu = Esp32C3Mcu::new();
+        // Write AT24C02 @0x50 word 0x20 = [0x42, 0x99]
+        mcu.bus_write32(0x6001_30F8, 0x50);
+        mcu.bus_write32(0x6001_301C, 0x20);
+        mcu.bus_write32(0x6001_301C, 0x42);
+        mcu.bus_write32(0x6001_301C, 0x99);
+        mcu.bus_write32(0x6001_3004, 1 << 5); // TRANS_START
+
+        // Reset MCU and read back persisted EEPROM bytes
+        mcu.reset();
+        mcu.bus_write32(0x6001_30F8, 0x50);
+        mcu.bus_write32(0x6001_301C, 0x20); // set pointer
+        mcu.bus_write32(0x6001_3058, (3 << 11) | 2); // CMD0 = READ 2 bytes
+        mcu.bus_write32(0x6001_3004, 1 << 5); // TRANS_START
+        assert_ne!(mcu.bus_read32(0x6001_3058) & (1 << 31), 0); // COMMAND_DONE
+        assert_eq!(mcu.bus_read32(0x6001_301C), 0x42);
+        assert_eq!(mcu.bus_read32(0x6001_301C), 0x99);
+
+        // Read LM75 @0x48 temperature (+25.5C -> 0x19, 0x80)
+        mcu.periph.i2c0_bus.temp_sensor.temp_mc = 25_500;
+        mcu.bus_write32(0x6001_30F8, 0x48);
+        mcu.bus_write32(0x6001_301C, 0x00);
+        mcu.bus_write32(0x6001_3058, (3 << 11) | 2);
+        mcu.bus_write32(0x6001_3004, 1 << 5);
+        assert_eq!(mcu.bus_read32(0x6001_301C), 0x19);
+        assert_eq!(mcu.bus_read32(0x6001_301C), 0x80);
+    }
 }

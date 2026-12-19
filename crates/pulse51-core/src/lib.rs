@@ -5,12 +5,13 @@ pub use pulse_core::bus;
 pub use pulse_core::debug_map;
 pub use pulse_core::events;
 pub use pulse_core::firmware as loader;
+pub use pulse_core::i2c_bus;
 pub use pulse_core::scheduler;
 pub use pulse_core::wire as wire_v2;
 pub use pulse_mcs51::{cpu, disasm, interrupt, memory, opcodes, timers, uart, wire};
 
 pub use cpu::Mcu;
-pub use debug_map::{DebugMap, GlobalVar, MemSpace, SourceLoc, SourceStepMode};
+pub use debug_map::{DebugMap, FuncSymbol, GlobalVar, MemSpace, SourceLoc, SourceStepMode};
 pub use events::{EventKind, EventV2, SimEvent};
 pub use loader::{FirmwareError, FirmwareImage, HexError};
 pub use machine::{
