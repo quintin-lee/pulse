@@ -497,9 +497,6 @@ impl McuCore for ArmCmMcu {
 
     fn set_port_external_in(&mut self, port: u8, value: u8) {
         let bank = port as usize;
-        if bank >= self.periph.gpio.len() {
-            return;
-        }
         let off = self.cycle_offset();
         for bit in 0..8u8 {
             let level = if (value & (1 << bit)) != 0 {
@@ -507,7 +504,8 @@ impl McuCore for ArmCmMcu {
             } else {
                 PinLevel::Low
             };
-            self.periph.gpio[bank].set_pin_input(bit, level, &mut self.events, off);
+            self.periph
+                .set_pin_input(bank, bit, level, &mut self.events, off);
         }
     }
 
@@ -516,10 +514,9 @@ impl McuCore for ArmCmMcu {
     fn set_pin_input(&mut self, pin_id: u16, level: PinLevel) {
         let bank = (pin_id / 16) as usize;
         let bit = (pin_id % 16) as u8;
-        if bank < self.periph.gpio.len() {
-            let off = self.cycle_offset();
-            self.periph.gpio[bank].set_pin_input(bit, level, &mut self.events, off);
-        }
+        let off = self.cycle_offset();
+        self.periph
+            .set_pin_input(bank, bit, level, &mut self.events, off);
     }
 
     fn uart_inject_rx(&mut self, byte: u8) -> bool {
