@@ -205,4 +205,100 @@ mod tests {
         elf[24..28].copy_from_slice(&0x4200_0000u32.to_le_bytes());
         assert!(mcu.load_firmware(FirmwareImage::Elf(&elf)).is_ok());
     }
+
+    #[test]
+    fn interrupt_matrix_picks_highest_priority_line() {
+        let mut mcu = Esp32C3Mcu::new();
+        // Map src 16 (GPIO) -> line 2 (prio 2), src 32 (TIMG0) -> line 5 (prio 9)
+        mcu.bus_write32(0x600C_2000 + 16 * 4, 2);
+        mcu.bus_write32(0x600C_2000 + 32 * 4, 5);
+        mcu.bus_write32(0x600C_2000 + 0x104, (1 << 2) | (1 << 5));
+        mcu.bus_write32(0x600C_2000 + 0x118 + 2 * 4, 2);
+        mcu.bus_write32(0x600C_2000 + 0x118 + 5 * 4, 9);
+
+        // Arm both GPIO2 rising edge and TIMG0 alarm
+        mcu.bus_write32(0x6000_4074 + 2 * 4, 1 << 7 | (1 << 13)); // GPIO2 rising + INT_ENA
+        mcu.set_pin_input(2, pulse_core::arch::PinLevel::Low);
+        mcu.set_pin_input(2, pulse_core::arch::PinLevel::High);
+
+        mcu.bus_write32(0x6001_F070, 1); // TIMG0 INT_ENA
+        mcu.bus_write32(0x6001_F010, 5); // alarm = 5 ticks
+        mcu.bus_write32(0x6001_F000, (1 << 31) | (1 << 30) | (2 << 13) | (1 << 10)); // EN|INC|DIV=2|ALARM_EN
+        mcu.periph.sync_to_cycle(100, 0);
+
+        assert_eq!(mcu.periph.highest_pending_cpu_irq(), Some(5));
+
+        // Priority 0 disables line 5 -> falls back to line 2
+        mcu.bus_write32(0x600C_2000 + 0x118 + 5 * 4, 0);
+        assert_eq!(mcu.periph.highest_pending_cpu_irq(), Some(2));
+    }
+
+    #[test]
+    fn timg0_alarm_fires_and_triggers_cpu_irq() {
+        let mut isr = Vec::new();
+        // CSRRS x10, mcause, x0 ; LUI x5, 0x6001F ; ADDI x6, x0, 1 ; SW x6, +0x7C(x5) ; MRET
+        emit32(&mut isr, 0x3420_2573);
+        emit32(&mut isr, u_type(0x6001_F000, 5, 0x37));
+        emit32(&mut isr, i_type(1, 0, 0, 6, 0x13));
+        emit32(&mut isr, s_type(0x7C, 6, 5, 2));
+        emit32(&mut isr, 0x3020_0073);
+
+        let mut main_code = Vec::new();
+        emit32(&mut main_code, u_type(0x4200_0000, 5, 0x37));
+        emit32(&mut main_code, i_type(0x200, 5, 0, 5, 0x13));
+        emit32(&mut main_code, (0x305 << 20) | (5 << 15) | (1 << 12) | 0x73); // mtvec = 0x4200_0200
+        emit32(&mut main_code, u_type(0x600C_2000, 5, 0x37));
+        emit32(&mut main_code, i_type(3, 0, 0, 6, 0x13));
+        emit32(&mut main_code, s_type(32 * 4, 6, 5, 2)); // src 32 -> line 3
+        emit32(&mut main_code, i_type(1 << 3, 0, 0, 6, 0x13));
+        emit32(&mut main_code, s_type(0x104, 6, 5, 2)); // cpu_int_enable = bit 3
+        emit32(
+            &mut main_code,
+            (0x300 << 20) | (0x08 << 15) | (6 << 12) | 0x73,
+        ); // mstatus.MIE = 1
+        emit32(&mut main_code, 0x1050_0073); // WFI
+        emit16(&mut main_code, 0x9002); // C.EBREAK
+
+        let mut mcu = Esp32C3Mcu::new();
+        let mut esp_img = vec![0u8; 24];
+        esp_img[0] = 0xE9;
+        esp_img[1] = 2;
+        esp_img[4..8].copy_from_slice(&0x4200_0000u32.to_le_bytes());
+        esp_img.extend_from_slice(&0x4200_0000u32.to_le_bytes());
+        esp_img.extend_from_slice(&(main_code.len() as u32).to_le_bytes());
+        esp_img.extend_from_slice(&main_code);
+        esp_img.extend_from_slice(&0x4200_0200u32.to_le_bytes());
+        esp_img.extend_from_slice(&(isr.len() as u32).to_le_bytes());
+        esp_img.extend_from_slice(&isr);
+        mcu.load_firmware(FirmwareImage::EspFlashImage(&esp_img))
+            .unwrap();
+
+        mcu.bus_write32(0x6001_F070, 1); // INT_ENA
+        mcu.bus_write32(0x6001_F010, 25); // alarm = 25 ticks -> 100 cycles
+        mcu.bus_write32(0x6001_F000, (1 << 31) | (1 << 30) | (2 << 13) | (1 << 10));
+        let st = mcu.run_cycles(500);
+        assert!(matches!(st, RunStatus::BreakpointHit(_)));
+        assert_eq!(mcu.regs.reg(10), 0x8000_0003);
+        assert_eq!(mcu.bus_read32(0x6001_F074) & 1, 0);
+    }
+
+    #[test]
+    fn gpio_edge_interrupt_sets_status_and_triggers_irq() {
+        let mut mcu = Esp32C3Mcu::new();
+        mcu.bus_write32(0x600C_2000 + 16 * 4, 4); // src 16 (GPIO) -> line 4
+        mcu.bus_write32(0x600C_2000 + 0x104, 1 << 4);
+        mcu.bus_write32(0x6000_4074 + 5 * 4, (2 << 7) | (1 << 13)); // GPIO5 falling edge + int_ena
+
+        mcu.set_pin_input(5, pulse_core::arch::PinLevel::High);
+        assert_eq!(mcu.bus_read32(0x6000_4044), 0);
+
+        mcu.set_pin_input(5, pulse_core::arch::PinLevel::Low);
+        assert_ne!(mcu.bus_read32(0x6000_4044) & (1 << 5), 0);
+        assert_eq!(mcu.periph.highest_pending_cpu_irq(), Some(4));
+
+        // Clear via W1TC
+        mcu.bus_write32(0x6000_404C, 1 << 5);
+        assert_eq!(mcu.bus_read32(0x6000_4044), 0);
+        assert_eq!(mcu.periph.highest_pending_cpu_irq(), None);
+    }
 }

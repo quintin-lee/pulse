@@ -13,6 +13,8 @@ pub struct Esp32C3Peripherals {
     pub gpio_out: u32,
     pub gpio_enable: u32,
     pub gpio_ext_in: u32,
+    pub gpio_status: u32,
+    pub gpio_pin_cfg: [u32; ESP32C3_PIN_COUNT],
     pub gpio_func_in_sel: [u32; 128],
     pub gpio_func_out_sel: [u32; ESP32C3_PIN_COUNT],
     pub analog_mv: [u16; ESP32C3_PIN_COUNT],
@@ -43,6 +45,10 @@ pub struct Esp32C3Peripherals {
     pub timg0_config: u32,
     pub timg0_latched: u64,
     pub timg0_alarm: u64,
+    pub timg0_load: u64,
+    timg0_base_cycle: u64,
+    timg0_base_ticks: u64,
+    timg0_next_cycle: u64,
     pub timg0_wdt_config0: u32,
     pub timg0_wdt_protect: u32,
     pub timg0_int_ena: u32,
@@ -87,6 +93,8 @@ impl Esp32C3Peripherals {
             gpio_out: 0,
             gpio_enable: 0,
             gpio_ext_in: 0x003F_FFFF,
+            gpio_status: 0,
+            gpio_pin_cfg: [0; ESP32C3_PIN_COUNT],
             gpio_func_in_sel: [0; 128],
             gpio_func_out_sel: [0x80; ESP32C3_PIN_COUNT],
             analog_mv: [1650; ESP32C3_PIN_COUNT],
@@ -113,6 +121,10 @@ impl Esp32C3Peripherals {
             timg0_config: 0,
             timg0_latched: 0,
             timg0_alarm: 0,
+            timg0_load: 0,
+            timg0_base_cycle: 0,
+            timg0_base_ticks: 0,
+            timg0_next_cycle: u64::MAX,
             timg0_wdt_config0: 0,
             timg0_wdt_protect: WDT_UNLOCK_KEY,
             timg0_int_ena: 0,
@@ -153,11 +165,32 @@ impl Esp32C3Peripherals {
         if pin >= ESP32C3_PIN_COUNT {
             return;
         }
+        let bit = 1u32 << pin;
+        let dir = self.gpio_enable & 0x003F_FFFF;
+        let old_high = (((self.gpio_out & dir) | (self.gpio_ext_in & !dir)) & bit) != 0;
         match level {
-            PinLevel::High | PinLevel::Floating => self.gpio_ext_in |= 1 << pin,
-            PinLevel::Low => self.gpio_ext_in &= !(1 << pin),
+            PinLevel::High | PinLevel::Floating => self.gpio_ext_in |= bit,
+            PinLevel::Low => self.gpio_ext_in &= !bit,
             PinLevel::Analog(mv) => {
                 self.analog_mv[pin] = mv.min(3300);
+            }
+        }
+        let new_high = (((self.gpio_out & dir) | (self.gpio_ext_in & !dir)) & bit) != 0;
+        let cfg = self.gpio_pin_cfg[pin];
+        let int_type = (cfg >> 7) & 0x07;
+        let int_ena = (cfg >> 13) & 0x1F;
+        if int_ena != 0 && int_type != 0 {
+            let triggered = match int_type {
+                1 => !old_high && new_high,
+                2 => old_high && !new_high,
+                3 => old_high != new_high,
+                4 => !new_high,
+                5 => new_high,
+                _ => false,
+            };
+            if triggered {
+                self.gpio_status |= bit;
+                self.pending_src_mask |= 1u64 << 16; // GPIO_INTR_PRO
             }
         }
     }
@@ -181,6 +214,45 @@ impl Esp32C3Peripherals {
         ]
     }
 
+    #[inline]
+    fn timg0_cycles_per_tick(&self) -> u64 {
+        let div = ((self.timg0_config >> 13) & 0xFFFF) as u64;
+        // APB=80MHz (160MHz/2), divider=0 硬件等价 65536，常规最小按 2 计
+        let effective = if div == 0 { 65536 } else { div.max(2) };
+        effective * 2
+    }
+
+    fn timg0_current_ticks(&self, now: u64) -> u64 {
+        if (self.timg0_config & (1 << 31)) == 0 {
+            return self.timg0_base_ticks;
+        }
+        let step_cycles = self.timg0_cycles_per_tick();
+        let delta_ticks = now.saturating_sub(self.timg0_base_cycle) / step_cycles;
+        if (self.timg0_config & (1 << 30)) != 0 {
+            self.timg0_base_ticks.wrapping_add(delta_ticks)
+        } else {
+            self.timg0_base_ticks.saturating_sub(delta_ticks)
+        }
+    }
+
+    fn timg0_recompute_alarm(&mut self, now: u64) {
+        let enabled = (self.timg0_config & (1 << 31)) != 0;
+        let alarm_en = (self.timg0_config & (1 << 10)) != 0;
+        if !enabled || !alarm_en {
+            self.timg0_next_cycle = u64::MAX;
+            return;
+        }
+        let cur = self.timg0_current_ticks(now);
+        let inc = (self.timg0_config & (1 << 30)) != 0;
+        let delta_ticks = if inc {
+            self.timg0_alarm.saturating_sub(cur).max(1)
+        } else {
+            cur.saturating_sub(self.timg0_alarm).max(1)
+        };
+        let cyc = delta_ticks.saturating_mul(self.timg0_cycles_per_tick());
+        self.timg0_next_cycle = now.saturating_add(cyc);
+    }
+
     pub fn sync_to_cycle(&mut self, now: u64, frame_start: u64) {
         if now >= self.systimer_next_cycle {
             self.systimer_int_raw |= 1;
@@ -195,6 +267,20 @@ impl Esp32C3Peripherals {
             }
             let _ = frame_start;
         }
+        if now >= self.timg0_next_cycle {
+            self.timg0_int_raw |= 1;
+            if (self.timg0_int_ena & 1) != 0 {
+                self.pending_src_mask |= 1u64 << 32; // TG0_T0_LEVEL_INT
+            }
+            if (self.timg0_config & (1 << 29)) != 0 {
+                self.timg0_base_ticks = self.timg0_load;
+                self.timg0_base_cycle = now;
+                self.timg0_recompute_alarm(now);
+            } else {
+                self.timg0_config &= !(1 << 10); // 清除 ALARM_EN
+                self.timg0_next_cycle = u64::MAX;
+            }
+        }
         self.recompute_schedule();
     }
 
@@ -202,6 +288,9 @@ impl Esp32C3Peripherals {
         self.scheduler.clear();
         if self.systimer_next_cycle != u64::MAX && (self.systimer_int_ena & 1) != 0 {
             self.scheduler.schedule(self.systimer_next_cycle);
+        }
+        if self.timg0_next_cycle != u64::MAX && (self.timg0_int_ena & 1) != 0 {
+            self.scheduler.schedule(self.timg0_next_cycle);
         }
     }
 
@@ -216,7 +305,21 @@ impl Esp32C3Peripherals {
         if enabled == 0 {
             return None;
         }
-        (1..32u8).find(|&line| (enabled & (1u32 << line)) != 0)
+        let mut best: Option<(u32, u8)> = None;
+        for line in 1..32u8 {
+            if (enabled & (1u32 << line)) == 0 {
+                continue;
+            }
+            let prio = self.cpu_int_prio[line as usize] & 0x0F;
+            if prio == 0 {
+                continue;
+            }
+            let cand = (prio, line);
+            if best.is_none_or(|cur| cand > cur) {
+                best = Some(cand);
+            }
+        }
+        best.map(|(_, line)| line)
     }
 
     pub fn read32(&mut self, addr: u32, now: u64) -> u32 {
@@ -239,6 +342,11 @@ impl Esp32C3Peripherals {
                 0x3C => {
                     let dir = self.gpio_enable & 0x003F_FFFF;
                     (self.gpio_out & dir) | (self.gpio_ext_in & !dir)
+                }
+                0x44 => self.gpio_status,
+                off if (0x74..0xCC).contains(&off) => {
+                    let idx = ((off - 0x74) / 4) as usize;
+                    self.gpio_pin_cfg.get(idx).copied().unwrap_or(0)
                 }
                 off if (0x154..0x354).contains(&off) => {
                     let idx = ((off - 0x154) / 4) as usize;
@@ -284,6 +392,10 @@ impl Esp32C3Peripherals {
                 0x00 => self.timg0_config,
                 0x04 => self.timg0_latched as u32,
                 0x08 => (self.timg0_latched >> 32) as u32,
+                0x10 => self.timg0_alarm as u32,
+                0x14 => (self.timg0_alarm >> 32) as u32,
+                0x18 => self.timg0_load as u32,
+                0x1C => (self.timg0_load >> 32) as u32,
                 0x48 => self.timg0_wdt_config0,
                 0x64 => self.timg0_wdt_protect,
                 0x70 => self.timg0_int_ena,
@@ -384,6 +496,20 @@ impl Esp32C3Peripherals {
                 0x20 => self.gpio_enable = val,
                 0x24 => self.gpio_enable |= val,
                 0x28 => self.gpio_enable &= !val,
+                0x44 => self.gpio_status = val & 0x003F_FFFF,
+                0x48 => self.gpio_status |= val & 0x003F_FFFF,
+                0x4C => {
+                    self.gpio_status &= !val;
+                    if self.gpio_status == 0 {
+                        self.pending_src_mask &= !(1u64 << 16);
+                    }
+                }
+                off if (0x74..0xCC).contains(&off) => {
+                    let idx = ((off - 0x74) / 4) as usize;
+                    if let Some(slot) = self.gpio_pin_cfg.get_mut(idx) {
+                        *slot = val;
+                    }
+                }
                 off if (0x154..0x354).contains(&off) => {
                     let idx = ((off - 0x154) / 4) as usize;
                     if let Some(slot) = self.gpio_func_in_sel.get_mut(idx) {
@@ -469,14 +595,46 @@ impl Esp32C3Peripherals {
             }
             // TIMG0
             0x6001_F000..=0x6001_FFFF => match addr & 0xFFF {
-                0x00 => self.timg0_config = val,
-                0x0C => self.timg0_latched = now,
+                0x00 => {
+                    self.timg0_base_ticks = self.timg0_current_ticks(now);
+                    self.timg0_base_cycle = now;
+                    self.timg0_config = val;
+                    self.timg0_recompute_alarm(now);
+                    self.recompute_schedule();
+                }
+                0x0C => self.timg0_latched = self.timg0_current_ticks(now),
+                0x10 => {
+                    self.timg0_alarm = (self.timg0_alarm & !0xFFFF_FFFF) | (val as u64);
+                    self.timg0_recompute_alarm(now);
+                    self.recompute_schedule();
+                }
+                0x14 => {
+                    self.timg0_alarm = (self.timg0_alarm & 0xFFFF_FFFF) | ((val as u64) << 32);
+                    self.timg0_recompute_alarm(now);
+                    self.recompute_schedule();
+                }
+                0x18 => self.timg0_load = (self.timg0_load & !0xFFFF_FFFF) | (val as u64),
+                0x1C => self.timg0_load = (self.timg0_load & 0xFFFF_FFFF) | ((val as u64) << 32),
+                0x20 => {
+                    self.timg0_base_ticks = self.timg0_load;
+                    self.timg0_base_cycle = now;
+                    self.timg0_recompute_alarm(now);
+                    self.recompute_schedule();
+                }
                 0x48 if self.timg0_wdt_protect == WDT_UNLOCK_KEY => {
                     self.timg0_wdt_config0 = val;
                 }
                 0x64 => self.timg0_wdt_protect = val,
-                0x70 => self.timg0_int_ena = val,
-                0x7C => self.timg0_int_raw &= !val,
+                0x70 => {
+                    self.timg0_int_ena = val;
+                    self.recompute_schedule();
+                }
+                0x7C => {
+                    self.timg0_int_raw &= !val;
+                    if (self.timg0_int_raw & 1) == 0 {
+                        self.pending_src_mask &= !(1u64 << 32);
+                    }
+                }
                 _ => {}
             },
             // SYSTIMER
