@@ -1,0 +1,14 @@
+menu "Pulse Virtual Wi-Fi Shim"
+    config PULSE_VIRTUAL_WIFI
+        bool "Enable Pulse Virtual Wi-Fi shim over UART + OpenETH"
+        default y
+        help
+            Routes ESP-IDF Wi-Fi API calls (scan/connect/disconnect) to Pulse
+            desktop bridge over UART and attaches LwIP traffic to OpenETH.
+
+    config PULSE_WIFI_UART_NUM
+        int "UART channel used for Pulse Wi-Fi control"
+        range 1 2
+        default 1
+        depends on PULSE_VIRTUAL_WIFI
+endmenu
