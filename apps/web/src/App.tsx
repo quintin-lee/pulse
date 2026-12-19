@@ -4,6 +4,7 @@ import {
   isTauriEnv,
   type CpuSnapshot,
   type FramePayload,
+  type GdbServerStatus,
   type McuProfileInfo,
   type SimulatorBackend,
 } from "./backend/index";
@@ -72,6 +73,7 @@ export default function App() {
   /** 每次重建板卡渲染器自增，用于触发画布缩放重算 */
   const [boardRev, setBoardRev] = useState(0);
   const [wifiEvents, setWifiEvents] = useState<WifiEventLogItem[]>([]);
+  const [gdbStatus, setGdbStatus] = useState<GdbServerStatus | null>(null);
 
   const bumpLogicRev = useCallback(() => setLogicRev((r) => r + 1), []);
   const bumpFirmwareRev = useCallback(() => setFirmwareRev((r) => r + 1), []);
@@ -253,6 +255,33 @@ export default function App() {
     setSpeed(nextSpeed);
     writeStored(STORAGE_KEYS.speed, String(nextSpeed));
   }, []);
+
+  /** 桌面端启停本地 GDB RSP Server */
+  const handleToggleGdbServer = useCallback(async () => {
+    const sim = simRef.current;
+    if (!sim) return;
+    try {
+      if (gdbStatus?.running) {
+        if (!sim.stopGdbServer) return;
+        const st = await sim.stopGdbServer();
+        setGdbStatus(st);
+        const msg = "本地 GDB RSP Server 已停止";
+        setStatus(msg);
+        pushToast("info", msg);
+      } else {
+        if (!sim.startGdbServer) return;
+        const st = await sim.startGdbServer(3333);
+        setGdbStatus(st);
+        const msg = `GDB RSP Server 已启动: target remote ${st.address}`;
+        setStatus(msg);
+        pushToast("success", msg);
+      }
+    } catch (err) {
+      const msg = `GDB 服务操作失败: ${err instanceof Error ? err.message : String(err)}`;
+      setStatus(msg);
+      pushToast("error", msg);
+    }
+  }, [gdbStatus?.running, pushToast]);
 
   const fw = useFirmwareActions({
     desktopMode,
@@ -1080,6 +1109,8 @@ export default function App() {
         speed={speed}
         fps={fps}
         stepDeltaCycles={stepDeltaCycles}
+        gdbStatus={gdbStatus}
+        onToggleGdbServer={desktopMode ? () => void handleToggleGdbServer() : undefined}
         onOpenMcuPicker={() => setMcuModalOpen(true)}
       />
 

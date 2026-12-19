@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks"
 import type { CpuSnapshot, McuProfileInfo, SimulatorBackend } from "../backend/index";
 import { ArchId } from "../backend/protocol";
 import { getDecodableSfrNames, getSfrBitSchema } from "../backend/sfrBits";
+import PeripheralSvdPanel from "./PeripheralSvdPanel";
 
 /** SFR 偏移（addr - 0x80） */
 const SFR = {
@@ -453,6 +454,12 @@ export default function RegisterPanel({
         )}
 
         {renderGpio16Banks()}
+        <PeripheralSvdPanel
+          backend={backend}
+          snapshot={snapshot}
+          running={running}
+          mcuProfile={mcuProfile}
+        />
         {editModal}
 
         <div style={{ display: "flex", gap: 16, fontSize: 12, color: "#94a3b8" }}>

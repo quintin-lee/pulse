@@ -207,3 +207,32 @@ cd tests/firmware && sdcc -mmcs51 --debug --model-small -o /tmp/bd/ blink_debug.
 
 - **`elf.rs`**：解析小端序 `ELF32` 文件头、`PT_LOAD` 程序头表、`.shstrtab` / `.symtab` / `.strtab` 节表，校对 `e_machine`（`40=EM_ARM`, `243=EM_RISCV`, `94=EM_XTENSA`）防止误加载跨架构固件。
 - **`dwarf.rs`**：手写边界安全的 DWARF v2–v5 `.debug_line` 状态机解码器（含 ULEB128/SLEB128、extended/standard/special opcode），并结合 `.debug_line_str` (`DW_FORM_line_strp`)、`.debug_str` (`DW_FORM_strp`) 与 `DW_FORM_data16`（MD5 校验和跳过）完整解析现代 GCC/Rust 编译器输出的 DWARF v5 目录/文件名表，自动填充共享 `DebugMap` 以支持 32 位源码行断点与“步入/步过/跳出”。
+
+---
+
+## 7. 桌面端本地 GDB RSP Server 与 SVD 外设视图
+
+### 7.1 本地 GDB RSP Server (`apps/desktop/src-tauri/src/gdb_server.rs`)
+
+桌面端可点击底栏 `GDB off / GDB :3333` 按钮启停内置 GDB Remote Serial Protocol (RSP) 服务器（仅监听 `127.0.0.1:3333`，支持纯 Rust 内核：8051 / STM32 / ESP32-C3）：
+
+- **支持命令**：`?`、`qSupported`（含 `QStartNoAckMode`）、`g` / `p` / `P`（寄存器读写）、`m` / `M`（物理内存与无副作用 MMIO 读写）、`Z0/Z1` / `z0/z1`（断点管理）、`s` / `c` / `vCont`（单步、继续运行与 `0x03` Ctrl-C 中断）、`qRcmd`（`reset` / `info`）。
+- **外部 IDE 接入示例**（`gdb-multiarch` / VS Code Cortex-Debug）：
+
+```json
+{
+  "name": "Attach Pulse51 GDB",
+  "type": "cortex-debug",
+  "request": "attach",
+  "servertype": "external",
+  "gdbTarget": "127.0.0.1:3333",
+  "executable": "${workspaceFolder}/.pulse51-build/main.elf"
+}
+```
+
+### 7.2 32 位外设寄存器语义视图 (SVD)
+
+`apps/web/src/backend/svdCatalog.ts` 与 `PeripheralSvdPanel.tsx` 为 STM32F0 / STM32F1 与 ESP32-C3 提供按位域拆解的外设寄存器面板：
+
+- 通过 `readMemory(space=2, addr, 4)` 无副作用读取内核 `peek32()` 镜像（不会清除 `ADC1.SR.EOC`、`SPI1.SR.RXNE`、`SysTick.CSR.COUNTFLAG` 或弹出 UART/I2C RX FIFO）。
+- 仅在暂停态、切换外设分组或手动点击“刷新”时拉取寄存器，保持 60Hz 运行态零额外 IPC 压力。

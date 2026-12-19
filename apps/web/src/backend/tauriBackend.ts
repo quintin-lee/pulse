@@ -11,6 +11,7 @@ import type { FramePayload } from "./wasmBackend";
 import type {
   CompileResult,
   DebugInfo,
+  GdbServerStatus,
   QemuRuntimeStatus,
   SimulatorBackend,
   ToolchainInfo,
@@ -257,8 +258,21 @@ export class TauriSimulatorBackend {
     return invoke<string>("sim_disassemble", { startPc, count });
   }
 
-  /** 读取 ROM(0) / XRAM(1) 指定区域，供内存查看器使用 */
-  public async readMemory(space: 0 | 1, addr: number, len: number): Promise<Uint8Array> {
+  /** 桌面端专属：启动/停止/查询本地 GDB RSP Server */
+  public async startGdbServer(port = 3333): Promise<GdbServerStatus> {
+    return invoke<GdbServerStatus>("sim_gdb_server_start", { port });
+  }
+
+  public async stopGdbServer(): Promise<GdbServerStatus> {
+    return invoke<GdbServerStatus>("sim_gdb_server_stop", {});
+  }
+
+  public async getGdbServerStatus(): Promise<GdbServerStatus> {
+    return invoke<GdbServerStatus>("sim_gdb_server_status", {});
+  }
+
+  /** 读取 ROM/Flash(0) / XRAM/SRAM(1) / 物理总线及MMIO(2) 指定区域 */
+  public async readMemory(space: 0 | 1 | 2, addr: number, len: number): Promise<Uint8Array> {
     const buf = await invoke<ArrayBuffer>("sim_read_memory", { space, addr, len });
     return new Uint8Array(buf);
   }

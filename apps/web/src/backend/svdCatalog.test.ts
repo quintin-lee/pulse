@@ -1,0 +1,81 @@
+import { describe, expect, it } from "vitest";
+import type { McuProfileInfo } from "./mcu";
+import {
+  decodeBitField,
+  formatFieldValue,
+  getPeripheralGroupsForProfile,
+} from "./svdCatalog";
+
+function stubProfile(arch: McuProfileInfo["arch"], family: string): McuProfileInfo {
+  return {
+    id: family.toLowerCase(),
+    name: family,
+    vendor: "Test",
+    arch,
+    runtimeEngine: "rust-native",
+    family,
+    description: "",
+    defaultClockHz: 48_000_000,
+    clockMode: "1T",
+    cyclesPerMachine: 1,
+    flashBase: 0x0800_0000,
+    ramBase: 0x2000_0000,
+    romSize: 65536,
+    iramSize: 8192,
+    xramSize: 0,
+    hasExternalBus: false,
+    portCount: 3,
+    pinCount: 48,
+    irqCount: 32,
+    supportsWifi: false,
+    features: {
+      hasTimer2: true,
+      hasUpperIram: false,
+      hasAuxr: false,
+      has1tTimers: true,
+      hasWdt: false,
+      hasDualDptr: false,
+    },
+    sfrs: [],
+  };
+}
+
+describe("svdCatalog", () => {
+  it("extracts unsigned bit fields including bit 31 and 32-bit full width", () => {
+    const val = 0x8002_0401;
+    expect(decodeBitField(val, 0, 1)).toBe(1);
+    expect(decodeBitField(val, 10, 1)).toBe(1);
+    expect(decodeBitField(val, 16, 4)).toBe(2);
+    expect(decodeBitField(val, 31, 1)).toBe(1);
+    expect(decodeBitField(val, 0, 32)).toBe(0x8002_0401);
+
+    expect(formatFieldValue(1, 1)).toBe("1");
+    expect(formatFieldValue(9, 4)).toBe("9");
+    expect(formatFieldValue(0x2a, 16)).toBe("0x002A");
+  });
+
+  it("validates register alignment and field bounds across STM32F0, STM32F1, and ESP32-C3", () => {
+    expect(getPeripheralGroupsForProfile(stubProfile("mcs51", "8052"))).toEqual([]);
+
+    for (const prof of [
+      stubProfile("arm-cm", "STM32F0"),
+      stubProfile("arm-cm", "STM32F1"),
+      stubProfile("riscv32", "ESP32-C3"),
+    ]) {
+      const groups = getPeripheralGroupsForProfile(prof);
+      expect(groups.length).toBeGreaterThanOrEqual(5);
+      for (const g of groups) {
+        expect(g.registers.length).toBeGreaterThan(0);
+        for (const r of g.registers) {
+          expect(r.addr % 4).toBe(0);
+          expect(r.fields.length).toBeGreaterThan(0);
+          for (const f of r.fields) {
+            expect(f.lsb).toBeGreaterThanOrEqual(0);
+            expect(f.width).toBeGreaterThanOrEqual(1);
+            expect(f.lsb + f.width).toBeLessThanOrEqual(32);
+          }
+        }
+      }
+    }
+  });
+});

@@ -1,4 +1,4 @@
-import type { CpuSnapshot, McuProfileInfo } from "../backend/index";
+import type { CpuSnapshot, GdbServerStatus, McuProfileInfo } from "../backend/index";
 import { formatMemorySize } from "../backend/mcu";
 import { formatClockMHz } from "./TopToolbar";
 
@@ -13,6 +13,8 @@ interface Props {
   speed: number;
   fps: number;
   stepDeltaCycles: number;
+  gdbStatus?: GdbServerStatus | null;
+  onToggleGdbServer?: () => void;
   onOpenMcuPicker: () => void;
 }
 
@@ -27,6 +29,8 @@ export default function StatusBar({
   speed,
   fps,
   stepDeltaCycles,
+  gdbStatus = null,
+  onToggleGdbServer,
   onOpenMcuPicker,
 }: Props) {
   const isBpHit = snapshot?.status === 1 && !running;
@@ -145,6 +149,29 @@ export default function StatusBar({
             ? `${mcuProfile.name} (${formatMemorySize(mcuProfile.romSize)}) · ${formatClockMHz(clockHz)} ${cyclesPerMachine}T · ${speed}x`
             : `${formatClockMHz(clockHz)} ${cyclesPerMachine}T · ${speed}x`}
         </button>
+        {desktopMode && mcuProfile?.runtimeEngine !== "qemu" && onToggleGdbServer && (
+          <button
+            type="button"
+            onClick={onToggleGdbServer}
+            title={
+              gdbStatus?.running
+                ? `点击停止 GDB RSP Server (${gdbStatus.address}) · VS Code / gdb-multiarch 可执行 target remote ${gdbStatus.address}`
+                : "点击在 127.0.0.1:3333 启动本地 GDB RSP Server（供 VS Code / CLion / gdb-multiarch 接入）"
+            }
+            style={{
+              padding: "1px 7px",
+              borderRadius: 4,
+              background: gdbStatus?.running ? "rgba(34,197,94,0.18)" : "var(--bg-elevated)",
+              border: `1px solid ${gdbStatus?.running ? "rgba(34,197,94,0.5)" : "var(--border-subtle)"}`,
+              color: gdbStatus?.running ? "#4ade80" : "var(--text-muted)",
+              fontSize: 11,
+              fontFamily: "var(--font-mono)",
+              cursor: "pointer",
+            }}
+          >
+            {gdbStatus?.running ? `GDB :${gdbStatus.port}` : "GDB off"}
+          </button>
+        )}
         <span
           style={{
             padding: "1px 6px",
