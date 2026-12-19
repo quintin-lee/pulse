@@ -5,6 +5,7 @@ import type { McuProfileInfo, SimulatorBackend } from "../backend/index";
 import type { LoadedBoard } from "../board/loader";
 import { validateBoardConfig, type BoardConfig } from "../board/schema";
 import { parseSdccDiagnostics, type SdccDiagnostic } from "../components/cSyntax";
+import { activeToolchainLabel } from "../components/TopToolbar";
 import type { LogicCaptureBuffer } from "../devices/logicCapture";
 import { decodeExampleBinHex, EXAMPLE_FIRMWARE } from "../examples/firmware";
 import type { CompileLogState, SourceFileItem } from "./useDebuggerState";
@@ -159,19 +160,21 @@ export function useFirmwareActions({
     ],
   );
 
-  /** 桌面端：调用本地 SDCC 编译 .c 并自动加载 .ihx / .cdb / 源码 */
+  /** 桌面端：调用本地多架构编译器编译 .c 并自动加载固件与调试信息 */
   const compileDesktopCPath = useCallback(
     async (cPath: string) => {
       const sim = simRef.current;
       if (!sim?.compileAndLoadC) return;
       const fileName = cPath.split(/[\\/]/).pop() ?? cPath;
-      setStatus(`正在使用 sdcc 编译 ${fileName}…`);
+      const toolLabel = activeToolchainLabel(mcuProfile);
+      setStatus(`正在使用 ${toolLabel} 编译 ${fileName}…`);
       setCompileLog(null);
       setDiagnostics([]);
       setCompiling(true);
       try {
         setRunning(false);
         const res = await sim.compileAndLoadC(cPath);
+        const usedTool = res.toolchain || toolLabel;
         boardRef.current?.renderer.reset();
         boardRef.current?.syncInputs();
         clearAllBpsOnReload();
@@ -184,17 +187,17 @@ export function useFirmwareActions({
         bumpLogicRev();
         bumpFirmwareRev();
         if (res.log.trim().length > 0) {
-          setCompileLog({ title: `SDCC 编译输出 (${fileName})`, ok: true, text: res.log });
+          setCompileLog({ title: `${usedTool} 编译输出 (${fileName})`, ok: true, text: res.log });
         }
-        const msg = `编译并加载成功: ${fileName}${res.cdb_loaded ? " (已加载 .cdb 源码调试)" : ""}`;
+        const msg = `编译并加载成功 (${usedTool}): ${fileName}${res.cdb_loaded ? " (已加载源码调试)" : ""}`;
         setStatus(msg);
         pushToast("success", msg);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         setDiagnostics(parseSdccDiagnostics(msg));
-        setCompileLog({ title: `SDCC 编译失败 (${fileName})`, ok: false, text: msg });
-        setStatus(`SDCC 编译失败: ${fileName}（详见编译日志）`);
-        pushToast("error", `SDCC 编译失败: ${fileName}`);
+        setCompileLog({ title: `${toolLabel} 编译失败 (${fileName})`, ok: false, text: msg });
+        setStatus(`${toolLabel} 编译失败: ${fileName}（详见编译日志）`);
+        pushToast("error", `${toolLabel} 编译失败: ${fileName}`);
       } finally {
         setCompiling(false);
       }
@@ -204,6 +207,7 @@ export function useFirmwareActions({
       boardRef,
       logicCaptureRef,
       prevStepCyclesRef,
+      mcuProfile,
       setStatus,
       setRunning,
       setStepDeltaCycles,
@@ -219,18 +223,20 @@ export function useFirmwareActions({
     ],
   );
 
-  /** 桌面端内置编辑器：保存当前修改并调用 sdcc 编译加载 */
+  /** 桌面端内置编辑器：保存当前修改并调用本地多架构编译器编译加载 */
   const handleSaveAndCompileC = useCallback(
     async (fileName: string, content: string, filePath?: string | null): Promise<boolean> => {
       const sim = simRef.current;
       if (!sim?.saveAndCompileC) return false;
+      const toolLabel = activeToolchainLabel(mcuProfile);
       setCompiling(true);
-      setStatus(`正在保存并编译 ${fileName}…`);
+      setStatus(`正在保存并使用 ${toolLabel} 编译 ${fileName}…`);
       setCompileLog(null);
       setDiagnostics([]);
       try {
         setRunning(false);
         const res = await sim.saveAndCompileC(fileName, content, filePath);
+        const usedTool = res.toolchain || toolLabel;
         boardRef.current?.renderer.reset();
         boardRef.current?.syncInputs();
         clearAllBpsOnReload();
@@ -248,18 +254,18 @@ export function useFirmwareActions({
         bumpLogicRev();
         bumpFirmwareRev();
         if (res.log.trim().length > 0) {
-          setCompileLog({ title: `SDCC 编译输出 (${fileName})`, ok: true, text: res.log });
+          setCompileLog({ title: `${usedTool} 编译输出 (${fileName})`, ok: true, text: res.log });
         }
-        const msg = `保存并编译成功: ${fileName}${res.cdb_loaded ? " (已更新 .cdb 源码映射)" : ""}`;
+        const msg = `保存并编译成功 (${usedTool}): ${fileName}${res.cdb_loaded ? " (已更新源码映射)" : ""}`;
         setStatus(msg);
         pushToast("success", msg);
         return true;
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         setDiagnostics(parseSdccDiagnostics(msg));
-        setCompileLog({ title: `SDCC 编译失败 (${fileName})`, ok: false, text: msg });
-        setStatus(`SDCC 编译失败: ${fileName}（已在源码行标红）`);
-        pushToast("error", `SDCC 编译失败: ${fileName}`);
+        setCompileLog({ title: `${toolLabel} 编译失败 (${fileName})`, ok: false, text: msg });
+        setStatus(`${toolLabel} 编译失败: ${fileName}（已在源码行标红）`);
+        pushToast("error", `${toolLabel} 编译失败: ${fileName}`);
         return false;
       } finally {
         setCompiling(false);
@@ -270,6 +276,7 @@ export function useFirmwareActions({
       boardRef,
       logicCaptureRef,
       prevStepCyclesRef,
+      mcuProfile,
       setStatus,
       setRunning,
       setStepDeltaCycles,
@@ -346,7 +353,11 @@ export function useFirmwareActions({
     pickingFileRef.current = true;
     let path: string | null = null;
     try {
-      path = await sim.pickFile("选择 8051 C 源文件 (.c)", "C 源文件", ["c"]);
+      path = await sim.pickFile(
+        `选择 C 源文件 (.c · ${activeToolchainLabel(mcuProfile)})`,
+        "C 源文件",
+        ["c"],
+      );
     } catch (err) {
       const msg = `打开文件选择框失败: ${err instanceof Error ? err.message : String(err)}`;
       setStatus(msg);

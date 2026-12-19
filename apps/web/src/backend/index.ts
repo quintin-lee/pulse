@@ -13,6 +13,15 @@ export interface CompileResult {
   cdb_loaded: boolean;
   current_loc: SourceLocInfo | null;
   log: string;
+  toolchain?: string;
+}
+
+export interface ToolchainInfo {
+  arch: string;
+  compiler: string;
+  available: boolean;
+  version: string | null;
+  installHint: string;
 }
 
 export interface DebugFileInfo {
@@ -87,6 +96,7 @@ export interface SimulatorBackend {
   loadHexFile?(path: string, autoReload?: boolean): Promise<void>;
   compileAndLoadC?(cPath: string): Promise<CompileResult>;
   saveAndCompileC?(fileName: string, content: string, filePath?: string | null): Promise<CompileResult>;
+  detectToolchains?(): Promise<ToolchainInfo[]>;
   getDebugInfo?(): Promise<DebugInfo>;
   readBoardJson?(path: string): Promise<string>;
   /** 反汇编 start_pc 开始的 count 条指令，返回 TSV 文本（reqId 并发安全） */

@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { CSSProperties } from "preact";
-import type { CpuSnapshot, SimulatorBackend } from "../backend/index";
+import type { CpuSnapshot, McuProfileInfo, SimulatorBackend } from "../backend/index";
 import { INVALID_BREAKPOINT_ADDR } from "../backend/protocol";
 import { TOKEN_COLORS, tokenizeCSource, type SdccDiagnostic } from "./cSyntax";
+import { activeToolchainLabel } from "./TopToolbar";
 
 interface WatchVar {
   name: string;
@@ -39,6 +40,7 @@ interface Props {
   focusRequest?: { file: string; line: number; seq: number } | null;
   diagnostics?: readonly SdccDiagnostic[];
   desktopMode?: boolean;
+  mcuProfile?: McuProfileInfo | null;
   compiling?: boolean;
   bpResetRev?: number;
   onSyncBreakpoint?: (addr: number, enabled: boolean) => void;
@@ -64,6 +66,7 @@ export default function SourceDebugPanel({
   focusRequest,
   diagnostics = [],
   desktopMode = false,
+  mcuProfile = null,
   compiling = false,
   bpResetRev = 0,
   onSyncBreakpoint,
@@ -473,7 +476,7 @@ export default function SourceDebugPanel({
               background: "#0284c7",
               color: "#fff",
             }}
-            title="保存当前 C 源码并立即调用 sdcc --debug 编译重载 (Ctrl+S)"
+            title={`保存当前 C 源码并立即调用 ${activeToolchainLabel(mcuProfile)} 编译重载 (Ctrl+S)`}
           >
             {compiling ? "编译中…" : "保存并编译"}
           </button>
@@ -532,7 +535,7 @@ export default function SourceDebugPanel({
 
       {!cdbLoaded && !editMode && (
         <div style={{ fontSize: 11, color: "#f59e0b", padding: "4px 6px", background: "rgba(245,158,11,0.08)", borderRadius: 4 }}>
-          尚未加载 .cdb 调试信息：行号高亮与源码断点不可用。{desktopMode ? "可点击“编辑 .c”→“保存并编译”生成 .cdb。" : "Web 端请拖入配套 .cdb 文件。"}
+          尚未加载调试行号映射：行号高亮与源码断点不可用。{desktopMode ? "可点击“编辑 .c”→“保存并编译”生成调试符号。" : "Web 端请拖入配套 .cdb / .elf 文件。"}
         </div>
       )}
 

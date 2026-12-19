@@ -964,6 +964,7 @@ export default function App() {
                   focusRequest={dbg.sourceFocusReq}
                   diagnostics={dbg.diagnostics}
                   desktopMode={desktopMode}
+                  mcuProfile={mcuProfile}
                   compiling={dbg.compiling}
                   bpResetRev={dbg.bpResetRev}
                   onSyncBreakpoint={dbg.syncBreakpointSet}

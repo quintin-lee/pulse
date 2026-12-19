@@ -667,6 +667,6 @@ sequenceDiagram
 1. **Milestone 实施顺序 — 选项 A（已采纳）**：`Milestone 0 → Milestone 1 (STM32) → Milestone 2 (桌面 QEMU ESP32+Wi-Fi) → Milestone 3 (ESP32-C3 RV32IMC + 高级外设)`。
 2. **STM32 首发型号策略 — 选项 A（已采纳）**：先实现 `STM32F030`（Cortex-M0）跑通全链路闭环，再扩展 Thumb-2 至 `STM32F103C8T6`（Blue Pill）。
 3. **当前已实现模块**：
-   - 零外部依赖核心工作区：`crates/pulse-core`、`crates/pulse-mcs51`、`crates/pulse-debug`、`crates/pulse-arm-cm`、`crates/pulse-riscv`、`crates/pulse51-core`；
-   - 桌面端 QEMU + Wi-Fi 桥接：`crates/pulse-qemu-bridge` + `apps/desktop/src-tauri` + `examples/esp32/pulse_wifi_shim`；
+   - 零外部依赖核心工作区：`crates/pulse-core`、`crates/pulse-mcs51`、`crates/pulse-debug`（含 DWARF v2–v5 `.debug_line_str` / `.debug_str`）、`crates/pulse-arm-cm`（含 EXTI、12-bit SAR ADC1 与 SPI1）、`crates/pulse-riscv`（含 INTC 优先级仲裁、TIMG0 报警定时器与 GPIO 边沿中断）、`crates/pulse51-core`；
+   - 桌面端多架构工具链与 QEMU 桥接：`crates/pulse-qemu-bridge` + `apps/desktop/src-tauri`（含 `toolchain.rs` 支持 `sdcc` / `arm-none-eabi-gcc` / `riscv32-gcc` 一键编译） + `examples/esp32/pulse_wifi_shim`；
    - 前端 32-bit 调试工作台与虚拟外设：`Wire v2` 解码、架构感知面板、`WifiNetworkPanel`、`oled-ssd1306`、`ws2812-strip`、`adc-pot` 与 `stm32f030-lab` / `stm32f103-bluepill` / `esp32-devkitc` / `esp32-c3-supermini` 板卡预设。

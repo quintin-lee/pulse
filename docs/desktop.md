@@ -71,8 +71,9 @@ apps/desktop/
 | `sim_set_port_keypad_mask` | `{ port: u8, mask: u16 }` → 空 | — | 设置 4×4 矩阵键盘按键掩码 |
 | `sim_uart_rx` | `{ bytes: Vec<u8> }` → `usize` | 成功入队字节数 | 向 UART RX FIFO 注入字节 |
 | `sim_disassemble` | `{ startPc, count }` → `String` | TSV 文本 | 反汇编指定范围指令 |
-| `sim_compile_and_load_c` | `{ cPath }` → `CompileResult` | 编译结果（含 sdcc `log`） | 调用 `sdcc --debug` 编译 C 文件，加载 `.ihx` + `.cdb`；失败时返回 sdcc 诊断输出 |
-| `sim_save_and_compile_c` | `{ fileName, content, filePath }` → `CompileResult` | 编译结果（含 sdcc `log`） | 将内置编辑器中的 C 源码写盘（未传 `filePath` 时安全写入临时 `pulse51-scratch` 目录）并立即 `sdcc` 编译加载 |
+| `sim_compile_and_load_c` | `{ cPath }` → `CompileResult` | 编译结果（含输出路径、`cdbLoaded`、`toolchain`、编译器 `log`） | 按当前激活 MCU 架构调用 `sdcc`（8051）/ `arm-none-eabi-gcc`（STM32）/ `riscv32-gcc`（ESP32-C3）编译 `.c` 并自动加载 `.ihx+.cdb` 或 `.elf`（含 DWARF 调试映射） |
+| `sim_save_and_compile_c` | `{ fileName, content, filePath }` → `CompileResult` | 编译结果（含编译器 `log` 与 `toolchain`） | 将内置编辑器中的 C 源码写盘（未传 `filePath` 时安全写入临时 `pulse51-scratch` 目录）并立即调用当前架构编译器编译加载 |
+| `sim_detect_toolchains` | `{}` → `Vec<ToolchainInfoDto>` | 各架构编译器可用性与版本 | 探测宿主机 `sdcc`、`arm-none-eabi-gcc` 与 `riscv32-esp-elf-gcc` / `riscv32-unknown-elf-gcc` 安装状态 |
 | `sim_toggle_source_breakpoint` | `{ file, line, enabled }` → `Option<u16>` | 实际绑定的 ROM 地址 | 点击 C 源码行号设置/取消源码断点 |
 | `sim_lookup_pc` | `{ pc: u16 }` → `Option<SourceLocDto>` | C 源码位置 | PC 反查 C 源码文件与行号 |
 | `sim_step_source` | `{ mode: String }` → `Response(ArrayBuffer)` | 二进制帧 | C 源码级单步 (into/over/out) |
@@ -110,14 +111,16 @@ apps/desktop/
 - `setBreakpoint` / `setPortIn` / `setPortKeypadMask` / `sendUartText` / `disassemble` → 各自 Tauri 命令
 - 帧循环使用 `requestAnimationFrame`，单帧 `dt` 上限 50ms，`inFlight` 串行化帧请求。
 
-## 4. C 源码级调试 (桌面端专属)
+## 4. 多架构 C 源码级调试 (桌面端专属)
 
-桌面端通过 `sim_compile_and_load_c` 一键完成：
+桌面端通过 `sim_compile_and_load_c` / `sim_save_and_compile_c`（实现位于 `toolchain.rs`）按当前激活 MCU 架构自动选择编译器并完成加载：
 
-1. 调用 `sdcc -mmcs51 --debug --model-small -o <out>.ihx <src>.c` 编译 C 文件，同时生成 `.ihx` 和 `.cdb` 调试信息。
-2. `load_hex()` 加载 `.ihx` 固件到 ROM。
-3. `DebugMap::parse_cdb()` 解析 `.cdb`，建立 PC ↔ C 源码行号双向映射。
-4. 返回 `CompileResult { ihx_path, cdb_loaded, current_loc }`，前端据此显示当前 PC 对应的源码位置。
+1. **MCS-51 (8051/STC)**：调用 `sdcc -mmcs51 --debug --model-small -o <out>.ihx <src>.c` 生成 `.ihx` 与 `.cdb`，经 `DebugMap::parse_cdb()` 建立 PC ↔ C 行号映射。
+2. **STM32 (ARM Cortex-M0/M3)**：自动生成对应芯片 `flash_base`/`ram_base` 的 `pulse_arm.ld` 与 `pulse_arm_startup.c`（向量表 + `.data`/`.bss` 初始化），调用 `arm-none-eabi-gcc -mcpu=cortex-m0|cortex-m3 -mthumb -g -nostdlib` 输出 `.elf`，并由 `pulse-debug` 解析 ELF `.symtab` + DWARF `.debug_line`（含 DWARF v5 `.debug_line_str` / `.debug_str`）。
+3. **ESP32-C3 (RV32IMC)**：自动探测 `riscv32-esp-elf-gcc` / `riscv32-unknown-elf-gcc` / `riscv64-unknown-elf-gcc`，生成 `pulse_rv32.ld` 与 `pulse_rv32_startup.S`，以 `-march=rv32imc -mabi=ilp32 -g` 输出 `.elf` 并解析 DWARF 行号映射。
+4. **经典 ESP32 / ESP32-S3 (QEMU)**：提示使用 `idf.py build` 构建后通过“加载固件”导入 `.elf` / `flasher_args` 镜像。
+
+返回 `CompileResult { ihx_path, cdb_loaded, current_loc, log, toolchain }`，前端据此显示当前 PC 对应的源码位置，并兼容解析 SDCC 与 GCC 错误/警告格式。
 
 源码级断点与单步：
 
@@ -176,7 +179,9 @@ cargo build --release -p pulse51-desktop --features custom-protocol
 
 ### C 源码调试前置
 
-- 系统需安装 `sdcc`（用于 `sim_compile_and_load_c`）。
+- **8051 / STC**：需安装 `sdcc`。
+- **STM32 (Cortex-M0/M3)**：需安装 `arm-none-eabi-gcc`。
+- **ESP32-C3 (RV32IMC)**：需安装 `riscv32-esp-elf-gcc`、`riscv32-unknown-elf-gcc` 或 `riscv64-unknown-elf-gcc`。
 
 ## 6. 配置文件
 
