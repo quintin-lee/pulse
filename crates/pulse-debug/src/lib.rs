@@ -387,4 +387,83 @@ mod tests {
         let dbg = parse_elf_debug_map(&elf).expect("越界字符串偏移应优雅降级");
         assert!(dbg.lookup_pc(0x0800_0000).is_none());
     }
+
+    #[test]
+    fn parse_riscv_elf_classifies_esp32c3_memory_spaces() {
+        let strtab = b"\0g_dram\0g_iram\0g_drom\0g_irom\0g_mmio\0".to_vec();
+        let mut symtab = vec![0u8; 16];
+        let push_obj = |buf: &mut Vec<u8>, name_off: u32, addr: u32| {
+            buf.extend_from_slice(&name_off.to_le_bytes());
+            buf.extend_from_slice(&addr.to_le_bytes());
+            buf.extend_from_slice(&4u32.to_le_bytes());
+            buf.extend_from_slice(&[0x11, 0, 1, 0]); // STB_GLOBAL | STT_OBJECT
+        };
+        push_obj(&mut symtab, 1, 0x3FC8_0010); // g_dram
+        push_obj(&mut symtab, 8, 0x4038_0020); // g_iram
+        push_obj(&mut symtab, 15, 0x3C00_0040); // g_drom
+        push_obj(&mut symtab, 22, 0x4200_0100); // g_irom
+        push_obj(&mut symtab, 29, 0x6000_4004); // g_mmio
+
+        let shstrtab = b"\0.symtab\0.strtab\0.shstrtab\0".to_vec();
+        let mut out = vec![0u8; 52];
+        let sym_off = out.len();
+        out.extend_from_slice(&symtab);
+        let str_off = out.len();
+        out.extend_from_slice(&strtab);
+        let shstr_off = out.len();
+        out.extend_from_slice(&shstrtab);
+        let shoff = out.len();
+
+        let push_shdr = |buf: &mut Vec<u8>,
+                         name: u32,
+                         sh_type: u32,
+                         offset: u32,
+                         size: u32,
+                         link: u32,
+                         entsize: u32| {
+            buf.extend_from_slice(&name.to_le_bytes());
+            buf.extend_from_slice(&sh_type.to_le_bytes());
+            buf.extend_from_slice(&0u32.to_le_bytes());
+            buf.extend_from_slice(&0u32.to_le_bytes());
+            buf.extend_from_slice(&offset.to_le_bytes());
+            buf.extend_from_slice(&size.to_le_bytes());
+            buf.extend_from_slice(&link.to_le_bytes());
+            buf.extend_from_slice(&0u32.to_le_bytes());
+            buf.extend_from_slice(&4u32.to_le_bytes());
+            buf.extend_from_slice(&entsize.to_le_bytes());
+        };
+        push_shdr(&mut out, 0, 0, 0, 0, 0, 0);
+        push_shdr(&mut out, 1, 2, sym_off as u32, symtab.len() as u32, 2, 16);
+        push_shdr(&mut out, 9, 3, str_off as u32, strtab.len() as u32, 0, 0);
+        push_shdr(
+            &mut out,
+            17,
+            3,
+            shstr_off as u32,
+            shstrtab.len() as u32,
+            0,
+            0,
+        );
+
+        out[0..4].copy_from_slice(b"\x7FELF");
+        out[4] = 1;
+        out[5] = 1;
+        out[6] = 1;
+        out[16..18].copy_from_slice(&2u16.to_le_bytes());
+        out[18..20].copy_from_slice(&243u16.to_le_bytes()); // EM_RISCV
+        out[20..24].copy_from_slice(&1u32.to_le_bytes());
+        out[32..36].copy_from_slice(&(shoff as u32).to_le_bytes());
+        out[40..42].copy_from_slice(&52u16.to_le_bytes());
+        out[46..48].copy_from_slice(&40u16.to_le_bytes());
+        out[48..50].copy_from_slice(&4u16.to_le_bytes());
+        out[50..52].copy_from_slice(&3u16.to_le_bytes());
+
+        let dbg = parse_elf_debug_map(&out).expect("RISC-V ELF 解析成功");
+        let space_of = |name: &str| dbg.globals.iter().find(|g| g.name == name).map(|g| g.space);
+        assert_eq!(space_of("g_dram"), Some(MemSpace::Sram));
+        assert_eq!(space_of("g_iram"), Some(MemSpace::Sram));
+        assert_eq!(space_of("g_drom"), Some(MemSpace::Flash));
+        assert_eq!(space_of("g_irom"), Some(MemSpace::Flash));
+        assert_eq!(space_of("g_mmio"), Some(MemSpace::Mmio));
+    }
 }

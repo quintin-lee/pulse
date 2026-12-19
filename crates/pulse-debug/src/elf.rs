@@ -292,12 +292,27 @@ impl<'a> ElfImage<'a> {
                 if name.is_empty() {
                     continue;
                 }
-                let space = if st_value >= 0x4000_0000 {
-                    MemSpace::Mmio
-                } else if st_value >= 0x2000_0000 {
-                    MemSpace::Sram
-                } else {
-                    MemSpace::Flash
+                let space = match self.machine {
+                    ElfMachine::Riscv => {
+                        if st_value >= 0x6000_0000 {
+                            MemSpace::Mmio
+                        } else if (0x3FC8_0000..0x3FD0_0000).contains(&st_value)
+                            || (0x4037_C000..0x403E_0000).contains(&st_value)
+                        {
+                            MemSpace::Sram
+                        } else {
+                            MemSpace::Flash
+                        }
+                    }
+                    _ => {
+                        if st_value >= 0x4000_0000 {
+                            MemSpace::Mmio
+                        } else if st_value >= 0x2000_0000 {
+                            MemSpace::Sram
+                        } else {
+                            MemSpace::Flash
+                        }
+                    }
                 };
                 map.add_global(GlobalVar {
                     name,

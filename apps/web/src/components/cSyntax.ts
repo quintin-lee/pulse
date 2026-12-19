@@ -201,3 +201,20 @@ export function parseSdccDiagnostics(log: string): SdccDiagnostic[] {
   }
   return diags;
 }
+
+export type WatchMemSpace = "iram" | "xram" | "rom" | "sram" | "flash" | "mmio";
+
+export function watchVarReadSpace(space: WatchMemSpace): 0 | 1 | 2 {
+  switch (space) {
+    case "rom":
+      return 0;
+    case "sram":
+    case "flash":
+    case "mmio":
+      return 2;
+    case "xram":
+    case "iram":
+    default:
+      return 1;
+  }
+}
