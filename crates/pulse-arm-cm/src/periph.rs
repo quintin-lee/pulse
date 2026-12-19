@@ -1045,6 +1045,7 @@ pub struct I2c1 {
     pub cr2: u32,
     pub target_addr: u16,
     last_dr_byte: Option<u8>,
+    tx_start: bool,
 }
 
 impl I2c1 {
@@ -1055,6 +1056,7 @@ impl I2c1 {
             cr2: 0,
             target_addr: 0x3C,
             last_dr_byte: None,
+            tx_start: false,
         }
     }
 
@@ -1086,21 +1088,36 @@ impl I2c1 {
                 if addr7 != 0 {
                     self.target_addr = addr7;
                 }
+                if (val & (1 << 13)) != 0 {
+                    self.tx_start = true;
+                }
             }
             (Stm32Variant::F0, 0x28) => {
+                let mark = if self.tx_start {
+                    self.tx_start = false;
+                    0x100
+                } else {
+                    0
+                };
                 events.push(
                     cycle_offset,
                     EventKind::I2cTx,
                     1,
                     self.target_addr,
-                    val & 0xFF,
+                    (val & 0xFF) | mark,
                 );
             }
-            (Stm32Variant::F1, 0x00) => self.cr1 = val,
+            (Stm32Variant::F1, 0x00) => {
+                self.cr1 = val;
+                if (val & (1 << 8)) != 0 {
+                    self.last_dr_byte = None;
+                    self.tx_start = true;
+                }
+            }
             (Stm32Variant::F1, 0x04) => self.cr2 = val,
             (Stm32Variant::F1, 0x10) => {
                 let b = (val & 0xFF) as u8;
-                // F1 在写 DR 地址帧时若未显式设置，先捕获 7-bit 目标地址，后续字节发 I2cTx
+                // F1 在写 DR 地址帧时先捕获 7-bit 目标地址，后续字节发 I2cTx（首字节带 0x100 事务起始标记）
                 if self.last_dr_byte.is_none() && (self.cr1 & (1 << 8)) != 0 {
                     let addr7 = (b >> 1) as u16;
                     if addr7 != 0 {
@@ -1108,12 +1125,18 @@ impl I2c1 {
                     }
                     self.last_dr_byte = Some(b);
                 } else {
+                    let mark = if self.tx_start {
+                        self.tx_start = false;
+                        0x100
+                    } else {
+                        0
+                    };
                     events.push(
                         cycle_offset,
                         EventKind::I2cTx,
                         1,
                         self.target_addr,
-                        b as u32,
+                        (b as u32) | mark,
                     );
                 }
                 if (self.cr1 & (1 << 9)) != 0 {
