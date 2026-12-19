@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseSdccDiagnostics, tokenizeCSource } from "./cSyntax";
+import { parseSdccDiagnostics, tokenizeCSource, watchVarReadSpace } from "./cSyntax";
 
 describe("cSyntax tokenizer and SDCC diagnostics", () => {
   it("tokenizes preprocessor, comments, keywords, SFR words, and strings", () => {
@@ -82,5 +82,14 @@ describe("cSyntax tokenizer and SDCC diagnostics", () => {
         message: "missing.h: No such file or directory",
       },
     ]);
+  });
+
+  it("maps 8051 and 32-bit Watch memory spaces cleanly", () => {
+    expect(watchVarReadSpace("rom")).toBe(0);
+    expect(watchVarReadSpace("xram")).toBe(1);
+    expect(watchVarReadSpace("iram")).toBe(1);
+    expect(watchVarReadSpace("sram")).toBe(2);
+    expect(watchVarReadSpace("flash")).toBe(2);
+    expect(watchVarReadSpace("mmio")).toBe(2);
   });
 });

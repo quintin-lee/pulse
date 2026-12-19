@@ -2,12 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks"
 import type { CSSProperties } from "preact";
 import type { CpuSnapshot, McuProfileInfo, SimulatorBackend } from "../backend/index";
 import { INVALID_BREAKPOINT_ADDR } from "../backend/protocol";
-import { TOKEN_COLORS, tokenizeCSource, type SdccDiagnostic } from "./cSyntax";
+import { TOKEN_COLORS, tokenizeCSource, watchVarReadSpace, type SdccDiagnostic, type WatchMemSpace } from "./cSyntax";
 import { activeToolchainLabel } from "./TopToolbar";
+
+export { watchVarReadSpace, type WatchMemSpace };
 
 interface WatchVar {
   name: string;
-  space: "iram" | "xram" | "rom";
+  space: WatchMemSpace;
   addr: number;
   size: number;
   value: number | null;
@@ -230,7 +232,7 @@ export default function SourceDebugPanel({
       const updates = new Map<string, number>();
       await Promise.all(
         extVars.map(async (v) => {
-          const data = await backend.readMemory(v.space === "rom" ? 0 : 1, v.addr, v.size);
+          const data = await backend.readMemory(watchVarReadSpace(v.space), v.addr, v.size);
           if (alive && data.length > 0) {
             updates.set(v.name, readLittleEndian(data, 0, v.size));
           }
@@ -738,7 +740,7 @@ export default function SourceDebugPanel({
         </div>
         {watchVars.length === 0 ? (
           <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
-            {cdbLoaded ? "当前 .cdb 未解析出全局变量。" : "加载 .cdb 后此处显示全局变量实时值。"}
+            {cdbLoaded ? "当前调试符号未解析出全局变量。" : "加载 .cdb / .elf 后此处显示全局变量实时值。"}
           </div>
         ) : (
           <div
@@ -753,13 +755,21 @@ export default function SourceDebugPanel({
               fontSize: 12,
             }}
           >
-            {watchVars.map((v) => (
-              <div key={v.name} style={{ display: "flex", justifyContent: "space-between", gap: 8, padding: "1px 0" }}>
-                <span style={{ color: "var(--text-primary)" }}>{v.name}</span>
-                <span style={{ color: "var(--text-muted)", fontSize: 10 }}>{v.space}</span>
-                <span style={{ color: "#f59e0b" }}>{fmtVal(v.value, v.size)}</span>
-              </div>
-            ))}
+            {watchVars.map((v) => {
+              const is32 = v.space === "sram" || v.space === "flash" || v.space === "mmio";
+              const addrHex = `0x${v.addr.toString(16).toUpperCase().padStart(is32 ? 8 : 4, "0")}`;
+              return (
+                <div
+                  key={v.name}
+                  title={`${v.name} @ ${addrHex} (${v.space}, ${v.size}B)`}
+                  style={{ display: "flex", justifyContent: "space-between", gap: 8, padding: "1px 0" }}
+                >
+                  <span style={{ color: "var(--text-primary)" }}>{v.name}</span>
+                  <span style={{ color: "var(--text-muted)", fontSize: 10 }}>{v.space}</span>
+                  <span style={{ color: "#f59e0b" }}>{fmtVal(v.value, v.size)}</span>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>
