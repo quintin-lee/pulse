@@ -12,7 +12,12 @@ pub fn parse_elf_debug_map(elf_bytes: &[u8]) -> Result<DebugMap, FirmwareError> 
     let mut map = DebugMap::default();
     img.populate_symbols(&mut map);
     if let Some(line_sec) = img.section_data(".debug_line") {
-        dwarf::parse_debug_line(line_sec, &mut map);
+        dwarf::parse_debug_line_with_strs(
+            line_sec,
+            img.section_data(".debug_str"),
+            img.section_data(".debug_line_str"),
+            &mut map,
+        );
     }
     map.finalize();
     Ok(map)
@@ -229,5 +234,157 @@ mod tests {
             })
         ));
         assert!(ElfImage::parse(&[0x7F, b'E', b'L', b'F', 1]).is_err());
+    }
+
+    fn build_dwarf_v5_elf(line_str_off: u32, str_off: u32) -> Vec<u8> {
+        let code = [0x00u8, 0xBF, 0xFE, 0xE7];
+
+        // DWARF v5 .debug_line header
+        let mut line_hdr = Vec::new();
+        line_hdr.push(2); // min_ins_len
+        line_hdr.push(1); // max_ops_per_ins
+        line_hdr.push(1); // default_is_stmt
+        line_hdr.push((-5i8) as u8); // line_base
+        line_hdr.push(14); // line_range
+        line_hdr.push(13); // opcode_base
+        line_hdr.extend_from_slice(&[0, 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 1]);
+
+        // directory_entry_format_count = 1: DW_LNCT_path (1), DW_FORM_line_strp (0x1F)
+        line_hdr.push(1);
+        line_hdr.extend_from_slice(&[1, 0x1F]);
+        // directories_count = 1
+        line_hdr.push(1);
+        line_hdr.extend_from_slice(&line_str_off.to_le_bytes());
+
+        // file_name_entry_format_count = 3:
+        //   (DW_LNCT_path=1, DW_FORM_strp=0x0E)
+        //   (DW_LNCT_directory_index=2, DW_FORM_data1=0x0B)
+        //   (DW_LNCT_MD5=5, DW_FORM_data16=0x1E)
+        line_hdr.push(3);
+        line_hdr.extend_from_slice(&[1, 0x0E, 2, 0x0B, 5, 0x1E]);
+        // file_names_count = 1
+        line_hdr.push(1);
+        line_hdr.extend_from_slice(&str_off.to_le_bytes());
+        line_hdr.push(0); // dir_idx = 0
+        line_hdr.extend_from_slice(&[0xABu8; 16]); // 16-byte MD5
+
+        let mut line_prog = Vec::new();
+        // DW_LNS_set_file(0) — DWARF v5 file index is 0-based
+        line_prog.extend_from_slice(&[4, 0]);
+        // DW_LNE_set_address = 0x0800_0000
+        line_prog.extend_from_slice(&[0, 5, 2]);
+        line_prog.extend_from_slice(&0x0800_0000u32.to_le_bytes());
+        // DW_LNS_advance_line(+24 -> line 25), DW_LNS_copy
+        line_prog.extend_from_slice(&[3, 24, 1]);
+        // DW_LNE_end_sequence
+        line_prog.extend_from_slice(&[0, 1, 1]);
+
+        let mut debug_line = Vec::new();
+        let unit_len = 2 + 1 + 1 + 4 + line_hdr.len() + line_prog.len();
+        debug_line.extend_from_slice(&(unit_len as u32).to_le_bytes());
+        debug_line.extend_from_slice(&5u16.to_le_bytes()); // version = 5
+        debug_line.push(4); // address_size
+        debug_line.push(0); // segment_selector_size
+        debug_line.extend_from_slice(&(line_hdr.len() as u32).to_le_bytes());
+        debug_line.extend_from_slice(&line_hdr);
+        debug_line.extend_from_slice(&line_prog);
+
+        let debug_line_str = b"\0src/app\0".to_vec(); // "src/app" @ offset 1
+        let debug_str = b"\0blink.c\0".to_vec(); // "blink.c" @ offset 1
+        let shstrtab = b"\0.text\0.debug_line\0.debug_str\0.debug_line_str\0.shstrtab\0".to_vec();
+
+        let mut out = vec![0u8; 52 + 32];
+        let code_off = out.len();
+        out.extend_from_slice(&code);
+        let dl_off = out.len();
+        out.extend_from_slice(&debug_line);
+        let ds_off = out.len();
+        out.extend_from_slice(&debug_str);
+        let dls_off = out.len();
+        out.extend_from_slice(&debug_line_str);
+        let shstr_off = out.len();
+        out.extend_from_slice(&shstrtab);
+        let shoff = out.len();
+
+        let push_shdr =
+            |buf: &mut Vec<u8>, name: u32, sh_type: u32, addr: u32, offset: u32, size: u32| {
+                buf.extend_from_slice(&name.to_le_bytes());
+                buf.extend_from_slice(&sh_type.to_le_bytes());
+                buf.extend_from_slice(&0u32.to_le_bytes());
+                buf.extend_from_slice(&addr.to_le_bytes());
+                buf.extend_from_slice(&offset.to_le_bytes());
+                buf.extend_from_slice(&size.to_le_bytes());
+                buf.extend_from_slice(&0u32.to_le_bytes());
+                buf.extend_from_slice(&0u32.to_le_bytes());
+                buf.extend_from_slice(&4u32.to_le_bytes());
+                buf.extend_from_slice(&0u32.to_le_bytes());
+            };
+        push_shdr(&mut out, 0, 0, 0, 0, 0);
+        push_shdr(
+            &mut out,
+            1,
+            1,
+            0x0800_0000,
+            code_off as u32,
+            code.len() as u32,
+        );
+        push_shdr(&mut out, 7, 1, 0, dl_off as u32, debug_line.len() as u32);
+        push_shdr(&mut out, 19, 1, 0, ds_off as u32, debug_str.len() as u32);
+        push_shdr(
+            &mut out,
+            30,
+            1,
+            0,
+            dls_off as u32,
+            debug_line_str.len() as u32,
+        );
+        push_shdr(&mut out, 46, 3, 0, shstr_off as u32, shstrtab.len() as u32);
+
+        out[0..4].copy_from_slice(b"\x7FELF");
+        out[4] = 1;
+        out[5] = 1;
+        out[6] = 1;
+        out[16..18].copy_from_slice(&2u16.to_le_bytes());
+        out[18..20].copy_from_slice(&40u16.to_le_bytes());
+        out[20..24].copy_from_slice(&1u32.to_le_bytes());
+        out[24..28].copy_from_slice(&0x0800_0001u32.to_le_bytes());
+        out[28..32].copy_from_slice(&52u32.to_le_bytes());
+        out[32..36].copy_from_slice(&(shoff as u32).to_le_bytes());
+        out[40..42].copy_from_slice(&52u16.to_le_bytes());
+        out[42..44].copy_from_slice(&32u16.to_le_bytes());
+        out[44..46].copy_from_slice(&1u16.to_le_bytes());
+        out[46..48].copy_from_slice(&40u16.to_le_bytes());
+        out[48..50].copy_from_slice(&6u16.to_le_bytes());
+        out[50..52].copy_from_slice(&5u16.to_le_bytes());
+
+        out[52..56].copy_from_slice(&1u32.to_le_bytes());
+        out[56..60].copy_from_slice(&(code_off as u32).to_le_bytes());
+        out[60..64].copy_from_slice(&0x0800_0000u32.to_le_bytes());
+        out[64..68].copy_from_slice(&0x0800_0000u32.to_le_bytes());
+        out[68..72].copy_from_slice(&(code.len() as u32).to_le_bytes());
+        out[72..76].copy_from_slice(&(code.len() as u32).to_le_bytes());
+        out[76..80].copy_from_slice(&5u32.to_le_bytes());
+        out[80..84].copy_from_slice(&4u32.to_le_bytes());
+
+        out
+    }
+
+    #[test]
+    fn parses_dwarf_v5_line_strp_strp_and_md5_data16() {
+        let elf = build_dwarf_v5_elf(1, 1);
+        let dbg = parse_elf_debug_map(&elf).expect("DWARF v5 ELF 解析成功");
+        assert_eq!(
+            dbg.lookup_pc(0x0800_0000)
+                .map(|l| (l.file.as_str(), l.line)),
+            Some(("src/app/blink.c", 25))
+        );
+        assert_eq!(dbg.addr_for_line("src/app/blink.c", 25), Some(0x0800_0000));
+    }
+
+    #[test]
+    fn dwarf_v5_oob_str_offsets_degrade_gracefully() {
+        let elf = build_dwarf_v5_elf(0xFFFF, 0xFFFF);
+        let dbg = parse_elf_debug_map(&elf).expect("越界字符串偏移应优雅降级");
+        assert!(dbg.lookup_pc(0x0800_0000).is_none());
     }
 }
