@@ -1,5 +1,7 @@
+use std::io::Read;
 use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
+use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -189,22 +191,27 @@ fn load_companion_debug_info(inner: &mut SimInner, hex_path: &std::path::Path) {
     };
 }
 
-/// 弹出系统原生文件选择框并返回选中路径
+/// 弹出系统原生文件选择框并返回选中路径（必须异步调用非阻塞 pick_file，避免主线程死锁）
 #[tauri::command]
-fn sim_pick_file(
+async fn sim_pick_file(
     title: String,
     filter_name: String,
     extensions: Vec<String>,
     app: AppHandle,
 ) -> Option<String> {
+    let (tx, mut rx) = tauri::async_runtime::channel(1);
     let ext_refs: Vec<&str> = extensions.iter().map(String::as_str).collect();
     app.dialog()
         .file()
         .set_title(&title)
         .add_filter(&filter_name, &ext_refs)
-        .blocking_pick_file()
-        .and_then(|fp| fp.into_path().ok())
-        .map(|p| p.to_string_lossy().into_owned())
+        .pick_file(move |fp| {
+            let path = fp
+                .and_then(|p| p.into_path().ok())
+                .map(|p| p.to_string_lossy().into_owned());
+            let _ = tx.try_send(path);
+        });
+    rx.recv().await.flatten()
 }
 
 /// 加载本地 .hex 文件，并可选开启文件变更自动热重载
@@ -359,7 +366,7 @@ fn sim_load_firmware_bytes(
 
 /// 统一多架构本地路径固件加载契约（支持 modelId 切换并推送 `pulse://session-meta`）
 #[tauri::command]
-fn sim_load_firmware(
+async fn sim_load_firmware(
     model_id: Option<String>,
     format: String,
     path: String,
@@ -368,14 +375,16 @@ fn sim_load_firmware(
     app: AppHandle,
     state: State<'_, SimState>,
 ) -> Result<Response, String> {
-    let target = PathBuf::from(&path)
-        .canonicalize()
-        .map_err(|e| format!("无法定位固件路径: {e}"))?;
-    let bytes = std::fs::read(&target).map_err(|e| format!("读取固件失败: {e}"))?;
     *state.watcher.lock().unwrap() = None;
+    let inner = Arc::clone(&state.inner);
 
-    let (frame, meta) = {
-        let mut guard = state.inner.lock().unwrap();
+    let (frame, meta) = tauri::async_runtime::spawn_blocking(move || {
+        let target = PathBuf::from(&path)
+            .canonicalize()
+            .map_err(|e| format!("无法定位固件路径: {e}"))?;
+        let bytes = std::fs::read(&target).map_err(|e| format!("读取固件失败: {e}"))?;
+
+        let mut guard = inner.lock().unwrap();
         if let Some(id) = model_id.as_deref().filter(|s| !s.trim().is_empty()) {
             switch_session_mcu(&mut guard, id)?;
         }
@@ -407,8 +416,10 @@ fn sim_load_firmware(
             debug_format,
             guest_ip,
         };
-        (guard.sim.take_frame(), meta)
-    };
+        Ok::<_, String>((guard.sim.take_frame(), meta))
+    })
+    .await
+    .map_err(|e| format!("固件加载任务异常中止: {e}"))??;
 
     let _ = app.emit("pulse://session-meta", meta);
     Ok(Response::new(frame))
@@ -608,6 +619,72 @@ struct SdccOutput {
     log: String,
 }
 
+/// 运行外部命令并在超时后强制结束子进程，同时后台线程排空 stdout/stderr 避免管道写满死锁
+fn run_command_with_timeout(
+    cmd: &mut std::process::Command,
+    timeout: Duration,
+    tool_label: &str,
+) -> Result<std::process::Output, String> {
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("无法执行 {tool_label}（请确认已安装并在 PATH 中）: {e}"))?;
+
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let stdout_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = stdout_pipe {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let stderr_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = stderr_pipe {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if start.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_handle.join();
+                    let _ = stderr_handle.join();
+                    return Err(format!(
+                        "{tool_label} 执行超时（超过 {} 秒）",
+                        timeout.as_secs()
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_handle.join();
+                let _ = stderr_handle.join();
+                return Err(format!("等待 {tool_label} 退出失败: {e}"));
+            }
+        }
+    };
+
+    let stdout = stdout_handle.join().unwrap_or_default();
+    let stderr = stderr_handle.join().unwrap_or_default();
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
 /// 调用本地 sdcc --debug 编译 C 文件，产物写入源文件同目录的 .pulse51-build/
 fn compile_with_sdcc(c_path: &str) -> Result<SdccOutput, String> {
     let src = PathBuf::from(c_path)
@@ -623,12 +700,11 @@ fn compile_with_sdcc(c_path: &str) -> Result<SdccOutput, String> {
     let ihx_path = out_dir.join(format!("{stem}.ihx"));
     let cdb_path = out_dir.join(format!("{stem}.cdb"));
 
-    let out = std::process::Command::new("sdcc")
-        .args(["-mmcs51", "--debug", "--model-small", "-o"])
+    let mut cmd = std::process::Command::new("sdcc");
+    cmd.args(["-mmcs51", "--debug", "--model-small", "-o"])
         .arg(&ihx_path)
-        .arg(&src)
-        .output()
-        .map_err(|e| format!("无法执行 sdcc（请确认已安装并在 PATH 中）: {e}"))?;
+        .arg(&src);
+    let out = run_command_with_timeout(&mut cmd, Duration::from_secs(30), "sdcc")?;
 
     let log = format!(
         "{}{}",
@@ -708,29 +784,35 @@ fn resolve_save_c_target(file_name: &str, file_path: Option<&str>) -> Result<Pat
 
 /// 一键调用本地 sdcc --debug 编译 C 文件，并自动加载 .ihx 与 .cdb
 #[tauri::command]
-fn sim_compile_and_load_c(
+async fn sim_compile_and_load_c(
     c_path: String,
     state: State<'_, SimState>,
 ) -> Result<CompileResult, String> {
-    let out = compile_with_sdcc(&c_path)?;
+    let out = tauri::async_runtime::spawn_blocking(move || compile_with_sdcc(&c_path))
+        .await
+        .map_err(|e| format!("编译任务异常中止: {e}"))??;
     load_sdcc_output(out, &state)
 }
 
 /// 保存编辑器中的 C 源码并立即调用 sdcc 编译加载
 #[tauri::command]
-fn sim_save_and_compile_c(
+async fn sim_save_and_compile_c(
     file_name: String,
     content: String,
     file_path: Option<String>,
     state: State<'_, SimState>,
 ) -> Result<CompileResult, String> {
-    let target = resolve_save_c_target(&file_name, file_path.as_deref())?;
-    if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("创建源码目录失败: {e}"))?;
-    }
-    std::fs::write(&target, content).map_err(|e| format!("保存 .c 文件失败: {e}"))?;
-    let target_str = target.to_str().ok_or("无效的 .c 文件路径")?;
-    let out = compile_with_sdcc(target_str)?;
+    let out = tauri::async_runtime::spawn_blocking(move || {
+        let target = resolve_save_c_target(&file_name, file_path.as_deref())?;
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("创建源码目录失败: {e}"))?;
+        }
+        std::fs::write(&target, content).map_err(|e| format!("保存 .c 文件失败: {e}"))?;
+        let target_str = target.to_str().ok_or("无效的 .c 文件路径")?;
+        compile_with_sdcc(target_str)
+    })
+    .await
+    .map_err(|e| format!("保存并编译任务异常中止: {e}"))??;
     load_sdcc_output(out, &state)
 }
 
@@ -963,6 +1045,24 @@ mod tests {
         assert!(compile_with_sdcc(tmp.join("x.txt").to_str().unwrap()).is_err());
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_command_with_timeout_kills_hung_process() {
+        let mut fast = std::process::Command::new("sh");
+        fast.args(["-c", "printf ok"]);
+        let out = run_command_with_timeout(&mut fast, Duration::from_secs(2), "sh").unwrap();
+        assert!(out.status.success());
+        assert_eq!(out.stdout, b"ok");
+
+        let start = Instant::now();
+        let mut slow = std::process::Command::new("sh");
+        slow.args(["-c", "sleep 5"]);
+        let err = run_command_with_timeout(&mut slow, Duration::from_millis(100), "mock-sdcc")
+            .unwrap_err();
+        assert!(err.contains("执行超时"), "unexpected err: {err}");
+        assert!(start.elapsed() < Duration::from_secs(2));
     }
 
     #[test]
