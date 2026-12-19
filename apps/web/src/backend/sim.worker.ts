@@ -2,8 +2,6 @@
 import init, { WasmSimulator } from "../wasm/pulse51_wasm";
 import type { WorkerCommand, WorkerMessage } from "./protocol";
 
-const SNAPSHOT_BYTES = 404;
-
 let sim: WasmSimulator | null = null;
 const pendingCommands: WorkerCommand[] = [];
 
@@ -11,20 +9,11 @@ function post(msg: WorkerMessage, transfer: Transferable[] = []) {
   self.postMessage(msg, transfer);
 }
 
-/** 拆分 take_frame() 返回的 [快照 | 事件] 并转发给主线程（零拷贝传输） */
+/** 获取二进制帧（Wire v1 或 Wire v2）并零拷贝转发给主线程 */
 function sendFrame(deltaCycles: number) {
   if (!sim) return;
   const frame = sim.take_frame();
-  const snapshot = new Uint8Array(frame.buffer, frame.byteOffset, SNAPSHOT_BYTES);
-  const events = new Uint8Array(
-    frame.buffer,
-    frame.byteOffset + SNAPSHOT_BYTES,
-    frame.byteLength - SNAPSHOT_BYTES,
-  );
-  post(
-    { type: "frame", frameCycles: deltaCycles, snapshot, events },
-    [frame.buffer],
-  );
+  post({ type: "frame", frameCycles: deltaCycles, frame }, [frame.buffer]);
 }
 
 function dispatchCommand(cmd: WorkerCommand) {
@@ -34,6 +23,16 @@ function dispatchCommand(cmd: WorkerCommand) {
       case "loadHex": {
         try {
           const bytes = sim.load_hex(cmd.hex);
+          post({ type: "loaded", reqId: cmd.reqId, bytes });
+          sendFrame(0);
+        } catch (err) {
+          post({ type: "loadError", reqId: cmd.reqId, message: String(err) });
+        }
+        break;
+      }
+      case "loadFirmware": {
+        try {
+          const bytes = sim.load_firmware_bytes(cmd.format, cmd.data, cmd.baseAddr);
           post({ type: "loaded", reqId: cmd.reqId, bytes });
           sendFrame(0);
         } catch (err) {
@@ -62,6 +61,9 @@ function dispatchCommand(cmd: WorkerCommand) {
         break;
       case "setKeypadMask":
         sim.set_port_keypad_mask(cmd.port, cmd.mask);
+        break;
+      case "setPinInput":
+        sim.set_pin_input(cmd.pinId, cmd.level, cmd.analogMv ?? 0);
         break;
       case "uartRx":
         sim.uart_rx_bytes(cmd.bytes);

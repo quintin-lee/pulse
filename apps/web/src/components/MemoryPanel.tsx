@@ -32,8 +32,9 @@ function buildRows(data: Uint8Array, baseAddr: number): HexRow[] {
   return rows;
 }
 
-const fmtAddr4 = (a: number) => a.toString(16).toUpperCase().padStart(4, "0");
-const fmtAddr6 = (a: number) => a.toString(16).toUpperCase().padStart(6, "0");
+const fmtAddr4 = (a: number) => (a >>> 0).toString(16).toUpperCase().padStart(4, "0");
+const fmtAddr6 = (a: number) => (a >>> 0).toString(16).toUpperCase().padStart(6, "0");
+const fmtAddr8 = (a: number) => (a >>> 0).toString(16).toUpperCase().padStart(8, "0");
 
 interface Props {
   backend: SimulatorBackend;
@@ -63,16 +64,28 @@ export default function MemoryPanel({
   const cancelEditRef = useRef(false);
   const scrollBoxRef = useRef<HTMLDivElement>(null);
 
+  const isMcs51 = !mcuProfile || mcuProfile.arch === "mcs51";
   const iramSize = mcuProfile?.iramSize ?? 256;
   const romSize = mcuProfile?.romSize ?? 65536;
   const xramSize = mcuProfile?.xramSize ?? 65536;
   const hasExtBus = mcuProfile?.hasExternalBus ?? true;
-  const spaceLabels: Record<MemSpace, string> = {
-    iram: `IRAM (${formatMemorySize(iramSize)})`,
-    sfr: "SFR (128B)",
-    xram: `XRAM (${xramSize > 0 ? formatMemorySize(xramSize) : hasExtBus ? "外部" : "0B"})`,
-    rom: `ROM (${formatMemorySize(romSize)})`,
-  };
+  const flashBase = mcuProfile?.flashBase ?? 0;
+  const ramBase = mcuProfile?.ramBase ?? 0;
+  const visibleSpaces: MemSpace[] = isMcs51 ? SPACES : ["xram", "rom"];
+  const spaceLabels: Record<MemSpace, string> = isMcs51
+    ? {
+        iram: `IRAM (${formatMemorySize(iramSize)})`,
+        sfr: "SFR (128B)",
+        xram: `XRAM (${xramSize > 0 ? formatMemorySize(xramSize) : hasExtBus ? "外部" : "0B"})`,
+        rom: `ROM (${formatMemorySize(romSize)})`,
+      }
+    : {
+        iram: "IRAM",
+        sfr: "SFR",
+        xram: `SRAM (${formatMemorySize(iramSize)})`,
+        rom: `Flash (${formatMemorySize(romSize)})`,
+      };
+  const effectiveRamBytes = isMcs51 ? xramSize : iramSize;
   const maxPage =
     space === "rom"
       ? hasExtBus
@@ -81,8 +94,15 @@ export default function MemoryPanel({
       : space === "xram"
       ? hasExtBus
         ? 255
-        : Math.max(0, Math.ceil(xramSize / PAGE_SIZE) - 1)
+        : Math.max(0, Math.ceil(effectiveRamBytes / PAGE_SIZE) - 1)
       : 0;
+
+  useEffect(() => {
+    if (!isMcs51 && (space === "iram" || space === "sfr")) {
+      setSpace("rom");
+      setPage(0);
+    }
+  }, [isMcs51, space]);
 
   useEffect(() => {
     setPage((p) => Math.min(p, maxPage));
@@ -179,8 +199,10 @@ export default function MemoryPanel({
       targetAddr = Math.min(0xff, Math.max(0x80, v < 0x80 ? v + 0x80 : v));
       setPage(0);
     } else {
-      targetAddr = Math.min(maxPage * PAGE_SIZE + PAGE_SIZE - 1, v);
-      const pg = Math.min(Math.floor(targetAddr / PAGE_SIZE), maxPage);
+      const baseOff = isMcs51 ? 0 : space === "rom" ? flashBase : ramBase;
+      const rel = !isMcs51 && v >= baseOff ? v - baseOff : v;
+      targetAddr = baseOff + Math.min(maxPage * PAGE_SIZE + PAGE_SIZE - 1, rel);
+      const pg = Math.min(Math.floor((targetAddr - baseOff) / PAGE_SIZE), maxPage);
       setPage(pg);
     }
     setHighlightedAddr(targetAddr);
@@ -205,7 +227,8 @@ export default function MemoryPanel({
   } else {
     if (!data) return <PlaceholderPanel running={running} />;
     displayData = data;
-    displayBase = page * PAGE_SIZE;
+    const baseOff = space === "rom" ? flashBase : ramBase;
+    displayBase = baseOff + page * PAGE_SIZE;
   }
 
   const rows = buildRows(displayData, displayBase);
@@ -219,7 +242,7 @@ export default function MemoryPanel({
     <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
       {/* Tab 切换栏 */}
       <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
-        {SPACES.map((sp) => (
+        {visibleSpaces.map((sp) => (
           <button
             key={sp}
             onClick={() => { setSpace(sp); setPage(0); setHighlightedAddr(null); setEditingAddr(null); }}
@@ -254,7 +277,11 @@ export default function MemoryPanel({
               ◀ 上页
             </button>
             <span style={{ fontSize: 11, color: "#94a3b8" }}>
-              页 {page} / {maxPage}（{fmtAddr4(page * PAGE_SIZE)}–{fmtAddr4(page * PAGE_SIZE + 255)}）
+              页 {page} / {maxPage}（
+              {isMcs51
+                ? `${fmtAddr4(page * PAGE_SIZE)}–${fmtAddr4(page * PAGE_SIZE + 255)}`
+                : `${fmtAddr8(displayBase)}–${fmtAddr8(displayBase + 255)}`}
+              ）
             </span>
             <button
               onClick={() => setPage((p) => Math.min(maxPage, p + 1))}
@@ -304,7 +331,7 @@ export default function MemoryPanel({
       <div
         style={{
           display: "grid",
-          gridTemplateColumns: "6ch 19ch 8ch",
+          gridTemplateColumns: `${isMcs51 ? "6ch" : "9ch"} 19ch 8ch`,
           gap: "2px 8px",
           fontSize: 11,
           color: "#475569",
@@ -339,7 +366,7 @@ export default function MemoryPanel({
             key={row.addr}
             style={{
               display: "grid",
-              gridTemplateColumns: "6ch 19ch 8ch",
+              gridTemplateColumns: `${isMcs51 ? "6ch" : "9ch"} 19ch 8ch`,
               gap: "0 8px",
               padding: "0 4px",
               lineHeight: 1.45,
@@ -348,7 +375,7 @@ export default function MemoryPanel({
           >
             {/* 地址 */}
             <span style={{ color: "#64748b" }}>
-              {space === "xram" || space === "rom" ? fmtAddr6(row.addr) : fmtAddr4(row.addr)}
+              {!isMcs51 ? fmtAddr8(row.addr) : space === "xram" || space === "rom" ? fmtAddr6(row.addr) : fmtAddr4(row.addr)}
             </span>
 
             {/* Hex 单元格 */}
@@ -410,7 +437,7 @@ export default function MemoryPanel({
                 const canEdit = !running && space !== "rom";
                 const cursor = canEdit ? "pointer" : "default";
                 const title = canEdit
-                  ? `点击编辑 ${space === "xram" ? fmtAddr6(cellAddr) : fmtAddr4(cellAddr)}`
+                  ? `点击编辑 ${!isMcs51 ? fmtAddr8(cellAddr) : space === "xram" ? fmtAddr6(cellAddr) : fmtAddr4(cellAddr)}`
                   : undefined;
 
                 // 从 hex 字符串反解出字节值（避免 displayData 索引偏移问题）

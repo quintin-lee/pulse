@@ -8,6 +8,7 @@ import {
   type FramePayload,
   type McuProfileInfo,
 } from "./backend/index";
+import { EventKind } from "./backend/protocol";
 import { formatMemorySize } from "./backend/mcu";
 import { loadBoardFromConfig, type LoadedBoard } from "./board/loader";
 import { BOARD_PRESETS } from "./board/presets";
@@ -28,10 +29,11 @@ import SourceDebugPanel from "./components/SourceDebugPanel";
 import StatusBar from "./components/StatusBar";
 import TopToolbar, { formatClockMHz } from "./components/TopToolbar";
 import UartPanel from "./components/UartPanel";
+import WifiNetworkPanel, { type WifiEventLogItem } from "./components/WifiNetworkPanel";
 
 const PRESET_IDS = Object.keys(BOARD_PRESETS);
 
-type RightTab = "regs" | "pinout" | "source" | "uart" | "help";
+type RightTab = "regs" | "pinout" | "source" | "uart" | "wifi" | "help";
 type BottomTab = "disasm" | "logic" | "build";
 /** 板卡画布缩放模式：fit 自适应舞台，actual 固定 1:1 */
 type ZoomMode = "fit" | "actual";
@@ -172,6 +174,7 @@ export default function App() {
   const [firmwareRev, setFirmwareRev] = useState(0);
   const [rightTab, setRightTab] = useState<RightTab>("regs");
   const [unreadUart, setUnreadUart] = useState(0);
+  const [wifiEvents, setWifiEvents] = useState<WifiEventLogItem[]>([]);
   const [bpResetRev, setBpResetRev] = useState(0);
   const [compileLog, setCompileLog] = useState<{ title: string; ok: boolean; text: string } | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
@@ -731,12 +734,28 @@ export default function App() {
   const handleOpenFirmwareClick = useCallback(async () => {
     const sim = simRef.current;
     if (desktopMode && sim?.pickFile) {
-      const path = await sim.pickFile("选择 8051 固件 (.hex / .ihx)", "Intel HEX", ["hex", "ihx"]);
-      if (path) await loadDesktopHexPath(path);
+      const path = await sim.pickFile("选择固件 (.hex / .ihx / .elf / .bin)", "MCU Firmware", ["hex", "ihx", "elf", "bin"]);
+      if (path) {
+        const lower = path.toLowerCase();
+        if ((lower.endsWith(".elf") || lower.endsWith(".bin")) && sim.loadFirmwareFile) {
+          setRunning(false);
+          const fmt = lower.endsWith(".elf") ? "elf" : "bin";
+          await sim.loadFirmwareFile(path, fmt, mcuProfile?.id, mcuProfile?.flashBase);
+          boardRef.current?.renderer.reset();
+          boardRef.current?.syncInputs();
+          clearAllBpsOnReload();
+          setLogicRev((r) => r + 1);
+          setFirmwareRev((r) => r + 1);
+          const fileName = path.split(/[\\/]/).pop() ?? path;
+          pushToast("success", `已加载固件: ${fileName}`);
+        } else {
+          await loadDesktopHexPath(path);
+        }
+      }
       return;
     }
     fileInputRef.current?.click();
-  }, [desktopMode, loadDesktopHexPath]);
+  }, [desktopMode, loadDesktopHexPath, mcuProfile, clearAllBpsOnReload, pushToast]);
 
   const handleCompileCClick = useCallback(async () => {
     const sim = simRef.current;
@@ -765,12 +784,21 @@ export default function App() {
         await importBoardFromFile(file);
         return;
       }
-      if (name.endsWith(".hex") || name.endsWith(".ihx")) {
+      if (name.endsWith(".hex") || name.endsWith(".ihx") || name.endsWith(".elf") || name.endsWith(".bin")) {
         if (!sim) return;
         try {
-          const hexText = await file.text();
           setRunning(false);
-          await sim.loadHex(hexText);
+          if (name.endsWith(".elf") || name.endsWith(".bin")) {
+            if (!sim.loadFirmwareBytes) {
+              throw new Error("当前后端不支持加载二进制固件");
+            }
+            const bytes = new Uint8Array(await file.arrayBuffer());
+            const isElf = name.endsWith(".elf") || (bytes.length >= 4 && bytes[0] === 0x7f && bytes[1] === 0x45 && bytes[2] === 0x4c && bytes[3] === 0x46);
+            await sim.loadFirmwareBytes(isElf ? "elf" : "bin", bytes, mcuProfile?.flashBase ?? 0);
+          } else {
+            const hexText = await file.text();
+            await sim.loadHex(hexText);
+          }
           boardRef.current?.renderer.reset();
           boardRef.current?.syncInputs();
           clearAllBpsOnReload();
@@ -835,11 +863,11 @@ export default function App() {
         }
         return;
       }
-      const msg = "不支持的文件类型：仅支持 .json / .hex / .ihx / .cdb / .c";
+      const msg = "不支持的文件类型：仅支持 .json / .hex / .ihx / .elf / .bin / .cdb / .c";
       setStatus(msg);
       pushToast("warning", msg);
     },
-    [importBoardFromFile, clearAllBpsOnReload, pushToast],
+    [importBoardFromFile, clearAllBpsOnReload, mcuProfile, pushToast],
   );
 
   const handleDrop = useCallback(
@@ -1175,6 +1203,30 @@ export default function App() {
         prevStepCyclesRef.current = null;
       }
       setLastSnapshot(payload.snapshot);
+      const newWifi = payload.events.filter((ev) => ev.kind === EventKind.WifiEvent);
+      if (newWifi.length > 0) {
+        setWifiEvents((prev) => {
+          const added = newWifi.map((ev, idx) => {
+            const sub = ev.pinOrSub ?? 0;
+            const ip = [
+              (ev.value >>> 24) & 0xff,
+              (ev.value >>> 16) & 0xff,
+              (ev.value >>> 8) & 0xff,
+              ev.value & 0xff,
+            ].join(".");
+            const label =
+              sub === 1
+                ? `STA CONNECTED (${ip})`
+                : sub === 2
+                  ? "STA AUTH_FAIL"
+                  : sub === 3
+                    ? `SCAN_DONE (found=${ev.value})`
+                    : "STA DISCONNECTED";
+            return { id: Date.now() + idx + Math.random(), sub, value: ev.value, label };
+          });
+          return [...added, ...prev].slice(0, 100);
+        });
+      }
       logicCaptureRef.current.pushFrame(payload);
       if (!bottomCollapsedRef.current && bottomTabRef.current === "logic") {
         setLogicRev((r) => r + 1);
@@ -1241,6 +1293,15 @@ export default function App() {
               await compileDesktopCPath(path);
             } else if (lower.endsWith(".hex") || lower.endsWith(".ihx")) {
               await loadDesktopHexPath(path);
+            } else if ((lower.endsWith(".elf") || lower.endsWith(".bin")) && sim?.loadFirmwareFile) {
+              setRunning(false);
+              await sim.loadFirmwareFile(path, lower.endsWith(".elf") ? "elf" : "bin", mcuProfile?.id, mcuProfile?.flashBase);
+              boardRef.current?.renderer.reset();
+              boardRef.current?.syncInputs();
+              clearAllBpsOnReload();
+              setLogicRev((r) => r + 1);
+              setFirmwareRev((r) => r + 1);
+              pushToast("success", `已加载固件: ${path.split(/[\\/]/).pop() ?? path}`);
             } else if (lower.endsWith(".json") && sim?.readBoardJson) {
               try {
                 const jsonText = await sim.readBoardJson(path);
@@ -1270,7 +1331,7 @@ export default function App() {
     return () => {
       unlisten?.();
     };
-  }, [desktopMode, compileDesktopCPath, loadDesktopHexPath, applyBoardConfig, pushToast]);
+  }, [desktopMode, compileDesktopCPath, loadDesktopHexPath, applyBoardConfig, clearAllBpsOnReload, mcuProfile, pushToast]);
 
   /** 编译输出标签：桌面端常驻，Web 端仅在有日志时出现 */
   const showBuildTab = desktopMode || compileLog !== null;
@@ -1325,7 +1386,7 @@ export default function App() {
         ref={fileInputRef}
         type="file"
         multiple
-        accept=".json,.hex,.ihx,.cdb,.c"
+        accept=".json,.hex,.ihx,.elf,.bin,.cdb,.c"
         style={{ display: "none" }}
         onChange={handleFileInput}
       />
@@ -1354,7 +1415,7 @@ export default function App() {
               pointerEvents: "none",
             }}
           >
-            松手以导入 board.json / .hex / .ihx / .cdb / .c
+            松手以导入 board.json / .hex / .ihx / .elf / .bin / .cdb / .c
           </div>
         )}
 
@@ -1622,6 +1683,9 @@ export default function App() {
                 { id: "pinout", label: "芯片引脚" },
                 { id: "source", label: "源码", dot: cdbLoaded },
                 { id: "uart", label: "串口", badge: unreadUart },
+                ...(mcuProfile?.supportsWifi || mcuProfile?.runtimeEngine === "qemu"
+                  ? ([{ id: "wifi", label: "网络" }] as const)
+                  : []),
                 { id: "help", label: "说明" },
               ] as const
             ).map((tab) => (
@@ -1754,6 +1818,26 @@ export default function App() {
               )}
             </div>
 
+            {/* Wi-Fi 与虚拟网络（ESP32 QEMU / Wi-Fi MCU） */}
+            <div
+              style={{
+                display: rightTab === "wifi" ? "flex" : "none",
+                flexDirection: "column",
+                gap: 10,
+              }}
+            >
+              {backend && (
+                <WifiNetworkPanel
+                  backend={backend}
+                  snapshot={lastSnapshot}
+                  mcuProfile={mcuProfile}
+                  desktopMode={desktopMode}
+                  defaultSsid={activeBoardConfig?.network?.defaultSsid}
+                  wifiEvents={wifiEvents}
+                />
+              )}
+            </div>
+
             {/* 说明 */}
             <div
               style={{
@@ -1791,10 +1875,10 @@ export default function App() {
                   <strong>多通道逻辑分析仪与板卡编辑器：</strong> 底部抽屉可在反汇编、跨端口多通道波形采集（支持边沿触发与 A/B 游标测频）与 SDCC 编译输出之间切换；顶部“编辑板卡”支持可视化拖拽编排外设并导出 board.json
                 </li>
                 <li>
-                  <strong>虚拟外设：</strong> led-array、seven-seg-4、lcd1602、matrix-keypad、push-buttons、dip-switch、buzzer、logic-analyzer（滚轮缩放时间轴）、led-matrix-8x8、shift-595、stepper、rgb-led、dc-motor、rotary-encoder、ds18b20、at24c02、ds1302
+                  <strong>虚拟外设：</strong> led-array、seven-seg-4、lcd1602、matrix-keypad、push-buttons、dip-switch、buzzer、logic-analyzer（滚轮缩放时间轴）、led-matrix-8x8、shift-595、stepper、rgb-led、dc-motor、rotary-encoder、ds18b20、at24c02、ds1302、oled-ssd1306、ws2812-strip、adc-pot
                 </li>
                 <li>
-                  <strong>本地与桌面编译：</strong> 拖拽 .hex/.ihx/.cdb/.c/.json 到窗口即可导入；桌面端支持 sdcc 一键编译及固件变更热重载
+                  <strong>本地与桌面编译：</strong> 拖拽 .hex/.ihx/.elf/.bin/.cdb/.c/.json 到窗口即可导入；桌面端支持 sdcc 一键编译及固件变更热重载
                 </li>
                 <li>
                   <strong>快捷键：</strong> F5 运行/暂停 · Shift+F5 复位 · F10 单步/步过 · F11 步入 · Shift+F11 跳出

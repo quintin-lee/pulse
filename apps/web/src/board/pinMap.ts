@@ -46,6 +46,9 @@ const DEVICE_STYLE: Record<DeviceConfig["type"], { label: string; tag: string; c
   ds18b20: { label: "DS18B20 温度", tag: "1W", color: "#eab308" },
   at24c02: { label: "AT24C02 EEPROM", tag: "I2C", color: "#14b8a6" },
   ds1302: { label: "DS1302 时钟", tag: "RTC", color: "#84cc16" },
+  "oled-ssd1306": { label: "SSD1306 OLED", tag: "OLED", color: "#38bdf8" },
+  "ws2812-strip": { label: "WS2812 RGB 灯带", tag: "RGB", color: "#c084fc" },
+  "adc-pot": { label: "ADC 电位器", tag: "ADC", color: "#fbbf24" },
 };
 
 export function extractBoardPinMap(config: BoardConfig | null): BoardPinMap {
@@ -117,9 +120,9 @@ export function extractBoardPinMap(config: BoardConfig | null): BoardPinMap {
           const rs = parsePin(dev.pins.rs);
           const rw = parsePin(dev.pins.rw);
           const e = parsePin(dev.pins.e);
-          attach(`P${rs.port}.${rs.bit}`, dev, "RS", style.tag, style.color, devPins);
-          attach(`P${rw.port}.${rw.bit}`, dev, "RW", style.tag, style.color, devPins);
-          attach(`P${e.port}.${e.bit}`, dev, "E", style.tag, style.color, devPins);
+          attach(rs.canonical, dev, "RS", style.tag, style.color, devPins);
+          attach(rw.canonical, dev, "RW", style.tag, style.color, devPins);
+          attach(e.canonical, dev, "E", style.tag, style.color, devPins);
           break;
         }
         case "matrix-keypad": {
@@ -135,7 +138,7 @@ export function extractBoardPinMap(config: BoardConfig | null): BoardPinMap {
             const parsed = parsePin(pinStr);
             const lbl = dev.props?.labels?.[idx] ?? `BTN${idx}`;
             attach(
-              `P${parsed.port}.${parsed.bit}`,
+              parsed.canonical,
               dev,
               lbl,
               style.tag,
@@ -149,7 +152,7 @@ export function extractBoardPinMap(config: BoardConfig | null): BoardPinMap {
           dev.pins.switches.forEach((pinStr, idx) => {
             const parsed = parsePin(pinStr);
             attach(
-              `P${parsed.port}.${parsed.bit}`,
+              parsed.canonical,
               dev,
               `SW${idx}`,
               style.tag,
@@ -162,7 +165,7 @@ export function extractBoardPinMap(config: BoardConfig | null): BoardPinMap {
         case "buzzer": {
           const parsed = parsePin(dev.pins.pin);
           attach(
-            `P${parsed.port}.${parsed.bit}`,
+            parsed.canonical,
             dev,
             "BUZZER",
             style.tag,
@@ -191,7 +194,7 @@ export function extractBoardPinMap(config: BoardConfig | null): BoardPinMap {
           // 单引脚外设：信号名即引脚角色（SER / SCK / DQ / SDA …）
           for (const [sig, pin] of namedDevicePins(dev)) {
             const parsed = parsePin(pin);
-            attach(`P${parsed.port}.${parsed.bit}`, dev, sig.toUpperCase(), style.tag, style.color, devPins);
+            attach(parsed.canonical, dev, sig.toUpperCase(), style.tag, style.color, devPins);
           }
           break;
         }

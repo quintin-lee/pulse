@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { CSSProperties } from "preact";
 import type { CpuSnapshot, SimulatorBackend } from "../backend/index";
+import { INVALID_BREAKPOINT_ADDR } from "../backend/protocol";
 import { TOKEN_COLORS, tokenizeCSource, type SdccDiagnostic } from "./cSyntax";
 
 interface WatchVar {
@@ -271,7 +272,7 @@ export default function SourceDebugPanel({
         nextMap.set(cFile, curSet);
 
         void backend.toggleSourceBreakpoint(cFile, line, enabling).then((addr) => {
-          if (addr === 0xffff) {
+          if (addr === INVALID_BREAKPOINT_ADDR) {
             if (enabling) {
               setBpLinesByFile((latest) => {
                 const m = new Map(latest);
@@ -298,7 +299,7 @@ export default function SourceDebugPanel({
       if (curSet) {
         for (const line of curSet) {
           void backend.toggleSourceBreakpoint(cFile, line, false).then((addr) => {
-            if (addr !== 0xffff) onSyncBreakpoint?.(addr, false);
+            if (addr !== INVALID_BREAKPOINT_ADDR) onSyncBreakpoint?.(addr, false);
           });
         }
       }
@@ -306,7 +307,7 @@ export default function SourceDebugPanel({
         for (const [ln, addr] of lineToAddr) {
           if (breakpoints.has(addr)) {
             void backend.toggleSourceBreakpoint(cFile, ln, false).then((a) => {
-              if (a !== 0xffff) onSyncBreakpoint?.(a, false);
+              if (a !== INVALID_BREAKPOINT_ADDR) onSyncBreakpoint?.(a, false);
             });
           }
         }

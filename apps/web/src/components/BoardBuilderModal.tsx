@@ -38,6 +38,9 @@ const PALETTE_ITEMS: Array<{
   { type: "ds18b20", label: "DS18B20 温度 (1-Wire)", color: "#eab308", w: 180, h: 96 },
   { type: "at24c02", label: "AT24C02 EEPROM (I2C)", color: "#14b8a6", w: 284, h: 120 },
   { type: "ds1302", label: "DS1302 实时时钟", color: "#84cc16", w: 210, h: 96 },
+  { type: "oled-ssd1306", label: "SSD1306 OLED (128×64)", color: "#38bdf8", w: 276, h: 158 },
+  { type: "ws2812-strip", label: "WS2812 RGB 灯带", color: "#c084fc", w: 244, h: 58 },
+  { type: "adc-pot", label: "ADC 电位器 (0-3.3V)", color: "#fbbf24", w: 200, h: 58 },
 ];
 
 /** 新版外设的通用属性表单描述：引脚 / 端口选择 + 布尔开关 + 数值 */
@@ -118,6 +121,21 @@ const GENERIC_FORMS: Partial<Record<DeviceConfig["type"], GenericForm>> = {
     ],
     flags: [{ key: "syncHostTime", label: "加载时同步电脑时间", def: true }],
   },
+  "oled-ssd1306": {
+    pins: [
+      { key: "scl", label: "I2C SCL", kind: "pin" },
+      { key: "sda", label: "I2C SDA", kind: "pin" },
+    ],
+    numbers: [{ key: "i2cAddr", label: "7-bit I2C 地址 (0x3C=60)", def: 60, min: 0, max: 127, step: 1 }],
+  },
+  "ws2812-strip": {
+    pins: [{ key: "din", label: "DIN 数据/PWM 引脚", kind: "pin" }],
+    numbers: [{ key: "count", label: "灯珠数量", def: 8, min: 1, max: 16, step: 1 }],
+  },
+  "adc-pot": {
+    pins: [{ key: "pin", label: "模拟输入引脚", kind: "pin" }],
+    numbers: [{ key: "initialMv", label: "初始电压 (mV)", def: 1650, min: 0, max: 3300, step: 50 }],
+  },
 };
 
 function getDeviceMeta(type: DeviceConfig["type"]) {
@@ -192,6 +210,12 @@ function createDefaultDevice(type: DeviceConfig["type"], existing: DeviceConfig[
       return { id, type, x, y, pins: { scl: "P2.1", sda: "P2.0" }, props: { addr: 0 } };
     case "ds1302":
       return { id, type, x, y, pins: { rst: "P3.5", sclk: "P3.6", io: "P3.4" } };
+    case "oled-ssd1306":
+      return { id, type, x, y, pins: { scl: "PB6", sda: "PB7" }, props: { i2cAddr: 0x3c } };
+    case "ws2812-strip":
+      return { id, type, x, y, pins: { din: "GPIO8" }, props: { count: 8, channel: 0 } };
+    case "adc-pot":
+      return { id, type, x, y, pins: { pin: "GPIO0" }, props: { initialMv: 1650 } };
   }
 }
 

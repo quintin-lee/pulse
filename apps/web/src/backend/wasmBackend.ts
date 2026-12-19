@@ -1,7 +1,8 @@
 import type { McuProfileInfo } from "./mcu";
+import type { QemuRuntimeStatus, WifiControlRequest, WifiControlResponse } from "./index";
 import {
   EventKind,
-  decodeEvents,
+  decodeFrame,
   decodeSnapshot,
   type CpuSnapshot,
   type SimEvent,
@@ -133,8 +134,7 @@ export class WasmSimulatorBackend {
         break;
       case "frame": {
         this.inFlight = false;
-        const snapshot = decodeSnapshot(msg.snapshot);
-        const events = decodeEvents(msg.events);
+        const { snapshot, events } = decodeFrame(msg.frame);
 
         // 用真实周期差驱动外设（断点暂停 / 单步时精确），而非预算值
         const deltaCycles = Number(snapshot.totalCycles - this.prevTotalCycles);
@@ -269,6 +269,37 @@ export class WasmSimulatorBackend {
     );
   }
 
+  public loadFirmwareBytes(
+    format: "ihx" | "elf" | "bin",
+    data: Uint8Array,
+    baseAddr = 0,
+  ): Promise<void> {
+    this.pause();
+    this.prevTotalCycles = 0n;
+    const copy = new Uint8Array(data);
+    return new Promise<void>((resolve, reject) => {
+      const reqId = ++this.reqCounter;
+      const timer = setTimeout(() => {
+        if (this.pendingReqs.has(reqId)) {
+          this.pendingReqs.delete(reqId);
+          reject(new Error(`request ${reqId} timeout`));
+        }
+      }, 5000);
+      this.pendingReqs.set(reqId, {
+        kind: "loadHex",
+        resolve: () => {
+          clearTimeout(timer);
+          resolve();
+        },
+        reject: (err: Error) => {
+          clearTimeout(timer);
+          reject(err);
+        },
+      });
+      this.send({ type: "loadFirmware", format, data: copy, baseAddr, reqId }, [copy.buffer]);
+    });
+  }
+
   public play() {
     if (this.running) return;
     this.running = true;
@@ -303,6 +334,11 @@ export class WasmSimulatorBackend {
   /** 设置指定端口的 4×4 矩阵键盘按键掩码（bit (r*4+c) == 1 表示第 r 行第 c 列被按下） */
   public setPortKeypadMask(port: number, mask: number) {
     this.send({ type: "setKeypadMask", port, mask });
+  }
+
+  /** 通用单引脚电平/模拟输入（level: 0=Low, 1=High, 2=Floating, 3=Analog） */
+  public setPinInput(pinId: number, level: number, analogMv = 0) {
+    this.send({ type: "setPinInput", pinId, level, analogMv });
   }
 
   /** 终端用户输入字符串 -> 转字节流注入 8051 串口 RX FIFO */
@@ -437,6 +473,27 @@ export class WasmSimulatorBackend {
       "getBusDeviceState",
       (reqId) => ({ type: "getBusDeviceState", index, reqId }),
       (state: string) => state,
+    );
+  }
+
+  public wifiControl(_req: WifiControlRequest): Promise<WifiControlResponse> {
+    return Promise.reject(
+      new Error("[4001:UNSUPPORTED_IN_WEB] 虚拟 Wi-Fi 与 QEMU 仅支持桌面端运行时"),
+    );
+  }
+
+  public getQemuStatus(): Promise<QemuRuntimeStatus> {
+    return Promise.resolve({
+      installed: false,
+      xtensaPath: null,
+      riscvPath: null,
+      searchDirs: [],
+    });
+  }
+
+  public setQemuPath(_path: string): Promise<QemuRuntimeStatus> {
+    return Promise.reject(
+      new Error("[4001:UNSUPPORTED_IN_WEB] 浏览器 WASM 模式不支持本地 QEMU 可执行文件"),
     );
   }
 

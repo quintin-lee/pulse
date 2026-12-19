@@ -27,6 +27,34 @@ export interface DebugInfo {
   files: DebugFileInfo[];
 }
 
+export interface HostForwardRule {
+  protocol: "tcp" | "udp";
+  hostPort: number;
+  guestPort: number;
+}
+
+export interface WifiControlRequest {
+  action: "configure_ap" | "toggle_link" | "add_hostfwd" | "remove_hostfwd";
+  ssid?: string;
+  password?: string;
+  linkUp?: boolean;
+  latencyMs?: number;
+  hostfwd?: HostForwardRule;
+}
+
+export interface WifiControlResponse {
+  connected: boolean;
+  guestIp: string;
+  activeForwards: string[];
+}
+
+export interface QemuRuntimeStatus {
+  installed: boolean;
+  xtensaPath: string | null;
+  riscvPath: string | null;
+  searchDirs: string[];
+}
+
 /** 统一前后端调试接口（WASM Worker 与 Tauri invoke 双实现，方法签名完全一致） */
 export interface SimulatorBackend {
   clockHz: number;
@@ -47,10 +75,13 @@ export interface SimulatorBackend {
   setBreakpoint(addr: number, enabled: boolean): void;
   setPortIn(port: number, value: number): void;
   setPortKeypadMask(port: number, mask: number): void;
+  setPinInput?(pinId: number, level: number, analogMv?: number): void;
   sendUartText(text: string): void;
   /** 注入原始字节流到 8051 串口 RX FIFO（HEX 发送模式） */
   sendUartBytes(bytes: Uint8Array): void;
   loadHex(hex: string): void | Promise<void>;
+  loadFirmwareBytes?(format: "ihx" | "elf" | "bin", data: Uint8Array, baseAddr?: number): Promise<void>;
+  loadFirmwareFile?(path: string, format: string, modelId?: string, baseAddr?: number): Promise<void>;
   /** 桌面端原生能力（仅 Tauri 后端实现） */
   pickFile?(title: string, filterName: string, extensions: string[]): Promise<string | null>;
   loadHexFile?(path: string, autoReload?: boolean): Promise<void>;
@@ -68,7 +99,7 @@ export interface SimulatorBackend {
   loadCdb?(cdb: string): void;
   /** 查询 PC 对应的 C 源码位置 "file\tline"（无映射则空串） */
   lookupPc(pc: number): Promise<string>;
-  /** C 源码行设/取消断点，返回绑定 ROM 地址（0xFFFF 表示无映射） */
+  /** C 源码行设/取消断点，返回绑定 ROM/Flash 地址（INVALID_BREAKPOINT_ADDR 表示无映射） */
   toggleSourceBreakpoint(file: string, line: number, enabled: boolean): Promise<number>;
   /** C 源码级单步：0 into / 1 over / 2 out */
   stepSource(mode: 0 | 1 | 2): Promise<void>;
@@ -88,6 +119,12 @@ export interface SimulatorBackend {
   setBusDeviceParam(index: number, key: string, value: number): void;
   /** 查询总线器件当前状态串 */
   getBusDeviceState(index: number): Promise<string>;
+  /** 桌面 QEMU 虚拟 Wi-Fi 与端口转发控制 */
+  wifiControl?(req: WifiControlRequest): Promise<WifiControlResponse>;
+  /** 查询桌面端 QEMU 运行时状态 */
+  getQemuStatus?(): Promise<QemuRuntimeStatus>;
+  /** 手动指定本地 QEMU 可执行文件路径 */
+  setQemuPath?(path: string): Promise<QemuRuntimeStatus>;
 
   dispose(): void;
 }

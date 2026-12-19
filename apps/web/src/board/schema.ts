@@ -1,8 +1,47 @@
-export type PortName = "P0" | "P1" | "P2" | "P3";
-export type PinName = `${PortName}.${0 | 1 | 2 | 3 | 4 | 5 | 6 | 7}`;
+export type Mcs51PortName = "P0" | "P1" | "P2" | "P3";
+export type Stm32PortName = "PA" | "PB" | "PC" | "PD" | "PE";
+export type PortName = Mcs51PortName | Stm32PortName;
+
+export type Mcs51PinName = `${Mcs51PortName}.${0 | 1 | 2 | 3 | 4 | 5 | 6 | 7}`;
+export type Stm32PinName = `${Stm32PortName}${0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15}`;
+export type Esp32PinName = `GPIO${number}`;
+export type PinName = Mcs51PinName | Stm32PinName | Esp32PinName;
+
+export interface ParsedPin {
+  arch: "mcs51" | "arm-cm" | "esp32";
+  bank: number;
+  port: number;
+  bit: number;
+  pinId: number;
+  canonical: string;
+}
+
+export interface BoardBusConfig {
+  id: string;
+  kind: "i2c" | "spi" | "uart";
+  scl?: PinName;
+  sda?: PinName;
+  sck?: PinName;
+  mosi?: PinName;
+  miso?: PinName;
+  cs?: PinName;
+  tx?: PinName;
+  rx?: PinName;
+}
+
+export interface BoardNetworkConfig {
+  defaultSsid?: string;
+  defaultPassword?: string;
+  allowInternet?: boolean;
+  portForwards?: Array<{
+    protocol: "tcp" | "udp";
+    hostPort: number;
+    guestPort: number;
+  }>;
+}
 
 export interface BoardConfig {
-  version: "1.0";
+  version: "1.0" | "2.0";
   id: string;
   name: string;
   mcu: {
@@ -11,6 +50,8 @@ export interface BoardConfig {
     clockMode: "12T" | "6T" | "1T";
   };
   canvas: { width: number; height: number };
+  buses?: BoardBusConfig[];
+  network?: BoardNetworkConfig;
   devices: DeviceConfig[];
 }
 
@@ -149,6 +190,30 @@ export type DeviceConfig =
       y: number;
       pins: { rst: PinName; sclk: PinName; io: PinName };
       props?: { syncHostTime?: boolean };
+    }
+  | {
+      id: string;
+      type: "oled-ssd1306";
+      x: number;
+      y: number;
+      pins: { scl: PinName; sda: PinName };
+      props?: { i2cAddr?: number; color?: string };
+    }
+  | {
+      id: string;
+      type: "ws2812-strip";
+      x: number;
+      y: number;
+      pins: { din: PinName };
+      props?: { count?: number; channel?: number };
+    }
+  | {
+      id: string;
+      type: "adc-pot";
+      x: number;
+      y: number;
+      pins: { pin: PinName };
+      props?: { label?: string; initialMv?: number };
     };
 
 export type DeviceType = DeviceConfig["type"];
@@ -184,6 +249,9 @@ export function namedDevicePins(dev: DeviceConfig): Array<[string, PinName]> {
     case "ds18b20":
     case "at24c02":
     case "ds1302":
+    case "oled-ssd1306":
+    case "ws2812-strip":
+    case "adc-pot":
       return Object.entries(dev.pins).filter((e): e is [string, PinName] => typeof e[1] === "string");
     default:
       return [];
@@ -191,16 +259,57 @@ export function namedDevicePins(dev: DeviceConfig): Array<[string, PinName]> {
 }
 
 export function parsePort(name: string): number {
-  const m = /^P([0-3])$/.exec(name);
-  if (!m) throw new Error(`无效端口名: ${name}（应为 P0..P3）`);
-  return Number(m[1]);
+  const m51 = /^P([0-3])$/.exec(name);
+  if (m51) return Number(m51[1]);
+  const mArm = /^P([A-E])$/.exec(name);
+  if (mArm) return mArm[1].charCodeAt(0) - 65;
+  throw new Error(`无效端口名: ${name}（应为 P0..P3 或 PA..PE）`);
 }
 
-export function parsePin(name: string): { port: number; bit: number } {
-  const m = /^P([0-3])\.([0-7])$/.exec(name);
-  if (!m) throw new Error(`无效引脚名: ${name}（应为 P0.0..P3.7）`);
-  return { port: Number(m[1]), bit: Number(m[2]) };
+export function parsePin(name: string): ParsedPin {
+  const m51 = /^P([0-3])\.([0-7])$/.exec(name);
+  if (m51) {
+    const port = Number(m51[1]);
+    const bit = Number(m51[2]);
+    return {
+      arch: "mcs51",
+      bank: port,
+      port,
+      bit,
+      pinId: port * 8 + bit,
+      canonical: `P${port}.${bit}`,
+    };
+  }
+  const mStm = /^P([A-E])(1[0-5]|[0-9])$/.exec(name);
+  if (mStm) {
+    const bank = mStm[1].charCodeAt(0) - 65;
+    const bit = Number(mStm[2]);
+    return {
+      arch: "arm-cm",
+      bank,
+      port: bank,
+      bit,
+      pinId: bank * 16 + bit,
+      canonical: `P${mStm[1]}${bit}`,
+    };
+  }
+  const mEsp = /^GPIO([0-9]|[1-3][0-9]|4[0-8])$/.exec(name);
+  if (mEsp) {
+    const gpio = Number(mEsp[1]);
+    const bank = Math.floor(gpio / 32);
+    return {
+      arch: "esp32",
+      bank,
+      port: bank,
+      bit: gpio % 32,
+      pinId: gpio,
+      canonical: `GPIO${gpio}`,
+    };
+  }
+  throw new Error(`无效引脚名: ${name}（支持 P0.0..P3.7、PA0..PE15、GPIO0..GPIO48）`);
 }
+
+export const parseUniversalPin = parsePin;
 
 export function parsePinRange(range: string): { port: number; startBit: number } {
   const m = /^P([0-3])\.([0-4])\.\.([3-7])$/.exec(range);
@@ -217,6 +326,9 @@ export interface ValidationResult {
 /** 校验板卡配置并返回共享引脚提示（不阻断合法的多路复用接法） */
 export function validateBoardConfig(cfg: BoardConfig): ValidationResult {
   if (!cfg || typeof cfg !== "object") throw new Error("板卡配置必须是 JSON 对象");
+  if (cfg.version !== "1.0" && cfg.version !== "2.0") {
+    throw new Error(`不支持的板卡版本: ${String((cfg as { version?: unknown }).version)}`);
+  }
   if (!cfg.mcu || typeof cfg.mcu.clockHz !== "number" || cfg.mcu.clockHz <= 0) {
     throw new Error("缺少有效的 mcu.clockHz");
   }
@@ -224,6 +336,13 @@ export function validateBoardConfig(cfg: BoardConfig): ValidationResult {
     throw new Error("缺少有效的 canvas.width / canvas.height");
   }
   if (!Array.isArray(cfg.devices)) throw new Error("devices 必须是数组");
+  if (cfg.buses) {
+    for (const bus of cfg.buses) {
+      for (const pin of [bus.scl, bus.sda, bus.sck, bus.mosi, bus.miso, bus.cs, bus.tx, bus.rx]) {
+        if (pin) parsePin(pin);
+      }
+    }
+  }
   const warnings: string[] = [];
   const portUsers = new Map<number, string[]>();
 
@@ -281,6 +400,9 @@ export function validateBoardConfig(cfg: BoardConfig): ValidationResult {
       case "ds18b20":
       case "at24c02":
       case "ds1302":
+      case "oled-ssd1306":
+      case "ws2812-strip":
+      case "adc-pot":
         for (const [, pin] of namedDevicePins(dev)) parsePin(pin);
         break;
       default:
