@@ -232,7 +232,15 @@ cargo build --release -p pulse51-desktop --features custom-protocol
 | `notify` 监听固件目录 | 适配 SDCC 等编译器原子重命名写入，实现编译后自动刷新仿真器 |
 | `.cdb` 源码级调试 | SDCC 原生调试信息格式，无需修改编译器工具链 |
 
-## 8. 相关文档
+## 8. 多架构固件加载、QEMU 集成与安全命令
+
+除 8051 的 `.hex`/`.c` 外，桌面端通过 `SimState` 中的 `ActiveSession::{Native, Qemu}` 自动调度纯 Rust 核（8051 / STM32 / ESP32-C3）与 Espressif QEMU 子进程（ESP32 / ESP32-S3）：
+
+- **`sim_load_firmware` / `sim_load_firmware_bytes`**：统一支持 `.hex` / `.ihx` / `.elf` / `.bin` / `esp-flash`，切换型号并广播 `pulse://session-meta` 事件。
+- **`sim_wifi_control`**：仅在 `engine="qemu"` 会话生效，管理虚拟 AP（`configure_ap`）、断网/弱网延迟（`toggle_link`）及 `127.0.0.1` 回环端口转发（`add_hostfwd` / `remove_hostfwd`），AP 密码仅存于内存、严禁明文落盘。
+- **`sim_qemu_status` / `sim_set_qemu_path`**：探测或绑定本地 `qemu-system-xtensa` / `qemu-system-riscv32`，并在 Tauri `RunEvent::Exit` 时清理全部 QEMU 进程组。
+
+## 9. 相关文档
 
 - [docs/wire.md](./wire.md) — 二进制帧协议详细布局
 - [docs/web.md](./web.md) — Web 前端集成与虚拟外设 (前端代码共用)

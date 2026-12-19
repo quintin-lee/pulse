@@ -194,20 +194,27 @@ budget = dtMs × clockHz / 12   (8051 每条指令最少 12 个时钟周期)
 | SBUF 物理双缓冲 | TX 写入和 RX 读取互不干扰，硬件行为精确还原 |
 | 基于 SP 的源码单步 | 8051 LCALL/RET 的 SP ±2 特性，<30 行代码实现步入/步过/跳出 |
 
-## 5. 依赖关系
+## 5. 依赖关系与多架构工作区
 
 ```
-pulse51-core (零第三方依赖，仅 std)
-  ├── pulse51-wasm (wasm-bindgen 0.2)
-  ├── pulse51-cli (仅脉冲核心，std)
-  └── apps/desktop/src-tauri (tauri, notify, serde)
-      └── apps/web (Vite, Preact, TypeScript)
+pulse-core (零第三方依赖: McuCore / SimSession / Wire v2 / EventScheduler)
+  ├── pulse-mcs51 (8051/STC89/AT89/STC12，零外部依赖)
+  ├── pulse-arm-cm (STM32F030 Cortex-M0 & STM32F103C8T6 Cortex-M3，零外部依赖)
+  ├── pulse-riscv (ESP32-C3 RV32IMC + 最小 HAL 外设，零外部依赖)
+  ├── pulse-debug (ELF32 + DWARF .debug_line + .symtab，零外部依赖)
+  ├── pulse-qemu-bridge (桌面端 Espressif QEMU QMP/GDB/UART/OpenETH+SLiRP 桥接)
+  └── pulse51-core (多架构门面与 MCU_PROFILES 注册表，零外部依赖)
+        ├── pulse51-wasm (wasm-bindgen 0.2)
+        ├── pulse51-cli (差分测试 / 无头运行 / 反汇编)
+        └── apps/desktop/src-tauri (tauri, notify, serde, pulse-qemu-bridge)
+              └── apps/web (Vite, Preact, TypeScript)
 ```
+
+详见多架构演进完整说明：[docs/multi-arch-design.md](./multi-arch-design.md)。
 
 ## 6. 测试策略
 
-- 单元测试：HEX 加载（含 Type 02/04 扩展段/线性地址）、定时器中断、UART 收发、反汇编、操作数反转（`cargo test -p pulse51-core`，127 个用例）
+- 单元测试：8051（HEX 加载、定时器、UART、反汇编）、ARM Cortex-M0/M3（Thumb-1/2、NVIC、SysTick、GPIO/USART/TIM/I2C1）、RISC-V RV32IMC（ESP32-C3 ALU/M/C/CSR/SYSTIMER/GPIO/UART0/USB-JTAG/I2C/LEDC/ADC/WFI）、`pulse-debug` ELF/DWARF、`pulse-qemu-bridge`（SHA-256、Flash 合成、Mock QMP/GDB RSP、虚拟 Wi-Fi 控制通道）
 - 差分测试：`pulse51-cli diff` 与 s51/ucsim_51 逐指令比对寄存器与周期
-- 无头运行：`pulse51-cli run` 执行固件至 while(1)，输出 UART TX 与最终状态；`pulse51-cli disasm` 命令行反汇编
-- 集成测试：Web 前端虚拟外设渲染、Tauri 命令响应
-- CI：GitHub Actions 自动执行 Rust 测试/Clippy、Web TypeScript 构建与 SDCC 差分测试
+- 无头运行：`pulse51-cli run` / `pulse51-cli disasm`
+- 前端检查：`tsc --noEmit` 与 Vite 生产打包验证
