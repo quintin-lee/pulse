@@ -1,0 +1,233 @@
+pub mod dwarf;
+pub mod elf;
+
+pub use elf::{ElfImage, ElfMachine, ElfSection, ElfSegment};
+
+use pulse_core::debug_map::DebugMap;
+use pulse_core::firmware::FirmwareError;
+
+/// 从 ELF32 二进制提取 `.symtab` 与 DWARF `.debug_line` 构造成 `DebugMap`
+pub fn parse_elf_debug_map(elf_bytes: &[u8]) -> Result<DebugMap, FirmwareError> {
+    let img = ElfImage::parse(elf_bytes)?;
+    let mut map = DebugMap::default();
+    img.populate_symbols(&mut map);
+    if let Some(line_sec) = img.section_data(".debug_line") {
+        dwarf::parse_debug_line(line_sec, &mut map);
+    }
+    map.finalize();
+    Ok(map)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pulse_core::arch::McuArch;
+    use pulse_core::debug_map::MemSpace;
+
+    fn build_test_arm_elf(e_machine: u16) -> Vec<u8> {
+        let code = [
+            0x00u8, 0x10, 0x00, 0x20, 0x09, 0x00, 0x00, 0x08, 0xFE, 0xE7, 0x00, 0x00,
+        ];
+
+        // DWARF v4 .debug_line unit:
+        // header: min_ins=2, max_ops=1, def_stmt=1, line_base=-5, line_range=14, opcode_base=13
+        let mut line_hdr = Vec::new();
+        line_hdr.push(2);
+        line_hdr.push(1);
+        line_hdr.push(1);
+        line_hdr.push((-5i8) as u8);
+        line_hdr.push(14);
+        line_hdr.push(13);
+        line_hdr.extend_from_slice(&[0, 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 1]);
+        line_hdr.extend_from_slice(b"src\0\0"); // dir 1 = "src", end dirs
+        line_hdr.extend_from_slice(b"main.c\0\x01\x00\x00\0"); // file 1: dir=1, name="main.c"
+
+        let mut line_prog = Vec::new();
+        // extended op: set_address = 0x0800_0008
+        line_prog.extend_from_slice(&[0, 5, 2]);
+        line_prog.extend_from_slice(&0x0800_0008u32.to_le_bytes());
+        // advance line +9 (from 1 to 10): DW_LNS_advance_line(3), sleb128(9)
+        line_prog.extend_from_slice(&[3, 9, 1]); // DW_LNS_copy -> (0x0800_0008, line 10)
+                                                 // end sequence
+        line_prog.extend_from_slice(&[0, 1, 1]);
+
+        let mut debug_line = Vec::new();
+        let unit_len = 2 + 4 + line_hdr.len() + line_prog.len();
+        debug_line.extend_from_slice(&(unit_len as u32).to_le_bytes());
+        debug_line.extend_from_slice(&4u16.to_le_bytes()); // DWARF v4
+        debug_line.extend_from_slice(&(line_hdr.len() as u32).to_le_bytes());
+        debug_line.extend_from_slice(&line_hdr);
+        debug_line.extend_from_slice(&line_prog);
+
+        // .strtab: "\0main\0g_cnt\0"
+        let strtab = b"\0main\0g_cnt\0".to_vec();
+        // .symtab (2 entries: main FUNC @ 0x0800_0009 size 4, g_cnt OBJECT @ 0x2000_0010 size 4)
+        let mut symtab = Vec::new();
+        // null sym
+        symtab.extend_from_slice(&[0u8; 16]);
+        // main
+        symtab.extend_from_slice(&1u32.to_le_bytes());
+        symtab.extend_from_slice(&0x0800_0009u32.to_le_bytes());
+        symtab.extend_from_slice(&4u32.to_le_bytes());
+        symtab.extend_from_slice(&[0x12, 0, 1, 0]); // STB_GLOBAL | STT_FUNC
+                                                    // g_cnt
+        symtab.extend_from_slice(&6u32.to_le_bytes());
+        symtab.extend_from_slice(&0x2000_0010u32.to_le_bytes());
+        symtab.extend_from_slice(&4u32.to_le_bytes());
+        symtab.extend_from_slice(&[0x11, 0, 2, 0]); // STB_GLOBAL | STT_OBJECT
+
+        let shstrtab = b"\0.text\0.symtab\0.strtab\0.debug_line\0.shstrtab\0".to_vec();
+
+        // Layout: EHDR(52) + PHDR(32) + code + debug_line + symtab + strtab + shstrtab + SHDR(6 * 40)
+        let mut out = vec![0u8; 52 + 32];
+        let code_off = out.len();
+        out.extend_from_slice(&code);
+        let dbg_off = out.len();
+        out.extend_from_slice(&debug_line);
+        let sym_off = out.len();
+        out.extend_from_slice(&symtab);
+        let str_off = out.len();
+        out.extend_from_slice(&strtab);
+        let shstr_off = out.len();
+        out.extend_from_slice(&shstrtab);
+        let shoff = out.len();
+
+        let push_shdr = |buf: &mut Vec<u8>,
+                         name: u32,
+                         sh_type: u32,
+                         addr: u32,
+                         offset: u32,
+                         size: u32,
+                         link: u32,
+                         entsize: u32| {
+            buf.extend_from_slice(&name.to_le_bytes());
+            buf.extend_from_slice(&sh_type.to_le_bytes());
+            buf.extend_from_slice(&0u32.to_le_bytes()); // flags
+            buf.extend_from_slice(&addr.to_le_bytes());
+            buf.extend_from_slice(&offset.to_le_bytes());
+            buf.extend_from_slice(&size.to_le_bytes());
+            buf.extend_from_slice(&link.to_le_bytes());
+            buf.extend_from_slice(&0u32.to_le_bytes()); // info
+            buf.extend_from_slice(&4u32.to_le_bytes()); // align
+            buf.extend_from_slice(&entsize.to_le_bytes());
+        };
+        push_shdr(&mut out, 0, 0, 0, 0, 0, 0, 0);
+        push_shdr(
+            &mut out,
+            1,
+            1,
+            0x0800_0000,
+            code_off as u32,
+            code.len() as u32,
+            0,
+            0,
+        );
+        push_shdr(
+            &mut out,
+            7,
+            2,
+            0,
+            sym_off as u32,
+            symtab.len() as u32,
+            3,
+            16,
+        );
+        push_shdr(
+            &mut out,
+            15,
+            3,
+            0,
+            str_off as u32,
+            strtab.len() as u32,
+            0,
+            0,
+        );
+        push_shdr(
+            &mut out,
+            23,
+            1,
+            0,
+            dbg_off as u32,
+            debug_line.len() as u32,
+            0,
+            0,
+        );
+        push_shdr(
+            &mut out,
+            35,
+            3,
+            0,
+            shstr_off as u32,
+            shstrtab.len() as u32,
+            0,
+            0,
+        );
+
+        // Fill ELF header
+        out[0..4].copy_from_slice(b"\x7FELF");
+        out[4] = 1; // ELF32
+        out[5] = 1; // LE
+        out[6] = 1;
+        out[16..18].copy_from_slice(&2u16.to_le_bytes()); // ET_EXEC
+        out[18..20].copy_from_slice(&e_machine.to_le_bytes());
+        out[20..24].copy_from_slice(&1u32.to_le_bytes());
+        out[24..28].copy_from_slice(&0x0800_0009u32.to_le_bytes());
+        out[28..32].copy_from_slice(&52u32.to_le_bytes()); // phoff
+        out[32..36].copy_from_slice(&(shoff as u32).to_le_bytes());
+        out[40..42].copy_from_slice(&52u16.to_le_bytes()); // ehsize
+        out[42..44].copy_from_slice(&32u16.to_le_bytes()); // phentsize
+        out[44..46].copy_from_slice(&1u16.to_le_bytes()); // phnum
+        out[46..48].copy_from_slice(&40u16.to_le_bytes()); // shentsize
+        out[48..50].copy_from_slice(&6u16.to_le_bytes()); // shnum
+        out[50..52].copy_from_slice(&5u16.to_le_bytes()); // shstrndx
+
+        // Fill PT_LOAD phdr at offset 52
+        out[52..56].copy_from_slice(&1u32.to_le_bytes()); // PT_LOAD
+        out[56..60].copy_from_slice(&(code_off as u32).to_le_bytes());
+        out[60..64].copy_from_slice(&0x0800_0000u32.to_le_bytes());
+        out[64..68].copy_from_slice(&0x0800_0000u32.to_le_bytes());
+        out[68..72].copy_from_slice(&(code.len() as u32).to_le_bytes());
+        out[72..76].copy_from_slice(&(code.len() as u32).to_le_bytes());
+        out[76..80].copy_from_slice(&5u32.to_le_bytes());
+        out[80..84].copy_from_slice(&4u32.to_le_bytes());
+
+        out
+    }
+
+    #[test]
+    fn parses_arm_elf_segments_symbols_and_dwarf_lines() {
+        let elf = build_test_arm_elf(40);
+        let img = ElfImage::parse(&elf).expect("ELF32 解析成功");
+        assert_eq!(img.machine, ElfMachine::Arm);
+        assert!(img.machine.validate_for(McuArch::ArmCortexM).is_ok());
+        assert_eq!(img.segments.len(), 1);
+        assert_eq!(img.segments[0].paddr, 0x0800_0000);
+
+        let dbg = parse_elf_debug_map(&elf).expect("DebugMap 解析成功");
+        assert_eq!(
+            dbg.lookup_pc(0x0800_0008)
+                .map(|l| (l.file.as_str(), l.line)),
+            Some(("src/main.c", 10))
+        );
+        assert_eq!(dbg.addr_for_line("src/main.c", 10), Some(0x0800_0008));
+        assert_eq!(dbg.globals.len(), 1);
+        assert_eq!(dbg.globals[0].name, "g_cnt");
+        assert_eq!(dbg.globals[0].space, MemSpace::Sram);
+        assert_eq!(dbg.globals[0].addr, 0x2000_0010);
+    }
+
+    #[test]
+    fn rejects_arch_mismatch_and_truncated_elf() {
+        let riscv_elf = build_test_arm_elf(243);
+        let img = ElfImage::parse(&riscv_elf).unwrap();
+        assert_eq!(img.machine, ElfMachine::Riscv);
+        assert!(matches!(
+            img.machine.validate_for(McuArch::ArmCortexM),
+            Err(FirmwareError::ArchMismatch {
+                expected: McuArch::ArmCortexM,
+                ..
+            })
+        ));
+        assert!(ElfImage::parse(&[0x7F, b'E', b'L', b'F', 1]).is_err());
+    }
+}
