@@ -7,7 +7,7 @@ use pulse_arm_cm::ArmCmMcu;
 use pulse_mcs51::Mcu;
 use pulse_riscv::Esp32C3Mcu;
 
-pub use pulse_core::machine::{McuCore, RunStatus, SimSession};
+pub use pulse_core::machine::{McuCore, RunStatus, SimSession, WatchpointHit, WatchpointKind};
 
 #[derive(Clone)]
 enum StoredFirmware {
@@ -248,6 +248,20 @@ impl Simulator {
         self.core.set_breakpoint(addr, enabled);
     }
 
+    pub fn set_watchpoint(
+        &mut self,
+        addr: u32,
+        len: u32,
+        kind: WatchpointKind,
+        enabled: bool,
+    ) -> bool {
+        self.core.set_watchpoint(addr, len, kind, enabled)
+    }
+
+    pub fn take_watchpoint_hit(&mut self) -> Option<WatchpointHit> {
+        self.core.take_watchpoint_hit()
+    }
+
     pub fn set_port_external_in(&mut self, port: u8, value: u8) {
         self.core.set_port_external_in(port, value);
     }
@@ -400,6 +414,14 @@ impl SimSession for Simulator {
 
     fn set_breakpoint(&mut self, addr: u32, enabled: bool) {
         Simulator::set_breakpoint(self, addr, enabled);
+    }
+
+    fn set_watchpoint(&mut self, addr: u32, len: u32, kind: WatchpointKind, enabled: bool) -> bool {
+        Simulator::set_watchpoint(self, addr, len, kind, enabled)
+    }
+
+    fn take_watchpoint_hit(&mut self) -> Option<WatchpointHit> {
+        Simulator::take_watchpoint_hit(self)
     }
 
     fn set_port_external_in(&mut self, port: u8, value: u8) {

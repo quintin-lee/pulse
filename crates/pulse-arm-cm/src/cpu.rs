@@ -4,7 +4,7 @@ use pulse_core::arch::{McuArch, McuProfile, PinLevel};
 use pulse_core::debug_map::{DebugMap, SourceStepMode};
 use pulse_core::events::{EventKind, EventV2Buffer};
 use pulse_core::firmware::{load_intel_hex_into_region, FirmwareError, FirmwareImage};
-use pulse_core::machine::{McuCore, RunStatus};
+use pulse_core::machine::{McuCore, RunStatus, WatchpointHit, WatchpointKind};
 use pulse_core::scheduler::EventScheduler;
 use pulse_core::wire::{TlvType, WireV2Builder};
 use pulse_debug::ElfImage;
@@ -27,6 +27,8 @@ pub struct ArmCmMcu {
     pub scheduler: EventScheduler,
     pub breakpoints: HashSet<u32>,
     pub bp_count: usize,
+    pub watchpoints: Vec<(u32, u32, WatchpointKind)>,
+    pub watchpoint_hit: Option<WatchpointHit>,
     pub events: EventV2Buffer,
     pub sleeping: bool,
     pub faulted: Option<u32>,
@@ -56,6 +58,8 @@ impl ArmCmMcu {
             scheduler: EventScheduler::new(),
             breakpoints: HashSet::new(),
             bp_count: 0,
+            watchpoints: Vec::new(),
+            watchpoint_hit: None,
             events: EventV2Buffer::new(),
             sleeping: false,
             faulted: None,
@@ -90,9 +94,38 @@ impl ArmCmMcu {
         self.regs.r[14] = 0xFFFF_FFFF;
         self.regs.r[15] = reset_pc;
         self.regs.xpsr = XPSR_T;
+        self.watchpoint_hit = None;
+    }
+
+    #[inline(always)]
+    fn check_watchpoint(&mut self, addr: u32, size: u32, is_write: bool) {
+        if self.watchpoints.is_empty() || self.watchpoint_hit.is_some() {
+            return;
+        }
+        let acc_end = addr.saturating_add(size.max(1));
+        for &(wp_addr, wp_len, wp_kind) in &self.watchpoints {
+            let matches_kind = matches!(
+                (wp_kind, is_write),
+                (WatchpointKind::Write, true)
+                    | (WatchpointKind::Read, false)
+                    | (WatchpointKind::Access, _)
+            );
+            if !matches_kind {
+                continue;
+            }
+            let wp_end = wp_addr.saturating_add(wp_len.max(1));
+            if addr < wp_end && wp_addr < acc_end {
+                self.watchpoint_hit = Some(WatchpointHit {
+                    kind: wp_kind,
+                    addr: wp_addr,
+                });
+                return;
+            }
+        }
     }
 
     pub fn bus_read8(&mut self, addr: u32) -> u8 {
+        self.check_watchpoint(addr, 1, false);
         let f_start = self.profile.flash_base;
         let f_end = f_start.saturating_add(self.flash.len() as u32);
         if addr >= f_start && addr < f_end {
@@ -122,6 +155,7 @@ impl ArmCmMcu {
     }
 
     pub fn bus_read32(&mut self, addr: u32) -> u32 {
+        self.check_watchpoint(addr, 4, false);
         let aligned = addr & !3;
         let f_start = self.profile.flash_base;
         let f_end = f_start.saturating_add(self.flash.len() as u32);
@@ -188,6 +222,7 @@ impl ArmCmMcu {
     }
 
     pub fn bus_write8(&mut self, addr: u32, val: u8) {
+        self.check_watchpoint(addr, 1, true);
         let r_start = self.profile.ram_base;
         let r_end = r_start.saturating_add(self.sram.len() as u32);
         if addr >= r_start && addr < r_end {
@@ -208,6 +243,7 @@ impl ArmCmMcu {
 
     pub fn bus_write16(&mut self, addr: u32, val: u16) {
         let a = addr & !1;
+        self.check_watchpoint(a, 2, true);
         let r_start = self.profile.ram_base;
         let r_end = r_start.saturating_add(self.sram.len() as u32);
         if a >= r_start && a.saturating_add(1) < r_end {
@@ -231,6 +267,7 @@ impl ArmCmMcu {
 
     pub fn bus_write32(&mut self, addr: u32, val: u32) {
         let aligned = addr & !3;
+        self.check_watchpoint(aligned, 4, true);
         let r_start = self.profile.ram_base;
         let r_end = r_start.saturating_add(self.sram.len() as u32);
         if aligned >= r_start && aligned.saturating_add(3) < r_end {
@@ -247,8 +284,68 @@ impl ArmCmMcu {
                 self.reset();
                 return;
             }
+            while let Some(ch) = self.periph.dma1.take_pending_channel() {
+                self.execute_dma1_channel(ch);
+            }
             self.refresh_scheduler();
         }
+    }
+
+    fn execute_dma1_channel(&mut self, ch: usize) {
+        let chan = self.periph.dma1.channels[ch];
+        let ccr = chan.ccr;
+        let count = chan.cndtr.min(65535);
+        let mut cpar = chan.cpar;
+        let mut cmar = chan.cmar;
+        let dir_mem_to_periph = (ccr & (1 << 4)) != 0;
+        let pinc = (ccr & (1 << 6)) != 0;
+        let minc = (ccr & (1 << 7)) != 0;
+        let psize = match (ccr >> 8) & 3 {
+            1 => 2u32,
+            2 => 4,
+            _ => 1,
+        };
+        let msize = match (ccr >> 10) & 3 {
+            1 => 2u32,
+            2 => 4,
+            _ => 1,
+        };
+
+        for _ in 0..count {
+            if dir_mem_to_periph {
+                let v = match msize {
+                    4 => self.bus_read32(cmar),
+                    2 => self.bus_read16(cmar) as u32,
+                    _ => self.bus_read8(cmar) as u32,
+                };
+                match psize {
+                    4 => self.bus_write32(cpar, v),
+                    2 => self.bus_write16(cpar, v as u16),
+                    _ => self.bus_write8(cpar, v as u8),
+                }
+            } else {
+                let v = match psize {
+                    4 => self.bus_read32(cpar),
+                    2 => self.bus_read16(cpar) as u32,
+                    _ => self.bus_read8(cpar) as u32,
+                };
+                match msize {
+                    4 => self.bus_write32(cmar, v),
+                    2 => self.bus_write16(cmar, v as u16),
+                    _ => self.bus_write8(cmar, v as u8),
+                }
+            }
+            if pinc {
+                cpar = cpar.wrapping_add(psize);
+            }
+            if minc {
+                cmar = cmar.wrapping_add(msize);
+            }
+        }
+        if (ccr & (1 << 5)) == 0 {
+            self.periph.dma1.channels[ch].cndtr = 0;
+        }
+        self.periph.dma1.complete_channel(ch, &mut self.periph.nvic);
     }
 
     #[inline(always)]
@@ -370,6 +467,10 @@ impl McuCore for ArmCmMcu {
         self.total_cycles += cycles as u64;
         if self.scheduler.is_due(self.total_cycles) {
             self.periph.sync_all(self.total_cycles);
+            if self.periph.iwdg.take_reset_requested() {
+                self.reset();
+                return cycles;
+            }
             self.refresh_scheduler();
         }
         let _ = check_and_enter_exception(self);
@@ -399,6 +500,10 @@ impl McuCore for ArmCmMcu {
                 if next_wake > self.total_cycles {
                     self.total_cycles = next_wake;
                     self.periph.sync_all(self.total_cycles);
+                    if self.periph.iwdg.take_reset_requested() {
+                        self.reset();
+                        continue;
+                    }
                     self.refresh_scheduler();
                     let _ = check_and_enter_exception(self);
                     continue;
@@ -410,6 +515,12 @@ impl McuCore for ArmCmMcu {
 
             self.step();
 
+            if self.watchpoint_hit.is_some() {
+                let pc = self.regs.pc();
+                self.events
+                    .push(self.cycle_offset(), EventKind::BreakpointHit, 0, 0, pc);
+                return RunStatus::BreakpointHit(pc);
+            }
             if self.bkpt_hit_pending {
                 self.bkpt_hit_pending = false;
                 let pc = self.regs.pc();
@@ -497,6 +608,22 @@ impl McuCore for ArmCmMcu {
 
     fn has_breakpoint(&self, addr: u32) -> bool {
         self.breakpoints.contains(&(addr & !1))
+    }
+
+    fn set_watchpoint(&mut self, addr: u32, len: u32, kind: WatchpointKind, enabled: bool) -> bool {
+        let wp = (addr, len.max(1), kind);
+        if enabled {
+            if !self.watchpoints.contains(&wp) {
+                self.watchpoints.push(wp);
+            }
+        } else {
+            self.watchpoints.retain(|x| *x != wp);
+        }
+        true
+    }
+
+    fn take_watchpoint_hit(&mut self) -> Option<WatchpointHit> {
+        self.watchpoint_hit.take()
     }
 
     fn set_port_external_in(&mut self, port: u8, value: u8) {
@@ -607,6 +734,7 @@ impl McuCore for ArmCmMcu {
     fn set_clock_hz(&mut self, hz: u32) {
         if hz > 0 {
             self.clock_hz = hz;
+            self.periph.iwdg.set_clock_hz(hz);
         }
     }
 }

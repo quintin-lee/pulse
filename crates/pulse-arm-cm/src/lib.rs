@@ -782,4 +782,90 @@ mod tests {
         assert_eq!(u32::from_le_bytes(spi_bytes.try_into().unwrap()), 0x7B);
         assert_ne!(mcu.bus_read32(0x4001_3008) & 1, 0); // RXNE still set
     }
+
+    #[test]
+    fn stm32_dma1_mem2mem_and_usart_tx_transfer() {
+        let mut mcu = ArmCmMcu::with_profile(&PROFILE_STM32F103C8T6);
+        let mut bin = vec![0xFFu8; 0x400];
+        let write_vec = |b: &mut [u8], idx: usize, val: u32| {
+            b[idx * 4..idx * 4 + 4].copy_from_slice(&val.to_le_bytes());
+        };
+        write_vec(&mut bin, 0, 0x2000_2000);
+        write_vec(&mut bin, 1, 0x0800_0101);
+        write_vec(&mut bin, 16 + 11, 0x0800_0121); // DMA1_Channel1 IRQ 11
+        bin[0x100..0x102].copy_from_slice(&0xE7FEu16.to_le_bytes());
+        bin[0x120..0x124].copy_from_slice(&[0x44, 0x26, 0x70, 0x47]); // MOVS R6, #0x44; BX LR
+
+        mcu.load_firmware(FirmwareImage::RawBin {
+            data: &bin,
+            base_addr: 0x0800_0000,
+        })
+        .unwrap();
+
+        // 1) SRAM -> SRAM 32-bit block copy (MEM2MEM | MINC | PINC | MSIZE=32 | PSIZE=32 | TCIE | EN)
+        mcu.bus_write32(0x2000_0100, 0x1122_3344);
+        mcu.bus_write32(0x2000_0104, 0x5566_7788);
+        mcu.bus_write32(0xE000_E100, 1 << 11); // NVIC enable DMA1_Channel1
+        mcu.bus_write32(0x4002_0010, 0x2000_0100); // CPAR
+        mcu.bus_write32(0x4002_0014, 0x2000_0200); // CMAR
+        mcu.bus_write32(0x4002_000C, 2); // CNDTR
+        mcu.bus_write32(
+            0x4002_0008,
+            (1 << 14) | (2 << 10) | (2 << 8) | (1 << 7) | (1 << 6) | (1 << 1) | 1,
+        );
+        assert_eq!(mcu.bus_read32(0x2000_0200), 0x1122_3344);
+        assert_eq!(mcu.bus_read32(0x2000_0204), 0x5566_7788);
+        assert_eq!(mcu.bus_read32(0x4002_000C), 0); // CNDTR cleared
+        assert_eq!(mcu.bus_read32(0x4002_0000) & 0x07, 0x07); // GIF1 | TCIF1 | HTIF1
+
+        mcu.run_cycles(20);
+        assert_eq!(mcu.regs.r[6], 0x44);
+
+        // 2) SRAM -> USART1 DR byte burst via Channel 2
+        mcu.bus_write32(0x2000_0300, u32::from_le_bytes(*b"Hi!\0"));
+        mcu.bus_write32(0x4002_0024, 0x4001_3804); // CH2 CPAR = USART1_DR
+        mcu.bus_write32(0x4002_0028, 0x2000_0300); // CH2 CMAR
+        mcu.bus_write32(0x4002_0020, 3); // CH2 CNDTR
+        mcu.bus_write32(0x4002_001C, (1 << 7) | (1 << 4) | 1); // MINC | DIR | EN
+        let tx: Vec<u8> = mcu
+            .events
+            .as_slice()
+            .iter()
+            .filter(|e| e.kind == EventKind::UartTx)
+            .map(|e| e.value as u8)
+            .collect();
+        assert_eq!(tx, b"Hi!");
+    }
+
+    #[test]
+    fn stm32_iwdg_reload_and_timeout_reset() {
+        let mut mcu = ArmCmMcu::with_profile(&PROFILE_STM32F030);
+        let mut bin = vec![0xFFu8; 0x200];
+        bin[0..4].copy_from_slice(&0x2000_1000u32.to_le_bytes());
+        bin[4..8].copy_from_slice(&0x0800_0101u32.to_le_bytes());
+        // loop at 0x0800_0100: B . (0xE7FE)
+        bin[0x100..0x102].copy_from_slice(&0xE7FEu16.to_le_bytes());
+        mcu.load_firmware(FirmwareImage::RawBin {
+            data: &bin,
+            base_addr: 0x0800_0000,
+        })
+        .unwrap();
+
+        mcu.set_clock_hz(400_000); // 10 CPU cycles per LSI tick -> PR=0, RLR=1 => timeout = 2*4*10 = 80 cycles
+        mcu.bus_write32(0x2000_0040, 0xCAFE_BABE);
+        mcu.bus_write32(0x4000_3000, 0x5555); // unlock
+        mcu.bus_write32(0x4000_3004, 0); // PR=/4
+        mcu.bus_write32(0x4000_3008, 1); // RLR=1
+        mcu.bus_write32(0x4000_3000, 0xCCCC); // start
+
+        mcu.run_cycles(50);
+        assert_eq!(mcu.bus_read32(0x2000_0040), 0xCAFE_BABE); // not yet expired
+        mcu.bus_write32(0x4000_3000, 0xAAAA); // feed watchdog
+        mcu.run_cycles(50);
+        assert_eq!(mcu.bus_read32(0x2000_0040), 0xCAFE_BABE); // survived past 80 because fed at 50
+
+        mcu.run_cycles(60); // expires now (total elapsed after feed > 80)
+        assert_eq!(mcu.bus_read32(0x2000_0040), 0); // SRAM zeroed on IWDG reset
+        assert_eq!(mcu.regs.pc(), 0x0800_0100);
+    }
 }

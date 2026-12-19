@@ -317,4 +317,40 @@ mod tests {
         let alarm = mcu.read_memory(2, 0x6001_F010, 4);
         assert_eq!(u32::from_le_bytes(alarm.try_into().unwrap()), 0x1234);
     }
+
+    #[test]
+    fn esp32c3_spi2_gpspi_transfer_and_irq() {
+        let mut mcu = Esp32C3Mcu::new();
+        // Route SPI2 IRQ source 19 -> CPU line 6
+        mcu.bus_write32(0x600C_2000 + 19 * 4, 6);
+        mcu.bus_write32(0x600C_2000 + 0x104, 1 << 6);
+
+        mcu.periph.inject_spi2_rx(0x41);
+        mcu.periph.inject_spi2_rx(0x42);
+        mcu.periph.inject_spi2_rx(0x43);
+
+        // SPI_W0 = [0x11, 0x22, 0x33], MS_DLEN = 23 (24 bits = 3 bytes)
+        mcu.bus_write32(0x6002_4098, 0x0033_2211);
+        mcu.bus_write32(0x6002_401C, 23);
+        mcu.bus_write32(0x6002_4010, (1 << 27) | (1 << 28)); // USR_MOSI | USR_MISO
+        mcu.bus_write32(0x6002_4034, 1 << 12); // TRANS_DONE_INT_ENA
+        mcu.bus_write32(0x6002_4000, 1 << 24); // SPI_USR trigger
+
+        assert_eq!(mcu.bus_read32(0x6002_4000) & (1 << 24), 0); // auto-cleared
+        let spi_tx: Vec<u32> = mcu
+            .periph
+            .events
+            .iter()
+            .filter(|e| e.kind == EventKind::SpiXfer && e.channel == 2)
+            .map(|e| e.value)
+            .collect();
+        assert_eq!(spi_tx, vec![0x11, 0x22, 0x33]);
+        assert_eq!(mcu.bus_read32(0x6002_4098) & 0x00FF_FFFF, 0x0043_4241);
+        assert_ne!(mcu.bus_read32(0x6002_403C) & (1 << 12), 0);
+        assert_eq!(mcu.periph.highest_pending_cpu_irq(), Some(6));
+
+        // Clear TRANS_DONE via W1C
+        mcu.bus_write32(0x6002_4038, 1 << 12);
+        assert_eq!(mcu.periph.highest_pending_cpu_irq(), None);
+    }
 }

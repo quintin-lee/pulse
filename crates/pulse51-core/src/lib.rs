@@ -13,7 +13,9 @@ pub use cpu::Mcu;
 pub use debug_map::{DebugMap, GlobalVar, MemSpace, SourceLoc, SourceStepMode};
 pub use events::{EventKind, EventV2, SimEvent};
 pub use loader::{FirmwareError, FirmwareImage, HexError};
-pub use machine::{create_mcu_core, McuCore, RunStatus, SimSession, Simulator};
+pub use machine::{
+    create_mcu_core, McuCore, RunStatus, SimSession, Simulator, WatchpointHit, WatchpointKind,
+};
 pub use mcu_profile::{
     find_mcu_profile, profiles_json, ClockMode, McuArch, McuFeatures, McuProfile, PinLevel,
     RuntimeEngine, SfrDesc, MCU_PROFILES,

@@ -4,7 +4,7 @@ use pulse_core::arch::{McuArch, McuProfile, PinLevel};
 use pulse_core::debug_map::{DebugMap, SourceStepMode};
 use pulse_core::events::MAX_FRAME_EVENTS_V2;
 use pulse_core::firmware::{FirmwareError, FirmwareImage};
-use pulse_core::machine::{McuCore, RunStatus};
+use pulse_core::machine::{McuCore, RunStatus, WatchpointHit, WatchpointKind};
 use pulse_core::wire::{TlvType, WireV2Builder};
 use pulse_debug::elf::ElfImage;
 
@@ -29,6 +29,8 @@ pub struct Esp32C3Mcu {
     pub regs: Rv32Regs,
     pub periph: Esp32C3Peripherals,
     pub breakpoints: BTreeSet<u32>,
+    pub watchpoints: Vec<(u32, u32, WatchpointKind)>,
+    pub watchpoint_hit: Option<WatchpointHit>,
     pub total_cycles: u64,
     pub frame_start_cycles: u64,
     pub clock_hz: u32,
@@ -58,6 +60,8 @@ impl Esp32C3Mcu {
             regs,
             periph: Esp32C3Peripherals::new(),
             breakpoints: BTreeSet::new(),
+            watchpoints: Vec::new(),
+            watchpoint_hit: None,
             total_cycles: 0,
             frame_start_cycles: 0,
             clock_hz: profile.default_clock_hz,
@@ -66,8 +70,36 @@ impl Esp32C3Mcu {
         }
     }
 
+    #[inline(always)]
+    fn check_watchpoint(&mut self, addr: u32, size: u32, is_write: bool) {
+        if self.watchpoints.is_empty() || self.watchpoint_hit.is_some() {
+            return;
+        }
+        let acc_end = addr.saturating_add(size.max(1));
+        for &(wp_addr, wp_len, wp_kind) in &self.watchpoints {
+            let matches_kind = matches!(
+                (wp_kind, is_write),
+                (WatchpointKind::Write, true)
+                    | (WatchpointKind::Read, false)
+                    | (WatchpointKind::Access, _)
+            );
+            if !matches_kind {
+                continue;
+            }
+            let wp_end = wp_addr.saturating_add(wp_len.max(1));
+            if addr < wp_end && wp_addr < acc_end {
+                self.watchpoint_hit = Some(WatchpointHit {
+                    kind: wp_kind,
+                    addr: wp_addr,
+                });
+                return;
+            }
+        }
+    }
+
     #[inline]
     pub fn bus_read8(&mut self, addr: u32) -> u8 {
+        self.check_watchpoint(addr, 1, false);
         if let Some(off) = flash_offset(addr) {
             return self.flash.get(off).copied().unwrap_or(0xFF);
         }
@@ -83,6 +115,7 @@ impl Esp32C3Mcu {
 
     #[inline]
     pub fn bus_read16(&mut self, addr: u32) -> u16 {
+        self.check_watchpoint(addr, 2, false);
         if let Some(off) = flash_offset(addr) {
             if off + 1 < self.flash.len() {
                 return u16::from_le_bytes([self.flash[off], self.flash[off + 1]]);
@@ -100,6 +133,7 @@ impl Esp32C3Mcu {
 
     #[inline]
     pub fn bus_read32(&mut self, addr: u32) -> u32 {
+        self.check_watchpoint(addr, 4, false);
         if let Some(off) = flash_offset(addr) {
             if off + 3 < self.flash.len() {
                 return u32::from_le_bytes([
@@ -132,6 +166,7 @@ impl Esp32C3Mcu {
 
     #[inline]
     pub fn bus_write8(&mut self, addr: u32, val: u8) {
+        self.check_watchpoint(addr, 1, true);
         if let Some(off) = sram_offset(addr) {
             if let Some(slot) = self.sram.get_mut(off) {
                 *slot = val;
@@ -150,6 +185,7 @@ impl Esp32C3Mcu {
 
     #[inline]
     pub fn bus_write16(&mut self, addr: u32, val: u16) {
+        self.check_watchpoint(addr, 2, true);
         if let Some(off) = sram_offset(addr) {
             if off + 1 < self.sram.len() {
                 let bytes = val.to_le_bytes();
@@ -164,6 +200,7 @@ impl Esp32C3Mcu {
 
     #[inline]
     pub fn bus_write32(&mut self, addr: u32, val: u32) {
+        self.check_watchpoint(addr, 4, true);
         if let Some(off) = sram_offset(addr) {
             if off + 3 < self.sram.len() {
                 let bytes = val.to_le_bytes();
@@ -282,6 +319,7 @@ impl McuCore for Esp32C3Mcu {
         self.frame_start_cycles = 0;
         self.halted = false;
         self.faulted = None;
+        self.watchpoint_hit = None;
     }
 
     fn load_firmware(&mut self, image: FirmwareImage<'_>) -> Result<usize, FirmwareError> {
@@ -373,6 +411,9 @@ impl McuCore for Esp32C3Mcu {
             }
             self.periph
                 .sync_to_cycle(self.total_cycles, self.frame_start_cycles);
+            if self.watchpoint_hit.is_some() {
+                return RunStatus::BreakpointHit(self.regs.pc);
+            }
             if let Some(pc) = self.faulted {
                 return RunStatus::Fault(pc);
             }
@@ -444,6 +485,22 @@ impl McuCore for Esp32C3Mcu {
 
     fn has_breakpoint(&self, addr: u32) -> bool {
         self.breakpoints.contains(&addr)
+    }
+
+    fn set_watchpoint(&mut self, addr: u32, len: u32, kind: WatchpointKind, enabled: bool) -> bool {
+        let wp = (addr, len.max(1), kind);
+        if enabled {
+            if !self.watchpoints.contains(&wp) {
+                self.watchpoints.push(wp);
+            }
+        } else {
+            self.watchpoints.retain(|x| *x != wp);
+        }
+        true
+    }
+
+    fn take_watchpoint_hit(&mut self) -> Option<WatchpointHit> {
+        self.watchpoint_hit.take()
     }
 
     fn set_port_external_in(&mut self, port: u8, value: u8) {
