@@ -1,18 +1,52 @@
+use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use notify::{EventKind as NotifyKind, RecommendedWatcher, RecursiveMode, Watcher};
-use pulse51_core::{debug_map::SourceStepMode, Simulator};
+use pulse51_core::{
+    debug_map::SourceStepMode, find_mcu_profile, FirmwareImage, McuArch, McuProfile, PinLevel,
+    RuntimeEngine, SimSession, Simulator,
+};
+use pulse_qemu_bridge::{
+    QemuOptions, QemuRuntimeManager, QemuRuntimeStatus, QemuSession, WifiControlRequest,
+    WifiControlResponse,
+};
 use serde::Serialize;
 use tauri::ipc::Response;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
+enum ActiveSession {
+    Native(Simulator),
+    Qemu(Box<QemuSession>),
+}
+
+impl Deref for ActiveSession {
+    type Target = dyn SimSession + Send;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            ActiveSession::Native(s) => s,
+            ActiveSession::Qemu(q) => &**q,
+        }
+    }
+}
+
+impl DerefMut for ActiveSession {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        match self {
+            ActiveSession::Native(s) => s,
+            ActiveSession::Qemu(q) => &mut **q,
+        }
+    }
+}
+
 struct SimInner {
-    sim: Simulator,
+    sim: ActiveSession,
     /// 最近一次编译的 C 源文件（用于定位 .cdb 中引用的源码）
     c_source: Option<PathBuf>,
+    qemu_custom_path: Option<PathBuf>,
 }
 
 pub struct SimState {
@@ -24,10 +58,30 @@ impl SimState {
     fn new() -> Self {
         Self {
             inner: Arc::new(Mutex::new(SimInner {
-                sim: Simulator::new(),
+                sim: ActiveSession::Native(Simulator::new()),
                 c_source: None,
+                qemu_custom_path: None,
             })),
             watcher: Mutex::new(None),
+        }
+    }
+}
+
+fn switch_session_mcu(inner: &mut SimInner, model_id: &str) -> Result<&'static McuProfile, String> {
+    let profile = find_mcu_profile(model_id).ok_or_else(|| format!("未知 MCU 型号: {model_id}"))?;
+    if profile.runtime_engine == RuntimeEngine::Qemu {
+        // 先销毁旧 QEMU 子进程再创建新会话，确保端口与锁释放
+        inner.sim = ActiveSession::Native(Simulator::new());
+        let q = QemuSession::new(profile, None, inner.qemu_custom_path.clone());
+        inner.sim = ActiveSession::Qemu(Box::new(q));
+        Ok(profile)
+    } else {
+        if matches!(inner.sim, ActiveSession::Qemu(_)) {
+            inner.sim = ActiveSession::Native(Simulator::new());
+        }
+        match &mut inner.sim {
+            ActiveSession::Native(s) => s.select_mcu(model_id),
+            ActiveSession::Qemu(_) => unreachable!(),
         }
     }
 }
@@ -55,8 +109,8 @@ struct SourceFileDto {
     path: Option<String>,
     /// 源码全文（无法读取时为 None）
     text: Option<String>,
-    /// 可设断点的行及其首个 ROM 地址 [(line, addr)]
-    lines: Vec<(u32, u16)>,
+    /// 可设断点的行及其首个指令地址 [(line, addr)]
+    lines: Vec<(u32, u32)>,
 }
 
 #[derive(Serialize, Debug)]
@@ -239,6 +293,40 @@ fn sim_load_hex_file(
     Ok(Response::new(frame))
 }
 
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionMetaPayload {
+    engine: String,
+    image_bytes: usize,
+    debug_format: String,
+    guest_ip: Option<String>,
+}
+
+fn load_firmware_by_format(
+    sim: &mut dyn SimSession,
+    format: &str,
+    data: &[u8],
+    base_addr: u32,
+) -> Result<usize, String> {
+    match format.trim().to_ascii_lowercase().as_str() {
+        "ihx" | "hex" => {
+            let s = std::str::from_utf8(data).map_err(|e| format!("HEX UTF-8 解码失败: {e}"))?;
+            sim.load_firmware(FirmwareImage::IntelHex(s))
+                .map_err(|e| format!("{e}"))
+        }
+        "elf" => sim
+            .load_firmware(FirmwareImage::Elf(data))
+            .map_err(|e| format!("{e}")),
+        "bin" => sim
+            .load_firmware(FirmwareImage::RawBin { data, base_addr })
+            .map_err(|e| format!("{e}")),
+        "esp-flash" => sim
+            .load_firmware(FirmwareImage::EspFlashImage(data))
+            .map_err(|e| format!("{e}")),
+        other => Err(format!("不支持的固件格式: {other}")),
+    }
+}
+
 /// 加载前端传入的 Intel HEX 文本（浏览器文件选择 / 拖拽），停止旧的文件热重载监听
 #[tauri::command]
 fn sim_load_hex_text(hex: String, state: State<'_, SimState>) -> Result<Response, String> {
@@ -251,6 +339,79 @@ fn sim_load_hex_text(hex: String, state: State<'_, SimState>) -> Result<Response
     guard.sim.clear_debug_map();
     guard.c_source = None;
     Ok(Response::new(guard.sim.take_frame()))
+}
+
+/// 加载前端传入的多格式二进制固件（.hex / .ihx / .elf / .bin / .esp-flash）
+#[tauri::command]
+fn sim_load_firmware_bytes(
+    format: String,
+    data: Vec<u8>,
+    base_addr: u32,
+    state: State<'_, SimState>,
+) -> Result<Response, String> {
+    *state.watcher.lock().unwrap() = None;
+    let mut guard = state.inner.lock().unwrap();
+    guard.sim.clear_debug_map();
+    guard.c_source = None;
+    load_firmware_by_format(&mut *guard.sim, &format, &data, base_addr)?;
+    Ok(Response::new(guard.sim.take_frame()))
+}
+
+/// 统一多架构本地路径固件加载契约（支持 modelId 切换并推送 `pulse://session-meta`）
+#[tauri::command]
+fn sim_load_firmware(
+    model_id: Option<String>,
+    format: String,
+    path: String,
+    base_addr: Option<u32>,
+    qemu_options: Option<QemuOptions>,
+    app: AppHandle,
+    state: State<'_, SimState>,
+) -> Result<Response, String> {
+    let target = PathBuf::from(&path)
+        .canonicalize()
+        .map_err(|e| format!("无法定位固件路径: {e}"))?;
+    let bytes = std::fs::read(&target).map_err(|e| format!("读取固件失败: {e}"))?;
+    *state.watcher.lock().unwrap() = None;
+
+    let (frame, meta) = {
+        let mut guard = state.inner.lock().unwrap();
+        if let Some(id) = model_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            switch_session_mcu(&mut guard, id)?;
+        }
+        if let (ActiveSession::Qemu(q), Some(opts)) = (&mut guard.sim, qemu_options) {
+            q.set_qemu_options(opts);
+        }
+        guard.sim.clear_debug_map();
+        guard.c_source = None;
+        let base = base_addr.unwrap_or_else(|| guard.sim.profile().flash_base);
+        let image_bytes = load_firmware_by_format(&mut *guard.sim, &format, &bytes, base)?;
+        if format.eq_ignore_ascii_case("ihx") || format.eq_ignore_ascii_case("hex") {
+            load_companion_debug_info(&mut guard, &target);
+        }
+        let prof = guard.sim.profile();
+        let debug_format = if guard.sim.debug_map().is_empty() {
+            "none".to_string()
+        } else if prof.arch == McuArch::Mcs51 {
+            "cdb".to_string()
+        } else {
+            "dwarf".to_string()
+        };
+        let guest_ip = match &guard.sim {
+            ActiveSession::Qemu(q) => q.guest_ip(),
+            ActiveSession::Native(_) => None,
+        };
+        let meta = SessionMetaPayload {
+            engine: prof.runtime_engine.as_str().to_string(),
+            image_bytes,
+            debug_format,
+            guest_ip,
+        };
+        (guard.sim.take_frame(), meta)
+    };
+
+    let _ = app.emit("pulse://session-meta", meta);
+    Ok(Response::new(frame))
 }
 
 /// 最近一次加载写入 ROM 的字节数
@@ -275,8 +436,57 @@ fn sim_get_mcu_profile(state: State<'_, SimState>) -> String {
 #[tauri::command]
 fn sim_set_mcu_model(model_id: String, state: State<'_, SimState>) -> Result<String, String> {
     let mut guard = state.inner.lock().unwrap();
-    let profile = guard.sim.select_mcu(&model_id)?;
+    let profile = switch_session_mcu(&mut guard, &model_id)?;
     Ok(profile.to_json())
+}
+
+/// 虚拟 Wi-Fi 与网络运行时控制（仅 `engine="qemu"` 会话允许）
+#[tauri::command]
+fn sim_wifi_control(
+    req: WifiControlRequest,
+    state: State<'_, SimState>,
+) -> Result<WifiControlResponse, String> {
+    let mut guard = state.inner.lock().unwrap();
+    match &mut guard.sim {
+        ActiveSession::Qemu(q) => q.wifi_control(&req).map_err(|e| e.to_string()),
+        ActiveSession::Native(_) => {
+            Err("[4001:UNSUPPORTED_IN_WEB] 当前 MCU 未使用桌面端 QEMU 虚拟 Wi-Fi 会话".into())
+        }
+    }
+}
+
+/// 查询桌面端 QEMU 运行时探测状态
+#[tauri::command]
+fn sim_qemu_status(state: State<'_, SimState>) -> QemuRuntimeStatus {
+    let guard = state.inner.lock().unwrap();
+    match &guard.sim {
+        ActiveSession::Qemu(q) => q.runtime_status(),
+        ActiveSession::Native(_) => {
+            let mut mgr = QemuRuntimeManager::new(None);
+            if let Some(p) = guard.qemu_custom_path.clone() {
+                let _ = mgr.set_custom_binary(p);
+            }
+            mgr.status()
+        }
+    }
+}
+
+/// 手动指定本地 `qemu-system-xtensa` / `qemu-system-riscv32` 路径
+#[tauri::command]
+fn sim_set_qemu_path(
+    path: String,
+    state: State<'_, SimState>,
+) -> Result<QemuRuntimeStatus, String> {
+    let p = PathBuf::from(&path);
+    let mut mgr = QemuRuntimeManager::new(None);
+    mgr.set_custom_binary(p.clone())
+        .map_err(|e| e.to_string())?;
+    let mut guard = state.inner.lock().unwrap();
+    guard.qemu_custom_path = Some(p.clone());
+    if let ActiveSession::Qemu(q) = &mut guard.sim {
+        return q.set_custom_qemu_binary(p).map_err(|e| e.to_string());
+    }
+    Ok(mgr.status())
 }
 
 /// 设置晶振频率（Hz）：外部总线器件据此换算 µs 时隙与 RTC 走时
@@ -348,7 +558,7 @@ fn sim_reset(state: State<'_, SimState>) -> Response {
 }
 
 #[tauri::command]
-fn sim_set_breakpoint(addr: u16, enabled: bool, state: State<'_, SimState>) {
+fn sim_set_breakpoint(addr: u32, enabled: bool, state: State<'_, SimState>) {
     state
         .inner
         .lock()
@@ -370,13 +580,21 @@ fn sim_set_port_keypad_mask(port: u8, mask: u16, state: State<'_, SimState>) {
 }
 
 #[tauri::command]
+fn sim_set_pin_input(pin_id: u16, level: u8, analog_mv: u16, state: State<'_, SimState>) {
+    let mut guard = state.inner.lock().unwrap();
+    guard
+        .sim
+        .set_pin_input(pin_id, PinLevel::from_raw(level, analog_mv));
+}
+
+#[tauri::command]
 fn sim_uart_rx(bytes: Vec<u8>, state: State<'_, SimState>) -> usize {
     let mut guard = state.inner.lock().unwrap();
     guard.sim.uart_rx_bytes(&bytes)
 }
 
 #[tauri::command]
-fn sim_disassemble(start_pc: u16, count: usize, state: State<'_, SimState>) -> String {
+fn sim_disassemble(start_pc: u32, count: usize, state: State<'_, SimState>) -> String {
     let guard = state.inner.lock().unwrap();
     guard.sim.disassemble(start_pc, count)
 }
@@ -522,21 +740,21 @@ fn sim_debug_info(state: State<'_, SimState>) -> DebugInfoDto {
     collect_debug_info(&state.inner.lock().unwrap())
 }
 
-/// 点击 C 源码行号设置/取消断点，返回实际绑定的 ROM 地址
+/// 点击 C 源码行号设置/取消断点，返回实际绑定的指令地址
 #[tauri::command]
 fn sim_toggle_source_breakpoint(
     file: String,
     line: u32,
     enabled: bool,
     state: State<'_, SimState>,
-) -> Option<u16> {
+) -> Option<u32> {
     let mut guard = state.inner.lock().unwrap();
     guard.sim.toggle_source_breakpoint(&file, line, enabled)
 }
 
 /// 查找 PC 对应的 C 源码位置
 #[tauri::command]
-fn sim_lookup_pc(pc: u16, state: State<'_, SimState>) -> Option<SourceLocDto> {
+fn sim_lookup_pc(pc: u32, state: State<'_, SimState>) -> Option<SourceLocDto> {
     let guard = state.inner.lock().unwrap();
     guard.sim.lookup_pc(pc).map(|l| SourceLocDto {
         file: l.file.clone(),
@@ -558,16 +776,16 @@ fn sim_step_source(mode: String, state: State<'_, SimState>) -> Response {
     Response::new(guard.sim.take_frame())
 }
 
-/// 读取 ROM(0) / XRAM(1) 指定区域，供内存查看器使用
+/// 读取 ROM(0) / XRAM(1) / Flash / SRAM 指定区域，供内存查看器使用
 #[tauri::command]
-fn sim_read_memory(space: u8, addr: u16, len: u16, state: State<'_, SimState>) -> Response {
+fn sim_read_memory(space: u8, addr: u32, len: u32, state: State<'_, SimState>) -> Response {
     let guard = state.inner.lock().unwrap();
     Response::new(guard.sim.read_memory(space, addr, len))
 }
 
-/// 暂停态调试改值：写 IRAM(0) / SFR(1) / XRAM(2) / PC(3)
+/// 暂停态调试改值：写 IRAM/Regs(0) / SFR(1) / XRAM/RAM(2) / PC(3)
 #[tauri::command]
-fn sim_write_register_or_mem(space: u8, addr: u16, value: u16, state: State<'_, SimState>) {
+fn sim_write_register_or_mem(space: u8, addr: u32, value: u32, state: State<'_, SimState>) {
     let mut guard = state.inner.lock().unwrap();
     guard.sim.write_register_or_mem(space, addr, value);
 }
@@ -600,6 +818,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             sim_load_hex_file,
             sim_load_hex_text,
+            sim_load_firmware_bytes,
+            sim_load_firmware,
             sim_pick_file,
             sim_rom_bytes,
             sim_list_mcu_profiles,
@@ -616,6 +836,7 @@ pub fn run() {
             sim_set_breakpoint,
             sim_set_port_in,
             sim_set_port_keypad_mask,
+            sim_set_pin_input,
             sim_uart_rx,
             sim_disassemble,
             sim_compile_and_load_c,
@@ -629,9 +850,21 @@ pub fn run() {
             sim_fetch_snapshot,
             sim_get_globals,
             sim_load_cdb,
+            sim_wifi_control,
+            sim_qemu_status,
+            sim_set_qemu_path,
         ])
-        .run(tauri::generate_context!())
-        .expect("启动 Pulse51 桌面端失败");
+        .build(tauri::generate_context!())
+        .expect("构建 Pulse51 桌面端失败")
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                if let Some(st) = app_handle.try_state::<SimState>() {
+                    if let Ok(mut guard) = st.inner.lock() {
+                        guard.sim = ActiveSession::Native(Simulator::new());
+                    }
+                }
+            }
+        });
 }
 
 #[cfg(test)]
@@ -645,7 +878,11 @@ mod tests {
     fn inner_with(cdb: &str, c_source: Option<PathBuf>) -> SimInner {
         let mut sim = Simulator::new();
         sim.load_cdb(cdb);
-        SimInner { sim, c_source }
+        SimInner {
+            sim: ActiveSession::Native(sim),
+            c_source,
+            qemu_custom_path: None,
+        }
     }
 
     #[test]
@@ -765,5 +1002,35 @@ mod tests {
         assert_eq!(explicit_ok, PathBuf::from("/tmp/pulse51-explicit.c"));
 
         assert!(resolve_save_c_target("a.c", Some("/tmp/not_c.txt")).is_err());
+    }
+
+    #[test]
+    fn switch_session_mcu_esp32_and_wifi_control() {
+        let mut inner = SimInner {
+            sim: ActiveSession::Native(Simulator::new()),
+            c_source: None,
+            qemu_custom_path: None,
+        };
+        let esp = switch_session_mcu(&mut inner, "esp32-devkitc-v4").unwrap();
+        assert_eq!(esp.arch, McuArch::Xtensa);
+        assert!(matches!(inner.sim, ActiveSession::Qemu(_)));
+
+        if let ActiveSession::Qemu(q) = &mut inner.sim {
+            let res = q
+                .wifi_control(&WifiControlRequest {
+                    action: "configure_ap".into(),
+                    ssid: Some("LabAP".into()),
+                    password: None,
+                    link_up: Some(true),
+                    latency_ms: Some(10),
+                    hostfwd: None,
+                })
+                .unwrap();
+            assert_eq!(res.guest_ip, "10.0.2.15");
+        }
+
+        let stm = switch_session_mcu(&mut inner, "stm32f103c8t6").unwrap();
+        assert_eq!(stm.arch, McuArch::ArmCortexM);
+        assert!(matches!(inner.sim, ActiveSession::Native(_)));
     }
 }

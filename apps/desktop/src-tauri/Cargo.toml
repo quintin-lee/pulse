@@ -15,10 +15,12 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 pulse51-core = { path = "../../../crates/pulse51-core" }
+pulse-qemu-bridge = { path = "../../../crates/pulse-qemu-bridge" }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 notify = "7"
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 [features]
 # 生产构建启用 custom-protocol，内嵌 frontendDist 静态资源而非连接 devUrl (localhost:5173)

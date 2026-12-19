@@ -5,4 +5,9 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-# 保持零外部依赖，确保编译极快、可无缝编译至 WASM 与 no_std
+pulse-core = { path = "../pulse-core" }
+pulse-mcs51 = { path = "../pulse-mcs51" }
+pulse-arm-cm = { path = "../pulse-arm-cm" }
+pulse-riscv = { path = "../pulse-riscv" }
+pulse-debug = { path = "../pulse-debug" }
+# 门面与注册表层仅组合内部零依赖 crate，维持零外部依赖
