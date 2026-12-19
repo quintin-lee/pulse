@@ -137,35 +137,54 @@ fn resolve_file_path(
     }
 }
 
-fn skip_v5_form(r: &mut Reader<'_>, form: u64) -> Option<Option<String>> {
+#[derive(Clone, Copy, Default)]
+struct DebugStrTables<'a> {
+    debug_str: Option<&'a [u8]>,
+    debug_line_str: Option<&'a [u8]>,
+}
+
+fn read_cstr_at(table: Option<&[u8]>, offset: u32) -> Option<String> {
+    let tail = table?.get(offset as usize..)?;
+    let nul = tail.iter().position(|&b| b == 0)?;
+    Some(String::from_utf8_lossy(&tail[..nul]).into_owned())
+}
+
+fn skip_v5_form(r: &mut Reader<'_>, form: u64, strs: DebugStrTables<'_>) -> Option<Option<String>> {
     match form {
-        0x08 | 0x1F | 0x0E => {
-            // DW_FORM_string
-            if form == 0x08 {
-                return Some(r.read_cstr());
-            }
-            if form == 0x0E || form == 0x1F {
-                let _ = r.read_u32()?;
-            }
-            Some(None)
+        0x08 => Some(r.read_cstr()),
+        0x0E => {
+            let off = r.read_u32()?;
+            Some(read_cstr_at(strs.debug_str, off))
         }
-        0x0B | 0x0C => {
+        0x1F => {
+            let off = r.read_u32()?;
+            Some(read_cstr_at(strs.debug_line_str, off))
+        }
+        0x0B | 0x0C | 0x25 => {
             let _ = r.read_u8()?;
             Some(None)
         }
-        0x05 | 0x1E => {
+        0x05 | 0x26 => {
             let _ = r.read_u16()?;
             Some(None)
         }
-        0x06 | 0x17 => {
+        0x1E => {
+            let _ = r.read_bytes(16)?;
+            Some(None)
+        }
+        0x06 | 0x17 | 0x28 => {
             let _ = r.read_u32()?;
             Some(None)
         }
-        0x0F | 0x1B => {
+        0x0F | 0x1A | 0x1B => {
             let _ = r.read_uleb128()?;
             Some(None)
         }
-        0x07 | 0x16 => {
+        0x07 => {
+            let _ = r.read_bytes(8)?;
+            Some(None)
+        }
+        0x16 => {
             let _ = r.read_u32()?;
             let _ = r.read_u32()?;
             Some(None)
@@ -174,7 +193,11 @@ fn skip_v5_form(r: &mut Reader<'_>, form: u64) -> Option<Option<String>> {
     }
 }
 
-fn decode_v5_table(r: &mut Reader<'_>, is_files: bool) -> Option<(Vec<String>, Vec<FileEntry>)> {
+fn decode_v5_table(
+    r: &mut Reader<'_>,
+    is_files: bool,
+    strs: DebugStrTables<'_>,
+) -> Option<(Vec<String>, Vec<FileEntry>)> {
     let fmt_count = r.read_u8()? as usize;
     let mut formats = Vec::with_capacity(fmt_count);
     for _ in 0..fmt_count {
@@ -194,7 +217,7 @@ fn decode_v5_table(r: &mut Reader<'_>, is_files: bool) -> Option<(Vec<String>, V
                 (2, 0x06) => dir_idx = r.read_u32()? as usize,
                 (2, 0x0F) => dir_idx = r.read_uleb128()? as usize,
                 _ => {
-                    if let Some(s) = skip_v5_form(r, form)? {
+                    if let Some(s) = skip_v5_form(r, form, strs)? {
                         if content_type == 1 {
                             name = s;
                         }
@@ -214,6 +237,20 @@ fn decode_v5_table(r: &mut Reader<'_>, is_files: bool) -> Option<(Vec<String>, V
 /// 解码 ELF32 的 `.debug_line` 段，填充 32 位 PC ↔ 源码行号映射。
 /// 数据截断或不支持的变体时优雅降级返回，不 panic。
 pub fn parse_debug_line(section: &[u8], map: &mut DebugMap) {
+    parse_debug_line_with_strs(section, None, None, map);
+}
+
+/// 解码 ELF32 的 `.debug_line` 段，并结合 `.debug_str` / `.debug_line_str` 解析 DWARF v5 路径。
+pub fn parse_debug_line_with_strs(
+    section: &[u8],
+    debug_str: Option<&[u8]>,
+    debug_line_str: Option<&[u8]>,
+    map: &mut DebugMap,
+) {
+    let strs = DebugStrTables {
+        debug_str,
+        debug_line_str,
+    };
     let mut outer = Reader::new(section);
     while outer.remaining() >= 4 {
         let Some(unit_len_raw) = outer.read_u32() else {
@@ -274,11 +311,11 @@ pub fn parse_debug_line(section: &[u8], map: &mut DebugMap) {
         let std_lengths = std_lengths.to_vec();
 
         let (dirs, files) = if version == 5 {
-            let Some((dirs, _)) = decode_v5_table(&mut r, false) else {
+            let Some((dirs, _)) = decode_v5_table(&mut r, false, strs) else {
                 r.pos = header_end.min(unit_bytes.len());
                 continue;
             };
-            let Some((_, files)) = decode_v5_table(&mut r, true) else {
+            let Some((_, files)) = decode_v5_table(&mut r, true, strs) else {
                 r.pos = header_end.min(unit_bytes.len());
                 continue;
             };
