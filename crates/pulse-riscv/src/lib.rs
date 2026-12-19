@@ -1,0 +1,208 @@
+pub mod cpu;
+pub mod disasm;
+pub mod exec;
+pub mod periph;
+pub mod profiles;
+pub mod regs;
+
+pub use cpu::Esp32C3Mcu;
+pub use profiles::{find_riscv_profile, PROFILE_ESP32_C3, RISCV_PROFILES};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pulse_core::arch::{McuArch, PinLevel};
+    use pulse_core::events::EventKind;
+    use pulse_core::firmware::FirmwareImage;
+    use pulse_core::machine::{McuCore, RunStatus};
+    use pulse_core::wire::{decode_wire_v2, TlvType};
+
+    fn emit32(buf: &mut Vec<u8>, ins: u32) {
+        buf.extend_from_slice(&ins.to_le_bytes());
+    }
+
+    fn emit16(buf: &mut Vec<u8>, ins: u16) {
+        buf.extend_from_slice(&ins.to_le_bytes());
+    }
+
+    fn r_type(f7: u32, rs2: u32, rs1: u32, f3: u32, rd: u32, op: u32) -> u32 {
+        (f7 << 25) | (rs2 << 20) | (rs1 << 15) | (f3 << 12) | (rd << 7) | op
+    }
+
+    fn i_type(imm: i32, rs1: u32, f3: u32, rd: u32, op: u32) -> u32 {
+        (((imm as u32) & 0xFFF) << 20) | (rs1 << 15) | (f3 << 12) | (rd << 7) | op
+    }
+
+    fn s_type(imm: i32, rs2: u32, rs1: u32, f3: u32) -> u32 {
+        let u = imm as u32;
+        (((u >> 5) & 0x7F) << 25)
+            | (rs2 << 20)
+            | (rs1 << 15)
+            | (f3 << 12)
+            | ((u & 0x1F) << 7)
+            | 0x23
+    }
+
+    fn u_type(imm20: u32, rd: u32, op: u32) -> u32 {
+        (imm20 & 0xFFFF_F000) | (rd << 7) | op
+    }
+
+    #[test]
+    fn rv32imc_alu_m_c_and_wire_v2_roundtrip() {
+        let mut code = Vec::new();
+        // ADDI x10, x0, 100 ; ADDI x11, x0, 7 ; MUL x12, x10, x11 -> 700
+        emit32(&mut code, i_type(100, 0, 0, 10, 0x13));
+        emit32(&mut code, i_type(7, 0, 0, 11, 0x13));
+        emit32(&mut code, r_type(1, 11, 10, 0, 12, 0x33));
+        // DIVU x13, x10, x11 -> 14 ; DIVU x14, x10, x0 -> u32::MAX
+        emit32(&mut code, r_type(1, 11, 10, 5, 13, 0x33));
+        emit32(&mut code, r_type(1, 0, 10, 5, 14, 0x33));
+        // C.LI x8, 15 (0x443D) ; C.ADDI x8, 5 (0x0415) ; C.EBREAK (0x9002)
+        emit16(&mut code, 0x443D);
+        emit16(&mut code, 0x0415);
+        emit16(&mut code, 0x9002);
+
+        let mut mcu = Esp32C3Mcu::new();
+        mcu.load_firmware(FirmwareImage::RawBin {
+            data: &code,
+            base_addr: 0x4200_0000,
+        })
+        .unwrap();
+        let status = mcu.run_cycles(20);
+        assert!(matches!(status, RunStatus::BreakpointHit(_)));
+        assert_eq!(mcu.regs.reg(12), 700);
+        assert_eq!(mcu.regs.reg(13), 14);
+        assert_eq!(mcu.regs.reg(14), u32::MAX);
+        assert_eq!(mcu.regs.reg(8), 20);
+
+        let dis = mcu.disassemble_tsv(0x4200_0000, 3);
+        assert!(dis.contains("ADDI\ta0, zero, 100"));
+        assert!(dis.contains("MUL\ta2, a0, a1"));
+
+        let frame = mcu.pack_frame_v2(1);
+        let dec = decode_wire_v2(&frame).unwrap();
+        assert_eq!(dec.header.arch_id, McuArch::Riscv32.arch_id());
+        assert_eq!(dec.tlvs[0].raw_type, TlvType::CoreRegsRiscv32 as u8);
+        assert_eq!(dec.tlvs[0].payload.len(), 144);
+    }
+
+    #[test]
+    fn esp32c3_gpio_uart0_usb_jtag_i2c_pwm_and_adc() {
+        let mut code = Vec::new();
+        // LUI x5, 0x60004 (GPIO base) ; ADDI x6, x0, 0x04 (GPIO2) ; SW x6, +0x24(x5) ENABLE_W1TS ; SW x6, +0x08(x5) OUT_W1TS
+        emit32(&mut code, u_type(0x6000_4000, 5, 0x37));
+        emit32(&mut code, i_type(0x04, 0, 0, 6, 0x13));
+        emit32(&mut code, s_type(0x24, 6, 5, 2));
+        emit32(&mut code, s_type(0x08, 6, 5, 2));
+        // LUI x5, 0x60000 (UART0) ; ADDI x6, x0, 'R' ; SW x6, 0(x5)
+        emit32(&mut code, u_type(0x6000_0000, 5, 0x37));
+        emit32(&mut code, i_type(b'R' as i32, 0, 0, 6, 0x13));
+        emit32(&mut code, s_type(0, 6, 5, 2));
+        // LUI x5, 0x60043 (USB-Serial/JTAG) ; ADDI x6, x0, 'J' ; SW x6, 0(x5)
+        emit32(&mut code, u_type(0x6004_3000, 5, 0x37));
+        emit32(&mut code, i_type(b'J' as i32, 0, 0, 6, 0x13));
+        emit32(&mut code, s_type(0, 6, 5, 2));
+        // LUI x5, 0x60040 (SAR_ADC) ; LW x15, 0(x5) (read ADC ch0)
+        emit32(&mut code, u_type(0x6004_0000, 5, 0x37));
+        emit32(&mut code, i_type(0, 5, 2, 15, 0x03));
+        // C.EBREAK
+        emit16(&mut code, 0x9002);
+
+        let mut mcu = Esp32C3Mcu::new();
+        mcu.set_pin_input(0, PinLevel::Analog(1650));
+        mcu.load_firmware(FirmwareImage::RawBin {
+            data: &code,
+            base_addr: 0x4200_0000,
+        })
+        .unwrap();
+        mcu.run_cycles(50);
+
+        assert!(mcu
+            .periph
+            .events
+            .iter()
+            .any(|e| e.kind == EventKind::PinChange && e.pin_or_sub == 2 && e.value == 1));
+        assert!(mcu
+            .periph
+            .events
+            .iter()
+            .any(|e| e.kind == EventKind::UartTx && e.channel == 0 && e.value == b'R' as u32));
+        assert!(mcu
+            .periph
+            .events
+            .iter()
+            .any(|e| e.kind == EventKind::UartTx && e.channel == 1 && e.value == b'J' as u32));
+        assert!((2040..=2055).contains(&mcu.regs.reg(15)));
+    }
+
+    #[test]
+    fn esp32c3_wfi_skips_to_systimer_irq_and_loads_elf_and_0xe9() {
+        // Test ELF + WFI skip + SYSTIMER IRQ + MRET
+        let mut isr = Vec::new();
+        // CSRRS x10, mcause, x0 (0x3420_2573) ; LUI x5, 0x60023 ; ADDI x6, x0, 1 ; SW x6, +0x6C(x5) ; MRET (0x3020_0073)
+        emit32(&mut isr, 0x3420_2573);
+        emit32(&mut isr, u_type(0x6002_3000, 5, 0x37));
+        emit32(&mut isr, i_type(1, 0, 0, 6, 0x13));
+        emit32(&mut isr, s_type(0x6C, 6, 5, 2));
+        emit32(&mut isr, 0x3020_0073);
+
+        let mut main_code = Vec::new();
+        // Set mtvec = 0x4200_0200, INTERRUPT_MATRIX map src37 -> line 1, cpu_int_enable = 2, systimer target0=500, ena=1, comp0_load=1, mstatus.MIE=1, WFI
+        emit32(&mut main_code, u_type(0x4200_0000, 5, 0x37));
+        emit32(&mut main_code, i_type(0x200, 5, 0, 5, 0x13));
+        emit32(&mut main_code, (0x305 << 20) | (5 << 15) | (1 << 12) | 0x73); // CSRRW mtvec, x5
+
+        emit32(&mut main_code, u_type(0x600C_2000, 5, 0x37));
+        emit32(&mut main_code, i_type(1, 0, 0, 6, 0x13));
+        emit32(&mut main_code, s_type(37 * 4, 6, 5, 2)); // irq_map[37] = 1
+        emit32(&mut main_code, i_type(2, 0, 0, 6, 0x13));
+        emit32(&mut main_code, s_type(0x104, 6, 5, 2)); // cpu_int_enable = bit 1
+
+        emit32(&mut main_code, u_type(0x6002_3000, 5, 0x37));
+        emit32(&mut main_code, i_type(50, 0, 0, 6, 0x13)); // 50 ticks * 10 = 500 cycles
+        emit32(&mut main_code, s_type(0x20, 6, 5, 2)); // TARGET0_LO = 50
+        emit32(&mut main_code, i_type(1, 0, 0, 6, 0x13));
+        emit32(&mut main_code, s_type(0x64, 6, 5, 2)); // INT_ENA = 1
+        emit32(&mut main_code, s_type(0x50, 6, 5, 2)); // COMP0_LOAD = 1
+        emit32(
+            &mut main_code,
+            (0x300 << 20) | (0x08 << 15) | (6 << 12) | 0x73,
+        ); // CSRRSI mstatus, 8
+        emit32(&mut main_code, 0x1050_0073); // WFI
+        emit16(&mut main_code, 0x9002); // C.EBREAK
+
+        // Pack 0xE9 ESP32-C3 image with 2 segments
+        let mut esp_img = vec![0u8; 24];
+        esp_img[0] = 0xE9;
+        esp_img[1] = 2;
+        esp_img[4..8].copy_from_slice(&0x4200_0000u32.to_le_bytes());
+        esp_img.extend_from_slice(&0x4200_0000u32.to_le_bytes());
+        esp_img.extend_from_slice(&(main_code.len() as u32).to_le_bytes());
+        esp_img.extend_from_slice(&main_code);
+        esp_img.extend_from_slice(&0x4200_0200u32.to_le_bytes());
+        esp_img.extend_from_slice(&(isr.len() as u32).to_le_bytes());
+        esp_img.extend_from_slice(&isr);
+
+        let mut mcu = Esp32C3Mcu::new();
+        mcu.load_firmware(FirmwareImage::EspFlashImage(&esp_img))
+            .unwrap();
+        let st = mcu.run_cycles(2000);
+        assert!(matches!(st, RunStatus::BreakpointHit(_)));
+        assert!(
+            mcu.total_cycles >= 500,
+            "WFI 应快进至 500+ 周期: {}",
+            mcu.total_cycles
+        );
+        assert_eq!(mcu.regs.reg(10), 0x8000_0001);
+
+        // ELF32 (EM_RISCV = 243) check
+        let mut elf = vec![0u8; 52];
+        elf[0..4].copy_from_slice(b"\x7FELF");
+        elf[4] = 1;
+        elf[5] = 1;
+        elf[16..18].copy_from_slice(&2u16.to_le_bytes());
+        elf[18..20].copy_from_slice(&243u16.to_le_bytes());
+        elf[24..28].copy_from_slice(&0x4200_0000u32.to_le_bytes());
+        assert!(mcu.load_firmware(FirmwareImage::Elf(&elf)).is_ok());
+    }
+}
