@@ -59,13 +59,35 @@ python3 examples/firmware/gen_marquee_uart.py
 
 ## Web / 桌面端内置示例固件 (`apps/web/src/examples/`)
 
-Web 与桌面应用工具栏的“选择示例固件 (18)”分组下拉菜单内置了 **18 个**可直接体验的 C 语言示例，编译产物包含 `.ihx` 与 `sdcc --debug` 生成的 `.cdb` 调试映射，选中后自动载入固件、推荐板卡、C 源码全文与 Watch 全局变量表，可直接在右侧“源码”标签页中单步调试、编辑重编译与设断点：
+Web 与桌面应用工具栏的“选择示例固件 (21)”分组下拉菜单内置了 **21 个**可直接体验的示例：
+
+### 8051 C 语言示例（18 个，含 `.ihx` 与 `.cdb` 源码调试映射）
+
+选中后自动载入固件、推荐板卡、C 源码全文与 Watch 全局变量表，可直接在右侧“源码”标签页中单步调试、编辑重编译与设断点：
 
 - **基础入门**：`blink_led.c`（P1 流水灯）、`seven_seg_counter.c`（4 位数码管计数器）、`lcd1602_hello.c`（LCD1602 文字 + 动态计数）
 - **外设交互**：`int0_button.c`（INT0 按键触发 + 数码管计数）、`dip_switch_logic.c`（拨码开关控制与进制显示）、`uart_echo_keypad.c`（UART 回显 + 键盘扫描）、`buzzer_melody.c`（蜂鸣器音乐盒《小星星》）、`lcd1602_marquee_cgram.c`（LCD1602 自定义字符 + 滚屏）
 - **进阶硬件**：`timer2_uart_idle.c`（Timer 2 串口 9600bps + PCON 空闲唤醒）、`stc12_1t_pwm_wdt.c`（STC12 1T 呼吸灯 PWM + 看门狗复位保护，推荐板卡 `stc12-1t-lab`）
 - **显示与电机**：`led_matrix_scroll.c`（8×8 点阵动态扫描滚动字幕 + 心跳动画，推荐板卡 `display-lab`）、`hc595_marquee.c`（74HC595 三线扩展 8 路流水灯，推荐板卡 `display-lab`）、`stepper_control.c`（28BYJ-48 + ULN2003 步进电机 8 拍正反转与调速，推荐板卡 `motor-lab`）、`rgb_motor_pwm.c`（软件 32 级 PWM 驱动 RGB 色环渐变 + 直流电机调速，推荐板卡 `motor-lab`）、`encoder_counter.c`（EC11 旋转编码器 INT0 正交计数与按压清零，推荐板卡 `motor-lab`）
 - **总线传感器**：`ds18b20_thermometer.c`（DS18B20 1-Wire 单总线温度计与 ROM/Scratchpad CRC8 校验，推荐板卡 `sensor-lab`）、`at24c02_boot_counter.c`（AT24C02 I2C EEPROM 开机计数持久化与页写校验，推荐板卡 `sensor-lab`）、`ds1302_clock.c`（DS1302 三线实时时钟突发读、RAM 计数与 12/24 小时制切换，推荐板卡 `sensor-lab`）
+
+### STM32 / ESP32-C3 32 位可执行示例（3 个，纯 Rust 浏览器直跑）
+
+由 `python3 examples/firmware/gen_multi_arch_examples.py` 生成 `.bin` 与 `.bin.hex`（配套 C 参考源码位于 `apps/web/src/examples/src/`），不依赖外部交叉编译器即可直接运行，并有集成测试 `crates/pulse51-core/tests/example_firmwares.rs` 端到端校验：
+
+| 示例 | 目标架构 | 推荐板卡 | 展示能力 |
+|------|---------|---------|---------|
+| `stm32f030-blink-uart` | ARMv6-M (Cortex-M0) | `stm32f030-lab` | `USART1` 打印欢迎语 + `PA0..PA7` 循环流水灯 |
+| `stm32f103-bluepill-oled-pwm` | ARMv7-M (Cortex-M3) | `stm32f103-oled-lab` | `USART1` + `I2C1` SSD1306 显示 `STM32` + `TIM2` PWM 呼吸灯 + `PA` LED |
+| `esp32c3-oled-rgb-adc` | RISC-V RV32IMC | `esp32-c3-supermini` | `UART0` & `USB-JTAG` 输出 + `I2C0` SSD1306 + `ADC0` 滑块实时调节 `LEDC` RGB 亮度 |
+
+## 多架构内核与桌面 QEMU Wi-Fi 示例
+
+- **`crates/pulse51-core/examples/multi_arch_demo.rs`**：无头运行 STM32F030 / STM32F103 / ESP32-C3 示例固件并解析 Wire v2 帧，运行方式：
+  ```bash
+  cargo run -p pulse51-core --example multi_arch_demo
+  ```
+- **`examples/esp32/wifi_http_demo/`**：完整 ESP-IDF 虚拟 Wi-Fi HTTP Server 示例项目（集成 `examples/esp32/pulse_wifi_shim` + `OpenETH` + `hostfwd 127.0.0.1:8080 -> 80`），配合预设板卡 **`esp32-devkitc`** 或 **`esp32-s3-iot`** 在桌面端运行。
 
 ## 编写新示例
 
