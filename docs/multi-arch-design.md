@@ -660,13 +660,13 @@ sequenceDiagram
 
 ---
 
-## 9. 开放设计决策（ADR 待定项）
+## 9. 已落地决策与实现状态（ADR 归档）
 
-在进入代码实施前，以下两项架构优先级与产品定位决策待最终敲定：
+两项核心架构决策均已按 **选项 A** 落地实现并完成全部 Milestone 0–3 交付：
 
-1. **Milestone 实施顺序**：
-   - **选项 A（顺序推进）**：`Milestone 0 → Milestone 1 (STM32) → Milestone 2 (桌面 QEMU ESP32+Wi-Fi) → Milestone 3 (ESP32-C3)`，先在纯 Rust + WASM 跑通首个 32-bit 架构验证 `McuCore v2` 与 `Wire v2` 抽象；
-   - **选项 B（优先 Wi-Fi 能力）**：`Milestone 0 → Milestone 2 → Milestone 1 → Milestone 3`，尽早打通桌面端经典 ESP32 + Wi-Fi/TCP-IP 全栈演示。
-2. **STM32 首发型号策略**：
-   - **选项 A（先 M0 后 M3）**：以 `STM32F030`（Cortex-M0，~60 条核心指令）快速跑通全链路闭环，再扩展 Thumb-2 至 `STM32F103C8T6`；
-   - **选项 B（直接 M3）**：直接实现 Cortex-M3（`STM32F103C8T6` Blue Pill），一步到位兼容主流 HAL/LL 与 Rust `stm32f1xx-hal` 生态。
+1. **Milestone 实施顺序 — 选项 A（已采纳）**：`Milestone 0 → Milestone 1 (STM32) → Milestone 2 (桌面 QEMU ESP32+Wi-Fi) → Milestone 3 (ESP32-C3 RV32IMC + 高级外设)`。
+2. **STM32 首发型号策略 — 选项 A（已采纳）**：先实现 `STM32F030`（Cortex-M0）跑通全链路闭环，再扩展 Thumb-2 至 `STM32F103C8T6`（Blue Pill）。
+3. **当前已实现模块**：
+   - 零外部依赖核心工作区：`crates/pulse-core`、`crates/pulse-mcs51`、`crates/pulse-debug`、`crates/pulse-arm-cm`、`crates/pulse-riscv`、`crates/pulse51-core`；
+   - 桌面端 QEMU + Wi-Fi 桥接：`crates/pulse-qemu-bridge` + `apps/desktop/src-tauri` + `examples/esp32/pulse_wifi_shim`；
+   - 前端 32-bit 调试工作台与虚拟外设：`Wire v2` 解码、架构感知面板、`WifiNetworkPanel`、`oled-ssd1306`、`ws2812-strip`、`adc-pot` 与 `stm32f030-lab` / `stm32f103-bluepill` / `esp32-devkitc` / `esp32-c3-supermini` 板卡预设。

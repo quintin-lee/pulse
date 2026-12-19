@@ -146,3 +146,25 @@ Tauri 后端通过 Tauri `invoke` 返回 `ArrayBuffer`，WASM 后端通过 Web W
 | 引脚电平而非锁存器 | 前端虚拟外设需要真实引脚电平（考虑矩阵键盘短路/外部输入） |
 | 事件环形缓冲区 | 每帧只传输本帧产生的事件，前端按 `cycle_offset` 排序渲染 |
 | `last_status` 单字节 | 前端据此判断是否命中断点并自动暂停 |
+
+---
+
+## 8. Wire v2 多架构扩展协议（`"P2"`）
+
+32 位架构（STM32 ARM Cortex-M、ESP32-C3 RV32IMC、ESP32/S3 QEMU Xtensa）采用 **Wire v2** 自描述帧格式，8051 仍保留 404B Wire v1 以保证向后兼容；前端 [protocol.ts](../apps/web/src/backend/protocol.ts) 通过检查前 2 字节是否为 `0x50, 0x32`（`"P2"`）自动分流。
+
+### 8.1 32B 公共头与 TLV 分段
+
+```
+Wire v2 帧 = [32B 公共头] + [TLV 段 × tlv_count] + [12B EventV2 × event_count]
+```
+
+- **公共头**：`[0..2]="P2"`, `[2]=version(2)`, `[3]=arch_id` (`1=Mcs51, 2=ArmCortexM, 3=Riscv32, 4=Xtensa`), `[4..8]=pc: u32`, `[8..16]=total_cycles: u64`, `[16]=run_status`, `[17]=irq_active_mask`, `[18..20]=tlv_count: u16`, `[20..24]=events_offset: u32`, `[24..28]=event_count: u32`, `[28..32]=flags: u32`。
+- **TLV 项**：`[0]=type`, `[1]=reserved(0)`, `[2..4]=len: u16 LE`, `[4..4+len]=payload`。
+  - `0x01 CoreRegsMcs51` (392B)
+  - `0x02 CoreRegsArmCm` (80B: `R0-R15, xPSR, MSP, PSP, PRIMASK`)
+  - `0x03 CoreRegsRiscv32` (144B: `x0-x31, pc, mstatus, mcause, mepc`)
+  - `0x04 CoreRegsXtensa` (76B: `a0-a15, pc, ps, sar`)
+  - `0x10 GpioSnapshot` (`pin_count: u16`, `levels`, `dirs`)
+  - `0x20 NetStatus` (16B: `connected, link_up, ip[4], rx_packets, tx_packets`)
+- **12B `EventV2`**：`[0..4]=cycle_offset`, `[4]=kind` (`1=PinChange, 2=UartTx, 3=BreakpointHit, 4=I2cTx, 5=SpiXfer, 6=PwmDuty, 7=WifiEvent, 8=Fault`), `[5]=channel`, `[6..8]=pin_or_sub`, `[8..12]=value`。
