@@ -4,6 +4,7 @@
   "packageManager": "pnpm@9.15.0",
   "scripts": {
     "test:core": "cargo test -p pulse51-core",
+    "test:web": "pnpm --filter @pulse51/web test",
     "build:wasm": "wasm-pack build crates/pulse51-wasm --target web --out-dir ../../apps/web/src/wasm",
     "dev:web": "pnpm --filter @pulse51/web dev",
     "dev:desktop": "pnpm --filter @pulse51/desktop tauri dev",

@@ -80,6 +80,9 @@ cmd_check() {
 
 cmd_test() {
   run cargo test --workspace "$@"
+  if [[ $# -eq 0 && -d node_modules ]]; then
+    run pnpm --filter @pulse51/web test
+  fi
 }
 
 cmd_build() {
