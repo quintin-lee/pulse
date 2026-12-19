@@ -251,6 +251,83 @@ const STM32_SHARED_GROUPS: readonly SvdPeripheralGroup[] = [
       },
     ],
   },
+  {
+    id: "dma1",
+    name: "DMA1",
+    baseAddr: 0x4002_0000,
+    registers: [
+      {
+        name: "ISR",
+        addr: 0x4002_0000,
+        desc: "DMA 中断状态寄存器",
+        fields: [
+          { name: "GIF1", lsb: 0, width: 1, desc: "通道 1 全局标志" },
+          { name: "TCIF1", lsb: 1, width: 1, desc: "通道 1 传输完成" },
+          { name: "GIF2", lsb: 4, width: 1, desc: "通道 2 全局标志" },
+          { name: "TCIF2", lsb: 5, width: 1, desc: "通道 2 传输完成" },
+        ],
+      },
+      {
+        name: "CH1_CCR",
+        addr: 0x4002_0008,
+        desc: "通道 1 配置寄存器",
+        fields: [
+          { name: "EN", lsb: 0, width: 1, desc: "通道使能" },
+          { name: "TCIE", lsb: 1, width: 1, desc: "传输完成中断使能" },
+          { name: "DIR", lsb: 4, width: 1, desc: "传输方向 (1=M2P,0=P2M)" },
+          { name: "PINC", lsb: 6, width: 1, desc: "外设地址增量" },
+          { name: "MINC", lsb: 7, width: 1, desc: "存储器地址增量" },
+          { name: "MEM2MEM", lsb: 14, width: 1, desc: "存储器到存储器" },
+        ],
+      },
+      {
+        name: "CH1_CNDTR",
+        addr: 0x4002_000c,
+        desc: "通道 1 传输数量",
+        fields: [{ name: "NDT", lsb: 0, width: 16, desc: "剩余数据项计数" }],
+      },
+      {
+        name: "CH1_CPAR",
+        addr: 0x4002_0010,
+        desc: "通道 1 外设基址",
+        fields: [{ name: "PA", lsb: 0, width: 32, desc: "外设地址" }],
+      },
+      {
+        name: "CH1_CMAR",
+        addr: 0x4002_0014,
+        desc: "通道 1 存储器基址",
+        fields: [{ name: "MA", lsb: 0, width: 32, desc: "存储器地址" }],
+      },
+    ],
+  },
+  {
+    id: "iwdg",
+    name: "IWDG",
+    baseAddr: 0x4000_3000,
+    registers: [
+      {
+        name: "PR",
+        addr: 0x4000_3004,
+        desc: "预分频器 (LSI / 4..256)",
+        fields: [{ name: "PR", lsb: 0, width: 3, desc: "分频因子指数" }],
+      },
+      {
+        name: "RLR",
+        addr: 0x4000_3008,
+        desc: "重装载寄存器",
+        fields: [{ name: "RL", lsb: 0, width: 12, desc: "12 位看门狗重装载值" }],
+      },
+      {
+        name: "SR",
+        addr: 0x4000_300c,
+        desc: "状态寄存器",
+        fields: [
+          { name: "PVU", lsb: 0, width: 1, desc: "预分频更新忙" },
+          { name: "RVU", lsb: 1, width: 1, desc: "重装载更新忙" },
+        ],
+      },
+    ],
+  },
 ];
 
 const STM32F1_GROUPS: readonly SvdPeripheralGroup[] = [
@@ -364,6 +441,8 @@ const STM32F1_GROUPS: readonly SvdPeripheralGroup[] = [
     ],
   },
   STM32_SHARED_GROUPS[4], // SysTick
+  STM32_SHARED_GROUPS[5], // DMA1
+  STM32_SHARED_GROUPS[6], // IWDG
 ];
 
 const STM32F0_GROUPS: readonly SvdPeripheralGroup[] = [
@@ -450,6 +529,8 @@ const STM32F0_GROUPS: readonly SvdPeripheralGroup[] = [
   },
   STM32_SHARED_GROUPS[3], // TIM2
   STM32_SHARED_GROUPS[4], // SysTick
+  STM32_SHARED_GROUPS[5], // DMA1
+  STM32_SHARED_GROUPS[6], // IWDG
 ];
 
 const ESP32C3_GROUPS: readonly SvdPeripheralGroup[] = [
@@ -637,6 +718,46 @@ const ESP32C3_GROUPS: readonly SvdPeripheralGroup[] = [
         addr: 0x6001_9030,
         desc: "PWM 通道 2 占空比",
         fields: [{ name: "DUTY", lsb: 4, width: 14, desc: "占空比整数部分" }],
+      },
+    ],
+  },
+  {
+    id: "spi2",
+    name: "SPI2",
+    baseAddr: 0x6002_4000,
+    registers: [
+      {
+        name: "CMD",
+        addr: 0x6002_4000,
+        desc: "GPSPI2 命令寄存器",
+        fields: [{ name: "USR", lsb: 24, width: 1, desc: "用户定义传输启动位" }],
+      },
+      {
+        name: "USER",
+        addr: 0x6002_4010,
+        desc: "用户阶段配置",
+        fields: [
+          { name: "USR_MOSI", lsb: 27, width: 1, desc: "启用写数据阶段" },
+          { name: "USR_MISO", lsb: 28, width: 1, desc: "启用读数据阶段" },
+        ],
+      },
+      {
+        name: "MS_DLEN",
+        addr: 0x6002_401c,
+        desc: "主模式位长度 (bit_len - 1)",
+        fields: [{ name: "MS_DATA_BITLEN", lsb: 0, width: 18, desc: "传输比特长度减 1" }],
+      },
+      {
+        name: "DMA_INT_RAW",
+        addr: 0x6002_403c,
+        desc: "原始中断状态",
+        fields: [{ name: "TRANS_DONE", lsb: 12, width: 1, desc: "SPI 传输完成标志" }],
+      },
+      {
+        name: "W0",
+        addr: 0x6002_4098,
+        desc: "数据缓冲字 0",
+        fields: [{ name: "BUF0", lsb: 0, width: 32, desc: "首 4 字节收发缓冲" }],
       },
     ],
   },
