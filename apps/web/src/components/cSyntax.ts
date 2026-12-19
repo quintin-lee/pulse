@@ -182,7 +182,11 @@ export function parseSdccDiagnostics(log: string): SdccDiagnostic[] {
   for (const raw of log.split("\n")) {
     const trimmed = raw.trim();
     if (!trimmed) continue;
-    const m = /^(.+?):(\d+):\s*(warning|error|syntax error)\s*(?:\d+)?\s*:?\s*(.*)$/i.exec(trimmed);
+    // Match both SDCC (`file:line: error 20: ...`) and GCC (`file:line:col: error: ...`)
+    const m =
+      /^(.+?):(\d+):(?:\d+:)?\s*(warning|error|fatal error|syntax error)\s*(?:\d+)?\s*:?\s*(.*)$/i.exec(
+        trimmed,
+      );
     if (!m) continue;
     const filePart = m[1].split(/[\\/]/).pop() ?? m[1];
     const line = parseInt(m[2], 10);

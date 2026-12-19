@@ -12,6 +12,8 @@ import type {
   CompileResult,
   DebugInfo,
   QemuRuntimeStatus,
+  SimulatorBackend,
+  ToolchainInfo,
   WifiControlRequest,
   WifiControlResponse,
 } from "./index";
@@ -140,6 +142,11 @@ export class TauriSimulatorBackend {
     });
     await this.pullFrame("sim_fetch_snapshot", {});
     return res;
+  }
+
+  /** 桌面端专属：探测宿主机已安装的多架构 C 编译器 */
+  public async detectToolchains(): Promise<ToolchainInfo[]> {
+    return invoke<ToolchainInfo[]>("sim_detect_toolchains", {});
   }
 
   /** 桌面端专属：读取当前 .cdb 中的所有源文件文本与可设断点行 */

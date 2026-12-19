@@ -27,6 +27,19 @@ export const CLOCK_PRESETS_HZ = [
   33_177_600,
 ] as const;
 
+export function activeToolchainLabel(profile: McuProfileInfo | null | undefined): string {
+  switch (profile?.arch) {
+    case "arm-cm":
+      return "arm-none-eabi-gcc";
+    case "riscv32":
+      return "riscv32-gcc";
+    case "xtensa":
+      return "idf.py";
+    default:
+      return "sdcc";
+  }
+}
+
 export function formatClockMHz(hz: number): string {
   const mhz = (hz / 1_000_000).toFixed(4).replace(/\.?0+$/, "");
   return `${mhz} MHz`;
@@ -174,7 +187,7 @@ export default function TopToolbar({
             className="btn btn-sky"
             onClick={onCompileC}
             disabled={!backendReady || compiling}
-            title="调用本地 sdcc --debug 编译 .c 并自动加载"
+            title={`调用本地 ${activeToolchainLabel(mcuProfile)} 编译 .c 并自动加载`}
           >
             <IconCompile size={13} />
             <span className="btn-label">{compiling ? "编译中…" : "编译 .c"}</span>

@@ -1,7 +1,7 @@
-use std::io::Read;
+mod toolchain;
+
 use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
-use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -18,6 +18,13 @@ use serde::Serialize;
 use tauri::ipc::Response;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
+
+use toolchain::{
+    compile_c_for_profile, detect_toolchains, resolve_safe_source_file,
+    toolchain_label_for_profile, CompiledArtifact, ToolchainInfoDto,
+};
+#[cfg(test)]
+use toolchain::{compile_with_sdcc_artifact, run_command_with_timeout};
 
 enum ActiveSession {
     Native(Simulator),
@@ -99,8 +106,10 @@ struct CompileResult {
     ihx_path: String,
     cdb_loaded: bool,
     current_loc: Option<SourceLocDto>,
-    /// sdcc 的 stdout + stderr（含警告）
+    /// 编译器 stdout + stderr（含警告）
     log: String,
+    /// 使用的工具链标识（sdcc / arm-none-eabi-gcc / riscv32-gcc）
+    toolchain: String,
 }
 
 #[derive(Serialize, Debug)]
@@ -136,12 +145,8 @@ fn collect_debug_info(inner: &SimInner) -> DebugInfoDto {
         .files()
         .into_iter()
         .map(|name| {
-            let resolved = root.as_ref().and_then(|dir| {
-                // .cdb 只记录基名；仅取最后一段，防止路径穿越
-                let base = std::path::Path::new(&name).file_name()?;
-                let p = dir.join(base);
-                p.is_file().then_some(p)
-            });
+            let resolved =
+                resolve_safe_source_file(&name, root.as_deref(), inner.c_source.as_deref());
             let text = resolved.as_ref().and_then(|p| {
                 let len = std::fs::metadata(p).ok()?.len();
                 (len <= MAX_SOURCE_BYTES)
@@ -610,132 +615,40 @@ fn sim_disassemble(start_pc: u32, count: usize, state: State<'_, SimState>) -> S
     guard.sim.disassemble(start_pc, count)
 }
 
-/// sdcc 编译产物
-struct SdccOutput {
-    src: PathBuf,
-    ihx_path: PathBuf,
-    hex: String,
-    cdb: String,
-    log: String,
-}
-
-/// 运行外部命令并在超时后强制结束子进程，同时后台线程排空 stdout/stderr 避免管道写满死锁
-fn run_command_with_timeout(
-    cmd: &mut std::process::Command,
-    timeout: Duration,
-    tool_label: &str,
-) -> Result<std::process::Output, String> {
-    let mut child = cmd
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("无法执行 {tool_label}（请确认已安装并在 PATH 中）: {e}"))?;
-
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
-    let stdout_handle = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut pipe) = stdout_pipe {
-            let _ = pipe.read_to_end(&mut buf);
-        }
-        buf
-    });
-    let stderr_handle = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut pipe) = stderr_pipe {
-            let _ = pipe.read_to_end(&mut buf);
-        }
-        buf
-    });
-
-    let start = Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(st)) => break st,
-            Ok(None) => {
-                if start.elapsed() >= timeout {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let _ = stdout_handle.join();
-                    let _ = stderr_handle.join();
-                    return Err(format!(
-                        "{tool_label} 执行超时（超过 {} 秒）",
-                        timeout.as_secs()
-                    ));
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = stdout_handle.join();
-                let _ = stderr_handle.join();
-                return Err(format!("等待 {tool_label} 退出失败: {e}"));
-            }
-        }
-    };
-
-    let stdout = stdout_handle.join().unwrap_or_default();
-    let stderr = stderr_handle.join().unwrap_or_default();
-    Ok(std::process::Output {
-        status,
-        stdout,
-        stderr,
-    })
-}
-
-/// 调用本地 sdcc --debug 编译 C 文件，产物写入源文件同目录的 .pulse51-build/
-fn compile_with_sdcc(c_path: &str) -> Result<SdccOutput, String> {
-    let src = PathBuf::from(c_path)
-        .canonicalize()
-        .map_err(|e| format!("无法定位源文件 {c_path}: {e}"))?;
-    if src.extension().and_then(|e| e.to_str()) != Some("c") {
-        return Err("仅支持编译 .c 源文件".into());
-    }
-    let out_dir = src.parent().ok_or("无效源文件路径")?.join(".pulse51-build");
-    std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
-
-    let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("main");
-    let ihx_path = out_dir.join(format!("{stem}.ihx"));
-    let cdb_path = out_dir.join(format!("{stem}.cdb"));
-
-    let mut cmd = std::process::Command::new("sdcc");
-    cmd.args(["-mmcs51", "--debug", "--model-small", "-o"])
-        .arg(&ihx_path)
-        .arg(&src);
-    let out = run_command_with_timeout(&mut cmd, Duration::from_secs(30), "sdcc")?;
-
-    let log = format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    if !out.status.success() {
-        return Err(if log.trim().is_empty() {
-            "sdcc 编译失败".into()
-        } else {
-            log
-        });
-    }
-
-    let hex = std::fs::read_to_string(&ihx_path).map_err(|e| e.to_string())?;
-    let cdb = std::fs::read_to_string(&cdb_path).unwrap_or_default();
-    Ok(SdccOutput {
-        src,
-        ihx_path,
-        hex,
-        cdb,
-        log,
-    })
-}
-
-fn load_sdcc_output(out: SdccOutput, state: &State<'_, SimState>) -> Result<CompileResult, String> {
+fn load_compiled_artifact(
+    artifact: CompiledArtifact,
+    state: &State<'_, SimState>,
+) -> Result<CompileResult, String> {
     *state.watcher.lock().unwrap() = None;
     let mut guard = state.inner.lock().unwrap();
-    guard.sim.load_hex(&out.hex).map_err(|e| format!("{e:?}"))?;
-    guard.sim.load_cdb(&out.cdb);
-    guard.c_source = Some(out.src);
+    let (src, output_path, log, toolchain) = match artifact {
+        CompiledArtifact::IntelHex {
+            src,
+            output_path,
+            hex,
+            cdb,
+            log,
+            toolchain,
+        } => {
+            guard.sim.load_hex(&hex).map_err(|e| format!("{e:?}"))?;
+            guard.sim.load_cdb(&cdb);
+            (src, output_path, log, toolchain)
+        }
+        CompiledArtifact::Elf {
+            src,
+            output_path,
+            elf_bytes,
+            log,
+            toolchain,
+        } => {
+            guard
+                .sim
+                .load_firmware(FirmwareImage::Elf(&elf_bytes))
+                .map_err(|e| format!("ELF 加载失败: {e}"))?;
+            (src, output_path, log, toolchain)
+        }
+    };
+    guard.c_source = Some(src);
 
     let pc = guard.sim.pc();
     let current_loc = guard.sim.lookup_pc(pc).map(|l| SourceLocDto {
@@ -744,11 +657,39 @@ fn load_sdcc_output(out: SdccOutput, state: &State<'_, SimState>) -> Result<Comp
     });
 
     Ok(CompileResult {
-        ihx_path: out.ihx_path.to_string_lossy().into_owned(),
+        ihx_path: output_path.to_string_lossy().into_owned(),
         cdb_loaded: !guard.sim.debug_map().is_empty(),
         current_loc,
-        log: out.log,
+        log,
+        toolchain,
     })
+}
+
+#[cfg(test)]
+struct SdccOutput {
+    src: PathBuf,
+    ihx_path: PathBuf,
+    hex: String,
+    cdb: String,
+}
+
+#[cfg(test)]
+fn compile_with_sdcc(c_path: &str) -> Result<SdccOutput, String> {
+    match compile_with_sdcc_artifact(c_path)? {
+        CompiledArtifact::IntelHex {
+            src,
+            output_path,
+            hex,
+            cdb,
+            ..
+        } => Ok(SdccOutput {
+            src,
+            ihx_path: output_path,
+            hex,
+            cdb,
+        }),
+        CompiledArtifact::Elf { .. } => unreachable!(),
+    }
 }
 
 fn resolve_save_c_target(file_name: &str, file_path: Option<&str>) -> Result<PathBuf, String> {
@@ -782,19 +723,30 @@ fn resolve_save_c_target(file_name: &str, file_path: Option<&str>) -> Result<Pat
     Ok(dir.join(clean_name))
 }
 
-/// 一键调用本地 sdcc --debug 编译 C 文件，并自动加载 .ihx 与 .cdb
+/// 探测宿主机上已安装的多架构 C 编译器工具链
+#[tauri::command]
+async fn sim_detect_toolchains() -> Vec<ToolchainInfoDto> {
+    tauri::async_runtime::spawn_blocking(detect_toolchains)
+        .await
+        .unwrap_or_default()
+}
+
+/// 按当前激活 MCU 架构调用本地编译器编译 C 文件，并自动加载固件与调试映射
 #[tauri::command]
 async fn sim_compile_and_load_c(
     c_path: String,
     state: State<'_, SimState>,
 ) -> Result<CompileResult, String> {
-    let out = tauri::async_runtime::spawn_blocking(move || compile_with_sdcc(&c_path))
-        .await
-        .map_err(|e| format!("编译任务异常中止: {e}"))??;
-    load_sdcc_output(out, &state)
+    let profile = state.inner.lock().unwrap().sim.profile();
+    let label = toolchain_label_for_profile(profile);
+    let artifact =
+        tauri::async_runtime::spawn_blocking(move || compile_c_for_profile(&c_path, profile))
+            .await
+            .map_err(|e| format!("{label} 编译任务异常中止: {e}"))??;
+    load_compiled_artifact(artifact, &state)
 }
 
-/// 保存编辑器中的 C 源码并立即调用 sdcc 编译加载
+/// 保存编辑器中的 C 源码并立即调用对应架构编译器编译加载
 #[tauri::command]
 async fn sim_save_and_compile_c(
     file_name: String,
@@ -802,18 +754,20 @@ async fn sim_save_and_compile_c(
     file_path: Option<String>,
     state: State<'_, SimState>,
 ) -> Result<CompileResult, String> {
-    let out = tauri::async_runtime::spawn_blocking(move || {
+    let profile = state.inner.lock().unwrap().sim.profile();
+    let label = toolchain_label_for_profile(profile);
+    let artifact = tauri::async_runtime::spawn_blocking(move || {
         let target = resolve_save_c_target(&file_name, file_path.as_deref())?;
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("创建源码目录失败: {e}"))?;
         }
         std::fs::write(&target, content).map_err(|e| format!("保存 .c 文件失败: {e}"))?;
         let target_str = target.to_str().ok_or("无效的 .c 文件路径")?;
-        compile_with_sdcc(target_str)
+        compile_c_for_profile(target_str, profile)
     })
     .await
-    .map_err(|e| format!("保存并编译任务异常中止: {e}"))??;
-    load_sdcc_output(out, &state)
+    .map_err(|e| format!("{label} 保存并编译任务异常中止: {e}"))??;
+    load_compiled_artifact(artifact, &state)
 }
 
 /// 当前已加载的源码调试信息（源文件全文 + 可设断点行地址表）
@@ -923,6 +877,7 @@ pub fn run() {
             sim_disassemble,
             sim_compile_and_load_c,
             sim_save_and_compile_c,
+            sim_detect_toolchains,
             sim_toggle_source_breakpoint,
             sim_lookup_pc,
             sim_step_source,

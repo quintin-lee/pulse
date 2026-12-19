@@ -54,4 +54,33 @@ describe("cSyntax tokenizer and SDCC diagnostics", () => {
       },
     ]);
   });
+
+  it("parses arm-none-eabi-gcc and riscv32-gcc diagnostics with column numbers", () => {
+    const log = [
+      "/tmp/src/main.c:18:5: error: 'GPIOC' undeclared (first use in this function)",
+      "src/app.c:42:11: warning: unused variable 'tmp' [-Wunused-variable]",
+      "main.c:3:10: fatal error: missing.h: No such file or directory",
+    ].join("\n");
+
+    expect(parseSdccDiagnostics(log)).toEqual([
+      {
+        file: "main.c",
+        line: 18,
+        severity: "error",
+        message: "'GPIOC' undeclared (first use in this function)",
+      },
+      {
+        file: "app.c",
+        line: 42,
+        severity: "warning",
+        message: "unused variable 'tmp' [-Wunused-variable]",
+      },
+      {
+        file: "main.c",
+        line: 3,
+        severity: "error",
+        message: "missing.h: No such file or directory",
+      },
+    ]);
+  });
 });
