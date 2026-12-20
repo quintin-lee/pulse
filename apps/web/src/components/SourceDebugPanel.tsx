@@ -34,7 +34,8 @@ function readLittleEndian(bytes: Uint8Array, offset: number, size: number): numb
   return val >>> 0;
 }
 
-const fmtHex4 = (a: number) => a.toString(16).toUpperCase().padStart(4, "0");
+const fmtAddrHex = (a: number, wide = false) =>
+  a.toString(16).toUpperCase().padStart(wide || a > 0xffff ? 8 : 4, "0");
 
 interface Props {
   backend: SimulatorBackend;
@@ -268,7 +269,7 @@ export default function SourceDebugPanel({
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [snapshot?.totalCycles, running, watchVars.length, backend]);
+  }, [snapshot?.totalCycles, running, watchVars.length, revision, backend]);
 
   /** 暂停态拉取 Call Stack 与当前选中帧局部变量 */
   useEffect(() => {
@@ -406,10 +407,16 @@ export default function SourceDebugPanel({
   }, [draft, cFile]);
 
   const createNewScratch = useCallback(() => {
-    const template = `#include <8051.h>\n\nvoid delay(unsigned int ms) {\n  unsigned int i, j;\n  for (i = 0; i < ms; i++)\n    for (j = 0; j < 110; j++);\n}\n\nvoid main(void) {\n  unsigned char pat = 0xFE;\n  while (1) {\n    P1 = pat;\n    pat = (pat << 1) | (pat >> 7);\n    delay(150);\n  }\n}\n`;
+    const arch = mcuProfile?.arch ?? "mcs51";
+    const template =
+      arch === "arm-cm"
+        ? `#include <stdint.h>\n\nint main(void) {\n  volatile uint32_t count = 0;\n  while (1) {\n    count++;\n  }\n}\n`
+        : arch === "riscv32" || arch === "xtensa"
+          ? `#include <stdint.h>\n\nint main(void) {\n  volatile uint32_t count = 0;\n  while (1) {\n    count++;\n  }\n}\n`
+          : `#include <8051.h>\n\nvoid delay(unsigned int ms) {\n  unsigned int i, j;\n  for (i = 0; i < ms; i++)\n    for (j = 0; j < 110; j++);\n}\n\nvoid main(void) {\n  unsigned char pat = 0xFE;\n  while (1) {\n    P1 = pat;\n    pat = (pat << 1) | (pat >> 7);\n    delay(150);\n  }\n}\n`;
     onSourceChange?.("scratch.c", template);
     setEditMode(true);
-  }, [onSourceChange]);
+  }, [mcuProfile?.arch, onSourceChange]);
 
   if (cSource.length === 0) {
     return (
@@ -718,7 +725,7 @@ export default function SourceDebugPanel({
                   <button
                     type="button"
                     onClick={() => onJumpToDisasm(romAddr)}
-                    title={`在反汇编窗口定位 0x${fmtHex4(romAddr)}`}
+                    title={`在反汇编窗口定位 0x${fmtAddrHex(romAddr, (mcuProfile?.arch ?? "mcs51") !== "mcs51")}`}
                     style={{
                       marginRight: 6,
                       padding: "0 5px",
@@ -732,7 +739,7 @@ export default function SourceDebugPanel({
                       flexShrink: 0,
                     }}
                   >
-                    {fmtHex4(romAddr)}
+                    {fmtAddrHex(romAddr, (mcuProfile?.arch ?? "mcs51") !== "mcs51")}
                   </button>
                 )}
               </div>

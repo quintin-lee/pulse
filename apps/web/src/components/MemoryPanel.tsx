@@ -313,7 +313,7 @@ export default function MemoryPanel({
         <span style={{ marginLeft: "auto" }} />
         <input
           value={jumpAddr}
-          onChange={(e) => setJumpAddr(e.currentTarget.value)}
+          onInput={(e) => setJumpAddr(e.currentTarget.value)}
           onKeyDown={(e) => e.key === "Enter" && handleJump()}
           placeholder={space === "sfr" ? "80–FF" : "hex addr"}
           style={{
@@ -428,7 +428,7 @@ export default function MemoryPanel({
                       data-mem-addr={cellAddr}
                       autoFocus
                       value={editVal}
-                      onChange={(e) => setEditVal(e.currentTarget.value)}
+                      onInput={(e) => setEditVal(e.currentTarget.value)}
                       onBlur={() => void commitEdit()}
                       onKeyDown={(e) => {
                         if (e.key === "Enter") void commitEdit();

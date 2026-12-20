@@ -1597,27 +1597,30 @@ export default function BoardBuilderModal({
                           options={availablePorts.map((p) => ({ value: p, label: p }))}
                         />
                       </FieldRow>
-                      <FieldRow label="位选引脚范围 (8051 P0–P3)">
+                      <FieldRow label="位选引脚范围">
                         <DarkSelect
                           width="100%"
                           value={selectedDev.pins.digits}
                           onChange={(digits) =>
                             updateDevice(selectedIdx, (d) =>
                               d.type === "seven-seg-4"
-                                ? {
-                                    ...d,
-                                    pins: {
-                                      ...d.pins,
-                                      digits: digits as `${PortName}.${0 | 4}..${3 | 7}`,
-                                    },
-                                  }
+                                ? { ...d, pins: { ...d.pins, digits } }
                                 : d,
                             )
                           }
-                          options={MCS51_PORTS.flatMap((p) => [
-                            { value: `${p}.0..3`, label: `${p}.0..3` },
-                            { value: `${p}.4..7`, label: `${p}.4..7` },
-                          ])}
+                          options={availablePorts.flatMap((p) =>
+                            /^P[A-I]$/.test(p)
+                              ? [
+                                  { value: `${p}0..3`, label: `${p}0..3` },
+                                  { value: `${p}4..7`, label: `${p}4..7` },
+                                  { value: `${p}8..11`, label: `${p}8..11` },
+                                  { value: `${p}12..15`, label: `${p}12..15` },
+                                ]
+                              : [
+                                  { value: `${p}.0..3`, label: `${p}.0..3` },
+                                  { value: `${p}.4..7`, label: `${p}.4..7` },
+                                ],
+                          )}
                         />
                       </FieldRow>
                       <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12 }}>

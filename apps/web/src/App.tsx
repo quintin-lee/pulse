@@ -159,19 +159,27 @@ export default function App() {
       setActiveBoardConfig(config);
       setPresetId(id);
       setRunning(false);
+      dbg.clearAllBpsOnReload();
+      dbg.resetSourceDebugState();
+      if (desktopMode && sim.getGdbServerStatus) {
+        void sim.getGdbServerStatus().then(setGdbStatus).catch(() => {});
+      }
       logicCaptureRef.current.reset();
       bumpLogicRev();
       bumpFirmwareRev();
 
       const mcuLabel = activeProfile ? activeProfile.name : config.mcu.model;
-      const modeLabel = activeProfile ? activeProfile.clockMode : config.mcu.clockMode;
+      const modeSuffix =
+        (activeProfile?.arch ?? "mcs51") === "mcs51"
+          ? ` ${activeProfile ? activeProfile.clockMode : config.mcu.clockMode}`
+          : "";
       const msg = modelWarning
         ? `已加载板卡: ${config.name}（MCU 提示: ${modelWarning}）`
-        : `已加载板卡: ${config.name} (${mcuLabel} · ${formatClockMHz(config.mcu.clockHz)} ${modeLabel})`;
+        : `已加载板卡: ${config.name} (${mcuLabel} · ${formatClockMHz(config.mcu.clockHz)}${modeSuffix})`;
       setStatus(msg);
       if (modelWarning) pushToast("warning", msg);
     },
-    [pushToast, bumpLogicRev, bumpFirmwareRev],
+    [dbg, desktopMode, pushToast, bumpLogicRev, bumpFirmwareRev],
   );
 
   const loadBoard = useCallback(
@@ -217,11 +225,19 @@ export default function App() {
         dbg.clearAllBpsOnReload();
         setMcuProfile(profile);
         setMcuModalOpen(false);
+        if (desktopMode && sim.getGdbServerStatus) {
+          void sim.getGdbServerStatus().then(setGdbStatus).catch(() => {});
+        }
         logicCaptureRef.current.reset();
         bumpLogicRev();
         bumpFirmwareRev();
 
-        const msg = `已切换 MCU: ${profile.name} (${profile.clockMode}, ${formatClockMHz(targetClock)}, ${formatMemorySize(profile.romSize)} ROM / ${formatMemorySize(profile.iramSize)} IRAM)`;
+        const memLabel =
+          profile.arch === "mcs51"
+            ? `${formatMemorySize(profile.romSize)} ROM / ${formatMemorySize(profile.iramSize)} IRAM`
+            : `${formatMemorySize(profile.romSize)} Flash / ${formatMemorySize(profile.iramSize)} SRAM`;
+        const modePart = profile.arch === "mcs51" ? `${profile.clockMode}, ` : "";
+        const msg = `已切换 MCU: ${profile.name} (${modePart}${formatClockMHz(targetClock)}, ${memLabel})`;
         setStatus(msg);
         pushToast("success", msg);
       } catch (err) {
@@ -230,7 +246,7 @@ export default function App() {
         pushToast("error", msg);
       }
     },
-    [dbg, bumpLogicRev, bumpFirmwareRev, pushToast],
+    [dbg, desktopMode, bumpLogicRev, bumpFirmwareRev, pushToast],
   );
 
   /** 在线调节系统晶振频率 */
@@ -241,11 +257,12 @@ export default function App() {
       sim.clockHz = nextHz;
       setClockHz(nextHz);
       boardRef.current?.setClockConfig(nextHz, sim.cyclesPerMachine);
-      const msg = `系统晶振已设为 ${formatClockMHz(nextHz)} (${sim.cyclesPerMachine}T)`;
+      const tSuffix = (mcuProfile?.arch ?? "mcs51") === "mcs51" ? ` (${sim.cyclesPerMachine}T)` : "";
+      const msg = `系统时钟已设为 ${formatClockMHz(nextHz)}${tSuffix}`;
       setStatus(msg);
       pushToast("info", msg);
     },
-    [pushToast],
+    [mcuProfile?.arch, pushToast],
   );
 
   /** 全局仿真倍速调节 */
@@ -452,6 +469,9 @@ export default function App() {
         } catch {
           // ignore
         }
+        if (desktopMode && sim.getGdbServerStatus) {
+          void sim.getGdbServerStatus().then(setGdbStatus).catch(() => {});
+        }
       })();
     };
 
@@ -540,10 +560,18 @@ export default function App() {
   const activeBottomTab: BottomTab =
     layout.bottomTab === "build" && !showBuildTab ? "disasm" : layout.bottomTab;
 
-  const activePcHex = (dbg.jumpAddr ?? lastSnapshot?.pc ?? 0)
+  const activePcVal = dbg.jumpAddr ?? lastSnapshot?.pc ?? 0;
+  const activePcHex = activePcVal
     .toString(16)
     .toUpperCase()
-    .padStart(4, "0");
+    .padStart((mcuProfile?.arch ?? "mcs51") !== "mcs51" ? 8 : 4, "0");
+
+  useEffect(() => {
+    const hasWifiTab = Boolean(mcuProfile?.supportsWifi || mcuProfile?.runtimeEngine === "qemu");
+    if (layout.rightTab === "wifi" && !hasWifiTab) {
+      layout.selectRightTab("regs");
+    }
+  }, [layout.rightTab, layout.selectRightTab, mcuProfile?.supportsWifi, mcuProfile?.runtimeEngine]);
 
   return (
     <div className="app-shell">
@@ -782,7 +810,12 @@ export default function App() {
                       textOverflow: "ellipsis",
                     }}
                   >
-                    P0–P3 全端口边沿采样 · 滚轮缩放 · 左键设 A/B 游标测频
+                    {mcuProfile?.arch === "arm-cm"
+                      ? "PA–PI GPIO 边沿采样"
+                      : mcuProfile?.arch === "riscv32" || mcuProfile?.arch === "xtensa"
+                        ? "GPIO 全引脚边沿采样"
+                        : "P0–P3 全端口边沿采样"}{" "}
+                    · 滚轮缩放 · 左键设 A/B 游标测频
                   </span>
                 )}
                 {activeBottomTab === "build" && dbg.compileLog && (
@@ -860,7 +893,7 @@ export default function App() {
                     <pre className="build-log">{dbg.compileLog.text}</pre>
                   ) : (
                     <div style={{ fontSize: 12, color: "var(--text-muted)", padding: "6px 2px" }}>
-                      暂无编译输出。使用顶部“编译 .c”或在源码页 Ctrl+S 保存编译后，SDCC 日志会显示在这里。
+                      暂无编译输出。使用顶部“编译 .c”或在源码页 Ctrl+S 保存编译后，编译器日志会显示在这里。
                     </div>
                   ))}
               </div>
@@ -901,7 +934,7 @@ export default function App() {
                   <span
                     className="tab-dot"
                     style={{ background: "var(--success)" }}
-                    title="已加载 .cdb 调试信息"
+                    title="已加载源码调试信息 (.cdb / DWARF)"
                   />
                 )}
                 {"badge" in tab && tab.badge > 0 && (
@@ -1072,19 +1105,19 @@ export default function App() {
                   <strong>SFR 位域解码：</strong> 在“寄存器”标签页单击核心 SFR（如 TMOD、IE、SCON、T2CON、AUXR、WDT_CONTR），可查看每位功能及配置摘要，暂停态可直接点击翻转位
                 </li>
                 <li>
-                  <strong>芯片引脚与连线：</strong> 在“芯片引脚”标签页查看实时 DIP-40 电平、板卡外设连线映射，支持悬停外设高亮引脚及暂停态翻转端口 Latch 位
+                  <strong>芯片引脚与连线：</strong> 在“芯片引脚”标签页查看实时引脚电平与板卡外设连线映射（8051 DIP-40 / STM32 / ESP32），支持悬停外设高亮引脚及暂停态翻转输出位
                 </li>
                 <li>
-                  <strong>C 源码编辑与双向联动：</strong> “源码”页支持语法高亮、内置编辑器（桌面端 Ctrl+S 保存并用 sdcc 编译重载、Web 端应用/导出 .c），点击行末地址可跳反汇编，点击反汇编行源码标签可跳回 C 行
+                  <strong>C 源码编辑与双向联动：</strong> “源码”页支持语法高亮、内置编辑器（桌面端 Ctrl+S 保存并调用对应架构工具链编译重载、Web 端应用/导出 .c），点击行末地址可跳反汇编，点击反汇编行源码标签可跳回 C 行
                 </li>
                 <li>
-                  <strong>多通道逻辑分析仪与板卡编辑器：</strong> 底部抽屉可在反汇编、跨端口多通道波形采集（支持边沿触发与 A/B 游标测频）与 SDCC 编译输出之间切换；顶部“编辑板卡”支持可视化拖拽编排外设并导出 board.json
+                  <strong>多通道逻辑分析仪与板卡编辑器：</strong> 底部抽屉可在反汇编、多架构多通道波形采集（支持边沿触发与 A/B 游标测频）与编译器输出之间切换；顶部“编辑板卡”支持可视化拖拽编排外设并导出 board.json
                 </li>
                 <li>
                   <strong>虚拟外设：</strong> led-array、seven-seg-4、lcd1602、matrix-keypad、push-buttons、dip-switch、buzzer、logic-analyzer（滚轮缩放时间轴）、led-matrix-8x8、shift-595、stepper、rgb-led、dc-motor、rotary-encoder、ds18b20、at24c02、ds1302、oled-ssd1306、ws2812-strip、adc-pot
                 </li>
                 <li>
-                  <strong>本地与桌面编译：</strong> 拖拽 .hex/.ihx/.elf/.bin/.cdb/.c/.json 到窗口即可导入；桌面端支持 sdcc 一键编译及固件变更热重载
+                  <strong>本地与桌面编译：</strong> 拖拽 .hex/.ihx/.elf/.bin/.cdb/.c/.json 到窗口即可导入；桌面端支持多架构工具链（sdcc / arm-none-eabi-gcc / riscv32-gcc / idf.py）编译及固件变更热重载
                 </li>
                 <li>
                   <strong>快捷键：</strong> F5 运行/暂停 · Shift+F5 复位 · F10 单步/步过 · F11 步入 · Shift+F11 跳出

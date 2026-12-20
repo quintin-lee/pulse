@@ -446,7 +446,112 @@ const STM32F1_GROUPS: readonly SvdPeripheralGroup[] = [
 ];
 
 const STM32F0_GROUPS: readonly SvdPeripheralGroup[] = [
-  STM32_SHARED_GROUPS[0], // RCC
+  {
+    id: "rcc_f0",
+    name: "RCC",
+    baseAddr: 0x4002_1000,
+    registers: [
+      {
+        name: "CR",
+        addr: 0x4002_1000,
+        desc: "时钟控制寄存器",
+        fields: [
+          { name: "HSION", lsb: 0, width: 1, desc: "内部高速时钟使能" },
+          { name: "HSIRDY", lsb: 1, width: 1, desc: "HSI 就绪" },
+          { name: "HSEON", lsb: 16, width: 1, desc: "外部高速时钟使能" },
+          { name: "HSERDY", lsb: 17, width: 1, desc: "HSE 就绪" },
+          { name: "PLLON", lsb: 24, width: 1, desc: "PLL 使能" },
+          { name: "PLLRDY", lsb: 25, width: 1, desc: "PLL 就绪" },
+        ],
+      },
+      {
+        name: "CFGR",
+        addr: 0x4002_1004,
+        desc: "时钟配置寄存器",
+        fields: [
+          { name: "SW", lsb: 0, width: 2, desc: "系统时钟源选择" },
+          { name: "SWS", lsb: 2, width: 2, desc: "当前系统时钟源状态" },
+          { name: "HPRE", lsb: 4, width: 4, desc: "AHB 预分频" },
+          { name: "PPRE", lsb: 8, width: 3, desc: "APB 预分频" },
+        ],
+      },
+      {
+        name: "AHBENR",
+        addr: 0x4002_1014,
+        desc: "AHB 外设时钟使能 (F0 GPIOA–F/DMA)",
+        fields: [
+          { name: "DMAEN", lsb: 0, width: 1, desc: "DMA 时钟使能" },
+          { name: "IOPAEN", lsb: 17, width: 1, desc: "GPIOA 时钟使能" },
+          { name: "IOPBEN", lsb: 18, width: 1, desc: "GPIOB 时钟使能" },
+          { name: "IOPCEN", lsb: 19, width: 1, desc: "GPIOC 时钟使能" },
+          { name: "IOPDEN", lsb: 20, width: 1, desc: "GPIOD 时钟使能" },
+          { name: "IOPFEN", lsb: 22, width: 1, desc: "GPIOF 时钟使能" },
+        ],
+      },
+      {
+        name: "APB2ENR",
+        addr: 0x4002_1018,
+        desc: "APB2 外设时钟使能",
+        fields: [
+          { name: "SYSCFGCOMPEN", lsb: 0, width: 1, desc: "SYSCFG 时钟使能" },
+          { name: "ADCEN", lsb: 9, width: 1, desc: "ADC1 时钟使能" },
+          { name: "SPI1EN", lsb: 12, width: 1, desc: "SPI1 时钟使能" },
+          { name: "USART1EN", lsb: 14, width: 1, desc: "USART1 时钟使能" },
+        ],
+      },
+      {
+        name: "APB1ENR",
+        addr: 0x4002_101c,
+        desc: "APB1 外设时钟使能",
+        fields: [
+          { name: "TIM2EN", lsb: 0, width: 1, desc: "TIM2 时钟使能" },
+          { name: "TIM3EN", lsb: 1, width: 1, desc: "TIM3 时钟使能" },
+          { name: "USART2EN", lsb: 17, width: 1, desc: "USART2 时钟使能" },
+          { name: "I2C1EN", lsb: 21, width: 1, desc: "I2C1 时钟使能" },
+        ],
+      },
+    ],
+  },
+  {
+    id: "i2c1_f0",
+    name: "I2C1",
+    baseAddr: 0x4000_5400,
+    registers: [
+      {
+        name: "CR1",
+        addr: 0x4000_5400,
+        desc: "控制寄存器 1",
+        fields: [
+          { name: "PE", lsb: 0, width: 1, desc: "外设使能" },
+          { name: "TXIE", lsb: 1, width: 1, desc: "发送中断使能" },
+          { name: "RXIE", lsb: 2, width: 1, desc: "接收中断使能" },
+        ],
+      },
+      {
+        name: "CR2",
+        addr: 0x4000_5404,
+        desc: "控制寄存器 2",
+        fields: [
+          { name: "SADD", lsb: 0, width: 10, desc: "从机地址" },
+          { name: "RD_WRN", lsb: 10, width: 1, desc: "传输方向 (1=读)" },
+          { name: "START", lsb: 13, width: 1, desc: "产生 START" },
+          { name: "STOP", lsb: 14, width: 1, desc: "产生 STOP" },
+          { name: "NBYTES", lsb: 16, width: 8, desc: "传输字节数" },
+        ],
+      },
+      {
+        name: "ISR",
+        addr: 0x4000_5418,
+        desc: "中断与状态寄存器",
+        fields: [
+          { name: "TXE", lsb: 0, width: 1, desc: "发送数据空" },
+          { name: "TXIS", lsb: 1, width: 1, desc: "发送中断状态" },
+          { name: "RXNE", lsb: 2, width: 1, desc: "接收数据非空" },
+          { name: "TC", lsb: 6, width: 1, desc: "传输完成" },
+        ],
+      },
+    ],
+  },
   STM32_SHARED_GROUPS[1], // EXTI
   {
     id: "adc1_f0",
@@ -718,6 +823,57 @@ const ESP32C3_GROUPS: readonly SvdPeripheralGroup[] = [
         addr: 0x6001_9030,
         desc: "PWM 通道 2 占空比",
         fields: [{ name: "DUTY", lsb: 4, width: 14, desc: "占空比整数部分" }],
+      },
+    ],
+  },
+  {
+    id: "i2c0",
+    name: "I2C0",
+    baseAddr: 0x6001_3000,
+    registers: [
+      {
+        name: "CTR",
+        addr: 0x6001_3004,
+        desc: "I2C 控制寄存器",
+        fields: [{ name: "TRANS_START", lsb: 5, width: 1, desc: "启动传输" }],
+      },
+      {
+        name: "SR",
+        addr: 0x6001_3008,
+        desc: "I2C 状态寄存器",
+        fields: [
+          { name: "BUS_BUSY", lsb: 2, width: 1, desc: "总线状态/就绪位" },
+          { name: "RXFIFO_CNT", lsb: 8, width: 6, desc: "RX FIFO 字节计数" },
+        ],
+      },
+      {
+        name: "COMD0",
+        addr: 0x6001_3058,
+        desc: "I2C 命令寄存器 0",
+        fields: [
+          { name: "BYTE_NUM", lsb: 0, width: 8, desc: "字节数" },
+          { name: "OPCODE", lsb: 11, width: 3, desc: "操作码 (3=READ)" },
+          { name: "COMMAND_DONE", lsb: 31, width: 1, desc: "命令完成" },
+        ],
+      },
+    ],
+  },
+  {
+    id: "sar_adc",
+    name: "SAR_ADC",
+    baseAddr: 0x6004_0000,
+    registers: [
+      {
+        name: "CH0_DATA",
+        addr: 0x6004_0000,
+        desc: "通道 0 12 位采样值",
+        fields: [{ name: "DATA", lsb: 0, width: 12, desc: "ADC 采样值 (0..4095)" }],
+      },
+      {
+        name: "CH1_DATA",
+        addr: 0x6004_0004,
+        desc: "通道 1 12 位采样值",
+        fields: [{ name: "DATA", lsb: 0, width: 12, desc: "ADC 采样值 (0..4095)" }],
       },
     ],
   },

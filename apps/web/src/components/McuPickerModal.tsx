@@ -323,22 +323,24 @@ export default function McuPickerModal({
                                   当前
                                 </span>
                               )}
-                              <span
-                                style={{
-                                  fontSize: 10,
-                                  fontWeight: 600,
-                                  padding: "1px 5px",
-                                  borderRadius: 4,
-                                  background: "var(--bg-elevated)",
-                                  color: badgeColor,
-                                }}
-                              >
-                                {p.clockMode}
-                              </span>
+                              {p.arch === "mcs51" && (
+                                <span
+                                  style={{
+                                    fontSize: 10,
+                                    fontWeight: 600,
+                                    padding: "1px 5px",
+                                    borderRadius: 4,
+                                    background: "var(--bg-elevated)",
+                                    color: badgeColor,
+                                  }}
+                                >
+                                  {p.clockMode}
+                                </span>
+                              )}
                             </div>
                           </div>
                           <div style={{ fontSize: 11, color: "var(--text-secondary)", fontFamily: "var(--font-mono)" }}>
-                            Flash {formatMemorySize(p.romSize)} · RAM {formatMemorySize(p.iramSize)}
+                            Flash {formatMemorySize(p.romSize)} · {p.arch === "mcs51" ? "RAM" : "SRAM"} {formatMemorySize(p.iramSize)}
                             {p.xramSize > 0 ? ` · XRAM ${formatMemorySize(p.xramSize)}` : ""}
                           </div>
                           <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
@@ -377,31 +379,46 @@ export default function McuPickerModal({
                 </div>
 
                 {/* Specs Grid */}
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 8 }}>
-                  <SpecTile label="程序 Flash/ROM" value={formatMemorySize(preview.romSize)} />
-                  <SpecTile label="内部 IRAM" value={formatMemorySize(preview.iramSize)} />
-                  <SpecTile label="片内扩展 XRAM" value={formatMemorySize(preview.xramSize)} />
-                  <SpecTile label="指令周期模式" value={`${preview.clockMode} (${preview.cyclesPerMachine}T)`} />
-                  <SpecTile label="GPIO 端口" value={`${preview.portCount} × 8-bit`} />
-                  <SpecTile label="中断源数量" value={`${preview.irqCount} 个`} />
-                  <SpecTile label="外部总线" value={preview.hasExternalBus ? "支持 MOVX" : "仅片内"} />
-                  <SpecTile label="默认晶振" value={formatClockMHz(preview.defaultClockHz)} />
-                </div>
+                {preview.arch === "mcs51" ? (
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 8 }}>
+                    <SpecTile label="程序 Flash/ROM" value={formatMemorySize(preview.romSize)} />
+                    <SpecTile label="内部 IRAM" value={formatMemorySize(preview.iramSize)} />
+                    <SpecTile label="片内扩展 XRAM" value={formatMemorySize(preview.xramSize)} />
+                    <SpecTile label="指令周期模式" value={`${preview.clockMode} (${preview.cyclesPerMachine}T)`} />
+                    <SpecTile label="GPIO 端口" value={`${preview.portCount} × 8-bit`} />
+                    <SpecTile label="中断源数量" value={`${preview.irqCount} 个`} />
+                    <SpecTile label="外部总线" value={preview.hasExternalBus ? "支持 MOVX" : "仅片内"} />
+                    <SpecTile label="默认晶振" value={formatClockMHz(preview.defaultClockHz)} />
+                  </div>
+                ) : (
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 8 }}>
+                    <SpecTile label="程序 Flash" value={formatMemorySize(preview.romSize)} />
+                    <SpecTile label="片内 SRAM" value={formatMemorySize(preview.iramSize)} />
+                    <SpecTile label="架构 / 内核" value={`${preview.arch.toUpperCase()} (${preview.family})`} />
+                    <SpecTile label="运行时引擎" value={preview.runtimeEngine === "qemu" ? "QEMU (桌面)" : "Rust 原生"} />
+                    <SpecTile label="GPIO 引脚" value={`${preview.pinCount} pins`} />
+                    <SpecTile label="中断源数量" value={`${preview.irqCount} 个`} />
+                    <SpecTile label="网络能力" value={preview.supportsWifi ? "Wi-Fi" : "无"} />
+                    <SpecTile label="默认主频" value={formatClockMHz(preview.defaultClockHz)} />
+                  </div>
+                )}
 
-                {/* Features */}
-                <div>
-                  <div style={{ fontSize: 11, color: "var(--text-muted)", marginBottom: 6, textTransform: "uppercase", letterSpacing: 0.8 }}>
-                    硬件外设与指令扩展特性
+                {/* Features (8051/STC family) */}
+                {preview.arch === "mcs51" && (
+                  <div>
+                    <div style={{ fontSize: 11, color: "var(--text-muted)", marginBottom: 6, textTransform: "uppercase", letterSpacing: 0.8 }}>
+                      硬件外设与指令扩展特性
+                    </div>
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6, fontSize: 12 }}>
+                      <FeatureRow label="Timer 2 (16位自动重载/捕获)" enabled={preview.features.hasTimer2} />
+                      <FeatureRow label="上 128B 间接寻址 IRAM (80–FF)" enabled={preview.features.hasUpperIram} />
+                      <FeatureRow label="双数据指针 (DPTR0/DPTR1)" enabled={preview.features.hasDualDptr} />
+                      <FeatureRow label="AUX 辅助寄存器 (0x8E)" enabled={preview.features.hasAuxr} />
+                      <FeatureRow label="1T/12T 定时器与 UART 分频开关" enabled={preview.features.has1tTimers} />
+                      <FeatureRow label="片内硬件看门狗 (WDT_CONTR)" enabled={preview.features.hasWdt} />
+                    </div>
                   </div>
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6, fontSize: 12 }}>
-                    <FeatureRow label="Timer 2 (16位自动重载/捕获)" enabled={preview.features.hasTimer2} />
-                    <FeatureRow label="上 128B 间接寻址 IRAM (80–FF)" enabled={preview.features.hasUpperIram} />
-                    <FeatureRow label="双数据指针 (DPTR0/DPTR1)" enabled={preview.features.hasDualDptr} />
-                    <FeatureRow label="AUX 辅助寄存器 (0x8E)" enabled={preview.features.hasAuxr} />
-                    <FeatureRow label="1T/12T 定时器与 UART 分频开关" enabled={preview.features.has1tTimers} />
-                    <FeatureRow label="片内硬件看门狗 (WDT_CONTR)" enabled={preview.features.hasWdt} />
-                  </div>
-                </div>
+                )}
 
                 {/* QEMU Runtime Prompt */}
                 {isPreviewQemu && desktopMode && qemuStatus && (
@@ -502,30 +519,32 @@ export default function McuPickerModal({
                 </div>
 
                 {/* SFR Preview */}
-                <div>
-                  <div style={{ fontSize: 11, color: "var(--text-muted)", marginBottom: 6, textTransform: "uppercase", letterSpacing: 0.8 }}>
-                    架构关键 SFR ({preview.sfrs.length} 个已注册)
+                {preview.arch === "mcs51" && (
+                  <div>
+                    <div style={{ fontSize: 11, color: "var(--text-muted)", marginBottom: 6, textTransform: "uppercase", letterSpacing: 0.8 }}>
+                      架构关键 SFR ({preview.sfrs.length} 个已注册)
+                    </div>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
+                      {notableSfrs.map((s) => (
+                        <span
+                          key={`${s.name}-${s.addr}`}
+                          title={`复位值 0x${s.resetValue.toString(16).toUpperCase().padStart(2, "0")} · 分组 ${s.group}`}
+                          style={{
+                            padding: "3px 7px",
+                            borderRadius: 4,
+                            fontSize: 11,
+                            fontFamily: "var(--font-mono)",
+                            background: s.group === "core" ? "var(--bg-panel)" : "rgba(56,189,248,0.1)",
+                            border: "1px solid var(--border-subtle)",
+                            color: s.group === "timer2" || s.group === "aux" || s.group === "wdt" ? "var(--cyan)" : "var(--text-secondary)",
+                          }}
+                        >
+                          {s.name} (0x{s.addr.toString(16).toUpperCase().padStart(2, "0")})
+                        </span>
+                      ))}
+                    </div>
                   </div>
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
-                    {notableSfrs.map((s) => (
-                      <span
-                        key={`${s.name}-${s.addr}`}
-                        title={`复位值 0x${s.resetValue.toString(16).toUpperCase().padStart(2, "0")} · 分组 ${s.group}`}
-                        style={{
-                          padding: "3px 7px",
-                          borderRadius: 4,
-                          fontSize: 11,
-                          fontFamily: "var(--font-mono)",
-                          background: s.group === "core" ? "var(--bg-panel)" : "rgba(56,189,248,0.1)",
-                          border: "1px solid var(--border-subtle)",
-                          color: s.group === "timer2" || s.group === "aux" || s.group === "wdt" ? "var(--cyan)" : "var(--text-secondary)",
-                        }}
-                      >
-                        {s.name} (0x{s.addr.toString(16).toUpperCase().padStart(2, "0")})
-                      </span>
-                    ))}
-                  </div>
-                </div>
+                )}
               </>
             ) : null}
           </div>

@@ -271,7 +271,7 @@ export default function RegisterPanel({
         <input
           autoFocus
           value={editText}
-          onChange={(e) => setEditText(e.currentTarget.value)}
+          onInput={(e) => setEditText(e.currentTarget.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter") confirmEdit();
             if (e.key === "Escape") setEditing(null);
@@ -1017,7 +1017,7 @@ export default function RegisterPanel({
           <input
             autoFocus
             value={editText}
-            onChange={(e) => setEditText(e.currentTarget.value)}
+            onInput={(e) => setEditText(e.currentTarget.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter") confirmEdit();
               if (e.key === "Escape") setEditing(null);

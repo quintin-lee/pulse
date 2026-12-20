@@ -38,6 +38,9 @@ export default function WifiNetworkPanel({
   const [dlProgress, setDlProgress] = useState<QemuDownloadProgress | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [ssid, setSsid] = useState(defaultSsid);
+  useEffect(() => {
+    setSsid(defaultSsid);
+  }, [defaultSsid]);
   const [password, setPassword] = useState("");
   const [linkUp, setLinkUp] = useState(true);
   const [latencyMs, setLatencyMs] = useState(15);

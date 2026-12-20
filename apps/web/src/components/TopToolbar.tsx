@@ -27,6 +27,22 @@ export const CLOCK_PRESETS_HZ = [
   33_177_600,
 ] as const;
 
+const CLOCK_PRESETS_ARM_HZ = [
+  8_000_000,
+  16_000_000,
+  48_000_000,
+  72_000_000,
+  84_000_000,
+  168_000_000,
+] as const;
+
+const CLOCK_PRESETS_ESP_HZ = [
+  40_000_000,
+  80_000_000,
+  160_000_000,
+  240_000_000,
+] as const;
+
 export function activeToolchainLabel(profile: McuProfileInfo | null | undefined): string {
   switch (profile?.arch) {
     case "arm-cm":
@@ -123,7 +139,13 @@ export default function TopToolbar({
   onSpeedChange,
 }: Props) {
   const clockOptions = (() => {
-    const list = [...CLOCK_PRESETS_HZ] as number[];
+    const basePresets =
+      mcuProfile?.arch === "arm-cm"
+        ? CLOCK_PRESETS_ARM_HZ
+        : mcuProfile?.arch === "riscv32" || mcuProfile?.arch === "xtensa"
+          ? CLOCK_PRESETS_ESP_HZ
+          : CLOCK_PRESETS_HZ;
+    const list = [...basePresets] as number[];
     if (clockHz > 0 && !list.includes(clockHz)) {
       list.push(clockHz);
       list.sort((a, b) => a - b);
@@ -174,8 +196,8 @@ export default function TopToolbar({
           disabled={!backendReady}
           title={
             desktopMode
-              ? "打开本地 .hex/.ihx 固件（开启变更热重载）"
-              : "选择本地 .hex/.ihx/.cdb/.c/.json 文件"
+              ? "打开本地 .hex/.ihx/.elf/.bin 固件（.hex/.ihx 开启变更热重载）"
+              : "选择本地 .hex/.ihx/.elf/.bin/.cdb/.c/.json 文件"
           }
         >
           <IconFolder size={13} />
@@ -231,7 +253,7 @@ export default function TopToolbar({
         >
           <IconChip size={13} />
           {!tight && <span>{mcuProfile ? mcuProfile.name : "选择 MCU"}</span>}
-          {mcuProfile && (
+          {mcuProfile && mcuProfile.arch === "mcs51" && (
             <span
               style={{
                 padding: "1px 5px",

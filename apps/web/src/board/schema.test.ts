@@ -59,9 +59,12 @@ describe("board schema & pin parser", () => {
       canonical: "PI15",
     });
 
-    expect(parsePinRange("P2.0..3")).toEqual({ port: 2, startBit: 0 });
-    expect(parsePinRange("P2.4..7")).toEqual({ port: 2, startBit: 4 });
+    expect(parsePinRange("P2.0..3")).toEqual({ port: 2, startBit: 0, portPrefix: "P2" });
+    expect(parsePinRange("P2.4..7")).toEqual({ port: 2, startBit: 4, portPrefix: "P2" });
+    expect(parsePinRange("PA0..3")).toEqual({ port: 0, startBit: 0, portPrefix: "PA" });
+    expect(parsePinRange("PC12..15")).toEqual({ port: 2, startBit: 12, portPrefix: "PC" });
     expect(() => parsePinRange("P2.0..4")).toThrow();
+    expect(() => parsePinRange("PA0..4")).toThrow();
   });
 
   it("validates every built-in board preset without errors", () => {

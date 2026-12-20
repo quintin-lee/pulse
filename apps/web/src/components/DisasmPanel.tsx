@@ -94,9 +94,21 @@ export default function DisasmPanel({
       const tailTsv = await backend.disassemble(centerAddr, AFTER);
       const tailRows = parseTsv(tailTsv);
       let prefixRows: DisasmRow[] = [];
-      const minStart = wideAddr && centerAddr >= 0x0800_0000 ? 0x0800_0000 : 0;
+      const minStart = !wideAddr
+        ? 0
+        : centerAddr >= 0x4200_0000
+          ? 0x4200_0000
+          : centerAddr >= 0x4038_0000
+            ? 0x4038_0000
+            : centerAddr >= 0x2000_0000
+              ? 0x2000_0000
+              : centerAddr >= 0x1000_0000
+                ? 0x1000_0000
+                : centerAddr >= 0x0800_0000
+                  ? 0x0800_0000
+                  : 0;
       if (centerAddr > minStart) {
-        const headStart = Math.max(minStart, centerAddr - BEFORE * (wideAddr ? 2 : 3));
+        const headStart = Math.max(minStart, centerAddr - BEFORE * (wideAddr ? 4 : 3));
         const headTsv = await backend.disassemble(headStart, BEFORE + 6);
         const headRows = parseTsv(headTsv);
         const anchorIdx = headRows.findIndex((r) => r.addr === centerAddr);
@@ -173,7 +185,7 @@ export default function DisasmPanel({
               borderRadius: 4,
               cursor: running ? "default" : "pointer",
             }}
-            title="单条汇编指令步进（即便已加载 .cdb）"
+            title="单条汇编指令步进（忽略源码行映射）"
           >
             指令单步
           </button>
@@ -276,7 +288,7 @@ export default function DisasmPanel({
                       {row.bytes}
                     </td>
                     <td style={{ padding: "1px 4px", whiteSpace: "nowrap" }}>
-                      <span style={{ color: "#c084fc", display: "inline-block", width: 56 }}>
+                      <span style={{ color: "#c084fc", display: "inline-block", minWidth: 68, paddingRight: 8 }}>
                         {row.mnemonic}
                       </span>{" "}
                       {row.hasTarget ? (
@@ -350,7 +362,7 @@ function JumpInput({ onJump, wideAddr }: { onJump: (addr: number) => void; wideA
       <span style={{ fontSize: 12, color: "#64748b" }}>跳转:</span>
       <input
         value={text}
-        onChange={(e) => setText(e.currentTarget.value)}
+        onInput={(e) => setText(e.currentTarget.value)}
         onKeyDown={(e) => e.key === "Enter" && handleConfirm()}
         placeholder={wideAddr ? "hex (0-FFFFFFFF)" : "hex (0-FFFF)"}
         style={{

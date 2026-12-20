@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
-import type { CpuSnapshot, McuProfileInfo, SimulatorBackend } from "../backend/index";
+import { ArchId, type CpuSnapshot, type McuProfileInfo, type SimulatorBackend } from "../backend/index";
 import DarkSelect from "./DarkSelect";
 
 /**
@@ -31,6 +31,19 @@ function inferBaudRate(
   cyclesPerMachine = 12,
   mcuProfile?: McuProfileInfo | null,
 ): { label: string; value: number | null; mode: string } {
+  if (
+    (snapshot.archId !== undefined && snapshot.archId !== ArchId.Mcs51) ||
+    snapshot.sfr.length === 0
+  ) {
+    return {
+      label: "硬件 UART",
+      value: null,
+      mode:
+        snapshot.archId === ArchId.ArmCm
+          ? "USART1（按固件 BRR 配置）"
+          : "UART0 / USB-Serial（按固件配置）",
+    };
+  }
   const scon = snapshot.sfr[IDX_SCON];
   const mode = (scon >> 6) & 3;
   const smod = (snapshot.sfr[IDX_PCON] & PCON_SMOD) !== 0;
@@ -398,7 +411,7 @@ export default function UartPanel({ backend, snapshot, clockHz, mcuProfile, onTx
       <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
         <input
           value={input}
-          onChange={(e) => setInput(e.currentTarget.value)}
+          onInput={(e) => setInput(e.currentTarget.value)}
           onKeyDown={handleInputKey}
           placeholder={sendHex ? "hex bytes, e.g. 48 49" : "向单片机发送（Enter 发送，↑↓ 历史）"}
           style={{

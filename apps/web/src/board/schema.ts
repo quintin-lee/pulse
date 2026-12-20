@@ -69,7 +69,7 @@ export type DeviceConfig =
       type: "seven-seg-4";
       x: number;
       y: number;
-      pins: { segments: PortName; digits: `${PortName}.${0 | 4}..${3 | 7}` };
+      pins: { segments: PortName; digits: string };
       props?: { segActiveHigh?: boolean; digActiveLow?: boolean };
     }
   | {
@@ -311,12 +311,25 @@ export function parsePin(name: string): ParsedPin {
 
 export const parseUniversalPin = parsePin;
 
-export function parsePinRange(range: string): { port: number; startBit: number } {
-  const m = /^P([0-3])\.([0-4])\.\.([3-7])$/.exec(range);
-  if (!m || Number(m[3]) - Number(m[2]) !== 3) {
-    throw new Error(`无效 4 位引脚范围: ${range}（例如 P2.0..3）`);
+export function parsePinRange(range: string): { port: number; startBit: number; portPrefix: string } {
+  const m51 = /^P([0-3])\.([0-4])\.\.([3-7])$/.exec(range);
+  if (m51 && Number(m51[3]) - Number(m51[2]) === 3) {
+    const port = Number(m51[1]);
+    return { port, startBit: Number(m51[2]), portPrefix: `P${port}` };
   }
-  return { port: Number(m[1]), startBit: Number(m[2]) };
+  const mArm = /^P([A-I])(\d+)\.\.(\d+)$/.exec(range);
+  if (mArm) {
+    const startBit = Number(mArm[2]);
+    const endBit = Number(mArm[3]);
+    if (startBit >= 0 && endBit <= 15 && endBit - startBit === 3) {
+      return {
+        port: mArm[1].charCodeAt(0) - 65,
+        startBit,
+        portPrefix: `P${mArm[1]}`,
+      };
+    }
+  }
+  throw new Error(`无效 4 位引脚范围: ${range}（例如 P2.0..3 或 PA0..3）`);
 }
 
 export interface ValidationResult {
@@ -379,7 +392,7 @@ export function validateBoardConfig(cfg: BoardConfig): ValidationResult {
       case "seven-seg-4": {
         trackPortName(dev.pins.segments, `${dev.id}(段选)`);
         const dig = parsePinRange(dev.pins.digits);
-        const digKey = `P${dig.port}`;
+        const digKey = dig.portPrefix;
         const list = portUsers.get(digKey) ?? [];
         list.push(`${dev.id}(位选)`);
         portUsers.set(digKey, list);

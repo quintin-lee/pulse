@@ -115,7 +115,7 @@ export function extractBoardPinMap(config: BoardConfig | null): BoardPinMap {
           const dig = parsePinRange(dev.pins.digits);
           for (let i = 0; i < 4; i++) {
             attach(
-              `P${dig.port}.${dig.startBit + i}`,
+              formatPortBit(dig.portPrefix, dig.startBit + i),
               dev,
               `DIG${i}`,
               "DIG",

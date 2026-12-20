@@ -73,11 +73,18 @@ describe("svdCatalog", () => {
         expect(groups.some((g) => g.id === "adc1_f4" && g.baseAddr === 0x4001_2000)).toBe(true);
         expect(groups.some((g) => g.id === "scb_fpu_f4" && g.baseAddr === 0xe000_ed00)).toBe(true);
         expect(groups.some((g) => g.id === "dma1")).toBe(false);
+      } else if (prof.arch === "arm-cm" && prof.family === "STM32F0") {
+        expect(groups.some((g) => g.id === "rcc_f0" && g.registers.some((r) => r.addr === 0x4002_1014))).toBe(true);
+        expect(groups.some((g) => g.id === "i2c1_f0" && g.baseAddr === 0x4000_5400)).toBe(true);
+        expect(groups.some((g) => g.id === "dma1")).toBe(true);
+        expect(groups.some((g) => g.id === "iwdg")).toBe(true);
       } else if (prof.arch === "arm-cm") {
         expect(groups.some((g) => g.id === "dma1")).toBe(true);
         expect(groups.some((g) => g.id === "iwdg")).toBe(true);
       } else if (prof.arch === "riscv32") {
         expect(groups.some((g) => g.id === "spi2")).toBe(true);
+        expect(groups.some((g) => g.id === "i2c0" && g.baseAddr === 0x6001_3000)).toBe(true);
+        expect(groups.some((g) => g.id === "sar_adc" && g.baseAddr === 0x6004_0000)).toBe(true);
       }
       for (const g of groups) {
         expect(g.registers.length).toBeGreaterThan(0);
