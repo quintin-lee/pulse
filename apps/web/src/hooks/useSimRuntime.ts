@@ -145,6 +145,9 @@ export function useSimRuntime({
         setBusDevices: (spec) => sim.setBusDevices(spec),
         setBusDeviceParam: (index, key, value) => sim.setBusDeviceParam(index, key, value),
         getBusDeviceState: (index) => sim.getBusDeviceState(index),
+        attachTft: (params) => sim.attachTft?.(params),
+        detachTft: () => sim.detachTft?.(),
+        takeTftDirtyFrame: () => (sim.takeTftDirtyFrame ? sim.takeTftDirtyFrame() : Promise.resolve(null)),
       });
       boardRef.current = loaded;
       setBoardRev((r) => r + 1);
