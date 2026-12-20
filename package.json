@@ -10,12 +10,18 @@
     "dev:desktop": "pnpm --filter @pulse51/desktop tauri dev",
     "build:desktop": "pnpm --filter @pulse51/desktop tauri build",
     "format": "cargo fmt --all",
+    "format:check": "./scripts/format.sh --check",
     "check": "./scripts/check.sh",
+    "lint": "./scripts/lint.sh",
     "test": "./scripts/test.sh",
     "build": "./scripts/build.sh",
+    "verify": "./scripts/verify.sh",
     "package": "./scripts/package.sh",
     "diff-test": "./scripts/diff-test.sh",
     "agent-check": "PULSE_SILENT=1 ./scripts/check.sh",
-    "agent-test": "PULSE_SILENT=1 ./scripts/test.sh"
+    "agent-lint": "PULSE_SILENT=1 ./scripts/lint.sh",
+    "agent-test": "PULSE_SILENT=1 ./scripts/test.sh",
+    "agent-verify": "PULSE_SILENT=1 ./scripts/verify.sh",
+    "agent-format": "PULSE_SILENT=1 ./scripts/format.sh"
   }
 }

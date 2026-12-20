@@ -43,31 +43,32 @@ cargo run -p pulse51-cli -- diff tests/firmware/alu_stress.c 5000 # 差分测试
 
 - 默认分支 `master`，功能开发建议建分支通过 PR 合入。
 - 提交信息使用**英文** Conventional Commits：`<type>(<scope>): <subject>`（如 `feat(core): add UART Mode 1 support`），正文可用项目符号说明变更。
-- 远程仓库为 GitHub 时，提交末尾附加：`Co-Authored-By: jeikcode <code@jeikcode.top>`。
 - 仅暂存本次会话触碰的文件，不混入未关联改动。
 
 ## 构建脚本（`scripts/`）
 
-`scripts/run.sh` 是唯一的入口，支持静默与详细两种输出模式。Agent 调用一律使用静默模式，减少 token 消耗。
+`scripts/run.sh` 是唯一的入口，默认启用低噪声静默模式（`PULSE_SILENT=1`），专为 Agent 编码大幅减少冗余输出与 token 消耗；设 `PULSE_SILENT=0` 可切回完整原始日志。
 
 ### 快速命令
 
-| 脚本 | 等价命令 |
-|------|---------|
-| `./scripts/check.sh` | `cargo check + clippy + fmt --check + tsc --noEmit` |
-| `./scripts/test.sh [args]` | `cargo test --workspace [args]` |
-| `./scripts/build.sh` | `cargo build --release --workspace` |
+| 脚本 | 等价命令 / 能力 |
+|------|----------------|
+| `./scripts/verify.sh [--fix] [--full] [--changed]` | 按 Git 改动范围智能执行 `fmt` + `clippy`/`tsc` + 对应 crate / Web 测试（默认兜底跑 `check.sh`） |
+| `./scripts/check.sh [--rust\|--web\|--fast] [cargo args...]` | `cargo check` + `clippy`（`--fast` 跳过）+ `fmt --check` + `tsc --noEmit`（传 `-p <crate>` 自动聚焦单 crate） |
+| `./scripts/lint.sh [--rust\|--web] [cargo args...]` | `cargo clippy -- -D warnings` + `tsc --noEmit` |
+| `./scripts/test.sh [rust\|web\|all] [args...]` | 运行 Rust（支持 `-p <crate>`，不再强加 `--workspace`）或 Web Vitest 单元测试 |
+| `./scripts/build.sh [--debug\|--release] [cargo args...]` | 构建工作空间或指定 crate（默认 `--release`） |
+| `./scripts/format.sh [--check]` | `cargo fmt --all`（传 `--check` 仅检查不修改） |
+| `./scripts/wasm.sh [args...]` | 构建 `pulse51-wasm` 至 `apps/web/src/wasm/` |
 | `./scripts/diff-test.sh [file] [steps]` | `cargo run -p pulse51-cli -- diff <file> <steps>` |
-| `./scripts/package.sh [web\|desktop]` | 构建前端/桌面打包产物 |
-| `./scripts/format.sh` | `pnpm format`（`cargo fmt --all`） |
+| `./scripts/package.sh [web\|desktop]` | 构建前端 / 桌面打包产物 |
 
-### 静默模式（Agent 约定）
+### 低噪声模式与 Agent 工作流
 
-```bash
-PULSE_SILENT=1 ./scripts/check.sh    # 成功仅输出 "OK"，失败输出最后 40 行日志
-PULSE_SILENT=0 ./scripts/test.sh     # 正常输出全部 cargo/pnpm 日志
-```
-
-- 成功：stdout 仅一行 `OK`，exit 0
-- 失败：stderr 输出 `FAIL: <command>` 及最后 40 行日志，exit 非零
-- Agent 调用约定：**先 `PULSE_SILENT=1 ./scripts/check.sh`**（快、无输出）；仅在 check 通过且需要全量验证时再 `PULSE_SILENT=1 ./scripts/test.sh`
+- **静默摘要**：成功仅输出带计数的单行摘要（如 `OK test:rust (27 passed, 1.8s)`、`OK test:web (7 files, 23 passed, 1.1s)`）；Cargo 诊断默认注入 `--message-format=short` 并关闭颜色/进度条。
+- **失败过滤与按需看全日志**：任意步骤即刻中止（fail-fast），过滤 `Compiling`/`Fresh`/`Running` 等编译噪声后最多输出 `PULSE_MAX_LINES`（默认 `40`）行到 stderr，并在结尾附上 `full log: /tmp/pulse-agent-logs/...` 供必要时排查。
+- **推荐 Agent 调用节奏**：
+  1. 编码迭代期：`./scripts/format.sh` → `./scripts/check.sh --fast -p <crate>` → `./scripts/test.sh -p <crate> --lib`
+  2. 提交前按改动范围快速回归：`./scripts/verify.sh`（或 `./scripts/verify.sh --fix`）
+  3. 全量验证或发布前：`./scripts/verify.sh --full`（或 `./scripts/check.sh` + `./scripts/test.sh`）
+  4. 调回完整输出排障：`PULSE_SILENT=0 ./scripts/test.sh -p <crate>`

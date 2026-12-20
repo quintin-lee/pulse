@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# format.sh — cargo fmt + pnpm format
+# format.sh — format Rust code or check formatting (--check)
+# Usage: ./scripts/format.sh [--check]
 # Silent by default; PULSE_SILENT=0 to see full output.
-set -uo pipefail
+set -euo pipefail
 cd "$(dirname "$0")/.."
-exec ./scripts/run.sh format
+exec ./scripts/run.sh format "$@"
