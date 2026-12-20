@@ -1165,6 +1165,23 @@ fn exec_thumb32(mcu: &mut ArmCmMcu, pc: u32, hw1: u16, hw2: u16) -> u8 {
         return 2;
     }
 
+    // 32-bit register shift (LSL.W / LSR.W / ASR.W / ROR.W)
+    // Encoding: 1111 1010 0 op1[1:0] S Rn | 1111 Rd 0000 Rm
+    if (hw1 & 0xFF80) == 0xFA00 && (hw2 & 0xF0F0) == 0xF000 {
+        let op1 = ((hw1 >> 5) & 0x03) as u8;
+        let set_flags = (hw1 & 0x0010) != 0;
+        let rn = (hw1 & 0x0F) as usize;
+        let rd = ((hw2 >> 8) & 0x0F) as usize;
+        let rm = (hw2 & 0x0F) as usize;
+        let n = mcu.regs.reg(rm) & 0xFF;
+        let (res, c) = reg_shift_c(mcu.regs.reg(rn), op1, n, mcu.regs.flag_c());
+        mcu.regs.set_reg(rd, res);
+        if set_flags {
+            mcu.regs.set_nzc(res, c);
+        }
+        return 1;
+    }
+
     // 32-bit Extend / Extend-and-Add (SXTH.W / UXTH.W / SXTB16 / UXTB16 / SXTB.W / UXTB.W and *TA* variants)
     // Encoding: 1111 1010 0 op[2:0] Rn | 1111 Rd 10 rot[1:0] Rm (op = 0..=5)
     if (hw1 & 0xFF80) == 0xFA00 && (hw2 & 0xF0C0) == 0xF080 {
@@ -1333,6 +1350,53 @@ fn thumb_expand_imm_c(imm12: u32, carry_in: bool) -> (u32, bool) {
         let rot = imm12 >> 7;
         let val = unrot.rotate_right(rot);
         (val, (val >> 31) != 0)
+    }
+}
+
+fn reg_shift_c(val: u32, op1: u8, n: u32, carry_in: bool) -> (u32, bool) {
+    if n == 0 {
+        return (val, carry_in);
+    }
+    match op1 {
+        0 => {
+            if n < 32 {
+                (val << n, ((val >> (32 - n)) & 1) != 0)
+            } else if n == 32 {
+                (0, (val & 1) != 0)
+            } else {
+                (0, false)
+            }
+        }
+        1 => {
+            if n < 32 {
+                (val >> n, ((val >> (n - 1)) & 1) != 0)
+            } else if n == 32 {
+                (0, (val >> 31) != 0)
+            } else {
+                (0, false)
+            }
+        }
+        2 => {
+            if n < 32 {
+                (
+                    ((val as i32) >> n) as u32,
+                    (((val as i32) >> (n - 1)) & 1) != 0,
+                )
+            } else if (val as i32) < 0 {
+                (0xFFFF_FFFF, true)
+            } else {
+                (0, false)
+            }
+        }
+        _ => {
+            let r = n & 31;
+            if r == 0 {
+                (val, (val >> 31) != 0)
+            } else {
+                let res = val.rotate_right(r);
+                (res, (res >> 31) != 0)
+            }
+        }
     }
 }
 

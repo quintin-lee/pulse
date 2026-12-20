@@ -1054,4 +1054,94 @@ mod tests {
         assert_eq!(r5.mnemonic, "UXTAB");
         assert_eq!(r5.operands, "R5, R6, R4");
     }
+
+    #[test]
+    fn thumb2_reg_shift_instructions_execute_and_disasm() {
+        let mut code = Vec::new();
+        // LSL.W R0, R4, R5  -> FA04 F005
+        code.extend_from_slice(&0xFA04u16.to_le_bytes());
+        code.extend_from_slice(&0xF005u16.to_le_bytes());
+        // LSR.W R1, LR, R6  -> FA2E F106
+        code.extend_from_slice(&0xFA2Eu16.to_le_bytes());
+        code.extend_from_slice(&0xF106u16.to_le_bytes());
+        // ASRS.W R2, R4, R7 -> FA54 F207
+        code.extend_from_slice(&0xFA54u16.to_le_bytes());
+        code.extend_from_slice(&0xF207u16.to_le_bytes());
+        // RORS.W R3, R8, R9 -> FA78 F309
+        code.extend_from_slice(&0xFA78u16.to_le_bytes());
+        code.extend_from_slice(&0xF309u16.to_le_bytes());
+        code.extend_from_slice(&0xE7FEu16.to_le_bytes());
+
+        let image = make_image(0x0800_0100, 0x0800_0100, 0x0800_0100, 0x0800_0100, &code);
+        let mut mcu = ArmCmMcu::with_profile(&PROFILE_STM32F103C8T6);
+        mcu.load_firmware(FirmwareImage::RawBin {
+            data: &image,
+            base_addr: 0x0800_0000,
+        })
+        .unwrap();
+        mcu.regs.set_reg(4, 0x8000_0005);
+        mcu.regs.set_reg(5, 4);
+        mcu.regs.set_reg(14, 0x0166_7404);
+        mcu.regs.set_reg(6, 28);
+        mcu.regs.set_reg(7, 32);
+        mcu.regs.set_reg(8, 0x0000_0012);
+        mcu.regs.set_reg(9, 4);
+
+        mcu.step();
+        mcu.step();
+        mcu.step();
+        assert_eq!(mcu.regs.reg(0), 0x0000_0050);
+        assert_eq!(mcu.regs.reg(1), 0x0000_0000);
+        assert_eq!(mcu.regs.reg(2), 0xFFFF_FFFF);
+        assert!(mcu.regs.flag_n());
+        assert!(mcu.regs.flag_c());
+        mcu.step();
+        assert_eq!(mcu.faulted, None);
+        assert_eq!(mcu.regs.reg(3), 0x2000_0001);
+        assert!(!mcu.regs.flag_n());
+        assert!(!mcu.regs.flag_c());
+
+        // Edge case: shift by 33 clears LSR/LSL carry, keeps ROR wrapping
+        let mut code2 = Vec::new();
+        // LSRS.W R0, R4, R5 (shift 33) -> FA34 F005
+        code2.extend_from_slice(&0xFA34u16.to_le_bytes());
+        code2.extend_from_slice(&0xF005u16.to_le_bytes());
+        // LSLS.W R1, R4, R6 (shift 32) -> FA14 F106
+        code2.extend_from_slice(&0xFA14u16.to_le_bytes());
+        code2.extend_from_slice(&0xF106u16.to_le_bytes());
+        let image2 = make_image(0x0800_0100, 0x0800_0100, 0x0800_0100, 0x0800_0100, &code2);
+        mcu.load_firmware(FirmwareImage::RawBin {
+            data: &image2,
+            base_addr: 0x0800_0000,
+        })
+        .unwrap();
+        mcu.regs.set_reg(4, 0x8000_0001);
+        mcu.regs.set_reg(5, 33);
+        mcu.regs.set_reg(6, 32);
+        mcu.step();
+        assert_eq!(mcu.regs.reg(0), 0);
+        assert!(!mcu.regs.flag_c());
+        assert!(mcu.regs.flag_z());
+        mcu.step();
+        assert_eq!(mcu.regs.reg(1), 0);
+        assert!(mcu.regs.flag_c());
+
+        let bytes = &code;
+        let read_code = |a: u32| {
+            let off = (a - 0x0800_0100) as usize;
+            u16::from_le_bytes([bytes[off], bytes[off + 1]])
+        };
+        let r0 = crate::disasm::disasm_thumb_at(0x0800_0100, &read_code);
+        let r1 = crate::disasm::disasm_thumb_at(0x0800_0104, &read_code);
+        let r2 = crate::disasm::disasm_thumb_at(0x0800_0108, &read_code);
+        let r3 = crate::disasm::disasm_thumb_at(0x0800_010C, &read_code);
+        assert_eq!(r0.mnemonic, "LSL.W");
+        assert_eq!(r0.operands, "R0, R4, R5");
+        assert_eq!(r1.mnemonic, "LSR.W");
+        assert_eq!(r1.operands, "R1, LR, R6");
+        assert_eq!(r2.mnemonic, "ASRS.W");
+        assert_eq!(r2.operands, "R2, R4, R7");
+        assert_eq!(r3.mnemonic, "RORS.W");
+        assert_eq!(r3.operands, "R3, R8, R9");
+    }
 }

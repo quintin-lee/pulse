@@ -282,6 +282,32 @@ pub fn disasm_thumb_at<F: Fn(u32) -> u16>(addr: u32, read16: &F) -> DisasmRow {
                 target,
             };
         }
+        // 32-bit register shift (LSL.W / LSR.W / ASR.W / ROR.W)
+        if (hw1 & 0xFF80) == 0xFA00 && (hw2 & 0xF0F0) == 0xF000 {
+            let op1 = ((hw1 >> 5) & 0x03) as usize;
+            let set_flags = (hw1 & 0x0010) != 0;
+            let rn = (hw1 & 0x0F) as usize;
+            let rd = ((hw2 >> 8) & 0x0F) as usize;
+            let rm = (hw2 & 0x0F) as usize;
+            let mnem = match (op1, set_flags) {
+                (0, false) => "LSL.W",
+                (0, true) => "LSLS.W",
+                (1, false) => "LSR.W",
+                (1, true) => "LSRS.W",
+                (2, false) => "ASR.W",
+                (2, true) => "ASRS.W",
+                (_, false) => "ROR.W",
+                (_, true) => "RORS.W",
+            };
+            return DisasmRow {
+                addr,
+                len: 4,
+                bytes,
+                mnemonic: mnem,
+                operands: format!("{}, {}, {}", REG_NAMES[rd], REG_NAMES[rn], REG_NAMES[rm]),
+                target: None,
+            };
+        }
         // 32-bit Extend / Extend-and-Add (SXTH.W / UXTH.W / SXTB16 / UXTB16 / SXTB.W / UXTB.W and *TA*)
         if (hw1 & 0xFF80) == 0xFA00 && (hw2 & 0xF0C0) == 0xF080 {
             let op = ((hw1 >> 4) & 0x07) as usize;
