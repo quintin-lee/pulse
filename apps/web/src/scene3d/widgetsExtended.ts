@@ -18,6 +18,7 @@ import { SHIFT_595_SIZE, type Shift595Device } from "../devices/shift595";
 import { STEPPER_SIZE, type StepperDevice } from "../devices/stepper";
 import type { Ws2812StripDevice } from "../devices/ws2812Strip";
 import { createDipChip, makeSilkscreenLabelMaterial } from "./materials";
+import { makePcbBase } from "./primitives";
 import {
   boardRectToWorld,
   createCanvasScreen,
@@ -25,22 +26,6 @@ import {
   type Interactable3D,
   type WidgetContext,
 } from "./types";
-
-function makeModuleBase(
-  ww: number,
-  wd: number,
-  h: number,
-  mat: THREE.Material,
-  disposables: Array<{ dispose(): void }>,
-): THREE.Mesh {
-  const geo = new THREE.BoxGeometry(ww, h, wd);
-  disposables.push(geo);
-  const m = new THREE.Mesh(geo, mat);
-  m.position.y = h * 0.5;
-  m.castShadow = true;
-  m.receiveShadow = true;
-  return m;
-}
 
 /** 9. 8×8 LED 点阵（1088AS 方形模块 + 64 颗独立白色扩散圆片） */
 export function buildLedMatrix3D(
@@ -60,7 +45,7 @@ export function buildLedMatrix3D(
   );
   group.position.set(cx, 0, cz);
 
-  group.add(makeModuleBase(ww, wd, 0.04, ctx.mats.darkHousing, disposables));
+  group.add(makePcbBase(ww, wd, 0.04, ctx.mats.darkHousing, disposables));
 
   const blockH = 0.14;
   const blockGeo = new THREE.BoxGeometry(1.5, blockH, 1.5);
@@ -135,7 +120,7 @@ export function buildShift5953D(
   );
   group.position.set(cx, 0, cz);
 
-  group.add(makeModuleBase(ww, wd, 0.04, ctx.mats.darkHousing, disposables));
+  group.add(makePcbBase(ww, wd, 0.04, ctx.mats.darkHousing, disposables));
 
   // DIP-16 74HC595
   const dip = createDipChip(16, 0.68, 0.24, 0.09, "74HC595", ctx.mats);
@@ -259,7 +244,7 @@ export function buildStepper3D(
   );
   group.position.set(cx, 0, cz);
 
-  group.add(makeModuleBase(ww, wd, 0.04, ctx.mats.darkHousing, disposables));
+  group.add(makePcbBase(ww, wd, 0.04, ctx.mats.darkHousing, disposables));
 
   // 28BYJ-48 圆柱金属电机主体 + 蓝色塑料接线盖 + 固定耳
   const motorX = -0.35;
@@ -396,7 +381,7 @@ export function buildRgbLed3D(
   );
   group.position.set(cx, 0, cz);
 
-  group.add(makeModuleBase(ww, wd, 0.04, ctx.mats.darkHousing, disposables));
+  group.add(makePcbBase(ww, wd, 0.04, ctx.mats.darkHousing, disposables));
 
   const ledMat = new THREE.MeshStandardMaterial({
     color: 0x353b45,
@@ -520,7 +505,7 @@ export function buildDcMotor3D(
   );
   group.position.set(cx, 0, cz);
 
-  group.add(makeModuleBase(ww, wd, 0.04, ctx.mats.darkHousing, disposables));
+  group.add(makePcbBase(ww, wd, 0.04, ctx.mats.darkHousing, disposables));
 
   const mx = -0.34;
   const motorGeo = new THREE.CylinderGeometry(0.28, 0.28, 0.34, 24);
@@ -621,7 +606,7 @@ export function buildRotaryEncoder3D(
   );
   group.position.set(cx, 0, cz);
 
-  group.add(makeModuleBase(ww, wd, 0.04, ctx.mats.darkHousing, disposables));
+  group.add(makePcbBase(ww, wd, 0.04, ctx.mats.darkHousing, disposables));
 
   const kx = -0.32;
   const baseGeo = new THREE.BoxGeometry(0.46, 0.12, 0.46);
@@ -760,7 +745,7 @@ export function buildDs18b203D(
   );
   group.position.set(cx, 0, cz);
 
-  group.add(makeModuleBase(ww, wd, 0.04, ctx.mats.darkHousing, disposables));
+  group.add(makePcbBase(ww, wd, 0.04, ctx.mats.darkHousing, disposables));
 
   // TO-92 封装：半圆柱 (thetaLength = Math.PI) + 平切正面贴标签
   const tx = -0.58;
@@ -893,7 +878,7 @@ export function buildAt24c023D(
   );
   group.position.set(cx, 0, cz);
 
-  group.add(makeModuleBase(ww, wd, 0.04, ctx.mats.darkHousing, disposables));
+  group.add(makePcbBase(ww, wd, 0.04, ctx.mats.darkHousing, disposables));
 
   const dip = createDipChip(8, 0.42, 0.24, 0.09, "AT24C02", ctx.mats);
   dip.group.position.set(-ww * 0.36, 0.04, -0.14);
@@ -1011,7 +996,7 @@ export function buildDs13023D(
   );
   group.position.set(cx, 0, cz);
 
-  group.add(makeModuleBase(ww, wd, 0.04, ctx.mats.darkHousing, disposables));
+  group.add(makePcbBase(ww, wd, 0.04, ctx.mats.darkHousing, disposables));
 
   // DIP-8 DS1302
   const dip = createDipChip(8, 0.42, 0.24, 0.09, "DS1302", ctx.mats);
@@ -1129,7 +1114,7 @@ export function buildOledSsd13063D(
 
   const pcbMat = new THREE.MeshStandardMaterial({ color: 0x0f2544, roughness: 0.65, metalness: 0.08 });
   disposables.push(pcbMat);
-  group.add(makeModuleBase(ww, wd, 0.045, pcbMat, disposables));
+  group.add(makePcbBase(ww, wd, 0.045, pcbMat, disposables));
 
   // 顶部 4 脚 I2C 排针（GND/VCC/SCL/SDA）
   const pinGeo = new THREE.CylinderGeometry(0.014, 0.014, 0.08, 8);
@@ -1215,7 +1200,7 @@ export function buildWs2812Strip3D(
   const { cx, cz, ww, wd } = boardRectToWorld(ctx.boardW, ctx.boardH, cfg.x, cfg.y, wPx, hPx);
   group.position.set(cx, 0, cz);
 
-  group.add(makeModuleBase(ww, wd, 0.032, ctx.mats.darkHousing, disposables));
+  group.add(makePcbBase(ww, wd, 0.032, ctx.mats.darkHousing, disposables));
 
   const pkgGeo = new THREE.BoxGeometry(0.16, 0.036, 0.16);
   const lensGeo = new THREE.CylinderGeometry(0.056, 0.056, 0.022, 16);
@@ -1274,7 +1259,7 @@ export function buildAdcPot3D(
   const { cx, cz, ww, wd } = boardRectToWorld(ctx.boardW, ctx.boardH, cfg.x, cfg.y, 200, 58);
   group.position.set(cx, 0, cz);
 
-  group.add(makeModuleBase(ww, wd, 0.04, ctx.mats.darkHousing, disposables));
+  group.add(makePcbBase(ww, wd, 0.04, ctx.mats.darkHousing, disposables));
 
   // 蓝色电位器基座
   const potGeo = new THREE.BoxGeometry(0.32, 0.14, 0.32);

@@ -144,7 +144,9 @@ bind_page_ops!  (8× AJMP/ACALL 页码跳转)
 - **32 位 ELF32 + DWARF v2–v5 (`crates/pulse-debug/`)**：解析 `.symtab`、`.debug_line` / `.debug_line_str` / `.debug_str` 与 `.debug_info` / `.debug_abbrev` 局部变量描述。
 - **多架构调试能力**：`lookup_pc(pc)`、`addr_for_line(file, line)`、`SourceStepMode::Into/Over/Out`、多架构栈回溯（`get_call_stack_tsv`）与栈帧局部变量求值（`get_frame_locals_tsv`）。
 
-### 2.11 外部总线器件 (`crates/pulse-core/src/bus.rs` & `i2c_bus.rs`)
+### 2.11 外部总线器件 (`crates/pulse-core/src/bus/` & `i2c_bus.rs`)
+
+> `bus/` 已模块化拆分为 `mod.rs`（`PinRef`、`BusDevice`、`BusSystem` 与共享 1-Wire 阈值/日期工具）、`ds18b20.rs`、`at24c02.rs`、`ds1302.rs`；同时提供零外部依赖的 `pulse-core::gdb_rsp`（`$payload#xx` 校验和与十六进制编解码），由桌面 `gdb_server.rs` 与 `pulse-qemu-bridge/src/gdb.rs` 复用。
 
 前端工作在 ~16ms 帧粒度，无法在单指令窗口内应答 1-Wire / I2C / 3-Wire 双向总线时序；因此这类器件运行在核心 `BusSystem`（8051 GPIO 位模拟）与共享 32 位 `I2cSlaveBus`（STM32/ESP32-C3 硬件 I2C 外设）内：
 
@@ -160,7 +162,7 @@ bind_page_ops!  (8× AJMP/ACALL 页码跳转)
 
 - **处理器核心 (`cpu.rs`, `thumb.rs`, `fpu.rs`, `regs.rs`, `disasm.rs`)**：覆盖 ARMv6-M (Cortex-M0)、ARMv7-M (Cortex-M3) 与 ARMv7E-M (Cortex-M4F)，支持完整的 16/32 位 Thumb / Thumb-2 指令集（包括 `STRD`/`LDRD`、32 位寄存器移位、符号/零扩展、位域、`CLZ`/`MUL`/DP 家族）、双堆栈 `MSP`/`PSP`、异常压栈/出栈（`EXC_RETURN`）、`BASEPRI`/`BASEPRI_MAX` 中断优先级屏蔽及 `WFI` 在被屏蔽挂起中断上的正确唤醒。
 - **FPv4-SP 单精度 FPU 与 `LSPACT` 惰性压栈 (`fpu.rs` & `thumb.rs`)**：支持 `CPACR` (`CP10`/`CP11`) 使能、`S0..S31` / `D0..D15` 别名、`FPSCR` 与浮点运算（`VADD`/`VSUB`/`VMUL`/`VDIV`/`VMLA`/`VFMA`/`VSQRT`/`VCMP`/`VCVT`/`VLDR`/`VSTR`/`VPUSH`/`VPOP`/`VMRS`/`VMSR`）；异常入口在 `FPCCR.LSPEN == 1` 时模拟 **LSPACT** 延迟写回与 `FPCAR` 记录，并在 ISR 首条 VFP 指令前按需触发 `flush_lazy_fp_state()` 及 `FPDSCR` 到 `FPSCR` 的默认控制位传播。
-- **片上外设与存储 (`periph.rs`)**：支持 STM32F0/F1/F4（F407 新增 `0x1000_0000` 64KB CCM RAM 与 `GPIOA–GPI`) 的 `RCC`/`FLASH_ACR`、`GPIO`（`CRL/CRH` 与 `MODER`）、`EXTI`、`SysTick`、`TIM2–TIM3`（含 PWM 输出）、`USART1–2`、`I2C1`（含 SSD1306 事件与 `AT24C02`/`LM75` 从机）、`SPI1`、`ADC1`（支持 `SWSTART` 触发与引脚模拟值注入）、`DMA1` 与 `IWDG`。
+- **片上外设与存储 (`periph/`)**：已拆分为 `mod.rs`、`core_periph.rs`（`SysTick`/`Nvic`/`Scb`）、`rcc.rs`、`gpio.rs`、`usart.rs`、`timer.rs`、`comm.rs`（`I2C1`/`SPI`）、`analog_ctrl.rs`（`EXTI`/`ADC1`/`IWDG`/`DMA1`）；支持 STM32F0/F1/F4（F407 新增 `0x1000_0000` 64KB CCM RAM 与 `GPIOA–GPI`) 的 `RCC`/`FLASH_ACR`、`GPIO`（`CRL/CRH` 与 `MODER`）、`EXTI`、`SysTick`、`TIM2–TIM3`（含 PWM 输出）、`USART1–2`、`I2C1`（含 SSD1306 事件与 `AT24C02`/`LM75` 从机）、`SPI1`、`ADC1`（支持 `SWSTART` 触发与引脚模拟值注入）、`DMA1` 与 `IWDG`。
 
 ### 2.13 RISC-V 内核 (`crates/pulse-riscv/`)
 

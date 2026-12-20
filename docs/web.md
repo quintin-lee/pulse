@@ -25,10 +25,11 @@ apps/web/
     │   ├── svdCatalog.ts # 32 位 SVD 目录异步懒加载入口（按芯片家族动态 import svd/*.ts）
     │   ├── svd/          # 按家族拆分的 SVD 数据模块（types / stm32Shared / stm32f0 / stm32f1 / stm32f4 / esp32c3）
     │   ├── protocol.ts   # Wire v2 ("P2") 二进制协议 TS 类型 + 解码器
-    │   ├── wasmBackend.ts # WASM 后端实现 (Web Worker)
+    │   ├── baseBackend.ts # WASM / Tauri 公共帧调度基类（rAF 循环、deltaCycles、Wire v2 / UART 解码与断点暂停）
+    │   ├── wasmBackend.ts # WASM 后端实现 (Web Worker，无 QEMU 桩)
     │   ├── tauriBackend.ts # Tauri 后端实现 (桌面共用代码)
     │   └── sim.worker.ts  # Web Worker：承载 WasmSimulator，处理帧循环与 fetchFrame 请求
-    ├── board/              # board.json v1/v2 声明式板卡（deviceRegistry 单源注册表 / schema / loader / presets / pinMap）
+    ├── board/              # board.json v1/v2 声明式板卡（deviceRegistry 单源注册表 / pinCatalog 全架构引脚目录 / schema / loader / presets / pinMap）
     ├── components/
     │   ├── Icons.tsx        # 统一内联 SVG 图标库
     │   ├── DarkSelect.tsx   # 深色主题自定义下拉控件
@@ -38,18 +39,21 @@ apps/web/
     │   ├── McuPickerModal.tsx # 6 款推荐主力芯片 + 14 款折叠兼容变体（含按架构特性与 QEMU 下载引导）
     │   ├── boardBuilder/    # 按需懒加载可视化板卡编辑器子模块（BoardBuilderModal / Palette / Canvas / Inspector / SystemEditor / shared）
     │   ├── LogicAnalyzerDrawer.tsx # 底部可缩放多通道逻辑分析仪抽屉（跨端口通道/A-B游标/触发）
-    │   ├── PinoutPanel.tsx  # 交互式引脚实时电平与板卡外设连线检查器
-    │   ├── RegisterPanel.tsx # 多架构寄存器/PSW/SFR/端口监视 + SFR 位域解码 + 32 位 SVD 面板
+    │   ├── PinoutPanel.tsx  # 交互式引脚实时电平与板卡外设连线检查器（拆分 pinout/Dip40View、MultiArchPinoutView）
+    │   ├── RegisterPanel.tsx # 多架构寄存器视图入口（拆分 registers/shared、Mcs51Registers、MultiArchRegisters）
     │   ├── PeripheralSvdPanel.tsx # 32 位 SVD 外设寄存器位域视图（支持暂停态点击翻转位与双击改值）
     │   ├── DisasmPanel.tsx  # 反汇编 + 断点管理 + 跳转定位 + 源码行联动
     │   ├── MemoryPanel.tsx  # IRAM/SFR/XRAM/ROM 或 Flash/SRAM/MMIO 查看器 + 暂停态编辑
     │   ├── UartPanel.tsx    # 串口终端：实时收发监视 + 波特率推断 + 双向交互
     │   ├── WifiNetworkPanel.tsx # 桌面端 QEMU 虚拟 Wi-Fi AP、延迟模拟与端口转发面板
-    │   ├── SourceDebugPanel.tsx # C 源码高亮/编辑器、行断点、Watch 与多架构 Call Stack/局部变量面板
+    │   ├── SourceDebugPanel.tsx # C 源码高亮/编辑器与行断点（拆分 debug/WatchAndLocalsPanel、CompileLogBox）
+    │   ├── WorkbenchRightPane.tsx # 右侧检查标签页容器
+    │   ├── WorkbenchBottomDrawer.tsx # 底部抽屉容器（反汇编 / 逻辑分析仪 / 编译输出）
     │   └── Board3DCanvas.tsx # 按需懒加载 Three.js 3D 视图容器（斜视/俯视视角切换、WebGL 异常兜底）
     ├── scene3d/            # Three.js 3D 场景引擎（仅在切入 3D 模式时动态加载为独立 chunk）
     │   ├── types.ts        # 2D 逻辑坐标→3D 世界坐标映射、Interactable3D / Device3DWidget 接口
     │   ├── materials.ts    # 共享 PBR 材质库、发光精灵贴图、程序化 DIP IC 构建器
+    │   ├── primitives.ts   # 公共 3D 模块底座、丝印标签平面与排针阵列构建工厂
     │   ├── pcbBuilder.ts   # 绿油阻焊 PCB + FR-4 芯层 + 铜柱 + 按架构 DIP-40 / LQFP / ESP32 模组封装 / 晶振 / USB-C
     │   ├── widgetsBasic.ts # LED 阵列 / 数码管 / LCD1602 / 矩阵键盘 / 按键 / 拨码 / 蜂鸣器 3D 模型
     │   ├── widgetsExtended.ts # 8×8 点阵 / 74HC595 / 步进电机 / RGB / 直流电机 / 编码器 / DS18B20 / AT24C02 / DS1302 / OLED / WS2812 / ADC 电位器 3D 模型
@@ -58,7 +62,6 @@ apps/web/
     │   ├── types.ts        # VirtualDevice 接口定义
     │   ├── boardRenderer.ts # 画布底板与设备容器
     │   ├── matrixKeypad.ts  # 4×4 矩阵键盘虚拟外设
-    │   ├── logicCapture.ts  # P0–P3 多通道边沿环形采样与单次触发引擎
     │   ├── logicCapture.ts # 全架构多通道逻辑分析仪边沿捕获缓存
     │   ├── ledArray.ts      # LED 阵列
     │   ├── sevenSeg4.ts     # 4 位七段数码管

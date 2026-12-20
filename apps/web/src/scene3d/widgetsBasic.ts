@@ -8,6 +8,7 @@ import type { MatrixKeypadDevice } from "../devices/matrixKeypad";
 import type { PushButtonsDevice } from "../devices/pushButtons";
 import type { SevenSeg4Device } from "../devices/sevenSeg4";
 import { makeSilkscreenLabelMaterial } from "./materials";
+import { makePcbBase } from "./primitives";
 import {
   boardRectToWorld,
   createCanvasScreen,
@@ -16,22 +17,6 @@ import {
   type Interactable3D,
   type WidgetContext,
 } from "./types";
-
-function makeBaseBoard(
-  ww: number,
-  wd: number,
-  h: number,
-  mat: THREE.Material,
-  disposables: Array<{ dispose(): void }>,
-): THREE.Mesh {
-  const geo = new THREE.BoxGeometry(ww, h, wd);
-  disposables.push(geo);
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.position.y = h * 0.5;
-  mesh.castShadow = true;
-  mesh.receiveShadow = true;
-  return mesh;
-}
 
 /** 1. LED 阵列 (8 位穹顶 T-5mm LED + 限流电阻 + 辉光精灵) */
 export function buildLedArray3D(
@@ -44,7 +29,7 @@ export function buildLedArray3D(
   const { cx, cz, ww, wd } = boardRectToWorld(ctx.boardW, ctx.boardH, cfg.x, cfg.y, 272, 56);
   group.position.set(cx, 0, cz);
 
-  group.add(makeBaseBoard(ww, wd, 0.04, ctx.mats.darkHousing, disposables));
+  group.add(makePcbBase(ww, wd, 0.04, ctx.mats.darkHousing, disposables));
 
   // 标签牌
   const snapInit = dev.getSnapshot();
@@ -168,7 +153,7 @@ export function buildSevenSeg43D(
   group.position.set(cx, 0, cz);
 
   const bodyH = 0.14;
-  group.add(makeBaseBoard(ww, wd, bodyH, ctx.mats.bezelDark, disposables));
+  group.add(makePcbBase(ww, wd, bodyH, ctx.mats.bezelDark, disposables));
 
   // 微凹面板衬底
   const faceGeo = new THREE.BoxGeometry(ww - 0.08, 0.008, wd - 0.08);
@@ -264,7 +249,7 @@ export function buildLcd16023D(
   group.position.set(cx, 0, cz);
 
   // 支撑柱 + 子 PCB
-  group.add(makeBaseBoard(ww, wd, 0.055, ctx.mats.pcbGreen, disposables));
+  group.add(makePcbBase(ww, wd, 0.055, ctx.mats.pcbGreen, disposables));
 
   // 顶部 16-pin 金色排针
   const pinGeo = new THREE.CylinderGeometry(0.012, 0.012, 0.09, 8);
@@ -345,7 +330,7 @@ export function buildMatrixKeypad3D(
   const { cx, cz, ww, wd } = boardRectToWorld(ctx.boardW, ctx.boardH, cfg.x, cfg.y, boxPx, boxPx);
   group.position.set(cx, 0, cz);
 
-  group.add(makeBaseBoard(ww, wd, 0.08, ctx.mats.darkHousing, disposables));
+  group.add(makePcbBase(ww, wd, 0.08, ctx.mats.darkHousing, disposables));
 
   const { labels } = dev.getSnapshot();
   const step = (36 + 6) * PX_TO_WORLD;
@@ -436,7 +421,7 @@ export function buildPushButtons3D(
   const { cx, cz, ww, wd } = boardRectToWorld(ctx.boardW, ctx.boardH, cfg.x - 6, cfg.y - 6, totalW, 48);
   group.position.set(cx, 0, cz);
 
-  group.add(makeBaseBoard(ww, wd, 0.04, ctx.mats.darkHousing, disposables));
+  group.add(makePcbBase(ww, wd, 0.04, ctx.mats.darkHousing, disposables));
 
   const metalGeo = new THREE.BoxGeometry(0.28, 0.055, 0.28);
   const capGeo = new THREE.CylinderGeometry(0.082, 0.086, 0.07, 18);
@@ -526,7 +511,7 @@ export function buildDipSwitch3D(
   const { cx, cz, ww, wd } = boardRectToWorld(ctx.boardW, ctx.boardH, cfg.x - 4, cfg.y - 4, totalW, 48);
   group.position.set(cx, 0, cz);
 
-  const housing = makeBaseBoard(ww, wd, 0.1, ctx.mats.redDip, disposables);
+  const housing = makePcbBase(ww, wd, 0.1, ctx.mats.redDip, disposables);
   group.add(housing);
 
   const slotGeo = new THREE.BoxGeometry(0.14, 0.025, 0.24);
@@ -599,7 +584,7 @@ export function buildBuzzer3D(
   const { cx, cz, ww, wd } = boardRectToWorld(ctx.boardW, ctx.boardH, cfg.x, cfg.y, 64, 48);
   group.position.set(cx, 0, cz);
 
-  group.add(makeBaseBoard(ww, wd, 0.03, ctx.mats.darkHousing, disposables));
+  group.add(makePcbBase(ww, wd, 0.03, ctx.mats.darkHousing, disposables));
 
   const bodyGeo = new THREE.CylinderGeometry(0.21, 0.21, 0.22, 24);
   const body = new THREE.Mesh(bodyGeo, ctx.mats.bezelDark);
