@@ -4,6 +4,7 @@ pub mod xtensa_profiles;
 
 pub use pulse_core::bus;
 pub use pulse_core::debug_map;
+pub use pulse_core::display;
 pub use pulse_core::events;
 pub use pulse_core::firmware as loader;
 pub use pulse_core::gdb_rsp;
@@ -14,6 +15,7 @@ pub use pulse_mcs51::{cpu, disasm, interrupt, memory, opcodes, timers, uart, wir
 
 pub use cpu::Mcu;
 pub use debug_map::{DebugMap, FuncSymbol, GlobalVar, MemSpace, SourceLoc, SourceStepMode};
+pub use display::{MipiDcsDisplay, SpiTftBinding, TftConfig, TftController, TftDirtyRect};
 pub use events::{EventKind, EventV2};
 pub use loader::{FirmwareError, FirmwareImage, HexError};
 pub use machine::{

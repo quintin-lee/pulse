@@ -173,6 +173,64 @@ impl WasmSimulator {
     pub fn get_bus_device_state(&mut self, index: usize) -> String {
         self.sim.bus_device_state(index)
     }
+
+    /// 绑定 SPI 彩色 TFT 显示屏（cs_pin/rst_pin/bl_pin < 0 表示未连接）
+    #[allow(clippy::too_many_arguments)]
+    pub fn attach_tft(
+        &mut self,
+        controller: &str,
+        width: u16,
+        height: u16,
+        x_offset: u16,
+        y_offset: u16,
+        round: bool,
+        spi_channel: u8,
+        dc_pin: u8,
+        cs_pin: i16,
+        rst_pin: i16,
+        bl_pin: i16,
+    ) {
+        use pulse_sim::display::{SpiTftBinding, TftController};
+        let ctrl = TftController::parse(controller).unwrap_or(TftController::St7789);
+        let mut cfg = ctrl.default_config();
+        if width >= 16 {
+            cfg.width = width;
+        }
+        if height >= 16 {
+            cfg.height = height;
+        }
+        cfg.x_offset = x_offset;
+        cfg.y_offset = y_offset;
+        cfg.round = round;
+        let opt = |v: i16| (v >= 0).then_some(v as u8);
+        self.sim.attach_tft(SpiTftBinding::new(
+            spi_channel,
+            opt(cs_pin),
+            dc_pin,
+            opt(rst_pin),
+            opt(bl_pin),
+            cfg,
+        ));
+    }
+
+    /// 解绑当前 TFT 显示屏
+    pub fn detach_tft(&mut self) {
+        self.sim.detach_tft();
+    }
+
+    /// 取出当前 TFT 脏矩形 RGBA 帧：8 字节头 [x, y, w, h] (u16 LE) + RGBA8888；无变化返回空数组
+    pub fn take_tft_dirty_frame(&mut self) -> Vec<u8> {
+        let Some((rect, rgba)) = self.sim.take_tft_dirty_rgba() else {
+            return Vec::new();
+        };
+        let mut out = Vec::with_capacity(8 + rgba.len());
+        out.extend_from_slice(&rect.x.to_le_bytes());
+        out.extend_from_slice(&rect.y.to_le_bytes());
+        out.extend_from_slice(&rect.width.to_le_bytes());
+        out.extend_from_slice(&rect.height.to_le_bytes());
+        out.extend_from_slice(&rgba);
+        out
+    }
 }
 
 impl Default for WasmSimulator {

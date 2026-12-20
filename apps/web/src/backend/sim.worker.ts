@@ -149,6 +149,29 @@ function dispatchCommand(cmd: WorkerCommand) {
       case "getBusDeviceState":
         post({ type: "busDeviceState", reqId: cmd.reqId, state: sim.get_bus_device_state(cmd.index) });
         break;
+      case "attachTft":
+        sim.attach_tft?.(
+          cmd.controller,
+          cmd.width,
+          cmd.height,
+          cmd.xOffset,
+          cmd.yOffset,
+          cmd.round,
+          cmd.spiChannel,
+          cmd.dcPin,
+          cmd.csPin,
+          cmd.rstPin,
+          cmd.blPin,
+        );
+        break;
+      case "detachTft":
+        sim.detach_tft?.();
+        break;
+      case "takeTftDirtyFrame": {
+        const bytes = sim.take_tft_dirty_frame ? sim.take_tft_dirty_frame() : new Uint8Array(0);
+        post({ type: "tftDirtyFrame", reqId: cmd.reqId, bytes });
+        break;
+      }
     }
   } catch (err) {
     post({ type: "error", message: String(err) });

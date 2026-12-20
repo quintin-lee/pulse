@@ -6,13 +6,16 @@ import {
   decodeSnapshot,
   type CpuSnapshot,
 } from "./protocol";
-import type {
-  CompileResult,
-  DebugInfo,
-  FirmwareLoadRequest,
-  GdbServerStatus,
-  QemuDownloadManifest,
-  QemuDownloadProgress,
+import {
+  decodeTftDirtyFrame,
+  type CompileResult,
+  type DebugInfo,
+  type FirmwareLoadRequest,
+  type GdbServerStatus,
+  type QemuDownloadManifest,
+  type QemuDownloadProgress,
+  type TftAttachParams,
+  type TftDirtyFrame,
   QemuRuntimeStatus,
   SimulatorBackend,
   ToolchainInfo,
@@ -305,6 +308,31 @@ export class TauriSimulatorBackend extends BaseSimulatorBackend implements Simul
 
   public getBusDeviceState(index: number): Promise<string> {
     return invoke<string>("sim_get_bus_device_state", { index });
+  }
+
+  public attachTft(params: TftAttachParams): void {
+    void invoke("sim_attach_tft", {
+      controller: params.controller,
+      width: params.width,
+      height: params.height,
+      xOffset: params.xOffset,
+      yOffset: params.yOffset,
+      round: params.round,
+      spiChannel: params.spiChannel,
+      dcPin: params.dcPin,
+      csPin: params.csPin,
+      rstPin: params.rstPin,
+      blPin: params.blPin,
+    });
+  }
+
+  public detachTft(): void {
+    void invoke("sim_detach_tft");
+  }
+
+  public async takeTftDirtyFrame(): Promise<TftDirtyFrame | null> {
+    const raw = await invoke<number[]>("sim_take_tft_dirty_frame");
+    return decodeTftDirtyFrame(raw);
   }
 
   public wifiControl(req: WifiControlRequest): Promise<WifiControlResponse> {

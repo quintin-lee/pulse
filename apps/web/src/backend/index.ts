@@ -148,7 +148,49 @@ export interface SimEngineBackend {
   setBusDeviceParam(index: number, key: string, value: number): void;
   /** 查询总线器件当前状态串 */
   getBusDeviceState(index: number): Promise<string>;
+  /** 绑定 SPI 彩色 TFT 显示屏（可选） */
+  attachTft?(params: TftAttachParams): void;
+  /** 解绑当前 TFT 显示屏（可选） */
+  detachTft?(): void;
+  /** 拉取当前 TFT 脏矩形 RGBA 帧；无变化返回 null */
+  takeTftDirtyFrame?(): Promise<TftDirtyFrame | null>;
   dispose(): void;
+}
+
+export interface TftAttachParams {
+  controller: "st7789" | "ili9341" | "st7735" | "gc9a01";
+  width: number;
+  height: number;
+  xOffset: number;
+  yOffset: number;
+  round: boolean;
+  spiChannel: number;
+  dcPin: number;
+  csPin: number;
+  rstPin: number;
+  blPin: number;
+}
+
+export interface TftDirtyFrame {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  rgba: Uint8Array;
+}
+
+/** 解码后端返回的 `[x, y, w, h] (u16 LE) + RGBA8888` 脏矩形字节流 */
+export function decodeTftDirtyFrame(bytes: Uint8Array | number[]): TftDirtyFrame | null {
+  const buf = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  if (buf.byteLength < 8) return null;
+  const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  const x = dv.getUint16(0, true);
+  const y = dv.getUint16(2, true);
+  const width = dv.getUint16(4, true);
+  const height = dv.getUint16(6, true);
+  const expected = width * height * 4;
+  if (width === 0 || height === 0 || buf.byteLength < 8 + expected) return null;
+  return { x, y, width, height, rgba: buf.subarray(8, 8 + expected) };
 }
 
 /** 调试器能力接口（断点/反汇编/内存读写/源码调试/调用栈/GDB） */

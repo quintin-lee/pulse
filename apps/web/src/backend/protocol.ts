@@ -133,7 +133,23 @@ export type WorkerCommand =
   | { type: "setClockHz"; hz: number }
   | { type: "setBusDevices"; spec: string }
   | { type: "setBusDeviceParam"; index: number; key: string; value: number }
-  | { type: "getBusDeviceState"; index: number; reqId: number };
+  | { type: "getBusDeviceState"; index: number; reqId: number }
+  | {
+      type: "attachTft";
+      controller: string;
+      width: number;
+      height: number;
+      xOffset: number;
+      yOffset: number;
+      round: boolean;
+      spiChannel: number;
+      dcPin: number;
+      csPin: number;
+      rstPin: number;
+      blPin: number;
+    }
+  | { type: "detachTft" }
+  | { type: "takeTftDirtyFrame"; reqId: number };
 
 export type WorkerMessage =
   | { type: "ready" }
@@ -155,7 +171,8 @@ export type WorkerMessage =
   | { type: "mcuProfile"; reqId: number; json: string }
   | { type: "mcuModelSet"; reqId: number; json: string }
   | { type: "mcuModelError"; reqId: number; message: string }
-  | { type: "busDeviceState"; reqId: number; state: string };
+  | { type: "busDeviceState"; reqId: number; state: string }
+  | { type: "tftDirtyFrame"; reqId: number; bytes: Uint8Array };
 
 const EMPTY_BYTES = new Uint8Array(0);
 const EMPTY_PORT4 = new Uint8Array(4);

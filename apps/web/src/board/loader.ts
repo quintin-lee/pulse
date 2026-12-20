@@ -47,6 +47,21 @@ export interface BoardBackendHooks {
   setBusDevices?(spec: string): void;
   setBusDeviceParam?(index: number, key: string, value: number): void;
   getBusDeviceState?(index: number): Promise<string>;
+  attachTft?(params: {
+    controller: "st7789" | "ili9341" | "st7735" | "gc9a01";
+    width: number;
+    height: number;
+    xOffset: number;
+    yOffset: number;
+    round: boolean;
+    spiChannel: number;
+    dcPin: number;
+    csPin: number;
+    rstPin: number;
+    blPin: number;
+  }): void;
+  detachTft?(): void;
+  takeTftDirtyFrame?(): Promise<{ x: number; y: number; width: number; height: number; rgba: Uint8Array } | null>;
 }
 
 /** 可交互输入外设：对所拥有端口的 external_in 按位合并（AND） */
@@ -139,6 +154,7 @@ export function loadBoardFromConfig(
   // 总线器件必须先在核心中挂载，再创建前端显示对象（构造时会下发初始参数）
   const busConfigs = config.devices.filter(isBusDevice);
   backend.setBusDevices?.(busConfigs.map(busDeviceSpecLine).join("\n"));
+  let attachedTft: TftLcdDevice | null = null;
   const busHooks = (index: number) => ({
     setParam: (key: string, value: number) => backend.setBusDeviceParam?.(index, key, value),
   });
@@ -373,19 +389,37 @@ export function loadBoardFromConfig(
 
       case "tft-lcd": {
         const pinLabel = `SCK:${dev.pins.sck} MOSI:${dev.pins.mosi} DC:${dev.pins.dc}${dev.pins.cs ? ` CS:${dev.pins.cs}` : ""}`;
-        register(
-          dev,
-          new TftLcdDevice({
-            id: dev.id,
-            x: dev.x,
-            y: dev.y,
-            controller: dev.props?.controller,
-            width: dev.props?.width,
-            height: dev.props?.height,
-            round: dev.props?.round,
-            pinLabel,
-          }),
-        );
+        const tft = new TftLcdDevice({
+          id: dev.id,
+          x: dev.x,
+          y: dev.y,
+          controller: dev.props?.controller,
+          width: dev.props?.width,
+          height: dev.props?.height,
+          round: dev.props?.round,
+          pinLabel,
+        });
+        if (!attachedTft && backend.attachTft) {
+          attachedTft = tft;
+          const dcPin = parsePin(dev.pins.dc).pinId;
+          const csPin = dev.pins.cs ? parsePin(dev.pins.cs).pinId : -1;
+          const rstPin = dev.pins.rst ? parsePin(dev.pins.rst).pinId : -1;
+          const blPin = dev.pins.bl ? parsePin(dev.pins.bl).pinId : -1;
+          backend.attachTft({
+            controller: tft.controller,
+            width: tft.pixelWidth,
+            height: tft.pixelHeight,
+            xOffset: dev.props?.xOffset ?? 0,
+            yOffset: dev.props?.yOffset ?? 0,
+            round: tft.round,
+            spiChannel: dev.props?.spiChannel ?? (config.mcu.model.toLowerCase().startsWith("esp32") ? 2 : 1),
+            dcPin,
+            csPin,
+            rstPin,
+            blPin,
+          });
+        }
+        register(dev, tft);
         break;
       }
 
@@ -585,6 +619,27 @@ export function loadBoardFromConfig(
   // 加载完成后主动清屏并渲染一帧初始空状态，避免残留上一块板卡的画布内容
   renderer.reset();
 
+  let tftTimer: number | null = null;
+  let tftPolling = false;
+  if (attachedTft && backend.takeTftDirtyFrame) {
+    const target = attachedTft;
+    const takeFrame = backend.takeTftDirtyFrame.bind(backend);
+    tftTimer = window.setInterval(() => {
+      if (disposed || tftPolling) return;
+      tftPolling = true;
+      void takeFrame()
+        .then((frame) => {
+          if (disposed || !frame) return;
+          target.applyDirtyRect(frame, frame.rgba);
+          renderer.renderOnly();
+        })
+        .catch(() => {})
+        .finally(() => {
+          tftPolling = false;
+        });
+    }, 33);
+  }
+
   return {
     renderer,
     devices,
@@ -603,6 +658,8 @@ export function loadBoardFromConfig(
     dispose: () => {
       disposed = true;
       if (busTimer !== null) window.clearInterval(busTimer);
+      if (tftTimer !== null) window.clearInterval(tftTimer);
+      if (attachedTft) backend.detachTft?.();
       canvas.removeEventListener("pointerdown", onPointerDown);
       canvas.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerup", onPointerUp);

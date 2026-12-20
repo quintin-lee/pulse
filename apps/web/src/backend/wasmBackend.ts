@@ -1,6 +1,13 @@
 import { BaseSimulatorBackend, type FramePayload } from "./baseBackend";
 import type { McuProfileInfo } from "./mcu";
-import type { DebugInfo, FirmwareLoadRequest, SimulatorBackend } from "./index";
+import {
+  decodeTftDirtyFrame,
+  type DebugInfo,
+  type FirmwareLoadRequest,
+  type SimulatorBackend,
+  type TftAttachParams,
+  type TftDirtyFrame,
+} from "./index";
 import {
   decodeSnapshot,
   type CpuSnapshot,
@@ -25,7 +32,8 @@ type PendingReq =
   | { kind: "listMcuProfiles"; resolve: (v: string) => void; reject?: (err: Error) => void }
   | { kind: "getMcuProfile"; resolve: (v: string) => void; reject?: (err: Error) => void }
   | { kind: "setMcuModel"; resolve: (v: string) => void; reject: (err: Error) => void }
-  | { kind: "getBusDeviceState"; resolve: (v: string) => void; reject?: (err: Error) => void };
+  | { kind: "getBusDeviceState"; resolve: (v: string) => void; reject?: (err: Error) => void }
+  | { kind: "takeTftDirtyFrame"; resolve: (v: TftDirtyFrame | null) => void; reject?: (err: Error) => void };
 
 export class WasmSimulatorBackend extends BaseSimulatorBackend implements SimulatorBackend {
   private worker: Worker;
@@ -162,6 +170,9 @@ export class WasmSimulatorBackend extends BaseSimulatorBackend implements Simula
         break;
       case "busDeviceState":
         this.settleReq(msg.reqId, "getBusDeviceState", msg.state);
+        break;
+      case "tftDirtyFrame":
+        this.settleReq(msg.reqId, "takeTftDirtyFrame", decodeTftDirtyFrame(msg.bytes));
         break;
     }
   }
@@ -371,6 +382,22 @@ export class WasmSimulatorBackend extends BaseSimulatorBackend implements Simula
       "getBusDeviceState",
       (reqId) => ({ type: "getBusDeviceState", index, reqId }),
       (state: string) => state,
+    );
+  }
+
+  public attachTft(params: TftAttachParams): void {
+    this.send({ type: "attachTft", ...params });
+  }
+
+  public detachTft(): void {
+    this.send({ type: "detachTft" });
+  }
+
+  public takeTftDirtyFrame(): Promise<TftDirtyFrame | null> {
+    return this.withReq(
+      "takeTftDirtyFrame",
+      (reqId) => ({ type: "takeTftDirtyFrame", reqId }),
+      (frame: TftDirtyFrame | null) => frame,
     );
   }
 
