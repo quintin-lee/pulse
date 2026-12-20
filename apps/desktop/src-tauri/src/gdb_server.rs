@@ -675,7 +675,7 @@ mod tests {
             "OK"
         );
         assert_eq!(send_and_read_rsp(&mut client, "c"), "S05");
-        let pc_after = lock_unpoisoned(inner).sim.pc();
+        let pc_after = lock_unpoisoned(&inner).sim.pc();
         assert_eq!(pc_after, next_pc);
 
         // Step 1 instruction + monitor reset
@@ -683,7 +683,7 @@ mod tests {
         let rst_hex = send_and_read_rsp(&mut client, &format!("qRcmd,{}", encode_hex(b"reset")));
         let rst_msg = String::from_utf8(decode_hex(&rst_hex).unwrap()).unwrap();
         assert!(rst_msg.contains("Target reset"));
-        assert_eq!(lock_unpoisoned(inner).sim.pc(), entry_pc);
+        assert_eq!(lock_unpoisoned(&inner).sim.pc(), entry_pc);
 
         assert_eq!(send_and_read_rsp(&mut client, "D"), "OK");
         drop(client);

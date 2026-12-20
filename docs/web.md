@@ -555,7 +555,8 @@ python3 ../../../examples/firmware/gen_multi_arch_examples.py
 
 - **Board Schema v2 与通用引脚解析 (`board/schema.ts`)**：兼容 `"1.0"` 与 `"2.0"`，新增 `PA0..PI15`（STM32）与 `GPIO0..GPIO48`（ESP32/ESP32-C3）通用语法及板卡级 `buses` / `network` 配置，内置 `stm32f030-lab`、`stm32f103-bluepill`、`stm32f103-oled-lab`、`stm32f407zet6-lab`、`stm32f407zet6-oled-lab`、`esp32-devkitc`、`esp32-s3-iot` 与 `esp32-c3-supermini` 预设。
 - **架构感知调试视图**：`RegisterPanel`、`DisasmPanel`、`MemoryPanel` 根据 `McuProfile.arch` 自动切换 8051、ARM Cortex-M、RISC-V RV32 与 Xtensa 视图及 8 位 32-bit 十六进制地址。
-- **新增 32-bit 虚拟外设**：`oled-ssd1306`（128×64 I2C OLED，消费 `EventKind.I2cTx`）、`ws2812-strip`（RGB 灯带，消费 `PwmDuty` / `SpiXfer`）、`adc-pot`（0–3300 mV 交互式滑块，通过 `PinLevel::Analog` 注入模拟电压）与 `WifiNetworkPanel`（虚拟 AP/断网延迟/本机 `hostfwd` 管理）。
+- **新增 32-bit 虚拟外设**：`oled-ssd1306`（128×64 I2C OLED，消费 `EventKind.I2cTx`）、`tft-lcd`（MIPI-DCS 彩色 TFT LCD：支持 `ST7789` / `ILI9341` / `ST7735` / `GC9A01` 圆形屏，30 FPS 脏矩形同步、2D 像素坐标与 RGB565 取色器、PNG 一键截图、3D 脏帧按需贴图）、`ws2812-strip`（RGB 灯带，消费 `PwmDuty` / `SpiXfer`）、`adc-pot`（0–3300 mV 交互式滑块，通过 `PinLevel::Analog` 注入模拟电压）与 `WifiNetworkPanel`（虚拟 AP/断网延迟/本机 `hostfwd` 管理）。
+- **可视化板卡编辑器 (`BoardBuilderModal`)**：支持多架构引脚校验与冲突检测（含 `tft-lcd` 控制引脚）、预设模板导入、图层与总线/网络（I2C/SPI/UART/Wi-Fi）可视化编辑、撤销/重做与自动布局。
 
 ## 11. 相关文档
 

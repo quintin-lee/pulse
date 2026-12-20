@@ -40,7 +40,11 @@ Web 与桌面应用工具栏的“选择示例固件 (23)”分组下拉菜单�
 | `stm32f030-blink-uart` | ARMv6-M (Cortex-M0) | `stm32f030-lab` | `USART1` 打印欢迎语 + `PA0..PA7` 循环流水灯 |
 | `stm32f103-bluepill-oled-pwm` | ARMv7-M (Cortex-M3) | `stm32f103-oled-lab` | `USART1` + `I2C1` SSD1306 显示 `STM32` + `TIM2` PWM 呼吸灯 + `PA` LED |
 | `stm32f407-explorer-demo` | ARMv7E-M (Cortex-M4F) | `stm32f407zet6-oled-lab` | `CPUID`/FPv4-SP FPU/64KB CCM RAM 自检 + `USART1` + `I2C1` SSD1306 显示 `F407 M4` + `ADC1_IN0` (`SWSTART` bit 30) 调节 `TIM2` PWM + `GPIOF` 低电平流水灯 |
+| `stm32f0-st7735-gradient` | ARMv6-M (Cortex-M0) | `stm32f0-st7735-tft` | `SPI1` 驱动 128×160 `ST7735` 彩色 TFT LCD 绘制 2D RGB565 渐变 |
+| `stm32f1-st7789-bars` | ARMv7-M (Cortex-M3) | `stm32f1-st7789-tft` | `SPI1` 驱动 240×240 `ST7789` 彩色 TFT LCD 绘制红/橙/黄/绿/青/蓝/紫/白八色彩条 |
+| `stm32f407-ili9341-fsmc` | ARMv7E-M (Cortex-M4F) | `stm32f407-ili9341-fsmc` | `FSMC` Bank1 NE4 16-bit 8080 并口（`0x6C000000`/`0x6C000080`）驱动 240×320 `ILI9341` 彩屏 |
 | `esp32c3-oled-rgb-adc` | RISC-V RV32IMC | `esp32-c3-supermini` | `UART0` & `USB-JTAG` 输出 + `I2C0` SSD1306 + `ADC0` 滑块实时调节 `LEDC` RGB 亮度 |
+| `esp32c3-gc9a01-dial` | RISC-V RV32IMC | `esp32c3-gc9a01-dial` | `GPSPI2` 驱动 240×240 `GC9A01` 圆形彩屏绘制同心圆环表盘（2D/3D 圆形裁切） |
 
 ## 多架构内核与桌面 QEMU Wi-Fi 示例
 
