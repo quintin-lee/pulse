@@ -1,13 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { BaseSimulatorBackend } from "./baseBackend";
 import {
-  EventKind,
   INVALID_BREAKPOINT_ADDR,
-  decodeFrame,
   decodeSnapshot,
   type CpuSnapshot,
 } from "./protocol";
-import type { FramePayload } from "./wasmBackend";
 import type {
   CompileResult,
   DebugInfo,
@@ -23,43 +21,15 @@ import type {
 } from "./index";
 import type { McuProfileInfo } from "./mcu";
 
-export class TauriSimulatorBackend implements SimulatorBackend {
-  private running = false;
-  private inFlight = false;
-  private rafId = 0;
-  private lastTs = 0;
+export class TauriSimulatorBackend extends BaseSimulatorBackend implements SimulatorBackend {
   private unlistenReload?: UnlistenFn;
-  /** 上一帧 totalCycles（用于计算真实 deltaCycles，复位时重置为 0） */
-  private prevTotalCycles = 0n;
 
-  private _clockHz = 11_059_200;
-  public cyclesPerMachine = 12;
-  public speedMultiplier = 1.0;
-
-  public get clockHz(): number {
-    return this._clockHz;
-  }
-
-  public set clockHz(hz: number) {
-    if (Number.isFinite(hz) && hz > 0) {
-      this._clockHz = hz;
-      void invoke("sim_set_clock_hz", { hz: Math.round(hz) });
-    }
-  }
-
-  private textEncoder = new TextEncoder();
-  private textDecoder = new TextDecoder("utf-8", { fatal: false });
-
-  public onReady?: () => void;
-  public onFrame?: (payload: FramePayload) => void;
-  public onUartTx?: (text: string, rawBytes: Uint8Array) => void;
-  public onBreakpoint?: (pc: number) => void;
   public onHexReloaded?: (info: { path: string; bytes: number }) => void;
-  public onError?: (msg: string) => void;
 
   constructor() {
+    super();
     listen<{ path: string; bytes: number }>("pulse://hex-reloaded", (ev) => {
-      this.prevTotalCycles = 0n;
+      this.resetCycleCounter();
       this.onHexReloaded?.(ev.payload);
       // 热重载后拉取最新复位快照刷新 UI（无论此前是否运行）
       if (!this.running) {
@@ -77,28 +47,24 @@ export class TauriSimulatorBackend implements SimulatorBackend {
     );
   }
 
+  protected onClockHzChanged(hz: number): void {
+    void invoke("sim_set_clock_hz", { hz });
+  }
+
+  protected dispatchRunFrame(budget: number): void {
+    invoke<ArrayBuffer>("sim_run_frame", { budget })
+      .then((buf) => this.handleBinaryFrame(buf))
+      .catch((err: unknown) => {
+        this.pause();
+        this.onError?.(`仿真执行失败: ${String(err)}`);
+      })
+      .finally(() => {
+        this.inFlight = false;
+      });
+  }
+
   private handleBinaryFrame(buf: ArrayBuffer) {
-    const raw = new Uint8Array(buf);
-    const { snapshot, events } = decodeFrame(raw);
-
-    // 用真实周期差驱动外设（断点暂停 / 单步时精确），而非预算值
-    const deltaCycles = Number(snapshot.totalCycles - this.prevTotalCycles);
-    this.prevTotalCycles = snapshot.totalCycles;
-
-    const txBytes: number[] = [];
-    for (const ev of events) {
-      if (ev.kind === EventKind.UartTx) txBytes.push(ev.value);
-    }
-    if (txBytes.length > 0 && this.onUartTx) {
-      const bytes = new Uint8Array(txBytes);
-      this.onUartTx(this.textDecoder.decode(bytes, { stream: true }), bytes);
-    }
-
-    if (snapshot.status === 1) {
-      this.pause();
-      this.onBreakpoint?.(snapshot.pc);
-    }
-    this.onFrame?.({ snapshot, events, frameCycles: deltaCycles });
+    this.processWireFrame(new Uint8Array(buf));
   }
 
   private async pullFrame(cmd: string, args: Record<string, unknown>) {
@@ -156,17 +122,9 @@ export class TauriSimulatorBackend implements SimulatorBackend {
     return invoke<string>("sim_read_board_json", { path });
   }
 
-  public play() {
-    if (this.running) return;
-    this.running = true;
-    this.lastTs = performance.now();
-    this.loop(this.lastTs);
-  }
-
-  public pause() {
+  public override pause() {
     const wasRunning = this.running;
-    this.running = false;
-    if (this.rafId) cancelAnimationFrame(this.rafId);
+    super.pause();
     if (wasRunning) {
       void invoke<ArrayBuffer>("sim_pause")
         .then((buf) => this.handleBinaryFrame(buf))
@@ -181,7 +139,7 @@ export class TauriSimulatorBackend implements SimulatorBackend {
 
   public reset() {
     this.pause();
-    this.prevTotalCycles = 0n;
+    this.resetCycleCounter();
     void this.pullFrame("sim_reset", {});
   }
 
@@ -384,30 +342,6 @@ export class TauriSimulatorBackend implements SimulatorBackend {
   public async cancelQemuDownload(): Promise<void> {
     await invoke("sim_qemu_download_cancel");
   }
-
-  private loop = (now: number) => {
-    if (!this.running) return;
-    const dtMs = Math.min(now - this.lastTs, 50);
-    this.lastTs = now;
-
-    if (!this.inFlight && dtMs > 0) {
-      const budget = Math.max(
-        1,
-        Math.floor((dtMs * (this.clockHz / this.cyclesPerMachine) / 1000) * this.speedMultiplier),
-      );
-      this.inFlight = true;
-      invoke<ArrayBuffer>("sim_run_frame", { budget })
-        .then((buf) => this.handleBinaryFrame(buf))
-        .catch((err: unknown) => {
-          this.pause();
-          this.onError?.(`仿真执行失败: ${String(err)}`);
-        })
-        .finally(() => {
-          this.inFlight = false;
-        });
-    }
-    this.rafId = requestAnimationFrame(this.loop);
-  };
 
   public dispose() {
     this.pause();

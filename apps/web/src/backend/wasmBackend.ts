@@ -1,27 +1,14 @@
+import { BaseSimulatorBackend, type FramePayload } from "./baseBackend";
 import type { McuProfileInfo } from "./mcu";
-import type {
-  DebugInfo,
-  FirmwareLoadRequest,
-  QemuRuntimeStatus,
-  SimulatorBackend,
-  WifiControlRequest,
-  WifiControlResponse,
-} from "./index";
+import type { DebugInfo, FirmwareLoadRequest, SimulatorBackend } from "./index";
 import {
-  EventKind,
-  decodeFrame,
   decodeSnapshot,
   type CpuSnapshot,
-  type SimEvent,
   type WorkerCommand,
   type WorkerMessage,
 } from "./protocol";
-export interface FramePayload {
-  snapshot: CpuSnapshot;
-  events: SimEvent[];
-  /** 本帧实际消耗的机器周期数（由 snapshot.totalCycles 差值计算，非预算值） */
-  frameCycles: number;
-}
+
+export type { FramePayload };
 
 type PendingReq =
   | { kind: "loadFirmware"; resolve: () => void; reject: (err: Error) => void }
@@ -40,47 +27,25 @@ type PendingReq =
   | { kind: "setMcuModel"; resolve: (v: string) => void; reject: (err: Error) => void }
   | { kind: "getBusDeviceState"; resolve: (v: string) => void; reject?: (err: Error) => void };
 
-export class WasmSimulatorBackend implements SimulatorBackend {
+export class WasmSimulatorBackend extends BaseSimulatorBackend implements SimulatorBackend {
   private worker: Worker;
-  private running = false;
-  private inFlight = false;
-  private rafId = 0;
-  private lastTs = 0;
   private reqCounter = 0;
   private pendingReqs = new Map<number, PendingReq>();
-  /** 上一帧 totalCycles（用于计算真实 deltaCycles，复位时重置为 0） */
-  private prevTotalCycles = 0n;
-
-  // 默认 11.0592MHz 12T（921,600 机器周期/秒），支持前端滑块与板卡配置动态变速
-  private _clockHz = 11_059_200;
-  public cyclesPerMachine = 12;
-  public speedMultiplier = 1.0;
-
-  public get clockHz(): number {
-    return this._clockHz;
-  }
-
-  public set clockHz(hz: number) {
-    if (Number.isFinite(hz) && hz > 0) {
-      this._clockHz = hz;
-      this.send({ type: "setClockHz", hz: Math.round(hz) });
-    }
-  }
-
-  private textEncoder = new TextEncoder();
-  private textDecoder = new TextDecoder("utf-8", { fatal: false });
-
-  public onReady?: () => void;
-  public onFrame?: (payload: FramePayload) => void;
-  public onUartTx?: (text: string, rawBytes: Uint8Array) => void;
-  public onBreakpoint?: (pc: number) => void;
-  public onError?: (msg: string) => void;
 
   constructor() {
+    super();
     this.worker = new Worker(new URL("./sim.worker.ts", import.meta.url), {
       type: "module",
     });
     this.worker.onmessage = (e: MessageEvent<WorkerMessage>) => this.handleMessage(e.data);
+  }
+
+  protected onClockHzChanged(hz: number): void {
+    this.send({ type: "setClockHz", hz });
+  }
+
+  protected dispatchRunFrame(budget: number): void {
+    this.send({ type: "runFrame", budget });
   }
 
   private send(cmd: WorkerCommand, transfer: Transferable[] = []) {
@@ -144,30 +109,7 @@ export class WasmSimulatorBackend implements SimulatorBackend {
         break;
       case "frame": {
         this.inFlight = false;
-        const { snapshot, events } = decodeFrame(msg.frame);
-
-        // 用真实周期差驱动外设（断点暂停 / 单步时精确），而非预算值
-        const deltaCycles = Number(snapshot.totalCycles - this.prevTotalCycles);
-        this.prevTotalCycles = snapshot.totalCycles;
-
-        // 提取串口发送字节并桥接到终端
-        const txBytes: number[] = [];
-        for (const ev of events) {
-          if (ev.kind === EventKind.UartTx) txBytes.push(ev.value);
-        }
-        if (txBytes.length > 0 && this.onUartTx) {
-          const raw = new Uint8Array(txBytes);
-          const text = this.textDecoder.decode(raw, { stream: true });
-          this.onUartTx(text, raw);
-        }
-
-        // 命中断点自动暂停
-        if (snapshot.status === 1) {
-          this.pause();
-          this.onBreakpoint?.(snapshot.pc);
-        }
-
-        this.onFrame?.({ snapshot, events, frameCycles: deltaCycles });
+        this.processWireFrame(msg.frame);
         break;
       }
       case "disasm": {
@@ -329,18 +271,6 @@ export class WasmSimulatorBackend implements SimulatorBackend {
     });
   }
 
-  public play() {
-    if (this.running) return;
-    this.running = true;
-    this.lastTs = performance.now();
-    this.loop(this.lastTs);
-  }
-
-  public pause() {
-    this.running = false;
-    if (this.rafId) cancelAnimationFrame(this.rafId);
-  }
-
   public step() {
     this.pause();
     this.send({ type: "step" });
@@ -348,7 +278,7 @@ export class WasmSimulatorBackend implements SimulatorBackend {
 
   public reset() {
     this.pause();
-    this.prevTotalCycles = 0n;
+    this.resetCycleCounter();
     this.send({ type: "reset" });
   }
 
@@ -528,42 +458,6 @@ export class WasmSimulatorBackend implements SimulatorBackend {
       (state: string) => state,
     );
   }
-
-  public wifiControl(_req: WifiControlRequest): Promise<WifiControlResponse> {
-    return Promise.reject(
-      new Error("[4001:UNSUPPORTED_IN_WEB] 虚拟 Wi-Fi 与 QEMU 仅支持桌面端运行时"),
-    );
-  }
-
-  public getQemuStatus(): Promise<QemuRuntimeStatus> {
-    return Promise.resolve({
-      installed: false,
-      xtensaPath: null,
-      riscvPath: null,
-      searchDirs: [],
-    });
-  }
-
-  public setQemuPath(_path: string): Promise<QemuRuntimeStatus> {
-    return Promise.reject(
-      new Error("[4001:UNSUPPORTED_IN_WEB] 浏览器 WASM 模式不支持本地 QEMU 可执行文件"),
-    );
-  }
-
-  private loop = (now: number) => {
-    if (!this.running) return;
-    // 限制单帧最大 dt 为 50ms，避免切后台回来后瞬间积压过多周期
-    const dtMs = Math.min(now - this.lastTs, 50);
-    this.lastTs = now;
-
-    if (!this.inFlight && dtMs > 0) {
-      const cyclesPerMs = (this.clockHz / this.cyclesPerMachine) / 1000;
-      const budget = Math.max(1, Math.floor(dtMs * cyclesPerMs * this.speedMultiplier));
-      this.inFlight = true;
-      this.send({ type: "runFrame", budget });
-    }
-    this.rafId = requestAnimationFrame(this.loop);
-  };
 
   public dispose() {
     this.pause();
