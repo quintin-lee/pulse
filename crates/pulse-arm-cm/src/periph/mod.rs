@@ -42,6 +42,7 @@ pub struct Stm32Peripherals {
     pub i2c1: I2c1,
     pub adc1: Adc1,
     pub spi1: Spi,
+    pub spi2: Spi,
     pub iwdg: Iwdg,
     pub dma1: Dma1,
     pub tft: Option<SpiTftBinding>,
@@ -52,10 +53,10 @@ pub type Stm32F0Peripherals = Stm32Peripherals;
 impl Stm32Peripherals {
     pub fn new(clock_hz: u32, flash_base: u32, variant: Stm32Variant) -> Self {
         let is_f1_or_f4 = matches!(variant, Stm32Variant::F1 | Stm32Variant::F4);
-        let (u1_irq, u2_irq, t2_irq, t3_irq, spi1_irq) = if is_f1_or_f4 {
-            (37, 38, 28, 29, 35)
+        let (u1_irq, u2_irq, t2_irq, t3_irq, spi1_irq, spi2_irq) = if is_f1_or_f4 {
+            (37, 38, 28, 29, 35, 36)
         } else {
-            (27, 28, 15, 16, 25)
+            (27, 28, 15, 16, 25, 26)
         };
         let gpio_count = if variant == Stm32Variant::F4 { 9 } else { 3 };
         let gpio = (0..gpio_count).map(|i| GpioBank::new(i, variant)).collect();
@@ -80,6 +81,7 @@ impl Stm32Peripherals {
             i2c1: I2c1::new(variant),
             adc1: Adc1::new(variant),
             spi1: Spi::new(0, spi1_irq),
+            spi2: Spi::new(1, spi2_irq),
             iwdg: Iwdg::new(clock_hz),
             dma1: Dma1::new(variant),
             tft: None,
@@ -106,6 +108,7 @@ impl Stm32Peripherals {
         self.i2c1.reset();
         self.adc1.reset();
         self.spi1.reset();
+        self.spi2.reset();
         self.iwdg.reset(clock_hz);
         self.dma1.reset();
         if let Some(tft) = &mut self.tft {
@@ -188,6 +191,7 @@ impl Stm32Peripherals {
                 0x4001_1000..=0x4001_10FF => self.usart[0].peek32(addr - 0x4001_1000),
                 0x4001_2000..=0x4001_20FF => self.adc1.peek32(addr - 0x4001_2000),
                 0x4001_3000..=0x4001_30FF => self.spi1.peek32(addr - 0x4001_3000),
+                0x4000_3800..=0x4000_38FF => self.spi2.peek32(addr - 0x4000_3800),
                 0x4001_3800..=0x4001_381C => self.afio_regs[((addr - 0x4001_3800) >> 2) as usize],
                 0x4001_3C00..=0x4001_3C1C => self.exti.read32(addr - 0x4001_3C00),
                 _ => 0,
@@ -208,6 +212,7 @@ impl Stm32Peripherals {
             0x4000_5400..=0x4000_54FF => self.i2c1.peek32(addr - 0x4000_5400),
             0x4001_2400..=0x4001_24FF => self.adc1.peek32(addr - 0x4001_2400),
             0x4001_3000..=0x4001_30FF => self.spi1.peek32(addr - 0x4001_3000),
+            0x4000_3800..=0x4000_38FF => self.spi2.peek32(addr - 0x4000_3800),
             0x4001_0000..=0x4001_001C => self.afio_regs[((addr - 0x4001_0000) >> 2) as usize],
             0x4001_0400..=0x4001_041C => self.exti.read32(addr - 0x4001_0400),
             0x4800_0000..=0x4800_00FF if self.variant == Stm32Variant::F0 => {
@@ -264,6 +269,7 @@ impl Stm32Peripherals {
                 0x4001_1000..=0x4001_10FF => self.usart[0].read32(addr - 0x4001_1000),
                 0x4001_2000..=0x4001_20FF => self.adc1.read32(addr - 0x4001_2000),
                 0x4001_3000..=0x4001_30FF => self.spi1.read32(addr - 0x4001_3000),
+                0x4000_3800..=0x4000_38FF => self.spi2.read32(addr - 0x4000_3800),
                 0x4001_3800..=0x4001_381C => self.afio_regs[((addr - 0x4001_3800) >> 2) as usize],
                 0x4001_3C00..=0x4001_3C1C => self.exti.read32(addr - 0x4001_3C00),
                 _ => 0,
@@ -290,6 +296,7 @@ impl Stm32Peripherals {
             0x4000_5400..=0x4000_54FF => self.i2c1.read32(addr - 0x4000_5400),
             0x4001_2400..=0x4001_24FF => self.adc1.read32(addr - 0x4001_2400),
             0x4001_3000..=0x4001_30FF => self.spi1.read32(addr - 0x4001_3000),
+            0x4000_3800..=0x4000_38FF => self.spi2.read32(addr - 0x4000_3800),
             // AFIO (F1) / SYSCFG (F0) & EXTI (F0/F1 共用)
             0x4001_0000..=0x4001_001C => self.afio_regs[((addr - 0x4001_0000) >> 2) as usize],
             0x4001_0400..=0x4001_041C => self.exti.read32(addr - 0x4001_0400),
@@ -390,7 +397,15 @@ impl Stm32Peripherals {
                     self.spi1
                         .write32(off, val, &mut self.nvic, events, cycle_offset);
                     if off == 0x0C {
-                        self.forward_spi1_to_tft(val);
+                        self.forward_spi_to_tft(1, val);
+                    }
+                }
+                0x4000_3800..=0x4000_38FF => {
+                    let off = addr - 0x4000_3800;
+                    self.spi2
+                        .write32(off, val, &mut self.nvic, events, cycle_offset);
+                    if off == 0x0C {
+                        self.forward_spi_to_tft(2, val);
                     }
                 }
                 0x4001_3800..=0x4001_381C => {
@@ -454,7 +469,15 @@ impl Stm32Peripherals {
                 self.spi1
                     .write32(off, val, &mut self.nvic, events, cycle_offset);
                 if off == 0x0C {
-                    self.forward_spi1_to_tft(val);
+                    self.forward_spi_to_tft(1, val);
+                }
+            }
+            0x4000_3800..=0x4000_38FF => {
+                let off = addr - 0x4000_3800;
+                self.spi2
+                    .write32(off, val, &mut self.nvic, events, cycle_offset);
+                if off == 0x0C {
+                    self.forward_spi_to_tft(2, val);
                 }
             }
             0x4001_0000..=0x4001_001C => {
@@ -512,15 +535,25 @@ impl Stm32Peripherals {
             .unwrap_or(false)
     }
 
-    fn forward_spi1_to_tft(&mut self, val: u32) {
+    fn forward_spi_to_tft(&mut self, bus: u8, val: u32) {
         let Some(tft) = &mut self.tft else {
             return;
         };
-        if tft.spi_channel != 0 && tft.spi_channel != 1 {
+        let matches_bus = match bus {
+            1 => tft.spi_channel == 0 || tft.spi_channel == 1,
+            2 => tft.spi_channel == 2,
+            _ => false,
+        };
+        if !matches_bus {
             return;
         }
         let gpio = &self.gpio;
-        let dff_16bit = (self.spi1.cr1 & (1 << 11)) != 0;
+        let cr1 = if bus == 2 {
+            self.spi2.cr1
+        } else {
+            self.spi1.cr1
+        };
+        let dff_16bit = (cr1 & (1 << 11)) != 0;
         if dff_16bit {
             tft.on_spi_tx_byte(((val >> 8) & 0xFF) as u8, |p| Self::read_flat_pin(gpio, p));
             tft.on_spi_tx_byte((val & 0xFF) as u8, |p| Self::read_flat_pin(gpio, p));

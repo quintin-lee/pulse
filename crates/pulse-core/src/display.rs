@@ -186,6 +186,7 @@ const CMD_NOP: u8 = 0x00;
 const CMD_SWRESET: u8 = 0x01;
 const CMD_SLPIN: u8 = 0x10;
 const CMD_SLPOUT: u8 = 0x11;
+const CMD_NORON: u8 = 0x13;
 const CMD_INVOFF: u8 = 0x20;
 const CMD_INVON: u8 = 0x21;
 const CMD_DISPOFF: u8 = 0x28;
@@ -193,7 +194,9 @@ const CMD_DISPON: u8 = 0x29;
 const CMD_CASET: u8 = 0x2A;
 const CMD_RASET: u8 = 0x2B;
 const CMD_RAMWR: u8 = 0x2C;
+const CMD_VSCRDEF: u8 = 0x33;
 const CMD_MADCTL: u8 = 0x36;
+const CMD_VSCRSADD: u8 = 0x37;
 const CMD_COLMOD: u8 = 0x3A;
 
 // MADCTL 位掩码
@@ -210,8 +213,8 @@ pub struct MipiDcsDisplay {
     framebuffer: Vec<u16>,
     /// 当前正在接收参数的命令。
     active_cmd: u8,
-    /// 命令参数接收缓冲。
-    param_buf: [u8; 4],
+    /// 命令参数接收缓冲（支持最长 6 字节的 VSCRDEF）。
+    param_buf: [u8; 6],
     param_len: usize,
     /// 像素字节拼接缓冲（RGB565 为 2 字节，RGB666 为 3 字节）。
     pixel_buf: [u8; 3],
@@ -232,6 +235,10 @@ pub struct MipiDcsDisplay {
     inverted: bool,
     backlight: bool,
     reset_active: bool,
+    /// 垂直硬件滚动区域定义（VSCRDEF: TFA/VSA）与起始地址（VSCRSADD）。
+    vscroll_tfa: u16,
+    vscroll_vsa: u16,
+    vscroll_start: u16,
     /// 脏矩形与版本计数。
     dirty: Option<TftDirtyRect>,
     revision: u64,
@@ -244,7 +251,7 @@ impl MipiDcsDisplay {
             config,
             framebuffer: vec![0; len],
             active_cmd: CMD_NOP,
-            param_buf: [0; 4],
+            param_buf: [0; 6],
             param_len: 0,
             pixel_buf: [0; 3],
             pixel_len: 0,
@@ -261,6 +268,9 @@ impl MipiDcsDisplay {
             inverted: config.invert_default,
             backlight: true,
             reset_active: false,
+            vscroll_tfa: 0,
+            vscroll_vsa: config.height,
+            vscroll_start: 0,
             dirty: None,
             revision: 0,
         };
@@ -354,6 +364,9 @@ impl MipiDcsDisplay {
         self.sleeping = true;
         self.display_on = false;
         self.inverted = self.config.invert_default;
+        self.vscroll_tfa = 0;
+        self.vscroll_vsa = self.config.height;
+        self.vscroll_start = 0;
         self.mark_full_dirty();
     }
 
@@ -394,6 +407,17 @@ impl MipiDcsDisplay {
             CMD_SLPOUT => {
                 if self.sleeping {
                     self.sleeping = false;
+                    self.mark_full_dirty();
+                }
+            }
+            CMD_NORON => {
+                if self.vscroll_start != 0
+                    || self.vscroll_tfa != 0
+                    || self.vscroll_vsa != self.config.height
+                {
+                    self.vscroll_tfa = 0;
+                    self.vscroll_vsa = self.config.height;
+                    self.vscroll_start = 0;
                     self.mark_full_dirty();
                 }
             }
@@ -467,6 +491,33 @@ impl MipiDcsDisplay {
                 if self.madctl != byte {
                     self.madctl = byte;
                     self.mark_full_dirty();
+                }
+            }
+            CMD_VSCRDEF => {
+                if self.param_len < 6 {
+                    self.param_buf[self.param_len] = byte;
+                    self.param_len += 1;
+                    if self.param_len == 6 {
+                        let tfa = u16::from_be_bytes([self.param_buf[0], self.param_buf[1]]);
+                        let vsa = u16::from_be_bytes([self.param_buf[2], self.param_buf[3]]);
+                        self.vscroll_tfa = tfa.min(self.config.height);
+                        self.vscroll_vsa =
+                            vsa.min(self.config.height.saturating_sub(self.vscroll_tfa));
+                        self.mark_full_dirty();
+                    }
+                }
+            }
+            CMD_VSCRSADD => {
+                if self.param_len < 2 {
+                    self.param_buf[self.param_len] = byte;
+                    self.param_len += 1;
+                    if self.param_len == 2 {
+                        let vsp = u16::from_be_bytes([self.param_buf[0], self.param_buf[1]]);
+                        if self.vscroll_start != vsp {
+                            self.vscroll_start = vsp;
+                            self.mark_full_dirty();
+                        }
+                    }
                 }
             }
             CMD_COLMOD if self.param_len == 0 => {
@@ -608,8 +659,19 @@ impl MipiDcsDisplay {
         let cy = h as f32 * 0.5;
         let r2 = (cx.min(cy)) * (cx.min(cy));
 
+        let tfa = self.vscroll_tfa as usize;
+        let vsa = self.vscroll_vsa as usize;
+        let vsp = self.vscroll_start as usize;
+
         for dy in 0..rh {
             let py = ry + dy;
+            let src_y = if vsp != 0 && vsa > 0 && py >= tfa && py < tfa + vsa {
+                let rel = py - tfa;
+                let scroll_off = vsp.saturating_sub(tfa) % vsa;
+                (tfa + (rel + scroll_off) % vsa).min(h - 1)
+            } else {
+                py
+            };
             for dx in 0..rw {
                 let px = rx + dx;
                 let o = (dy * rw + dx) * 4;
@@ -628,7 +690,7 @@ impl MipiDcsDisplay {
                     out[o + 3] = 255;
                     continue;
                 }
-                let raw = self.framebuffer[py * w + px];
+                let raw = self.framebuffer[src_y * w + px];
                 let c = if self.inverted { !raw } else { raw };
                 let (r5, g6, b5) = if bgr {
                     (c & 0x1F, (c >> 5) & 0x3F, (c >> 11) & 0x1F)
@@ -786,5 +848,48 @@ mod tests {
         disp.write_cmd(CMD_SLPOUT);
         disp.write_cmd(CMD_DISPON);
         assert!(disp.is_display_on());
+    }
+
+    #[test]
+    fn vscroll_shifts_visible_rows_without_copying_framebuffer() {
+        let mut cfg = TftController::St7789.default_config();
+        cfg.width = 4;
+        cfg.height = 8;
+        cfg.invert_default = false;
+        let mut disp = MipiDcsDisplay::new(cfg);
+        disp.write_cmd(CMD_SLPOUT);
+        disp.write_cmd(CMD_DISPON);
+
+        // 在第 2 行写入纯红 (0xF800)
+        disp.write_cmd(CMD_CASET);
+        for b in [0, 0, 0, 3] {
+            disp.write_data(b);
+        }
+        disp.write_cmd(CMD_RASET);
+        for b in [0, 2, 0, 2] {
+            disp.write_data(b);
+        }
+        disp.write_cmd(CMD_RAMWR);
+        for _ in 0..4 {
+            disp.write_data16(0xF800);
+        }
+
+        // 定义滚动区 TFA=0, VSA=8, BFA=0，滚动起始行 VSP=2 -> 原第 2 行出现在视觉第 0 行
+        disp.write_cmd(CMD_VSCRDEF);
+        for b in [0, 0, 0, 8, 0, 0] {
+            disp.write_data(b);
+        }
+        disp.write_cmd(CMD_VSCRSADD);
+        disp.write_data(0);
+        disp.write_data(2);
+
+        let rgba = disp.render_rgba();
+        assert_eq!(&rgba[0..4], &[255, 0, 0, 255]);
+
+        // NORON 恢复正常显示
+        disp.write_cmd(CMD_NORON);
+        let rgba2 = disp.render_rgba();
+        assert_eq!(&rgba2[0..4], &[0, 0, 0, 255]);
+        assert_eq!(&rgba2[2 * 4 * 4..2 * 4 * 4 + 4], &[255, 0, 0, 255]);
     }
 }

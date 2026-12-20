@@ -1951,3 +1951,70 @@ fn stm32f4_fsmc_8080_drives_ili9341_tft() {
     );
     assert_eq!(&rgba[0..4], &[255, 0, 0, 255]);
 }
+
+#[test]
+fn stm32f1_spi2_and_dma_drive_tft_display() {
+    use pulse_core::display::{SpiTftBinding, TftController, TftDirtyRect};
+
+    let mut mcu = ArmCmMcu::with_profile(&PROFILE_STM32F103C8T6);
+    let mut cfg = TftController::St7789.default_config();
+    cfg.width = 16;
+    cfg.height = 16;
+    cfg.invert_default = false;
+    // 绑定到 SPI2（bus=2），DC=PA3，CS=PA4
+    mcu.attach_tft(SpiTftBinding::new(2, Some(4), 3, None, None, cfg));
+
+    let gpioa_odr = 0x4001_080Cu32;
+    let spi2_dr = 0x4000_380Cu32;
+
+    // 写命令：CS=0, DC=0
+    let send_cmd = |m: &mut ArmCmMcu, cmd: u8| {
+        m.bus_write32(gpioa_odr, 0);
+        m.bus_write32(spi2_dr, cmd as u32);
+    };
+    let send_data = |m: &mut ArmCmMcu, d: u8| {
+        m.bus_write32(gpioa_odr, 1 << 3); // DC=1, CS=0
+        m.bus_write32(spi2_dr, d as u32);
+    };
+
+    send_cmd(&mut mcu, 0x11); // SLPOUT
+    send_cmd(&mut mcu, 0x29); // DISPON
+    let _ = mcu.take_tft_dirty_rgba();
+
+    send_cmd(&mut mcu, 0x2A); // CASET 2..=3
+    for b in [0, 2, 0, 3] {
+        send_data(&mut mcu, b);
+    }
+    send_cmd(&mut mcu, 0x2B); // RASET 1..=2
+    for b in [0, 1, 0, 2] {
+        send_data(&mut mcu, b);
+    }
+    send_cmd(&mut mcu, 0x2C); // RAMWR
+
+    // 通过 DMA1 Channel 1 从 SRAM 批量搬运 4 个纯蓝 RGB565 像素 (0x001F -> 0x00, 0x1F) 到 SPI2->DR
+    let sram_buf = 0x2000_0100u32;
+    let payload: [u8; 8] = [0x00, 0x1F, 0x00, 0x1F, 0x00, 0x1F, 0x00, 0x1F];
+    for (i, &b) in payload.iter().enumerate() {
+        mcu.bus_write8(sram_buf + i as u32, b);
+    }
+    mcu.bus_write32(gpioa_odr, 1 << 3); // DC=1, CS=0
+                                        // DMA1 Ch1: CPAR=0x40020010, CMAR=0x40020014, CNDTR=0x4002000C, CCR=0x40020008
+    mcu.bus_write32(0x4002_0010, spi2_dr);
+    mcu.bus_write32(0x4002_0014, sram_buf);
+    mcu.bus_write32(0x4002_000C, 8);
+    // EN(1) | DIR(1<<4: mem->periph) | MINC(1<<7)
+    mcu.bus_write32(0x4002_0008, 1 | (1 << 4) | (1 << 7));
+
+    let (rect, rgba) = mcu.take_tft_dirty_rgba().expect("expected spi2+dma dirty");
+    assert_eq!(
+        rect,
+        TftDirtyRect {
+            x: 2,
+            y: 1,
+            width: 2,
+            height: 2,
+        }
+    );
+    assert_eq!(&rgba[0..4], &[0, 0, 255, 255]);
+    assert_eq!(&rgba[12..16], &[0, 0, 255, 255]);
+}
