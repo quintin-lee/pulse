@@ -1,11 +1,12 @@
 import { useEffect, useState, useCallback } from "preact/hooks";
 import type {
   CpuSnapshot,
+  DesktopToolchainBackend,
   McuProfileInfo,
   QemuDownloadManifest,
   QemuDownloadProgress,
+  QemuRuntimeBackend,
   QemuRuntimeStatus,
-  SimulatorBackend,
   WifiControlResponse,
 } from "../backend/index";
 
@@ -17,7 +18,7 @@ export interface WifiEventLogItem {
 }
 
 interface Props {
-  backend: SimulatorBackend;
+  backend: QemuRuntimeBackend & Pick<DesktopToolchainBackend, "pickFile">;
   snapshot: CpuSnapshot | null;
   mcuProfile: McuProfileInfo | null;
   desktopMode: boolean;

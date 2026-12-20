@@ -1,0 +1,254 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use pulse_qemu_bridge::QemuOptions;
+use pulse_sim::{FirmwareImage, McuArch, PinLevel, Simulator};
+use tauri::ipc::Response;
+use tauri::{AppHandle, Emitter, State};
+
+use crate::gdb_server::stop_gdb_server;
+use crate::state::{
+    load_companion_debug_info, load_firmware_by_format, start_hex_watcher, switch_session_mcu,
+    ActiveSession, SessionMetaPayload, SimState,
+};
+
+#[tauri::command]
+pub fn sim_load_firmware_bytes(
+    format: String,
+    data: Vec<u8>,
+    base_addr: u32,
+    state: State<'_, SimState>,
+) -> Result<Response, String> {
+    *state.watcher.lock().unwrap() = None;
+    let mut guard = state.inner.lock().unwrap();
+    guard.sim.clear_debug_map();
+    guard.c_source = None;
+    guard.source_root = None;
+    load_firmware_by_format(&mut *guard.sim, &format, &data, base_addr)?;
+    Ok(Response::new(guard.sim.take_frame()))
+}
+
+/// 统一多架构本地路径固件加载契约（支持 modelId 切换、HEX 热重载与 `pulse://session-meta`）
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn sim_load_firmware(
+    model_id: Option<String>,
+    format: String,
+    path: String,
+    base_addr: Option<u32>,
+    auto_reload: Option<bool>,
+    qemu_options: Option<QemuOptions>,
+    app: AppHandle,
+    state: State<'_, SimState>,
+) -> Result<Response, String> {
+    *state.watcher.lock().unwrap() = None;
+    let inner = Arc::clone(&state.inner);
+    let is_hex = format.eq_ignore_ascii_case("ihx") || format.eq_ignore_ascii_case("hex");
+
+    let (target, frame, meta) = tauri::async_runtime::spawn_blocking(move || {
+        let target = PathBuf::from(&path)
+            .canonicalize()
+            .map_err(|e| format!("无法定位固件路径: {e}"))?;
+        let bytes = std::fs::read(&target).map_err(|e| format!("读取固件失败: {e}"))?;
+
+        let mut guard = inner.lock().unwrap();
+        if let Some(id) = model_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            switch_session_mcu(&mut guard, id)?;
+        }
+        if let (ActiveSession::Qemu(q), Some(opts)) = (&mut guard.sim, qemu_options) {
+            q.set_qemu_options(opts);
+        }
+        guard.sim.clear_debug_map();
+        guard.c_source = None;
+        guard.source_root = None;
+        let base = base_addr.unwrap_or_else(|| guard.sim.profile().flash_base);
+        let flasher_args_hint = target
+            .parent()
+            .map(|d| d.join("flasher_args.json"))
+            .filter(|p| p.is_file());
+        let image_bytes = if let (ActiveSession::Qemu(q), Some(args_path)) =
+            (&mut guard.sim, flasher_args_hint.as_deref())
+        {
+            let img = match format.trim().to_ascii_lowercase().as_str() {
+                "elf" => FirmwareImage::Elf(&bytes),
+                "esp-flash" => FirmwareImage::EspFlashImage(&bytes),
+                _ => FirmwareImage::RawBin {
+                    data: &bytes,
+                    base_addr: base,
+                },
+            };
+            q.load_firmware_with_dir(img, Some(args_path))
+                .map_err(|e| format!("{e}"))?
+        } else {
+            load_firmware_by_format(&mut *guard.sim, &format, &bytes, base)?
+        };
+        if is_hex {
+            load_companion_debug_info(&mut guard, &target);
+        } else if format.eq_ignore_ascii_case("elf") {
+            guard.source_root = target.parent().map(|d| d.to_path_buf());
+            let same_c = target.with_extension("c");
+            let parent_c = target
+                .parent()
+                .and_then(|p| p.parent())
+                .and_then(|p| target.file_stem().map(|s| p.join(s).with_extension("c")));
+            guard.c_source = if same_c.is_file() {
+                Some(same_c)
+            } else {
+                parent_c.filter(|p| p.is_file())
+            };
+        }
+        let prof = guard.sim.profile();
+        let debug_format = if guard.sim.debug_map().is_empty() {
+            "none".to_string()
+        } else if prof.arch == McuArch::Mcs51 {
+            "cdb".to_string()
+        } else {
+            "dwarf".to_string()
+        };
+        let guest_ip = match &guard.sim {
+            ActiveSession::Qemu(q) => q.guest_ip(),
+            ActiveSession::Native(_) => None,
+        };
+        let meta = SessionMetaPayload {
+            engine: prof.runtime_engine.as_str().to_string(),
+            image_bytes,
+            debug_format,
+            guest_ip,
+        };
+        Ok::<_, String>((target, guard.sim.take_frame(), meta))
+    })
+    .await
+    .map_err(|e| format!("固件加载任务异常中止: {e}"))??;
+
+    if is_hex && auto_reload.unwrap_or(false) {
+        let watcher = start_hex_watcher(target, app.clone(), Arc::clone(&state.inner))?;
+        *state.watcher.lock().unwrap() = Some(watcher);
+    }
+
+    let _ = app.emit("pulse://session-meta", meta);
+    Ok(Response::new(frame))
+}
+
+/// 最近一次加载写入 ROM 的字节数
+#[tauri::command]
+pub fn sim_rom_bytes(state: State<'_, SimState>) -> usize {
+    state.inner.lock().unwrap().sim.rom_bytes()
+}
+
+/// 列出全部内置 MCU 型号配置档案（JSON 数组）
+#[tauri::command]
+pub fn sim_list_mcu_profiles() -> String {
+    Simulator::profiles_json()
+}
+
+/// 获取当前激活的 MCU 型号配置档案（JSON 对象）
+#[tauri::command]
+pub fn sim_get_mcu_profile(state: State<'_, SimState>) -> String {
+    state.inner.lock().unwrap().sim.profile_json()
+}
+
+/// 切换 MCU 型号（保留已加载固件并复位内核，返回激活档案 JSON）
+#[tauri::command]
+pub fn sim_set_mcu_model(model_id: String, state: State<'_, SimState>) -> Result<String, String> {
+    stop_gdb_server(&mut state.gdb_server.lock().unwrap());
+    *state.watcher.lock().unwrap() = None;
+    let mut guard = state.inner.lock().unwrap();
+    let profile = switch_session_mcu(&mut guard, &model_id)?;
+    guard.c_source = None;
+    guard.source_root = None;
+    Ok(profile.to_json())
+}
+
+/// 虚拟 Wi-Fi 与网络运行时控制（仅 `engine="qemu"` 会话允许）
+
+#[tauri::command]
+pub fn sim_set_clock_hz(hz: u32, state: State<'_, SimState>) {
+    state.inner.lock().unwrap().sim.set_clock_hz(hz);
+}
+
+/// 替换全部外部总线器件：换行分隔，行序即器件索引；空串 = 卸载
+#[tauri::command]
+pub fn sim_set_bus_devices(spec: String, state: State<'_, SimState>) {
+    state.inner.lock().unwrap().sim.set_bus_devices(&spec);
+}
+
+/// 设置外部总线器件参数
+#[tauri::command]
+pub fn sim_set_bus_device_param(index: usize, key: String, value: f64, state: State<'_, SimState>) {
+    state
+        .inner
+        .lock()
+        .unwrap()
+        .sim
+        .set_bus_device_param(index, &key, value);
+}
+
+/// 查询外部总线器件状态串
+#[tauri::command]
+pub fn sim_get_bus_device_state(index: usize, state: State<'_, SimState>) -> String {
+    state.inner.lock().unwrap().sim.bus_device_state(index)
+}
+
+/// 读取拖入窗口的 board.json（仅允许 .json 扩展名，上限 1 MiB）
+
+#[tauri::command]
+pub fn sim_run_frame(budget: u64, state: State<'_, SimState>) -> Response {
+    let mut guard = state.inner.lock().unwrap();
+    guard.sim.run_frame(budget);
+    Response::new(guard.sim.take_frame())
+}
+
+#[tauri::command]
+pub fn sim_step(state: State<'_, SimState>) -> Response {
+    let mut guard = state.inner.lock().unwrap();
+    guard.sim.step();
+    Response::new(guard.sim.take_frame())
+}
+
+#[tauri::command]
+pub fn sim_reset(state: State<'_, SimState>) -> Response {
+    let mut guard = state.inner.lock().unwrap();
+    guard.sim.reset();
+    Response::new(guard.sim.take_frame())
+}
+
+#[tauri::command]
+pub fn sim_set_port_in(port: u8, value: u8, state: State<'_, SimState>) {
+    let mut guard = state.inner.lock().unwrap();
+    guard.sim.set_port_external_in(port, value);
+}
+
+#[tauri::command]
+pub fn sim_set_port_keypad_mask(port: u8, mask: u16, state: State<'_, SimState>) {
+    let mut guard = state.inner.lock().unwrap();
+    guard.sim.set_port_keypad_mask(port, mask);
+}
+
+#[tauri::command]
+pub fn sim_set_pin_input(pin_id: u16, level: u8, analog_mv: u16, state: State<'_, SimState>) {
+    let mut guard = state.inner.lock().unwrap();
+    guard
+        .sim
+        .set_pin_input(pin_id, PinLevel::from_raw(level, analog_mv));
+}
+
+#[tauri::command]
+pub fn sim_uart_rx(bytes: Vec<u8>, state: State<'_, SimState>) -> usize {
+    let mut guard = state.inner.lock().unwrap();
+    guard.sim.uart_rx_bytes(&bytes)
+}
+
+/// 按需读取当前完整帧快照（零周期推进，不清除事件状态）
+#[tauri::command]
+pub fn sim_fetch_snapshot(state: State<'_, SimState>) -> Response {
+    let mut guard = state.inner.lock().unwrap();
+    Response::new(guard.sim.peek_frame())
+}
+
+/// 暂停异步仿真会话（如 QEMU），返回暂停后最新寄存器与 GPIO 快照
+#[tauri::command]
+pub fn sim_pause(state: State<'_, SimState>) -> Response {
+    let mut guard = state.inner.lock().unwrap();
+    guard.sim.pause();
+    Response::new(guard.sim.take_frame())
+}

@@ -33,7 +33,8 @@ Pulse 通过三层解耦支持多 MCU 变体与多指令集架构扩展：
     - **Xtensa QEMU（2 款，`pulse-sim` + `pulse-qemu-bridge`）**：`esp32-devkitc-v4`（LX6）、`esp32-s3-devkitc`（LX7）。
   - 兼容旧版别名（如 `"8051"` → `at89c51`、`"8052"` / `"stc89c52"` → `stc89c52rc`、`"stc15"` → `stc15f2k60s2`、`"bluepill"` → `stm32f103c8t6`、`"stm32f4"` → `stm32f407zet6`、`"mcs51"` → `generic-8052`）。
 - **架构无关抽象（`crates/pulse-core/src/machine.rs` 与 `crates/pulse-sim/src/machine.rs`）**：
-  - `McuCore`（32 位地址与寄存器抽象）与 `SimSession`（同时适配同步 Rust 内核与异步 QEMU 会话）收口了复位、统一 `FirmwareImage`（`.ihx`/`.elf`/`.bin`/`esp-flash`）加载、周期执行、源码单步、断点/观察点、引脚与键盘输入、UART 注入、内存/MMIO 读写、调用栈与局部变量读取、反汇编及 Wire v1/v2 帧打包。
+  - `McuCore`（32 位地址与寄存器抽象）与 `SimSession`（同时适配同步 Rust 内核与异步 QEMU 会话）收口了复位、统一 `FirmwareImage`（`.ihx`/`.elf`/`.bin`/`esp-flash`）加载、周期执行、源码单步、断点/观察点、引脚与键盘输入、UART 注入、内存/MMIO 读写、调用栈与局部变量读取、反汇编及 Wire v2 帧打包。
+  - 前端 `apps/web/src/backend/index.ts` 将 `SimulatorBackend` 拆分为 `SimEngineBackend`、`DebugBackend`、`DesktopToolchainBackend`、`QemuRuntimeBackend` 四个组合领域接口，叶子面板仅依赖最小能力子集。
   - `Simulator` 门面持有 `Box<dyn McuCore + Send>` 及 `DebugMap`，使 `pulse-wasm`、`pulse-cli` 与 `apps/desktop/src-tauri` 彻底与具体 CPU 结构体解耦，并支持 `select_mcu(model_id)` 保留当前固件或总线器件热切换型号。
 - **扩展新 MCU 指南**：
   - **新增同族衍生芯片**：仅需在对应内核的 `profiles.rs` 追加静态 `McuProfile` 并汇总进 `MCU_PROFILES`，无需改动 WASM / Tauri / 前端逻辑即可自动出现在界面选择弹窗与 CLI。
@@ -54,7 +55,7 @@ Pulse 通过三层解耦支持多 MCU 变体与多指令集架构扩展：
 - `timer0` / `timer1` — 定时器状态机
 - `uart` — UART 状态机
 - `interrupt` — 两级中断控制器
-- `events: EventRingBuffer` — 事件环形缓冲区 (PinChange / UartTx 等)
+- `events: EventV2Buffer` — Wire v2 通用事件缓冲区 (PinChange / UartTx / BreakpointHit 等)
 - `breakpoints: [bool; 65536]` — PC 断点位图
 
 **主要方法：**

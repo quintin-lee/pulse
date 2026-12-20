@@ -18,7 +18,9 @@ apps/desktop/
     │   └── default.json  # 主窗口权限（core:default：事件监听、拖拽事件）
     └── src/
         ├── main.rs       # 入口：pulse_desktop_lib::run()
-        ├── lib.rs        # Tauri 命令 + SimState 会话调度与热重载
+        ├── lib.rs        # Tauri Builder 注册与集成测试
+        ├── state.rs      # ActiveSession / SimInner / SimState 会话调度与热重载
+        ├── commands/     # 按领域拆分的 Tauri 命令（sim / debug / toolchain / qemu / gdb）
         ├── toolchain.rs  # 多架构 C 源码编译（sdcc / arm-none-eabi-gcc / riscv32-gcc）
         └── gdb_server.rs # 本地 GDB RSP Server（127.0.0.1:3333，断点/Z2-Z4 观察点）
 ```
@@ -27,7 +29,7 @@ apps/desktop/
 
 ## 2. 核心组件
 
-### 2.1 SimState (`src-tauri/src/lib.rs`)
+### 2.1 SimState (`src-tauri/src/state.rs`)
 
 `SimState` 是桌面端的仿真器状态容器，内部包装 `Arc<Mutex<SimInner>>`，确保多个 Tauri 命令并发调用时线程安全：
 

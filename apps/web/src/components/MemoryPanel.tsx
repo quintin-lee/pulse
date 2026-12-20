@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
-import type { CpuSnapshot, McuProfileInfo, SimulatorBackend } from "../backend/index";
+import type { CpuSnapshot, DebugBackend, McuProfileInfo, SimEngineBackend } from "../backend/index";
 import { formatMemorySize } from "../backend/mcu";
 
 type MemSpace = "iram" | "sfr" | "xram" | "ccm" | "rom";
@@ -38,7 +38,7 @@ const fmtAddr6 = (a: number) => (a >>> 0).toString(16).toUpperCase().padStart(6,
 const fmtAddr8 = (a: number) => (a >>> 0).toString(16).toUpperCase().padStart(8, "0");
 
 interface Props {
-  backend: SimulatorBackend;
+  backend: DebugBackend & Pick<SimEngineBackend, "fetchSnapshot">;
   snapshot: CpuSnapshot | null;
   running: boolean;
   mcuProfile?: McuProfileInfo | null;

@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { CSSProperties } from "preact";
-import type { CpuSnapshot, McuProfileInfo, SimulatorBackend } from "../backend/index";
+import type {
+  CpuSnapshot,
+  DebugBackend,
+  DesktopToolchainBackend,
+  McuProfileInfo,
+  SimEngineBackend,
+} from "../backend/index";
 import { INVALID_BREAKPOINT_ADDR } from "../backend/protocol";
 import {
   TOKEN_COLORS,
@@ -38,7 +44,9 @@ const fmtAddrHex = (a: number, wide = false) =>
   a.toString(16).toUpperCase().padStart(wide || a > 0xffff ? 8 : 4, "0");
 
 interface Props {
-  backend: SimulatorBackend;
+  backend: DebugBackend &
+    Pick<SimEngineBackend, "fetchSnapshot"> &
+    Pick<DesktopToolchainBackend, "detectToolchains">;
   snapshot: CpuSnapshot | null;
   running: boolean;
   revision?: number;

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
-import { ArchId, type CpuSnapshot, type McuProfileInfo, type SimulatorBackend } from "../backend/index";
+import { ArchId, type CpuSnapshot, type McuProfileInfo, type SimEngineBackend } from "../backend/index";
 import DarkSelect from "./DarkSelect";
 
 /**
@@ -125,7 +125,7 @@ type NewlineMode = "none" | "\n" | "\r\n";
 type ViewMode = "text" | "hex";
 
 interface Props {
-  backend: SimulatorBackend;
+  backend: SimEngineBackend;
   snapshot: CpuSnapshot | null;
   clockHz: number;
   mcuProfile?: McuProfileInfo | null;

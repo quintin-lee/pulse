@@ -110,8 +110,8 @@ export type FirmwareLoadRequest =
       autoReload?: boolean;
     };
 
-/** 统一前后端调试接口（WASM Worker 与 Tauri invoke 双实现，方法签名完全一致） */
-export interface SimulatorBackend {
+/** 仿真引擎核心控制接口（运行/步进/复位/固件/引脚/串口/MCU 切换/总线器件） */
+export interface SimEngineBackend {
   clockHz: number;
   cyclesPerMachine: number;
   speedMultiplier: number;
@@ -127,24 +127,33 @@ export interface SimulatorBackend {
   pause(): void;
   step(): void;
   reset(): void;
-  setBreakpoint(addr: number, enabled: boolean): void;
   setPortIn(port: number, value: number): void;
   setPortKeypadMask(port: number, mask: number): void;
   setPinInput?(pinId: number, level: number, analogMv?: number): void;
   sendUartText(text: string): void;
-  /** 注入原始字节流到 8051 串口 RX FIFO（HEX 发送模式） */
+  /** 注入原始字节流到串口 RX FIFO（HEX 发送模式） */
   sendUartBytes(bytes: Uint8Array): void;
   loadFirmware(req: FirmwareLoadRequest): Promise<void>;
-  /** 桌面端原生能力（仅 Tauri 后端实现） */
-  pickFile?(title: string, filterName: string, extensions: string[]): Promise<string | null>;
-  compileAndLoadC?(cPath: string): Promise<CompileResult>;
-  saveAndCompileC?(fileName: string, content: string, filePath?: string | null): Promise<CompileResult>;
-  detectToolchains?(): Promise<ToolchainInfo[]>;
-  startGdbServer?(port?: number): Promise<GdbServerStatus>;
-  stopGdbServer?(): Promise<GdbServerStatus>;
-  getGdbServerStatus?(): Promise<GdbServerStatus>;
-  getDebugInfo?(): Promise<DebugInfo>;
-  readBoardJson?(path: string): Promise<string>;
+  /** 按需拉取最新快照（零周期推进），供面板局部刷新 */
+  fetchSnapshot(): Promise<CpuSnapshot>;
+  /** 获取内置 MCU 型号列表 */
+  listMcuProfiles(): Promise<McuProfileInfo[]>;
+  /** 获取当前激活 MCU 型号配置档案 */
+  getMcuProfile(): Promise<McuProfileInfo>;
+  /** 切换当前仿真内核 MCU 型号 */
+  setMcuModel(modelId: string): Promise<McuProfileInfo>;
+  /** 挂载/替换核心总线器件（换行分隔，空串卸载） */
+  setBusDevices(spec: string): void;
+  /** 设置总线器件参数（如 temp_mc / epoch / clear） */
+  setBusDeviceParam(index: number, key: string, value: number): void;
+  /** 查询总线器件当前状态串 */
+  getBusDeviceState(index: number): Promise<string>;
+  dispose(): void;
+}
+
+/** 调试器能力接口（断点/反汇编/内存读写/源码调试/调用栈/GDB） */
+export interface DebugBackend {
+  setBreakpoint(addr: number, enabled: boolean): void;
   /** 反汇编 start_pc 开始的 count 条指令，返回 TSV 文本（reqId 并发安全） */
   disassemble(startPc: number, count: number): Promise<string>;
   /** 读取 ROM/Flash(0) / XRAM/SRAM(1) / 物理总线及MMIO(2) 指定区域 */
@@ -165,38 +174,40 @@ export interface SimulatorBackend {
   getCallStack(): Promise<string>;
   /** 获取指定帧局部变量 TSV："name\tlocation\tsize\tvalue_hex\tis_param" */
   getFrameLocals(frameIdx: number): Promise<string>;
-  /** 按需拉取最新 404B 快照（零周期推进），供寄存器面板双击改值后局部刷新 */
-  fetchSnapshot(): Promise<CpuSnapshot>;
-  /** 获取内置 MCU 型号列表 */
-  listMcuProfiles(): Promise<McuProfileInfo[]>;
-  /** 获取当前激活 MCU 型号配置档案 */
-  getMcuProfile(): Promise<McuProfileInfo>;
-  /** 切换当前仿真内核 MCU 型号 */
-  setMcuModel(modelId: string): Promise<McuProfileInfo>;
-  /** 挂载/替换核心总线器件（换行分隔，空串卸载） */
-  setBusDevices(spec: string): void;
-  /** 设置总线器件参数（如 temp_mc / epoch / clear） */
-  setBusDeviceParam(index: number, key: string, value: number): void;
-  /** 查询总线器件当前状态串 */
-  getBusDeviceState(index: number): Promise<string>;
-  /** 桌面 QEMU 虚拟 Wi-Fi 与端口转发控制 */
+  getDebugInfo?(): Promise<DebugInfo>;
+  startGdbServer?(port?: number): Promise<GdbServerStatus>;
+  stopGdbServer?(): Promise<GdbServerStatus>;
+  getGdbServerStatus?(): Promise<GdbServerStatus>;
+}
+
+/** 桌面端原生工具链与文件对话框能力 */
+export interface DesktopToolchainBackend {
+  pickFile?(title: string, filterName: string, extensions: string[]): Promise<string | null>;
+  compileAndLoadC?(cPath: string): Promise<CompileResult>;
+  saveAndCompileC?(fileName: string, content: string, filePath?: string | null): Promise<CompileResult>;
+  detectToolchains?(): Promise<ToolchainInfo[]>;
+  readBoardJson?(path: string): Promise<string>;
+}
+
+/** 桌面端 QEMU 运行时管理与虚拟 Wi-Fi 控制能力 */
+export interface QemuRuntimeBackend {
   wifiControl?(req: WifiControlRequest): Promise<WifiControlResponse>;
-  /** 查询桌面端 QEMU 运行时状态 */
   getQemuStatus?(): Promise<QemuRuntimeStatus>;
-  /** 手动指定本地 QEMU 可执行文件路径 */
   setQemuPath?(path: string): Promise<QemuRuntimeStatus>;
-  /** 查询当前平台推荐的官方 QEMU 下载清单 */
   getQemuManifest?(arch?: string): Promise<QemuDownloadManifest>;
-  /** 应用内下载并安装 QEMU 运行时（可通过回调接收进度事件） */
   downloadQemuRuntime?(
     onProgress?: (p: QemuDownloadProgress) => void,
     arch?: string,
   ): Promise<QemuRuntimeStatus>;
-  /** 取消正在进行的 QEMU 下载任务 */
   cancelQemuDownload?(): Promise<void>;
-
-  dispose(): void;
 }
+
+/** 统一前后端组合接口（WASM Worker 与 Tauri invoke 双实现，方法签名完全一致） */
+export interface SimulatorBackend
+  extends SimEngineBackend,
+    DebugBackend,
+    DesktopToolchainBackend,
+    QemuRuntimeBackend {}
 export function isTauriEnv(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }

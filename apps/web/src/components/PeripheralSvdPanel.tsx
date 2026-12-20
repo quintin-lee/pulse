@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "preact/hooks";
-import type { CpuSnapshot, McuProfileInfo, SimulatorBackend } from "../backend/index";
+import type {
+  CpuSnapshot,
+  DebugBackend,
+  McuProfileInfo,
+  SimEngineBackend,
+} from "../backend/index";
 import {
   decodeBitField,
   formatFieldValue,
@@ -8,7 +13,7 @@ import {
 } from "../backend/svdCatalog";
 
 interface Props {
-  backend: SimulatorBackend;
+  backend: DebugBackend & Pick<SimEngineBackend, "fetchSnapshot">;
   snapshot: CpuSnapshot | null;
   running: boolean;
   mcuProfile?: McuProfileInfo | null;

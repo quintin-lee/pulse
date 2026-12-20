@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
-import type { CpuSnapshot, SimulatorBackend } from "../backend/index";
+import type { CpuSnapshot, DebugBackend } from "../backend/index";
 import { ArchId } from "../backend/protocol";
 
 /** 反汇编窗口中显示在 PC 之前的行数（让 PC 居中偏上） */
@@ -39,7 +39,7 @@ const fmtAddr = (a: number, wide = false) =>
   (a >>> 0).toString(16).toUpperCase().padStart(wide || a > 0xffff ? 8 : 4, "0");
 
 interface Props {
-  backend: SimulatorBackend;
+  backend: DebugBackend;
   snapshot: CpuSnapshot | null;
   running: boolean;
   /** 固件重载版本号（变化时立即重抓反汇编，即便 PC 保持 0000） */
