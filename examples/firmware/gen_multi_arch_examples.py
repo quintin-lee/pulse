@@ -4,7 +4,8 @@
 Covers:
   1. STM32F030 (ARMv6-M Cortex-M0): USART1 banner + GPIOA PA0..PA7 LED marquee
   2. STM32F103C8T6 Blue Pill (ARMv7-M Cortex-M3): USART1 + I2C1 SSD1306 + TIM2 PWM + PA0..PA7 LEDs
-  3. ESP32-C3 (RISC-V RV32IMC): UART0 + USB-Serial/JTAG + I2C0 SSD1306 + SAR_ADC -> LEDC PWM
+  3. STM32F407ZET6 Explorer (ARMv7-M Cortex-M4): CPUID/CCM RAM self-test + USART1 + I2C1 SSD1306 + ADC1 -> TIM2 PWM + GPIOF active-low LEDs
+  4. ESP32-C3 (RISC-V RV32IMC): UART0 + USB-Serial/JTAG + I2C0 SSD1306 + SAR_ADC -> LEDC PWM
 """
 import os
 
@@ -15,10 +16,14 @@ OUT_WEB_BIN_DIR = os.path.join(ROOT, "apps", "web", "src", "examples", "bin")
 FONT_5X7 = {
     " ": [0x00, 0x00, 0x00, 0x00, 0x00],
     "-": [0x08, 0x08, 0x08, 0x08, 0x08],
+    "0": [0x3E, 0x51, 0x49, 0x45, 0x3E],
     "2": [0x42, 0x61, 0x51, 0x49, 0x46],
     "3": [0x21, 0x41, 0x45, 0x4B, 0x31],
+    "4": [0x18, 0x14, 0x12, 0x7F, 0x10],
+    "7": [0x01, 0x71, 0x09, 0x05, 0x03],
     "C": [0x3E, 0x41, 0x41, 0x41, 0x22],
     "E": [0x7F, 0x49, 0x49, 0x49, 0x41],
+    "F": [0x7F, 0x09, 0x09, 0x09, 0x01],
     "M": [0x7F, 0x02, 0x0C, 0x02, 0x7F],
     "P": [0x7F, 0x09, 0x09, 0x09, 0x06],
     "S": [0x46, 0x49, 0x49, 0x49, 0x31],
@@ -552,9 +557,166 @@ def build_esp32c3_oled_rgb_adc() -> bytes:
     ])
 
 
+def build_stm32f407_explorer() -> bytes:
+    a = ThumbAsm(0x0800_0000)
+    a.w(0x2002_0000)  # MSP (128KB SRAM top)
+    a.w(0x0800_0101)  # Reset -> 0x0800_0100 | 1
+    while a.pc() < 0x100:
+        a.w(0x0800_0101)
+
+    a.label("reset")
+    # Self-test: Cortex-M4 CPUID (0xE000_ED00 == 0x410F_C241) + 64KB CCM RAM (0x1000_0000)
+    a.mov32(0, 0x1000_0000)
+    a.mov32(1, 0xA55A_1234)
+    a.h(0x6001)  # STR R1, [R0, #0]
+    a.h(0x6802)  # LDR R2, [R0, #0]
+    a.h(0x428A)  # CMP R2, R1
+    a.b_cond(1, "selftest_fail")  # BNE
+    a.mov32(0, 0xE000_ED00)
+    a.h(0x6802)  # LDR R2, [R0, #0]
+    a.mov32(1, 0x410F_C241)
+    a.h(0x428A)  # CMP R2, R1
+    a.b_cond(1, "selftest_fail")  # BNE
+    a.ldr_label(7, "banner_ok")
+    a.b("selftest_done")
+    a.label("selftest_fail")
+    a.ldr_label(7, "banner_err")
+    a.label("selftest_done")
+
+    # RCC @ 0x4002_3800: AHB1 (GPIOA|GPIOB|GPIOF), APB1 (TIM2|I2C1), APB2 (USART1|ADC1)
+    a.mov32(0, 0x4002_3800)
+    a.mov32(1, 0x0000_0023)
+    a.h(0x6301)  # STR R1, [R0, #0x30] AHB1ENR
+    a.mov32(1, 0x0020_0001)
+    a.h(0x6401)  # STR R1, [R0, #0x40] APB1ENR
+    a.mov32(1, 0x0000_0110)
+    a.h(0x6441)  # STR R1, [R0, #0x44] APB2ENR
+
+    # GPIOF @ 0x4002_1400: PF0..PF7 outputs (MODER = 0x5555), initial ODR = 0xFF (active-low off)
+    a.mov32(5, 0x4002_1400)
+    a.mov32(1, 0x0000_5555)
+    a.h(0x6029)  # STR R1, [R5, #0] MODER
+    a.h(0x21FF)
+    a.h(0x6169)  # STR R1, [R5, #0x14] ODR
+
+    # USART1 @ 0x4001_1000: CR1 (+0x0C) = 0x200C, print banner in R7 to DR (+0x04)
+    a.mov32(0, 0x4001_1000)
+    a.movw(1, 0x200C)
+    a.h(0x60C1)  # STR R1, [R0, #0x0C]
+    a.h(0x2200)  # MOVS R2, #0
+    a.label("u_loop")
+    a.h(0x5C00 | (2 << 6) | (7 << 3) | 3)  # LDRB R3, [R7, R2]
+    a.h(0x2B00)
+    a.b_cond(0, "u_done")
+    a.h(0x6043)  # STR R3, [R0, #0x04] (DR)
+    a.h(0x3201)
+    a.b("u_loop")
+    a.label("u_done")
+
+    # I2C1 @ 0x4000_5400: Tx #1 SSD1306 init cmds (0x00 control + 10 cmd bytes)
+    a.mov32(0, 0x4000_5400)
+    a.movw(1, 0x0101)  # CR1 = PE | START
+    a.h(0x6001)
+    a.h(0x2178)  # DR = 0x3C << 1
+    a.h(0x6101)
+    a.ldr_label(1, "oled_cmds")
+    a.h(0x2200)
+    a.label("cmd_loop")
+    a.h(0x5C00 | (2 << 6) | (1 << 3) | 3)  # LDRB R3, [R1, R2]
+    a.h(0x2BFF)  # 0xFF sentinel end
+    a.b_cond(0, "cmd_done")
+    a.h(0x6103)  # STR R3, [R0, #0x10] (DR)
+    a.h(0x3201)
+    a.b("cmd_loop")
+    a.label("cmd_done")
+    a.movw(1, 0x0201)  # STOP
+    a.h(0x6001)
+
+    # I2C1: Tx #2 write 0x40 + 256 bytes page2..3 ("F407 M4" banner)
+    a.movw(1, 0x0101)  # START
+    a.h(0x6001)
+    a.h(0x2178)  # addr 0x3C<<1
+    a.h(0x6101)
+    a.h(0x2140)  # control 0x40 (GDDRAM data stream)
+    a.h(0x6101)
+    a.ldr_label(1, "oled_pixels")
+    a.h(0x2200)  # R2 = 0
+    a.movw(4, 256)
+    a.label("px_loop")
+    a.h(0x5C00 | (2 << 6) | (1 << 3) | 3)
+    a.h(0x6103)
+    a.h(0x3201)
+    a.h(0x42A2)  # CMP R2, R4
+    a.b_cond(1, "px_loop")
+    a.movw(1, 0x0201)  # STOP
+    a.h(0x6001)
+
+    # TIM2 @ 0x4000_0000: ARR=1000, CCER=1, CR1=1 (32-bit timer, channel=2)
+    a.mov32(0, 0x4000_0000)
+    a.movw(1, 1000)
+    a.h(0x62C1)  # STR R1, [R0, #0x2C] ARR
+    a.h(0x2101)
+    a.h(0x6201)  # STR R1, [R0, #0x20] CCER
+    a.h(0x6001)  # STR R1, [R0, #0x00] CR1
+
+    # Prepare ADC1 @ 0x4001_2000 (SQR3=0 -> PA0 / ADC1_IN0)
+    a.mov32(6, 0x4001_2000)
+    a.h(0x2100)
+    a.h(0x6371)  # STR R1, [R6, #0x34] SQR3 = 0
+
+    # Constants: R4 = LED bitmask (1..0x80), R7 = ADON | SWSTART (bit 30)
+    a.h(0x2401)
+    a.mov32(7, 0x4000_0001)
+
+    a.label("main_loop")
+    # Trigger F4 ADC1 conversion and read DR (+0x4C)
+    a.h(0x60B7)  # STR R7, [R6, #0x08] CR2 = ADON | SWSTART (bit 30)
+    a.h(0x6CF2)  # LDR R2, [R6, #0x4C] DR (0..4095)
+    # duty = (sample * 1000) / 4095 -> 0..1000 permille
+    a.movw(1, 1000)
+    a.h(0x434A)  # MULS R2, R1
+    a.movw(3, 4095)
+    # UDIV R2, R2, R3 -> 0xFBB2 F2F3
+    a.h(0xFBB2)
+    a.h(0xF2F3)
+    a.h(0x6342)  # STR R2, [R0, #0x34] TIM2->CCR1
+
+    # Active-low LED marquee on GPIOF PF0..PF7 via BSRR (+0x18)
+    # set high (off): (!led & 0xFF), reset low (on): (led << 16)
+    a.h(0x21FF)
+    a.h(0x4061)  # EORS R1, R4 -> (!led) & 0xFF
+    a.h(0x0423)  # LSLS R3, R4, #16
+    a.h(0x4319)  # ORRS R1, R3
+    a.h(0x61A9)  # STR R1, [R5, #0x18] GPIOF->BSRR
+
+    # Delay ~75k loop iterations so ADC slider changes reflect quickly per frame
+    a.mov32(3, 75_000)
+    a.label("f4_delay")
+    a.h(0x3B01)  # SUBS R3, #1
+    a.b_cond(1, "f4_delay")
+
+    # Rotate PF LED bitmask 0x01..0x80
+    a.h(0x0064)  # LSLS R4, R4, #1
+    a.h(0x21FF)
+    a.h(0x400C)  # ANDS R4, R1
+    a.b_cond(1, "main_loop")
+    a.h(0x2401)
+    a.b("main_loop")
+
+    oled_cmds = bytes([0x00, 0xAE, 0x20, 0x00, 0x21, 0, 127, 0x22, 2, 3, 0xAF, 0xFF])
+    oled_pixels = bytes(make_oled_banner_pages("F407 M4"))
+    return a.finalize([
+        ("banner_ok", b"STM32F407 M4 Ready!\r\n\x00"),
+        ("banner_err", b"STM32F407 SelfTest ERR!\r\n\x00"),
+        ("oled_cmds", oled_cmds),
+        ("oled_pixels", oled_pixels),
+    ])
+
+
 def main() -> None:
     write_outputs("stm32f030_blink_uart", build_stm32f030())
     write_outputs("stm32f103_bluepill_oled_pwm", build_stm32f103_oled_pwm())
+    write_outputs("stm32f407_explorer_demo", build_stm32f407_explorer())
     write_outputs("esp32c3_oled_rgb_adc", build_esp32c3_oled_rgb_adc())
 
 

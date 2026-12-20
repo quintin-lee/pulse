@@ -59,7 +59,7 @@ python3 examples/firmware/gen_marquee_uart.py
 
 ## Web / 桌面端内置示例固件 (`apps/web/src/examples/`)
 
-Web 与桌面应用工具栏的“选择示例固件 (22)”分组下拉菜单内置了 **22 个**可直接体验的示例：
+Web 与桌面应用工具栏的“选择示例固件 (23)”分组下拉菜单内置了 **23 个**可直接体验的示例：
 
 ### 8051 C 语言示例（19 个，含 `.ihx` 与 `.cdb` 源码调试映射）
 
@@ -71,7 +71,7 @@ Web 与桌面应用工具栏的“选择示例固件 (22)”分组下拉菜单�
 - **显示与电机**：`led_matrix_scroll.c`（8×8 点阵动态扫描滚动字幕 + 心跳动画，推荐板卡 `display-lab`）、`hc595_marquee.c`（74HC595 三线扩展 8 路流水灯，推荐板卡 `display-lab`）、`stepper_control.c`（28BYJ-48 + ULN2003 步进电机 8 拍正反转与调速，推荐板卡 `motor-lab`）、`rgb_motor_pwm.c`（软件 32 级 PWM 驱动 RGB 色环渐变 + 直流电机调速，推荐板卡 `motor-lab`）、`encoder_counter.c`（EC11 旋转编码器 INT0 正交计数与按压清零，推荐板卡 `motor-lab`）
 - **总线传感器**：`ds18b20_thermometer.c`（DS18B20 1-Wire 单总线温度计与 ROM/Scratchpad CRC8 校验，推荐板卡 `sensor-lab`）、`at24c02_boot_counter.c`（AT24C02 I2C EEPROM 开机计数持久化与页写校验，推荐板卡 `sensor-lab`）、`ds1302_clock.c`（DS1302 三线实时时钟突发读、RAM 计数与 12/24 小时制切换，推荐板卡 `sensor-lab`）
 
-### STM32 / ESP32-C3 32 位可执行示例（3 个，纯 Rust 浏览器直跑）
+### STM32 / ESP32-C3 32 位可执行示例（4 个，纯 Rust 浏览器直跑）
 
 由 `python3 examples/firmware/gen_multi_arch_examples.py` 生成 `.bin` 与 `.bin.hex`（配套 C 参考源码位于 `apps/web/src/examples/src/`），不依赖外部交叉编译器即可直接运行，并有集成测试 `crates/pulse51-core/tests/example_firmwares.rs` 端到端校验：
 
@@ -79,11 +79,13 @@ Web 与桌面应用工具栏的“选择示例固件 (22)”分组下拉菜单�
 |------|---------|---------|---------|
 | `stm32f030-blink-uart` | ARMv6-M (Cortex-M0) | `stm32f030-lab` | `USART1` 打印欢迎语 + `PA0..PA7` 循环流水灯 |
 | `stm32f103-bluepill-oled-pwm` | ARMv7-M (Cortex-M3) | `stm32f103-oled-lab` | `USART1` + `I2C1` SSD1306 显示 `STM32` + `TIM2` PWM 呼吸灯 + `PA` LED |
+| `stm32f407-explorer-demo` | ARMv7-M (Cortex-M4) | `stm32f407zet6-oled-lab` | `CPUID`/64KB CCM RAM 自检 + `USART1` + `I2C1` SSD1306 显示 `F407 M4` + `ADC1_IN0` (`SWSTART` bit 30) 调节 `TIM2` PWM + `GPIOF` 低电平流水灯 |
 | `esp32c3-oled-rgb-adc` | RISC-V RV32IMC | `esp32-c3-supermini` | `UART0` & `USB-JTAG` 输出 + `I2C0` SSD1306 + `ADC0` 滑块实时调节 `LEDC` RGB 亮度 |
 
 ## 多架构内核与桌面 QEMU Wi-Fi 示例
 
-- **`crates/pulse51-core/examples/multi_arch_demo.rs`**：无头运行 STM32F030 / STM32F103 / ESP32-C3 示例固件并解析 Wire v2 帧，运行方式：
+- **`examples/stm32f407/`**：独立可编译的 `arm-none-eabi-gcc` STM32F407ZET6 裸机工程（含 `stm32f407zet6.ld`、`main.c`、`Makefile`、`README.md`），演示 `.ccmram` 段、`CPUID`、`USART1`、`I2C1` SSD1306、`ADC1 -> TIM2` PWM 与 `GPIOF` 低电平流水灯。
+- **`crates/pulse51-core/examples/multi_arch_demo.rs`**：无头运行 STM32F030 / STM32F103 / STM32F407 / ESP32-C3 示例固件并解析 Wire v2 帧，运行方式：
   ```bash
   cargo run -p pulse51-core --example multi_arch_demo
   ```

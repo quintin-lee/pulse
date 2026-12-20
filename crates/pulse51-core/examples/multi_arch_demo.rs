@@ -46,9 +46,11 @@ fn run_demo(model_id: &str, bin: &[u8], base_addr: u32, adc_pin: Option<(u16, u1
 fn main() {
     let f0 = include_bytes!("../../../examples/firmware/stm32f030_blink_uart.bin");
     let f1 = include_bytes!("../../../examples/firmware/stm32f103_bluepill_oled_pwm.bin");
+    let f4 = include_bytes!("../../../examples/firmware/stm32f407_explorer_demo.bin");
     let c3 = include_bytes!("../../../examples/firmware/esp32c3_oled_rgb_adc.bin");
 
     run_demo("stm32f030", f0, 0x0800_0000, None);
     run_demo("stm32f103c8t6", f1, 0x0800_0000, None);
+    run_demo("stm32f407zet6", f4, 0x0800_0000, Some((0, 2475)));
     run_demo("esp32-c3", c3, 0x4200_0000, Some((0, 2475)));
 }
