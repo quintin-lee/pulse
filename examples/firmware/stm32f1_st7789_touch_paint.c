@@ -73,9 +73,17 @@ static const uint16_t PALETTE[6] = {
     0xFFFFu, /* White */
 };
 
-static void draw_palette(void) {
+static void draw_palette(uint16_t selected) {
     for (uint16_t i = 0; i < 6u; i++) {
-        tft_fill_rect((uint16_t)(i * 34u), 0u, 34u, 28u, PALETTE[i]);
+        uint16_t sx = (uint16_t)(i * 34u);
+        tft_fill_rect(sx, 0u, 34u, 28u, PALETTE[i]);
+        if (i == selected) {
+            uint16_t border = (i == 5u || i == 3u) ? 0x0000u : 0xFFFFu;
+            tft_fill_rect(sx, 0u, 34u, 3u, border);
+            tft_fill_rect(sx, 25u, 34u, 3u, border);
+            tft_fill_rect(sx, 0u, 3u, 28u, border);
+            tft_fill_rect((uint16_t)(sx + 31u), 0u, 3u, 28u, border);
+        }
     }
     /* Clear button on top-right (dark gray with red center dot) */
     tft_fill_rect(204u, 0u, 36u, 28u, 0x3186u);
@@ -124,13 +132,14 @@ int main(void) {
     tft_cmd(0x01); /* SWRESET */
     tft_cmd(0x11); /* SLPOUT */
     tft_cmd(0x3A); tft_data(0x55); /* RGB565 */
-    tft_cmd(0x21); /* INVON */
+    tft_cmd(0x20); /* INVOFF (true RGB colors) */
     tft_cmd(0x29); /* DISPON */
 
-    draw_palette();
+    uint16_t selected = 4u; /* Cyan */
+    uint16_t brush = PALETTE[selected];
+    draw_palette(selected);
     clear_canvas();
 
-    uint16_t brush = PALETTE[4]; /* Cyan */
     for (;;) {
         uint8_t fingers = 0;
         uint16_t tx = 0, ty = 0;
@@ -141,7 +150,11 @@ int main(void) {
                     clear_canvas();
                 } else {
                     uint16_t idx = (uint16_t)(tx / 34u);
-                    if (idx < 6u) brush = PALETTE[idx];
+                    if (idx < 6u && idx != selected) {
+                        selected = idx;
+                        brush = PALETTE[selected];
+                        draw_palette(selected);
+                    }
                 }
             } else {
                 uint16_t bx = tx >= 3u ? (uint16_t)(tx - 3u) : 0u;

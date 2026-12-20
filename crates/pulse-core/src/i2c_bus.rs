@@ -145,6 +145,8 @@ pub struct Cst816sSlave {
     pub pressed: bool,
     pub x: u16,
     pub y: u16,
+    /// 锁存尚未被固件读走的短点击，防止同帧内按下+抬起导致固件漏读
+    pending_tap: Option<(u16, u16)>,
     pub reg_ptr: u8,
 }
 
@@ -161,6 +163,7 @@ impl Cst816sSlave {
             pressed: false,
             x: 0,
             y: 0,
+            pending_tap: None,
             reg_ptr: 0x01,
         }
     }
@@ -170,9 +173,17 @@ impl Cst816sSlave {
     }
 
     pub fn set_touch(&mut self, pressed: bool, x: u16, y: u16) {
+        let cx = x & 0x0FFF;
+        let cy = y & 0x0FFF;
         self.pressed = pressed;
-        self.x = x & 0x0FFF;
-        self.y = y & 0x0FFF;
+        if pressed {
+            self.x = cx;
+            self.y = cy;
+            self.pending_tap = Some((cx, cy));
+        } else if self.pending_tap.is_none() {
+            self.x = cx;
+            self.y = cy;
+        }
     }
 
     pub fn write_byte(&mut self, byte: u8) {
@@ -180,20 +191,31 @@ impl Cst816sSlave {
     }
 
     pub fn read_byte(&mut self) -> u8 {
-        let val = match self.reg_ptr {
-            0x01 => u8::from(self.pressed) * 0x05,
-            0x02 => u8::from(self.pressed),
+        let (active, rx, ry) = if self.pressed {
+            (true, self.x, self.y)
+        } else if let Some((px, py)) = self.pending_tap {
+            (true, px, py)
+        } else {
+            (false, self.x, self.y)
+        };
+        let cur_reg = self.reg_ptr;
+        let val = match cur_reg {
+            0x01 => u8::from(active) * 0x05,
+            0x02 => u8::from(active),
             0x03 => {
-                let ev = if self.pressed { 0x00 } else { 0x40 };
-                ev | (((self.x >> 8) as u8) & 0x0F)
+                let ev = if active { 0x00 } else { 0x40 };
+                ev | (((rx >> 8) as u8) & 0x0F)
             }
-            0x04 => (self.x & 0xFF) as u8,
-            0x05 => ((self.y >> 8) as u8) & 0x0F,
-            0x06 => (self.y & 0xFF) as u8,
+            0x04 => (rx & 0xFF) as u8,
+            0x05 => ((ry >> 8) as u8) & 0x0F,
+            0x06 => (ry & 0xFF) as u8,
             0xA7 => 0xB5,
             _ => 0x00,
         };
-        self.reg_ptr = self.reg_ptr.wrapping_add(1);
+        if cur_reg == 0x06 && !self.pressed {
+            self.pending_tap = None;
+        }
+        self.reg_ptr = cur_reg.wrapping_add(1);
         val
     }
 }

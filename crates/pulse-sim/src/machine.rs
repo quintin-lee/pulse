@@ -865,15 +865,62 @@ L:Ldemo.worker$tmp$1_0$2:22
         let bg_rgb = [fb0[px_off], fb0[px_off + 1], fb0[px_off + 2]];
         assert_ne!(bg_rgb, [0, 255, 255], "initial canvas should not be cyan");
 
-        // 模拟按下 (120, 120)：固件启用了 INVON (0x21)，默认青色 (0x07FF) 反色为 (255, 0, 0)
+        // 模拟按下 (120, 120)：默认青色 (0x07FF -> RGB 0,255,255)
         let press_120 = ((1u32) << 24) | (120u32 << 12) | 120u32;
         sim.set_bus_device_param(0, "touch_packed", press_120 as f64);
         sim.run_frame(1_000_000);
+        sim.set_bus_device_param(0, "touch_packed", ((120u32 << 12) | 120u32) as f64);
         let fb1 = sim.tft_render_rgba().unwrap();
         assert_eq!(
             &fb1[px_off..px_off + 3],
+            &[0, 255, 255],
+            "touching (120,120) should paint cyan brush stroke"
+        );
+
+        // 模拟极速单击红色色块 (17, 14)（同一帧内按下立刻抬起，无间隔周期），验证 pending_tap 锁存生效
+        sim.set_bus_device_param(
+            0,
+            "touch_packed",
+            (((1u32) << 24) | (17u32 << 12) | 14u32) as f64,
+        );
+        sim.set_bus_device_param(0, "touch_packed", ((17u32 << 12) | 14u32) as f64);
+        sim.run_frame(1_000_000);
+        // 在画板 (140, 140) 画点，必须为纯红色 (255, 0, 0)
+        sim.set_bus_device_param(
+            0,
+            "touch_packed",
+            (((1u32) << 24) | (140u32 << 12) | 140u32) as f64,
+        );
+        sim.run_frame(1_000_000);
+        sim.set_bus_device_param(0, "touch_packed", ((140u32 << 12) | 140u32) as f64);
+        let fb_red = sim.tft_render_rgba().unwrap();
+        let px140 = (140 * 240 + 140) * 4;
+        assert_eq!(
+            &fb_red[px140..px140 + 3],
             &[255, 0, 0],
-            "touching (120,120) should paint brush stroke"
+            "fast tap on red swatch (17,14) must select pure red brush"
+        );
+
+        // 模拟极速单击绿色色块 (50, 14)，在画板 (160, 160) 画出纯绿色 (0, 255, 0)
+        sim.set_bus_device_param(
+            0,
+            "touch_packed",
+            (((1u32) << 24) | (50u32 << 12) | 14u32) as f64,
+        );
+        sim.set_bus_device_param(0, "touch_packed", ((50u32 << 12) | 14u32) as f64);
+        sim.run_frame(1_000_000);
+        sim.set_bus_device_param(
+            0,
+            "touch_packed",
+            (((1u32) << 24) | (160u32 << 12) | 160u32) as f64,
+        );
+        sim.run_frame(1_000_000);
+        let fb_green = sim.tft_render_rgba().unwrap();
+        let px160 = (160 * 240 + 160) * 4;
+        assert_eq!(
+            &fb_green[px160..px160 + 3],
+            &[0, 255, 0],
+            "fast tap on green swatch (50,14) must select pure green brush"
         );
 
         // 点击右上角清屏区 (220, 10)，画布应恢复背景色
