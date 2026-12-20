@@ -26,6 +26,7 @@ export interface TftLcdOptions {
   height?: number;
   round?: boolean;
   pinLabel?: string;
+  onTouch?: (pressed: boolean, x: number, y: number) => void;
 }
 
 export interface TftDirtyRect {
@@ -63,12 +64,15 @@ export class TftLcdDevice implements VirtualDevice {
   private lastDirty: TftDirtyRect | null = null;
   private frameVersion = 0;
   private hoverInfo: { px: number; py: number; rgb565: number; css: string } | null = null;
+  private touchPoint: { px: number; py: number } | null = null;
+  private readonly onTouch?: (pressed: boolean, x: number, y: number) => void;
 
   constructor(opts: TftLcdOptions) {
     this.id = opts.id;
     this.x = opts.x;
     this.y = opts.y;
     this.controller = opts.controller ?? "st7789";
+    this.onTouch = opts.onTouch;
     const preset = TFT_PRESETS[this.controller];
     this.pixelWidth = Math.max(16, opts.width ?? preset.width);
     this.pixelHeight = Math.max(16, opts.height ?? preset.height);
@@ -127,7 +131,24 @@ export class TftLcdDevice implements VirtualDevice {
     return { x: this.x + this.cardW - 40, y: this.y + 4, w: 32, h: 15 };
   }
 
-  /** 点击标题栏右侧 PNG 按钮导出当前屏幕截图 */
+  private mapCanvasToPixel(cx: number, cy: number): { px: number; py: number } | null {
+    const sx = this.x + 12;
+    const sy = this.y + 22;
+    if (cx < sx || cx >= sx + this.displayW || cy < sy || cy >= sy + this.displayH) {
+      return null;
+    }
+    const px = Math.min(
+      this.pixelWidth - 1,
+      Math.max(0, Math.floor(((cx - sx) / this.displayW) * this.pixelWidth)),
+    );
+    const py = Math.min(
+      this.pixelHeight - 1,
+      Math.max(0, Math.floor(((cy - sy) / this.displayH) * this.pixelHeight)),
+    );
+    return { px, py };
+  }
+
+  /** 点击标题栏右侧 PNG 按钮导出当前屏幕截图；点击屏幕区域上报 CST816S 触摸按下 */
   onPointerDown(cx: number, cy: number): boolean {
     const btn = this.getPngButtonRect();
     if (cx >= btn.x && cx <= btn.x + btn.w && cy >= btn.y && cy <= btn.y + btn.h) {
@@ -140,44 +161,57 @@ export class TftLcdDevice implements VirtualDevice {
       }
       return true;
     }
+    const hit = this.mapCanvasToPixel(cx, cy);
+    if (hit) {
+      this.touchPoint = hit;
+      this.onTouch?.(true, hit.px, hit.py);
+      return true;
+    }
     return false;
   }
 
-  /** 悬停屏幕区域实时采样像素坐标与 RGB565 色值 */
+  /** 抬起指针时上报触摸释放 */
+  onPointerUp(): boolean {
+    if (!this.touchPoint) return false;
+    const last = this.touchPoint;
+    this.touchPoint = null;
+    this.onTouch?.(false, last.px, last.py);
+    return true;
+  }
+
+  /** 悬停屏幕区域实时采样像素坐标与 RGB565 色值；按下拖动时连续上报触摸坐标 */
   onPointerMove(cx: number, cy: number): boolean {
-    const sx = this.x + 12;
-    const sy = this.y + 22;
-    if (
-      this.hasFrame &&
-      cx >= sx &&
-      cx < sx + this.displayW &&
-      cy >= sy &&
-      cy < sy + this.displayH
-    ) {
-      const px = Math.min(
-        this.pixelWidth - 1,
-        Math.max(0, Math.floor(((cx - sx) / this.displayW) * this.pixelWidth)),
-      );
-      const py = Math.min(
-        this.pixelHeight - 1,
-        Math.max(0, Math.floor(((cy - sy) / this.displayH) * this.pixelHeight)),
-      );
-      const s = this.samplePixel(px, py);
-      if (s) {
-        const next = {
-          px,
-          py,
-          rgb565: s.rgb565,
-          css: `rgb(${s.r},${s.g},${s.b})`,
-        };
-        const changed =
-          !this.hoverInfo ||
-          this.hoverInfo.px !== next.px ||
-          this.hoverInfo.py !== next.py ||
-          this.hoverInfo.rgb565 !== next.rgb565;
-        this.hoverInfo = next;
-        return changed;
+    const hit = this.mapCanvasToPixel(cx, cy);
+    if (hit) {
+      let changed = false;
+      if (this.touchPoint) {
+        if (this.touchPoint.px !== hit.px || this.touchPoint.py !== hit.py) {
+          this.touchPoint = hit;
+          this.onTouch?.(true, hit.px, hit.py);
+          changed = true;
+        }
       }
+      if (this.hasFrame) {
+        const s = this.samplePixel(hit.px, hit.py);
+        if (s) {
+          const next = {
+            px: hit.px,
+            py: hit.py,
+            rgb565: s.rgb565,
+            css: `rgb(${s.r},${s.g},${s.b})`,
+          };
+          if (
+            !this.hoverInfo ||
+            this.hoverInfo.px !== next.px ||
+            this.hoverInfo.py !== next.py ||
+            this.hoverInfo.rgb565 !== next.rgb565
+          ) {
+            this.hoverInfo = next;
+            changed = true;
+          }
+        }
+      }
+      return changed;
     }
     if (this.hoverInfo) {
       this.hoverInfo = null;
@@ -239,6 +273,7 @@ export class TftLcdDevice implements VirtualDevice {
     this.hasFrame = false;
     this.lastDirty = null;
     this.hoverInfo = null;
+    this.touchPoint = null;
     this.frameVersion++;
     if (this.offCtx) {
       this.offCtx.fillStyle = "#0a0e14";
@@ -318,6 +353,17 @@ export class TftLcdDevice implements VirtualDevice {
         sy + displayH / 2,
       );
       ctx.textAlign = "left";
+    }
+    if (this.touchPoint) {
+      const tx = sx + ((this.touchPoint.px + 0.5) / this.pixelWidth) * this.displayW;
+      const ty = sy + ((this.touchPoint.py + 0.5) / this.pixelHeight) * this.displayH;
+      ctx.strokeStyle = "#38bdf8";
+      ctx.fillStyle = "rgba(56, 189, 248, 0.28)";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(tx, ty, 7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
     }
     ctx.restore();
 

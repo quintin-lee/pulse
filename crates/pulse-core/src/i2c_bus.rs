@@ -129,17 +129,88 @@ impl Lm75Slave {
     }
 }
 
+/// CST816S I2C 电容触摸屏控制器（7-bit 地址默认 0x15）
+///
+/// 寄存器映射（支持从任意偏移连续读出）：
+/// - `0x01`: GestureID (0x00=无, 0x05=单指触控)
+/// - `0x02`: FingerNum (0 或 1)
+/// - `0x03`: EventFlag[7:6] (0=按下, 1=抬起) | XposH[3:0]
+/// - `0x04`: XposL[7:0]
+/// - `0x05`: YposH[3:0]
+/// - `0x06`: YposL[7:0]
+/// - `0xA7`: ChipID (`0xB5`)
+#[derive(Debug, Clone)]
+pub struct Cst816sSlave {
+    pub addr7: u8,
+    pub pressed: bool,
+    pub x: u16,
+    pub y: u16,
+    pub reg_ptr: u8,
+}
+
+impl Default for Cst816sSlave {
+    fn default() -> Self {
+        Self::new(0x15)
+    }
+}
+
+impl Cst816sSlave {
+    pub fn new(addr7: u8) -> Self {
+        Self {
+            addr7,
+            pressed: false,
+            x: 0,
+            y: 0,
+            reg_ptr: 0x01,
+        }
+    }
+
+    pub fn reset_protocol(&mut self) {
+        self.reg_ptr = 0x01;
+    }
+
+    pub fn set_touch(&mut self, pressed: bool, x: u16, y: u16) {
+        self.pressed = pressed;
+        self.x = x & 0x0FFF;
+        self.y = y & 0x0FFF;
+    }
+
+    pub fn write_byte(&mut self, byte: u8) {
+        self.reg_ptr = byte;
+    }
+
+    pub fn read_byte(&mut self) -> u8 {
+        let val = match self.reg_ptr {
+            0x01 => u8::from(self.pressed) * 0x05,
+            0x02 => u8::from(self.pressed),
+            0x03 => {
+                let ev = if self.pressed { 0x00 } else { 0x40 };
+                ev | (((self.x >> 8) as u8) & 0x0F)
+            }
+            0x04 => (self.x & 0xFF) as u8,
+            0x05 => ((self.y >> 8) as u8) & 0x0F,
+            0x06 => (self.y & 0xFF) as u8,
+            0xA7 => 0xB5,
+            _ => 0x00,
+        };
+        self.reg_ptr = self.reg_ptr.wrapping_add(1);
+        val
+    }
+}
+
 /// 32 位外设共享 I2C 从机总线
 #[derive(Debug, Clone, Default)]
 pub struct I2cSlaveBus {
     pub eeprom: At24c02Slave,
     pub temp_sensor: Lm75Slave,
+    pub touch: Cst816sSlave,
 }
 
 impl I2cSlaveBus {
     pub fn reset_protocol(&mut self) {
         self.eeprom.reset_protocol();
         self.temp_sensor.reset_protocol();
+        self.touch.reset_protocol();
     }
 
     pub fn begin_write(&mut self, addr7: u16) {
@@ -148,6 +219,8 @@ impl I2cSlaveBus {
             self.eeprom.begin_write();
         } else if a == self.temp_sensor.addr7 {
             self.temp_sensor.begin_write();
+        } else if a == self.touch.addr7 {
+            self.touch.reset_protocol();
         }
     }
 
@@ -157,6 +230,8 @@ impl I2cSlaveBus {
             self.eeprom.write_byte(byte);
         } else if a == self.temp_sensor.addr7 {
             self.temp_sensor.write_byte(byte);
+        } else if a == self.touch.addr7 {
+            self.touch.write_byte(byte);
         }
     }
 
@@ -175,6 +250,8 @@ impl I2cSlaveBus {
             self.eeprom.read_byte()
         } else if a == self.temp_sensor.addr7 {
             self.temp_sensor.read_byte()
+        } else if a == self.touch.addr7 {
+            self.touch.read_byte()
         } else {
             0xFF
         }
@@ -184,6 +261,13 @@ impl I2cSlaveBus {
         match key {
             "temp_mc" => self.temp_sensor.temp_mc = value.round() as i32,
             "clear" if value > 0.0 => self.eeprom.core.clear(),
+            "touch_packed" => {
+                let raw = value.max(0.0).round() as u32;
+                let pressed = ((raw >> 24) & 1) != 0;
+                let x = ((raw >> 12) & 0x0FFF) as u16;
+                let y = (raw & 0x0FFF) as u16;
+                self.touch.set_touch(pressed, x, y);
+            }
             _ => {}
         }
     }
@@ -191,8 +275,13 @@ impl I2cSlaveBus {
     pub fn state_summary(&self) -> String {
         let non_ff = self.eeprom.core.mem.iter().filter(|&&b| b != 0xFF).count();
         format!(
-            "temp_mc={};eeprom_non_ff={non_ff};at24_addr=0x{:02X};lm75_addr=0x{:02X}",
-            self.temp_sensor.temp_mc, self.eeprom.addr7, self.temp_sensor.addr7
+            "temp_mc={};eeprom_non_ff={non_ff};at24_addr=0x{:02X};lm75_addr=0x{:02X};touch={},({},{})",
+            self.temp_sensor.temp_mc,
+            self.eeprom.addr7,
+            self.temp_sensor.addr7,
+            u8::from(self.touch.pressed),
+            self.touch.x,
+            self.touch.y
         )
     }
 }
@@ -239,5 +328,33 @@ mod tests {
         let msb = bus.read_byte(0x48);
         let lsb = bus.read_byte(0x48);
         assert_eq!(((msb as u16) << 8) | (lsb as u16), 0xF580);
+    }
+
+    #[test]
+    fn cst816s_touch_readback_and_packed_param() {
+        let mut bus = I2cSlaveBus::default();
+        // pressed=1, x=180, y=210
+        let packed = (1u32 << 24) | (180u32 << 12) | 210u32;
+        bus.set_device_param("touch_packed", packed as f64);
+
+        bus.begin_write(0x15);
+        bus.write_byte(0x15, 0x01); // GestureID
+        bus.begin_read(0x15);
+        let gesture = bus.read_byte(0x15);
+        let fingers = bus.read_byte(0x15);
+        let xh = bus.read_byte(0x15);
+        let xl = bus.read_byte(0x15);
+        let yh = bus.read_byte(0x15);
+        let yl = bus.read_byte(0x15);
+
+        assert_eq!(gesture, 0x05);
+        assert_eq!(fingers, 1);
+        assert_eq!((((xh & 0x0F) as u16) << 8) | xl as u16, 180);
+        assert_eq!((((yh & 0x0F) as u16) << 8) | yl as u16, 210);
+
+        bus.begin_write(0x15);
+        bus.write_byte(0x15, 0xA7);
+        bus.begin_read(0x15);
+        assert_eq!(bus.read_byte(0x15), 0xB5);
     }
 }

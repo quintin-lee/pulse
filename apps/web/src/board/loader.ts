@@ -398,6 +398,10 @@ export function loadBoardFromConfig(
           height: dev.props?.height,
           round: dev.props?.round,
           pinLabel,
+          onTouch: (pressed, tx, ty) => {
+            const packed = ((pressed ? 1 : 0) << 24) | ((tx & 0xfff) << 12) | (ty & 0xfff);
+            backend.setBusDeviceParam?.(0, "touch_packed", packed);
+          },
         });
         if (!attachedTft && backend.attachTft) {
           attachedTft = tft;
@@ -534,6 +538,7 @@ export function loadBoardFromConfig(
     for (const pot of adcPots) {
       if (pot.onPointerUp()) dirty = true;
     }
+    if (attachedTft?.onPointerUp()) dirty = true;
     if (dirty) renderer.renderOnly();
   };
   const onWheel = (e: WheelEvent) => {

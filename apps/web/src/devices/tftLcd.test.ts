@@ -44,4 +44,28 @@ describe("TFT LCD device and schema", () => {
     expect(round.getLastDirtyRect()).toBeNull();
     expect(round.getFrameVersion()).toBe(2);
   });
+
+  it("reports normalized touch press, drag, and release coordinates", () => {
+    const events: Array<[boolean, number, number]> = [];
+    const tft = new TftLcdDevice({
+      id: "touch-tft",
+      x: 10,
+      y: 20,
+      controller: "st7789",
+      onTouch: (pressed, px, py) => events.push([pressed, px, py]),
+    });
+    // Screen starts at (10+12=22, 20+22=42), displayW=200, displayH=200
+    expect(tft.onPointerDown(122, 142)).toBe(true);
+    expect(tft.onPointerMove(172, 92)).toBe(true);
+    expect(tft.onPointerUp()).toBe(true);
+
+    expect(events.length).toBe(3);
+    expect(events[0][0]).toBe(true);
+    expect(events[0][1]).toBe(120);
+    expect(events[0][2]).toBe(120);
+    expect(events[1][0]).toBe(true);
+    expect(events[1][1]).toBe(180);
+    expect(events[1][2]).toBe(60);
+    expect(events[2][0]).toBe(false);
+  });
 });
