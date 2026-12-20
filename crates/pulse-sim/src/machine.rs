@@ -684,4 +684,125 @@ L:Ldemo.worker$tmp$1_0$2:22
         sim.select_mcu("stm32f407zet6").unwrap();
         assert_eq!(sim.clock_hz, None);
     }
+
+    #[test]
+    fn prebuilt_tft_example_binaries_render_expected_pixels() {
+        use pulse_core::display::{SpiTftBinding, TftController};
+
+        let fw_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .expect("repo root")
+            .join("examples/firmware");
+
+        let px = |rgba: &[u8], w: usize, x: usize, y: usize| -> [u8; 4] {
+            let o = (y * w + x) * 4;
+            [rgba[o], rgba[o + 1], rgba[o + 2], rgba[o + 3]]
+        };
+
+        // 1. STM32F103 + ST7789 8-color bars
+        {
+            let bin = std::fs::read(fw_dir.join("stm32_st7789_bars.bin")).unwrap();
+            let mut sim = Simulator::new();
+            sim.select_mcu("stm32f103c8t6").unwrap();
+            sim.load_firmware(FirmwareImage::RawBin {
+                data: &bin,
+                base_addr: 0x0800_0000,
+            })
+            .unwrap();
+            sim.attach_tft(SpiTftBinding::new(
+                1,
+                Some(4),
+                3,
+                Some(2),
+                Some(1),
+                TftController::St7789.default_config(),
+            ));
+            sim.run_frame(8_000_000);
+            let rgba = sim.tft_render_rgba().unwrap();
+            assert_eq!(px(&rgba, 240, 15, 120), [255, 0, 0, 255]);
+            assert_eq!(px(&rgba, 240, 105, 120), [0, 255, 0, 255]);
+            assert_eq!(px(&rgba, 240, 165, 120), [0, 0, 255, 255]);
+        }
+
+        // 2. STM32F407 + ILI9341 FSMC
+        {
+            let bin = std::fs::read(fw_dir.join("stm32f407_ili9341_fsmc.bin")).unwrap();
+            let mut sim = Simulator::new();
+            sim.select_mcu("stm32f407zet6").unwrap();
+            sim.load_firmware(FirmwareImage::RawBin {
+                data: &bin,
+                base_addr: 0x0800_0000,
+            })
+            .unwrap();
+            sim.attach_tft(SpiTftBinding::new(
+                0,
+                None,
+                0,
+                None,
+                None,
+                TftController::Ili9341.default_config(),
+            ));
+            sim.run_frame(8_000_000);
+            let rgba = sim.tft_render_rgba().unwrap();
+            assert_eq!(px(&rgba, 240, 30, 70), [255, 0, 0, 255]);
+            assert_eq!(px(&rgba, 240, 140, 70), [0, 255, 0, 255]);
+        }
+
+        // 3. STM32F030 + ST7735 gradient
+        {
+            let bin = std::fs::read(fw_dir.join("stm32f0_st7735_gradient.bin")).unwrap();
+            let mut sim = Simulator::new();
+            sim.select_mcu("stm32f030").unwrap();
+            sim.load_firmware(FirmwareImage::RawBin {
+                data: &bin,
+                base_addr: 0x0800_0000,
+            })
+            .unwrap();
+            sim.attach_tft(SpiTftBinding::new(
+                1,
+                Some(4),
+                3,
+                Some(2),
+                None,
+                TftController::St7735.default_config(),
+            ));
+            sim.run_frame(8_000_000);
+            let rgba = sim.tft_render_rgba().unwrap();
+            assert_eq!(px(&rgba, 128, 0, 0), [0, 0, 255, 255]);
+            assert_eq!(px(&rgba, 128, 127, 159), [255, 255, 0, 255]);
+        }
+
+        // 4. ESP32-C3 + GC9A01 round dial
+        {
+            let bin = std::fs::read(fw_dir.join("esp32c3_gc9a01_dial.bin")).unwrap();
+            let mut sim = Simulator::new();
+            sim.select_mcu("esp32-c3").unwrap();
+            sim.load_firmware(FirmwareImage::RawBin {
+                data: &bin,
+                base_addr: 0x4200_0000,
+            })
+            .unwrap();
+            sim.attach_tft(SpiTftBinding::new(
+                2,
+                Some(10),
+                2,
+                None,
+                None,
+                TftController::Gc9a01.default_config(),
+            ));
+            sim.run_frame(8_000_000);
+            let rgba = sim.tft_render_rgba().unwrap();
+            // Corner clipped transparent
+            assert_eq!(px(&rgba, 240, 0, 0)[3], 0);
+            // Center amber hub (0xFD20 -> R=255, G=165, B=0)
+            let center = px(&rgba, 240, 120, 120);
+            assert_eq!(center[0], 255);
+            assert!(center[1] > 150 && center[1] < 180);
+            assert_eq!(center[2], 0);
+            assert_eq!(center[3], 255);
+            // Cyan ring at r=100 (x=220, y=120) -> 0x07FF (0, 255, 255)
+            assert_eq!(px(&rgba, 240, 220, 120), [0, 255, 255, 255]);
+        }
+    }
 }
