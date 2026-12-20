@@ -2,7 +2,7 @@ CROSS_COMPILE ?= arm-none-eabi-
 CC            := $(CROSS_COMPILE)gcc
 OBJCOPY       := $(CROSS_COMPILE)objcopy
 
-CFLAGS  := -mcpu=cortex-m4 -mthumb -O1 -g -ffreestanding -fno-builtin -Wall -Wextra
+CFLAGS  := -mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 -mfloat-abi=hard -fno-math-errno -O1 -g -ffreestanding -fno-builtin -Wall -Wextra
 LDFLAGS := -T stm32f407zet6.ld -nostdlib -nostartfiles -Wl,--gc-sections
 
 BUILD_DIR := build

@@ -381,8 +381,15 @@ fn compile_with_arm_gcc(c_path: &str, profile: &McuProfile) -> Result<CompiledAr
     let elf_path = out_dir.join(format!("{stem}.elf"));
     std::fs::write(&ld_path, generate_arm_linker_script(profile))
         .map_err(|e| format!("写入链接脚本失败: {e}"))?;
-    std::fs::write(&startup_path, generate_arm_startup_c())
-        .map_err(|e| format!("写入启动文件失败: {e}"))?;
+    let startup_src = if profile.family == "STM32F4" {
+        generate_arm_startup_c().replace(
+            "  (void)main();",
+            "  (*(volatile uint32_t *)0xE000ED88u) |= (0xFu << 20); /* Enable CP10/CP11 FPU */\n  (void)main();",
+        )
+    } else {
+        generate_arm_startup_c().to_string()
+    };
+    std::fs::write(&startup_path, startup_src).map_err(|e| format!("写入启动文件失败: {e}"))?;
 
     let mcpu = match profile.family {
         "STM32F4" => "cortex-m4",
@@ -391,9 +398,11 @@ fn compile_with_arm_gcc(c_path: &str, profile: &McuProfile) -> Result<CompiledAr
     };
 
     let mut cmd = std::process::Command::new("arm-none-eabi-gcc");
+    cmd.args([&format!("-mcpu={mcpu}"), "-mthumb"]);
+    if profile.family == "STM32F4" {
+        cmd.args(["-mfpu=fpv4-sp-d16", "-mfloat-abi=hard"]);
+    }
     cmd.args([
-        &format!("-mcpu={mcpu}"),
-        "-mthumb",
         "-g",
         "-O1",
         "-ffreestanding",

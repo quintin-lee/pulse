@@ -64,12 +64,12 @@ pub static PROFILE_STM32F103C8T6: McuProfile = McuProfile {
 
 pub static PROFILE_STM32F407ZET6: McuProfile = McuProfile {
     id: "stm32f407zet6",
-    name: "STM32F407ZET6 (Cortex-M4)",
+    name: "STM32F407ZET6 (Cortex-M4F)",
     vendor: "STMicroelectronics",
     arch: McuArch::ArmCortexM,
     runtime_engine: RuntimeEngine::RustNative,
     family: "STM32F4",
-    description: "ARM Cortex-M4 (168MHz, 512KB Flash @ 0x08000000, 128KB SRAM @ 0x20000000, 64KB CCM @ 0x10000000, Thumb-2, GPIOA-I/USART1-2/TIM2-3/I2C1/SPI1/ADC1/EXTI; 无 FPU)",
+    description: "ARM Cortex-M4F (168MHz, 512KB Flash @ 0x08000000, 128KB SRAM @ 0x20000000, 64KB CCM @ 0x10000000, Thumb-2, FPv4-SP 单精度 FPU, GPIOA-I/USART1-2/TIM2-3/I2C1/SPI1/ADC1/EXTI)",
     default_clock_hz: 168_000_000,
     clock_mode: ClockMode::T1,
     flash_base: 0x0800_0000,

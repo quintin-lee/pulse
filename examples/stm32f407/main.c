@@ -16,6 +16,7 @@ extern uint32_t _sbss;
 extern uint32_t _ebss;
 
 #define SCB_CPUID     (*(volatile uint32_t *)0xE000ED00u)
+#define SCB_CPACR     (*(volatile uint32_t *)0xE000ED88u)
 #define RCC_AHB1ENR   (*(volatile uint32_t *)0x40023830u)
 #define RCC_APB1ENR   (*(volatile uint32_t *)0x40023840u)
 #define RCC_APB2ENR   (*(volatile uint32_t *)0x40023844u)
@@ -69,6 +70,9 @@ void Reset_Handler(void) {
     while (dst < &_ebss) {
         *dst++ = 0u;
     }
+    /* Enable Cortex-M4F FPv4-SP coprocessors (CP10 and CP11 full access) */
+    SCB_CPACR |= (0xFu << 20);
+    __asm volatile("dsb\nisb");
     (void)main();
     while (1) {}
 }
@@ -157,6 +161,10 @@ static uint32_t adc1_read_ch0(void) {
 int main(void) {
     ccm_scratch = CCM_MAGIC;
     uint32_t cpuid = SCB_CPUID;
+    volatile float f_a = 2.0f;
+    volatile float f_b = 1.5f;
+    float f_res = __builtin_sqrtf(f_a * f_a) * f_b + 0.5f; /* 2.0 * 1.5 + 0.5 = 3.5 -> *10 = 35 */
+    uint32_t fpu_check = (uint32_t)(f_res * 10.0f);
 
     RCC_AHB1ENR |= (1u << 0) | (1u << 1) | (1u << 5); /* GPIOA | GPIOB | GPIOF */
     RCC_APB1ENR |= (1u << 0) | (1u << 21);            /* TIM2 | I2C1 */
@@ -170,6 +178,8 @@ int main(void) {
     uart_put_hex32(cpuid);
     uart_puts(" CCM=");
     uart_put_hex32(ccm_scratch);
+    uart_puts(" FPU=");
+    uart_put_hex32(fpu_check);
     uart_puts("\r\n");
 
     static const uint8_t init_cmds[] = {0xAE, 0x20, 0x00, 0x21, 0, 127, 0x22, 2, 3, 0xAF};
@@ -183,7 +193,8 @@ int main(void) {
     uint32_t led = 1u;
     while (1) {
         uint32_t sample = adc1_read_ch0();
-        TIM2_CCR1 = (sample * 1000u) / 4095u;
+        float duty_f = ((float)sample * 1000.0f) / 4095.0f;
+        TIM2_CCR1 = (uint32_t)duty_f;
         GPIOF_BSRR = ((led ^ 0xFFu) & 0xFFu) | (led << 16);
 
         for (volatile uint32_t d = 0; d < 75000u; d++) {}

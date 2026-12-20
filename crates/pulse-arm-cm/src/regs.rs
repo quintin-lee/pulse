@@ -17,6 +17,10 @@ pub struct ArmRegs {
     pub in_handler: bool,
     /// Cortex-M3 IT[7:0] 状态（bits[7:5]=base_cond_hi3, bits[4:0]=cond0+mask）
     pub it_state: u8,
+    /// Cortex-M4F FPv4-SP 单精度浮点寄存器 S0..S31（按 IEEE 754 bit pattern 存储；D0..D15 对应成对偶奇 S 寄存器）
+    pub s: [u32; 32],
+    /// Cortex-M4F 浮点状态与控制寄存器 FPSCR
+    pub fpscr: u32,
 }
 
 impl ArmRegs {
@@ -32,6 +36,8 @@ impl ArmRegs {
             control: 0,
             in_handler: false,
             it_state: 0,
+            s: [0; 32],
+            fpscr: 0,
         }
     }
 

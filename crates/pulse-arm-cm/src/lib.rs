@@ -1,5 +1,6 @@
 pub mod cpu;
 pub mod disasm;
+pub mod fpu;
 pub mod periph;
 pub mod profiles;
 pub mod regs;
@@ -1462,5 +1463,154 @@ mod tests {
         assert!(mcu.regs.in_handler, "SysTick must run after CPSIE i");
         assert_eq!(mcu.regs.current_exception(), 15);
         assert_eq!(mcu.regs.reg(1), 0x99);
+    }
+
+    #[test]
+    fn cortex_m4f_fpv4_sp_exec_disasm_and_exception_frame() {
+        let profile = find_arm_cm_profile("stm32f407zet6").unwrap();
+        let mut mcu = ArmCmMcu::with_profile(profile);
+
+        // MVFR0/MVFR1 & FPCCR reset values
+        assert_eq!(mcu.bus_read32(0xE000_EF34), 0xC000_0000); // FPCCR: ASPEN | LSPEN
+        assert_eq!(mcu.bus_read32(0xE000_EF40), 0x1011_0021); // MVFR0: FPv4-SP
+        assert_eq!(mcu.bus_read32(0xE000_EF44), 0x1100_0011); // MVFR1: FMA + FtZ
+
+        // CPACR disabled -> executing VMOV.F32 S0, #1.0 faults
+        let mut disabled_code = Vec::new();
+        emit16(&mut disabled_code, 0xEEB7); // VMOV.F32 S0, #1.0 (0x70)
+        emit16(&mut disabled_code, 0x0A00);
+        emit16(&mut disabled_code, 0xE7FE);
+        let bin0 = make_image(
+            0x0800_0100,
+            0x0800_0100,
+            0x0800_0100,
+            0x0800_0100,
+            &disabled_code,
+        );
+        mcu.load_firmware(FirmwareImage::RawBin {
+            data: &bin0,
+            base_addr: 0x0800_0000,
+        })
+        .unwrap();
+        mcu.run_cycles(5);
+        assert_eq!(mcu.faulted, Some(0x0800_0100));
+
+        // Enable CP10/CP11 and run FPv4-SP ops + exception frame test
+        let mut code = Vec::new();
+        // VMOV.F32 S0, #2.0 (imm8=0x00)
+        emit16(&mut code, 0xEEB0);
+        emit16(&mut code, 0x0A00);
+        // VMOV.F32 S1, #1.5 (imm8=0x78)
+        emit16(&mut code, 0xEEF7);
+        emit16(&mut code, 0x0A08);
+        // VADD.F32 S2, S0, S1  => 3.5
+        emit16(&mut code, 0xEE30);
+        emit16(&mut code, 0x1A20);
+        // VMUL.F32 S3, S2, S0  => 7.0
+        emit16(&mut code, 0xEE61);
+        emit16(&mut code, 0x1A00);
+        // VDIV.F32 S4, S3, S0  => 3.5
+        emit16(&mut code, 0xEE81);
+        emit16(&mut code, 0x2A80);
+        // VFMA.F32 S4, S0, S1  => 3.5 + 2.0 * 1.5 = 6.5
+        emit16(&mut code, 0xEEA0);
+        emit16(&mut code, 0x2A20);
+        // VMOV.F32 S5, #4.0 (imm8=0x10) -> VSQRT.F32 S5, S5 => 2.0
+        emit16(&mut code, 0xEEF1);
+        emit16(&mut code, 0x2A00);
+        emit16(&mut code, 0xEEF1);
+        emit16(&mut code, 0x2AE2);
+        // VNEG.F32 S6, S4 => -6.5; VABS.F32 S7, S6 => 6.5
+        emit16(&mut code, 0xEEB1);
+        emit16(&mut code, 0x3A42);
+        emit16(&mut code, 0xEEF0);
+        emit16(&mut code, 0x3AC3);
+        // VCMP.F32 S7, S4 (equal => FPSCR Z=1, C=1); VMRS APSR_nzcv, FPSCR
+        emit16(&mut code, 0xEEF4);
+        emit16(&mut code, 0x3A42);
+        emit16(&mut code, 0xEEF1);
+        emit16(&mut code, 0xFA10);
+        // VCVT.S32.F32 S8, S4 => 6; VMOV R0, S8
+        emit16(&mut code, 0xEEBD);
+        emit16(&mut code, 0x4AC2);
+        emit16(&mut code, 0xEE14);
+        emit16(&mut code, 0x0A10);
+        // VPUSH {S0-S1}; SUB SP, #4; VSTR S4, [SP, #0]; VLDR S9, [SP, #0]; ADD SP, #4; VPOP {S0-S1}
+        emit16(&mut code, 0xED2D);
+        emit16(&mut code, 0x0A02);
+        emit16(&mut code, 0xB081);
+        emit16(&mut code, 0xED8D);
+        emit16(&mut code, 0x2A00);
+        emit16(&mut code, 0xEDDD); // VLDR S9, [SP, #0]
+        emit16(&mut code, 0x4A00);
+        emit16(&mut code, 0xB001);
+        emit16(&mut code, 0xECBD); // VPOP {S0-S1}
+        emit16(&mut code, 0x0A02);
+        // Loop forever after completing sequence
+        emit16(&mut code, 0xE7FE);
+
+        let mut bin = make_image(0x0800_0100, 0x0800_0100, 0x0800_0100, 0x0800_0100, &code);
+        // Install IRQ 0 handler at 0x0800_0200: clobber S0 and return via BX LR (EXC_RETURN 0xFFFF_FFE9)
+        bin[16 * 4..16 * 4 + 4].copy_from_slice(&0x0800_0201u32.to_le_bytes());
+        let isr = [
+            0xEEF7u16, 0x0A08, // VMOV.F32 S0, #1.5 (clobber main thread's S0)
+            0x4770, // BX LR
+        ];
+        for (i, hw) in isr.iter().enumerate() {
+            bin[0x200 + i * 2..0x200 + i * 2 + 2].copy_from_slice(&hw.to_le_bytes());
+        }
+
+        mcu.load_firmware(FirmwareImage::RawBin {
+            data: &bin,
+            base_addr: 0x0800_0000,
+        })
+        .unwrap();
+        mcu.bus_write32(0xE000_ED88, 0x00F0_0000); // enable CP10/CP11
+        mcu.run_cycles(80);
+        assert_eq!(mcu.faulted, None);
+        assert_eq!(f32::from_bits(mcu.regs.s[0]), 2.0);
+        assert_eq!(f32::from_bits(mcu.regs.s[1]), 1.5);
+        assert_eq!(f32::from_bits(mcu.regs.s[2]), 3.5);
+        assert_eq!(f32::from_bits(mcu.regs.s[3]), 7.0);
+        assert_eq!(f32::from_bits(mcu.regs.s[4]), 6.5);
+        assert_eq!(f32::from_bits(mcu.regs.s[5]), 2.0);
+        assert_eq!(f32::from_bits(mcu.regs.s[6]), -6.5);
+        assert_eq!(f32::from_bits(mcu.regs.s[7]), 6.5);
+        assert_eq!(f32::from_bits(mcu.regs.s[9]), 6.5);
+        assert_eq!(mcu.regs.reg(0), 6);
+        assert!(mcu.regs.flag_z() && mcu.regs.flag_c());
+        assert_ne!(mcu.regs.control & 0x04, 0); // FPCA set
+
+        // Verify disassembler recognizes FPv4-SP instructions
+        let dis = |w1: u16, w2: u16| {
+            let mem = [
+                (w1 & 0xFF) as u8,
+                (w1 >> 8) as u8,
+                (w2 & 0xFF) as u8,
+                (w2 >> 8) as u8,
+            ];
+            let r16 = |a: u32| u16::from_le_bytes([mem[a as usize], mem[a as usize + 1]]);
+            crate::disasm::disasm_thumb_at(0, &r16)
+        };
+        assert_eq!(dis(0xEE30, 0x1A20).mnemonic, "VADD.F32");
+        assert_eq!(dis(0xEE61, 0x1A00).mnemonic, "VMUL.F32");
+        assert_eq!(dis(0xEEF1, 0x2AE2).mnemonic, "VSQRT.F32");
+        assert_eq!(dis(0xED2D, 0x0A02).mnemonic, "VPUSH");
+        assert_eq!(dis(0xED8D, 0x2A00).mnemonic, "VSTR");
+        assert_eq!(dis(0xEEF1, 0xFA10).mnemonic, "VMRS");
+
+        // Trigger IRQ 0 while FPCA == 1 -> must push 104-byte extended frame and restore S0 on return
+        let sp_before = mcu.regs.sp();
+        mcu.regs.s[0] = 42.25f32.to_bits();
+        mcu.bus_write32(0xE000_E100, 1); // ISER0
+        mcu.bus_write32(0xE000_E200, 1); // ISPR0
+        mcu.run_cycles(1);
+        assert_eq!(mcu.regs.r[14], 0xFFFF_FFE9); // EXC_RETURN with FP bit cleared
+        assert_eq!(mcu.regs.sp(), sp_before.wrapping_sub(104) & !0x07);
+        assert_eq!(mcu.periph.scb.fpcar, mcu.regs.sp().wrapping_add(32));
+        mcu.run_cycles(10);
+        assert_eq!(f32::from_bits(mcu.regs.s[0]), 42.25);
+        assert_eq!(mcu.regs.sp(), sp_before);
+        assert_ne!(mcu.regs.control & 0x04, 0);
     }
 }

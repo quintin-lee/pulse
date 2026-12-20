@@ -1,6 +1,6 @@
 # STM32F407ZET6 Explorer Bare-Metal Example
 
-This directory provides a minimal, self-contained `arm-none-eabi-gcc` project targeting Pulse51's `stm32f407zet6` (Cortex-M4, 168 MHz, 512 KB Flash, 128 KB SRAM, 64 KB CCM RAM) profile.
+This directory provides a minimal, self-contained `arm-none-eabi-gcc` project targeting Pulse51's `stm32f407zet6` (Cortex-M4F, FPv4-SP single-precision FPU, 168 MHz, 512 KB Flash, 128 KB SRAM, 64 KB CCM RAM) profile.
 
 ## Board Presets (Web / Desktop)
 
@@ -11,7 +11,7 @@ This directory provides a minimal, self-contained `arm-none-eabi-gcc` project ta
 
 ## What the Firmware Demonstrates
 
-1. **Cortex-M4 `CPUID` & 64 KB CCM RAM**: Writes/reads `ccm_scratch` in `.ccmram` (`0x1000_0000`) and reads `SCB->CPUID` (`0x410FC241`).
+1. **Cortex-M4F `CPUID`, FPv4-SP FPU & 64 KB CCM RAM**: Enables `CPACR` (`CP10`/`CP11`), executes hardware single-precision `float` ops (`sqrtf`, multiply-add, `vcvt`), writes/reads `ccm_scratch` in `.ccmram` (`0x1000_0000`), and reads `SCB->CPUID` (`0x410FC241`).
 2. **AHB1 / APB1 / APB2 Clock Enable**: Configures STM32F4 `RCC` (`0x4002_3800`) to enable `GPIOA`/`GPIOB`/`GPIOF`, `TIM2`/`I2C1`, and `USART1`/`ADC1`.
 3. **`USART1` (`0x4001_1000`)**: Prints `CPUID` and `CCM` verification values.
 4. **`I2C1` (`0x4000_5400`)**: Initializes SSD1306 (`0x3C`) and draws the `"F407 M4"` banner on pages 2–3.

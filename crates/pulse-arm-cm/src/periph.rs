@@ -248,6 +248,9 @@ pub struct Scb {
     pub shpr2: u32,
     pub shpr3: u32,
     pub cpacr: u32,
+    pub fpccr: u32,
+    pub fpcar: u32,
+    pub fpdscr: u32,
     pub sysreset_requested: bool,
 }
 
@@ -257,6 +260,11 @@ impl Scb {
             Stm32Variant::F0 => 0x410C_C200, // Cortex-M0 r0p0
             Stm32Variant::F1 => 0x411F_C231, // Cortex-M3 r1p1
             Stm32Variant::F4 => 0x410F_C241, // Cortex-M4 r0p1
+        };
+        let fpccr = if variant == Stm32Variant::F4 {
+            0xC000_0000 // ASPEN | LSPEN
+        } else {
+            0
         };
         Self {
             variant,
@@ -270,7 +278,41 @@ impl Scb {
             shpr2: 0,
             shpr3: 0,
             cpacr: 0,
+            fpccr,
+            fpcar: 0,
+            fpdscr: 0,
             sysreset_requested: false,
+        }
+    }
+
+    #[inline(always)]
+    pub fn fpu_enabled(&self) -> bool {
+        self.variant == Stm32Variant::F4 && ((self.cpacr >> 20) & 0x0F) == 0x0F
+    }
+
+    pub fn read_fpu_sysreg(&self, off: u32) -> u32 {
+        if self.variant != Stm32Variant::F4 {
+            return 0;
+        }
+        match off {
+            0x04 => self.fpccr,
+            0x08 => self.fpcar,
+            0x0C => self.fpdscr,
+            0x10 => 0x1011_0021, // MVFR0: FPv4-SP single-precision + sqrt + divide
+            0x14 => 0x1100_0011, // MVFR1: FtZ, DNaN, FP fused MAC, HPFP
+            _ => 0,
+        }
+    }
+
+    pub fn write_fpu_sysreg(&mut self, off: u32, val: u32) {
+        if self.variant != Stm32Variant::F4 {
+            return;
+        }
+        match off {
+            0x04 => self.fpccr = val & 0xC000_01FF,
+            0x08 => self.fpcar = val & !0x07,
+            0x0C => self.fpdscr = val & 0x07C0_0000,
+            _ => {}
         }
     }
 
@@ -2136,6 +2178,7 @@ impl Stm32Peripherals {
                 0xE000_E010..=0xE000_E01F => self.systick.peek32(addr - 0xE000_E010),
                 0xE000_E100..=0xE000_E4FF => self.nvic.read32(addr - 0xE000_E100),
                 0xE000_ED00..=0xE000_ED8F => self.scb.read32(addr - 0xE000_ED00),
+                0xE000_EF30..=0xE000_EF4F => self.scb.read_fpu_sysreg(addr - 0xE000_EF30),
                 0x4002_0000..=0x4002_23FF => {
                     let bank = ((addr - 0x4002_0000) / 0x400) as usize;
                     let off = (addr - 0x4002_0000) % 0x400;
@@ -2207,6 +2250,7 @@ impl Stm32Peripherals {
                 }
                 0xE000_E100..=0xE000_E4FF => self.nvic.read32(addr - 0xE000_E100),
                 0xE000_ED00..=0xE000_ED8F => self.scb.read32(addr - 0xE000_ED00),
+                0xE000_EF30..=0xE000_EF4F => self.scb.read_fpu_sysreg(addr - 0xE000_EF30),
                 0x4002_0000..=0x4002_23FF => {
                     let bank = ((addr - 0x4002_0000) / 0x400) as usize;
                     let off = (addr - 0x4002_0000) % 0x400;
@@ -2299,6 +2343,7 @@ impl Stm32Peripherals {
                 }
                 0xE000_E100..=0xE000_E4FF => self.nvic.write32(addr - 0xE000_E100, val),
                 0xE000_ED00..=0xE000_ED8F => self.scb.write32(addr - 0xE000_ED00, val),
+                0xE000_EF30..=0xE000_EF4F => self.scb.write_fpu_sysreg(addr - 0xE000_EF30, val),
                 0x4002_0000..=0x4002_23FF => {
                     let bank = ((addr - 0x4002_0000) / 0x400) as usize;
                     let off = (addr - 0x4002_0000) % 0x400;

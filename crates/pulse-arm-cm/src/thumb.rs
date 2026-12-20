@@ -1,7 +1,7 @@
 use crate::cpu::ArmCmMcu;
 use crate::regs::{add_with_carry, XPSR_T};
 
-const EXC_BASE_RETURN: u32 = 0xFFFF_FFF0;
+const EXC_BASE_RETURN: u32 = 0xFFFF_FFE0;
 
 pub fn check_and_enter_exception(mcu: &mut ArmCmMcu) -> bool {
     let icsr = mcu.periph.scb.icsr;
@@ -97,13 +97,21 @@ pub fn enter_exception(mcu: &mut ArmCmMcu, exc: u16) {
         _ => {}
     }
 
-    let frame_sp = mcu.regs.sp().wrapping_sub(32) & !0x07;
-    let exc_return = if mcu.regs.in_handler {
+    let has_fp_frame =
+        mcu.periph.variant == crate::periph::Stm32Variant::F4 && (mcu.regs.control & 0x04) != 0;
+    let frame_size = if has_fp_frame { 104u32 } else { 32u32 };
+    let frame_sp = mcu.regs.sp().wrapping_sub(frame_size) & !0x07;
+    let base_exc_return = if mcu.regs.in_handler {
         0xFFFF_FFF1u32
     } else if mcu.regs.using_psp() {
         0xFFFF_FFFDu32
     } else {
         0xFFFF_FFF9u32
+    };
+    let exc_return = if has_fp_frame {
+        base_exc_return & !0x10
+    } else {
+        base_exc_return
     };
     mcu.regs.set_sp(frame_sp);
 
@@ -117,6 +125,16 @@ pub fn enter_exception(mcu: &mut ArmCmMcu, exc: u16) {
     mcu.bus_write32(frame_sp.wrapping_add(20), mcu.regs.r[14]);
     mcu.bus_write32(frame_sp.wrapping_add(24), ret_pc);
     mcu.bus_write32(frame_sp.wrapping_add(28), xpsr);
+    if has_fp_frame {
+        let fp_base = frame_sp.wrapping_add(32);
+        for i in 0..16u32 {
+            mcu.bus_write32(fp_base.wrapping_add(i * 4), mcu.regs.s[i as usize]);
+        }
+        mcu.bus_write32(fp_base.wrapping_add(64), mcu.regs.fpscr);
+        mcu.bus_write32(fp_base.wrapping_add(68), 0);
+        mcu.periph.scb.fpcar = fp_base;
+        mcu.regs.control &= !0x04;
+    }
 
     mcu.regs.r[14] = exc_return;
     mcu.regs.in_handler = true;
@@ -144,6 +162,8 @@ fn return_from_exception(mcu: &mut ArmCmMcu, exc_return: u32) {
         mcu.regs.control &= !0x02;
     }
 
+    let has_fp_frame =
+        mcu.periph.variant == crate::periph::Stm32Variant::F4 && (exc_return & 0x10) == 0;
     let frame_sp = mcu.regs.sp();
     mcu.regs.r[0] = mcu.bus_read32(frame_sp);
     mcu.regs.r[1] = mcu.bus_read32(frame_sp.wrapping_add(4));
@@ -153,7 +173,18 @@ fn return_from_exception(mcu: &mut ArmCmMcu, exc_return: u32) {
     mcu.regs.r[14] = mcu.bus_read32(frame_sp.wrapping_add(20));
     let ret_pc = mcu.bus_read32(frame_sp.wrapping_add(24));
     let xpsr = mcu.bus_read32(frame_sp.wrapping_add(28));
-    mcu.regs.set_sp(frame_sp.wrapping_add(32));
+    if has_fp_frame {
+        let fp_base = frame_sp.wrapping_add(32);
+        for i in 0..16u32 {
+            mcu.regs.s[i as usize] = mcu.bus_read32(fp_base.wrapping_add(i * 4));
+        }
+        mcu.regs.fpscr = mcu.bus_read32(fp_base.wrapping_add(64));
+        mcu.regs.control |= 0x04;
+        mcu.regs.set_sp(frame_sp.wrapping_add(104));
+    } else {
+        mcu.regs.control &= !0x04;
+        mcu.regs.set_sp(frame_sp.wrapping_add(32));
+    }
     mcu.regs.set_pc(ret_pc);
     mcu.regs.set_xpsr_preserving_t(xpsr);
     if !mcu.regs.in_handler {
@@ -759,6 +790,11 @@ fn exec_ldm_stm_bcond(mcu: &mut ArmCmMcu, pc: u32, hw1: u16) -> u8 {
 }
 
 fn exec_thumb32(mcu: &mut ArmCmMcu, pc: u32, hw1: u16, hw2: u16) -> u8 {
+    // Cortex-M4F FPv4-SP coprocessor instructions (CP10/CP11)
+    if let Some(cycles) = crate::fpu::try_exec_vfp(mcu, pc, hw1, hw2) {
+        return cycles;
+    }
+
     // BL
     if (hw1 & 0xF800) == 0xF000 && (hw2 & 0xD000) == 0xD000 {
         let s = ((hw1 >> 10) & 1) as i32;
@@ -791,7 +827,7 @@ fn exec_thumb32(mcu: &mut ArmCmMcu, pc: u32, hw1: u16, hw2: u16) -> u8 {
             16 => mcu.regs.primask & 1,
             17 | 18 => mcu.regs.basepri & 0xF0,
             19 => mcu.regs.faultmask & 1,
-            20 => mcu.regs.control & 0x02,
+            20 => mcu.regs.control & 0x06,
             _ => 0,
         };
         mcu.regs.set_reg(rd, val);
@@ -829,7 +865,12 @@ fn exec_thumb32(mcu: &mut ArmCmMcu, pc: u32, hw1: u16, hw2: u16) -> u8 {
             }
             19 => mcu.regs.faultmask = val & 1,
             20 if !mcu.regs.in_handler => {
-                mcu.regs.control = val & 0x02;
+                let fp_mask = if mcu.periph.variant == crate::periph::Stm32Variant::F4 {
+                    0x06
+                } else {
+                    0x02
+                };
+                mcu.regs.control = val & fp_mask;
                 mcu.regs.r[13] = mcu.regs.sp();
             }
             _ => {}

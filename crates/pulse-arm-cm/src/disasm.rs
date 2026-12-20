@@ -622,6 +622,9 @@ pub fn disasm_thumb_at<F: Fn(u32) -> u16>(addr: u32, read16: &F) -> DisasmRow {
                 target: None,
             };
         }
+        if let Some(row) = crate::fpu::disasm_vfp(addr, hw1, hw2, bytes) {
+            return row;
+        }
         return DisasmRow {
             addr,
             len: 4,
