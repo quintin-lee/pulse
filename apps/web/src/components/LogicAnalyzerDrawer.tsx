@@ -5,6 +5,13 @@ import { extractBoardPinMap } from "../board/pinMap";
 import { parsePin, type BoardConfig } from "../board/schema";
 import type { LogicCaptureBuffer } from "../devices/logicCapture";
 import {
+  decodeI2cFrames,
+  decodeSpiFrames,
+  decodeUartFrames,
+  exportLogicVcd,
+  type DecodedProtocolItem,
+} from "../devices/logicProtocolDecoder";
+import {
   WAVEFORM_GUTTER_W as GUTTER_W,
   WAVEFORM_RULER_H as RULER_H,
   fmtDuration,
@@ -119,6 +126,8 @@ export default function LogicAnalyzerDrawer({
   const [hoverX, setHoverX] = useState<number | null>(null);
   const [canvasSize, setCanvasSize] = useState({ w: 600, h: 160 });
   const [localTick, setLocalTick] = useState(0);
+  const [protoMode, setProtoMode] = useState<"none" | "uart" | "i2c" | "spi">("none");
+  const [uartBaud, setUartBaud] = useState(115200);
 
   const panRef = useRef<{ startX: number; startOffset: number; moved: boolean } | null>(null);
 
@@ -171,6 +180,40 @@ export default function LogicAnalyzerDrawer({
 
   const endCycle = Math.max(windowCycles, capture.latestCycle - viewEndOffset);
   const startCycle = Math.max(0, endCycle - windowCycles);
+
+  const decodedItems = useMemo<DecodedProtocolItem[]>(() => {
+    if (protoMode === "none" || channels.length === 0) return [];
+    if (protoMode === "uart") {
+      return decodeUartFrames(
+        capture,
+        channels[0].pinId,
+        uartBaud,
+        clockHz,
+        cyclesPerMachine,
+        startCycle,
+        endCycle,
+      );
+    }
+    if (protoMode === "i2c" && channels.length >= 2) {
+      return decodeI2cFrames(capture, channels[0].pinId, channels[1].pinId, startCycle, endCycle);
+    }
+    if (protoMode === "spi" && channels.length >= 2) {
+      const csPin = channels.length >= 3 ? channels[2].pinId : null;
+      return decodeSpiFrames(capture, channels[0].pinId, channels[1].pinId, csPin, startCycle, endCycle);
+    }
+    return [];
+  }, [protoMode, channels, uartBaud, clockHz, cyclesPerMachine, startCycle, endCycle, revision, localTick, capture]);
+
+  const handleExportVcd = () => {
+    const vcd = exportLogicVcd(capture, channels, clockHz, cyclesPerMachine);
+    const blob = new Blob([vcd], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `pulse-logic-${Date.now()}.vcd`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
 
   // 绘制多通道波形
   useEffect(() => {
@@ -340,6 +383,41 @@ export default function LogicAnalyzerDrawer({
           窗口 {fmtDuration(windowCycles, clockHz, cyclesPerMachine)}
         </span>
 
+        <span style={{ color: "var(--border-strong)" }}>|</span>
+
+        <DarkSelect
+          value={protoMode}
+          onChange={(v) => setProtoMode(v as "none" | "uart" | "i2c" | "spi")}
+          width={92}
+          options={[
+            { value: "none", label: "解码: 关" },
+            { value: "uart", label: "UART (Ch0)" },
+            { value: "i2c", label: "I2C (0:SCL 1:SDA)" },
+            { value: "spi", label: "SPI (0:SCK 1:MOSI)" },
+          ]}
+        />
+        {protoMode === "uart" && (
+          <DarkSelect
+            value={String(uartBaud)}
+            onChange={(v) => setUartBaud(Number(v))}
+            width={78}
+            options={[
+              { value: "9600", label: "9600" },
+              { value: "19200", label: "19200" },
+              { value: "57600", label: "57600" },
+              { value: "115200", label: "115200" },
+            ]}
+          />
+        )}
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm"
+          onClick={handleExportVcd}
+          title="导出 IEEE 1364 VCD 文件（可用 GTKWave / PulseView 打开）"
+        >
+          导出 VCD
+        </button>
+
         <span style={{ flex: 1 }} />
 
         <button
@@ -505,6 +583,53 @@ export default function LogicAnalyzerDrawer({
           }}
         />
       </div>
+      {protoMode !== "none" && (
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 6,
+            padding: "4px 8px",
+            borderTop: "1px solid var(--border-subtle)",
+            background: "var(--bg-inset)",
+            overflowX: "auto",
+            fontSize: 11,
+            fontFamily: "var(--font-mono)",
+            flexShrink: 0,
+          }}
+        >
+          <span style={{ color: "var(--text-muted)", flexShrink: 0 }}>
+            {protoMode.toUpperCase()} ({decodedItems.length}):
+          </span>
+          {decodedItems.length === 0 ? (
+            <span style={{ color: "var(--text-muted)" }}>
+              当前时间窗口未检测到有效 {protoMode.toUpperCase()} 帧
+            </span>
+          ) : (
+            decodedItems.map((item, idx) => (
+              <button
+                key={`${item.startCycle}-${idx}`}
+                type="button"
+                onClick={() => setCursorA(item.startCycle)}
+                title={`${item.protocol} · ${item.detail} @ cycle ${item.startCycle}`}
+                style={{
+                  padding: "1px 6px",
+                  borderRadius: 4,
+                  border: `1px solid ${item.ok ? "#38bdf8" : "#f87171"}`,
+                  background: item.ok ? "rgba(56,189,248,0.14)" : "rgba(248,113,113,0.16)",
+                  color: item.ok ? "#e2e8f0" : "#fca5a5",
+                  cursor: "pointer",
+                  whiteSpace: "nowrap",
+                  fontSize: 10,
+                }}
+              >
+                {item.label}
+                {item.detail === "NACK" ? " NACK" : ""}
+              </button>
+            ))
+          )}
+        </div>
+      )}
     </div>
   );
 }
