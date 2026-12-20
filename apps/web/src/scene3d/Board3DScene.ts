@@ -342,7 +342,15 @@ export class Board3DScene {
   };
 
   private onPointerMove = (e: PointerEvent) => {
-    if (this.activeDown) return;
+    if (this.activeDown) {
+      if (this.activeDown.onMove) {
+        const hit = this.raycastHit(e.clientX, e.clientY);
+        if (hit && hit.inter === this.activeDown) {
+          this.activeDown.onMove(hit.uv);
+        }
+      }
+      return;
+    }
     const hit = this.raycastHit(e.clientX, e.clientY);
     this.renderer.domElement.style.cursor = hit ? "pointer" : "grab";
   };

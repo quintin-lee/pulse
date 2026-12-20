@@ -41,6 +41,7 @@ export function boardRectToWorld(
 export interface Interactable3D {
   object: THREE.Object3D;
   onDown?: (uv?: THREE.Vector2) => void;
+  onMove?: (uv?: THREE.Vector2) => void;
   onUp?: () => void;
   onWheel?: (deltaY: number) => void;
 }

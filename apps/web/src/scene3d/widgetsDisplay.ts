@@ -557,9 +557,25 @@ export function buildTftLcd3D(
 
   let hadFrame = false;
   let lastVersion = -1;
+  let lastTouchPx = 0;
+  let lastTouchPy = 0;
+  const emitUvTouch = (pressed: boolean, uv?: THREE.Vector2) => {
+    if (uv) {
+      lastTouchPx = Math.min(dev.pixelWidth - 1, Math.max(0, Math.floor(uv.x * dev.pixelWidth)));
+      lastTouchPy = Math.min(dev.pixelHeight - 1, Math.max(0, Math.floor((1 - uv.y) * dev.pixelHeight)));
+    }
+    dev.dispatchTouch(pressed, lastTouchPx, lastTouchPy);
+  };
   return {
     group,
-    interactables: [],
+    interactables: [
+      {
+        object: scrMesh,
+        onDown: (uv) => emitUvTouch(true, uv),
+        onMove: (uv) => emitUvTouch(true, uv),
+        onUp: () => emitUvTouch(false),
+      },
+    ],
     sync() {
       const ver = dev.getFrameVersion();
       if (ver === lastVersion) return;

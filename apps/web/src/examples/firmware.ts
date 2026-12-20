@@ -307,6 +307,16 @@ export const EXAMPLE_FIRMWARE: ExampleFirmwareMeta[] = [
     sourceFile: "esp32c3_oled_rgb_adc.c",
   },
   {
+    id: "stm32f1-st7789-touch-paint",
+    name: "STM32F103 ST7789 触控画板",
+    category: "STM32 (ARM)",
+    description: "STM32F103 SPI1 驱动 240×240 ST7789 彩屏 + I2C1 读取 CST816S 电容触摸（0x15），支持 2D/3D 直接点击/拖拽绘画与顶部调色板切换",
+    recommendedBoard: "stm32f1-st7789-tft",
+    format: "bin",
+    baseAddr: 0x0800_0000,
+    sourceFile: "stm32f1_st7789_touch_paint.c",
+  },
+  {
     id: "esp32c3-gc9a01-dial",
     name: "ESP32-C3 GC9A01 圆形彩屏表盘",
     category: "ESP32 (RISC-V)",

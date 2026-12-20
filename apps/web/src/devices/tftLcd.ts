@@ -148,6 +148,14 @@ export class TftLcdDevice implements VirtualDevice {
     return { px, py };
   }
 
+  /** 供 3D 视图等外部调用方直接注入触摸事件（坐标为屏幕逻辑像素） */
+  dispatchTouch(pressed: boolean, px: number, py: number): void {
+    const cx = Math.min(this.pixelWidth - 1, Math.max(0, Math.round(px)));
+    const cy = Math.min(this.pixelHeight - 1, Math.max(0, Math.round(py)));
+    this.touchPoint = pressed ? { px: cx, py: cy } : null;
+    this.onTouch?.(pressed, cx, cy);
+  }
+
   /** 点击标题栏右侧 PNG 按钮导出当前屏幕截图；点击屏幕区域上报 CST816S 触摸按下 */
   onPointerDown(cx: number, cy: number): boolean {
     const btn = this.getPngButtonRect();

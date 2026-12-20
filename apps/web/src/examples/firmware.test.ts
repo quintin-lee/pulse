@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import { EXAMPLE_FIRMWARE, loadExamplePayload } from "./firmware";
 
 describe("examples/firmware lazy loader", () => {
-  it("keeps all 27 example metadata entries unique and valid", () => {
-    expect(EXAMPLE_FIRMWARE).toHaveLength(27);
+  it("keeps all 28 example metadata entries unique and valid", () => {
+    expect(EXAMPLE_FIRMWARE).toHaveLength(28);
     const ids = new Set(EXAMPLE_FIRMWARE.map((e) => e.id));
     expect(ids.size).toBe(EXAMPLE_FIRMWARE.length);
   });
