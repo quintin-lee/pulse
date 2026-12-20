@@ -61,6 +61,8 @@ export class TftLcdDevice implements VirtualDevice {
   private offCtx: CanvasRenderingContext2D | null = null;
   private hasFrame = false;
   private lastDirty: TftDirtyRect | null = null;
+  private frameVersion = 0;
+  private hoverInfo: { px: number; py: number; rgb565: number; css: string } | null = null;
 
   constructor(opts: TftLcdOptions) {
     this.id = opts.id;
@@ -94,6 +96,96 @@ export class TftLcdDevice implements VirtualDevice {
     return this.hasFrame;
   }
 
+  /** 帧版本号：仅在写入脏矩形或 reset 时递增，供 3D CanvasTexture 按需上传 */
+  getFrameVersion(): number {
+    return this.frameVersion;
+  }
+
+  /** 读取离屏画布指定像素的 RGB888 与 RGB565 值 */
+  samplePixel(px: number, py: number): { r: number; g: number; b: number; rgb565: number } | null {
+    if (!this.offCtx || !this.hasFrame) return null;
+    if (px < 0 || py < 0 || px >= this.pixelWidth || py >= this.pixelHeight) return null;
+    const data = this.offCtx.getImageData(px, py, 1, 1).data;
+    const r = data[0];
+    const g = data[1];
+    const b = data[2];
+    const rgb565 = ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3);
+    return { r, g, b, rgb565 };
+  }
+
+  /** 导出当前帧为 PNG Data URL */
+  exportPngDataUrl(): string | null {
+    if (!this.offscreen || !this.hasFrame) return null;
+    try {
+      return this.offscreen.toDataURL("image/png");
+    } catch {
+      return null;
+    }
+  }
+
+  private getPngButtonRect(): { x: number; y: number; w: number; h: number } {
+    return { x: this.x + this.cardW - 40, y: this.y + 4, w: 32, h: 15 };
+  }
+
+  /** 点击标题栏右侧 PNG 按钮导出当前屏幕截图 */
+  onPointerDown(cx: number, cy: number): boolean {
+    const btn = this.getPngButtonRect();
+    if (cx >= btn.x && cx <= btn.x + btn.w && cy >= btn.y && cy <= btn.y + btn.h) {
+      const url = this.exportPngDataUrl();
+      if (url && typeof document !== "undefined") {
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `${this.controller}-${this.pixelWidth}x${this.pixelHeight}.png`;
+        a.click();
+      }
+      return true;
+    }
+    return false;
+  }
+
+  /** 悬停屏幕区域实时采样像素坐标与 RGB565 色值 */
+  onPointerMove(cx: number, cy: number): boolean {
+    const sx = this.x + 12;
+    const sy = this.y + 22;
+    if (
+      this.hasFrame &&
+      cx >= sx &&
+      cx < sx + this.displayW &&
+      cy >= sy &&
+      cy < sy + this.displayH
+    ) {
+      const px = Math.min(
+        this.pixelWidth - 1,
+        Math.max(0, Math.floor(((cx - sx) / this.displayW) * this.pixelWidth)),
+      );
+      const py = Math.min(
+        this.pixelHeight - 1,
+        Math.max(0, Math.floor(((cy - sy) / this.displayH) * this.pixelHeight)),
+      );
+      const s = this.samplePixel(px, py);
+      if (s) {
+        const next = {
+          px,
+          py,
+          rgb565: s.rgb565,
+          css: `rgb(${s.r},${s.g},${s.b})`,
+        };
+        const changed =
+          !this.hoverInfo ||
+          this.hoverInfo.px !== next.px ||
+          this.hoverInfo.py !== next.py ||
+          this.hoverInfo.rgb565 !== next.rgb565;
+        this.hoverInfo = next;
+        return changed;
+      }
+    }
+    if (this.hoverInfo) {
+      this.hoverInfo = null;
+      return true;
+    }
+    return false;
+  }
+
   private ensureOffscreen(): CanvasRenderingContext2D | null {
     if (this.offCtx) return this.offCtx;
     if (typeof document === "undefined") return null;
@@ -113,6 +205,7 @@ export class TftLcdDevice implements VirtualDevice {
   applyDirtyRect(rect: TftDirtyRect, rgba: Uint8Array | Uint8ClampedArray): void {
     this.lastDirty = rect;
     this.hasFrame = true;
+    this.frameVersion++;
     const ctx = this.ensureOffscreen();
     if (!ctx) return;
     if (rect.width <= 0 || rect.height <= 0) return;
@@ -145,6 +238,8 @@ export class TftLcdDevice implements VirtualDevice {
   reset(): void {
     this.hasFrame = false;
     this.lastDirty = null;
+    this.hoverInfo = null;
+    this.frameVersion++;
     if (this.offCtx) {
       this.offCtx.fillStyle = "#0a0e14";
       this.offCtx.fillRect(0, 0, this.pixelWidth, this.pixelHeight);
@@ -165,7 +260,7 @@ export class TftLcdDevice implements VirtualDevice {
     ctx.fill();
     ctx.stroke();
 
-    // 标题栏
+    // 标题栏 + PNG 截图按钮
     ctx.fillStyle = "#cbd5e1";
     ctx.font = "600 10px ui-monospace, SFMono-Regular, Menlo, monospace";
     ctx.textBaseline = "middle";
@@ -174,6 +269,21 @@ export class TftLcdDevice implements VirtualDevice {
       x + 10,
       y + 12,
     );
+    if (this.hasFrame) {
+      const btn = this.getPngButtonRect();
+      ctx.fillStyle = "#1e293b";
+      ctx.strokeStyle = "#475569";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(btn.x, btn.y, btn.w, btn.h, 3);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = "#94a3b8";
+      ctx.font = "600 8px ui-monospace, SFMono-Regular, Menlo, monospace";
+      ctx.textAlign = "center";
+      ctx.fillText("PNG", btn.x + btn.w / 2, btn.y + btn.h / 2 + 0.5);
+      ctx.textAlign = "left";
+    }
 
     // 屏幕区域
     const sx = x + 12;
@@ -228,8 +338,21 @@ export class TftLcdDevice implements VirtualDevice {
     }
     ctx.stroke();
 
-    // 底部引脚提示
-    if (this.pinLabel) {
+    // 底部：优先显示鼠标悬停像素坐标与 RGB565 色值，否则显示引脚提示
+    if (this.hoverInfo) {
+      const hex = this.hoverInfo.rgb565.toString(16).toUpperCase().padStart(4, "0");
+      ctx.fillStyle = this.hoverInfo.css;
+      ctx.fillRect(x + 10, y + cardH - 13, 8, 8);
+      ctx.strokeStyle = "#64748b";
+      ctx.strokeRect(x + 10, y + cardH - 13, 8, 8);
+      ctx.fillStyle = "#e2e8f0";
+      ctx.font = "9px ui-monospace, SFMono-Regular, Menlo, monospace";
+      ctx.fillText(
+        `(${this.hoverInfo.px},${this.hoverInfo.py}) 0x${hex}`,
+        x + 22,
+        y + cardH - 9,
+      );
+    } else if (this.pinLabel) {
       ctx.fillStyle = "#64748b";
       ctx.font = "9px ui-monospace, SFMono-Regular, Menlo, monospace";
       ctx.fillText(this.pinLabel, x + 10, y + cardH - 9);

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { autoArrangeDevices, computeConflictIndices, parsePinList } from "./editorUtils";
-import type { BoardConfig } from "./schema";
+import type { BoardConfig, DeviceConfig } from "./schema";
 
 describe("board editor utils", () => {
   it("parses multi-architecture pin lists and reports invalid tokens", () => {
@@ -39,5 +39,25 @@ describe("board editor utils", () => {
     expect(next.devices[1]).toMatchObject({ x: 212, y: 16 });
     expect(next.devices[2]).toMatchObject({ x: 16, y: 112 });
     expect(next.canvas.height).toBeGreaterThanOrEqual(208);
+  });
+
+  it("detects pin conflicts involving tft-lcd control pins", () => {
+    const devices: DeviceConfig[] = [
+      {
+        id: "tft1",
+        type: "tft-lcd",
+        x: 0,
+        y: 0,
+        pins: { sck: "PA5", mosi: "PA7", dc: "PA3", cs: "PA4", rst: "PA2" },
+      },
+      {
+        id: "btn1",
+        type: "push-buttons",
+        x: 200,
+        y: 0,
+        pins: { buttons: ["PA3"] },
+      },
+    ];
+    expect([...computeConflictIndices(devices)].sort()).toEqual([0, 1]);
   });
 });

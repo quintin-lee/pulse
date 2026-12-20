@@ -33,12 +33,15 @@ describe("TFT LCD device and schema", () => {
     expect(round.hasRenderedFrame()).toBe(false);
 
     const rect = { x: 4, y: 5, width: 2, height: 2 };
+    expect(round.getFrameVersion()).toBe(0);
     round.applyDirtyRect(rect, new Uint8Array(16).fill(255));
     expect(round.hasRenderedFrame()).toBe(true);
     expect(round.getLastDirtyRect()).toEqual(rect);
+    expect(round.getFrameVersion()).toBe(1);
 
     round.reset();
     expect(round.hasRenderedFrame()).toBe(false);
     expect(round.getLastDirtyRect()).toBeNull();
+    expect(round.getFrameVersion()).toBe(2);
   });
 });

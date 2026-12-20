@@ -502,15 +502,19 @@ export function loadBoardFromConfig(
         break;
       }
     }
+    if (attachedTft?.onPointerDown(px, py)) {
+      dirty = true;
+    }
     if (dirty) renderer.renderOnly();
   };
   const onPointerMove = (e: PointerEvent) => {
-    if (adcPots.length === 0) return;
-    const { px } = toCanvasCoords(e);
+    if (adcPots.length === 0 && !attachedTft) return;
+    const { px, py } = toCanvasCoords(e);
     let dirty = false;
     for (const pot of adcPots) {
       if (pot.onPointerMove(px)) dirty = true;
     }
+    if (attachedTft?.onPointerMove(px, py)) dirty = true;
     if (dirty) renderer.renderOnly();
   };
   const onPointerUp = () => {

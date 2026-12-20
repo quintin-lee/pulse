@@ -41,6 +41,11 @@ export function computeConflictIndices(devices: DeviceConfig[]): Set<number> {
       for (const p of dev.pins.buttons) track(`pin:${p}`, idx);
     } else if (dev.type === "dip-switch") {
       for (const p of dev.pins.switches) track(`pin:${p}`, idx);
+    } else if (dev.type === "tft-lcd") {
+      if (dev.pins.dc) track(`pin:${dev.pins.dc}`, idx);
+      if (dev.pins.cs) track(`pin:${dev.pins.cs}`, idx);
+      if (dev.pins.rst) track(`pin:${dev.pins.rst}`, idx);
+      if (dev.pins.bl) track(`pin:${dev.pins.bl}`, idx);
     } else {
       for (const [, p] of namedDevicePins(dev)) track(`pin:${p}`, idx);
     }

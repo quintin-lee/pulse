@@ -556,10 +556,14 @@ export function buildTftLcd3D(
   drawPlaceholder();
 
   let hadFrame = false;
+  let lastVersion = -1;
   return {
     group,
     interactables: [],
     sync() {
+      const ver = dev.getFrameVersion();
+      if (ver === lastVersion) return;
+      lastVersion = ver;
       const src = dev.getCanvas();
       if (src && dev.hasRenderedFrame()) {
         scr.ctx.clearRect(0, 0, dev.pixelWidth, dev.pixelHeight);
