@@ -34,12 +34,38 @@ pub enum CompiledArtifact {
     },
 }
 
-/// 运行外部命令并在超时后强制结束子进程，同时后台线程排空 stdout/stderr 避免管道写满死锁
+fn terminate_child(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    {
+        extern "C" {
+            fn kill(pid: std::ffi::c_int, sig: std::ffi::c_int) -> std::ffi::c_int;
+        }
+        // 在 wait() 回收子进程前向整个进程组发送 SIGKILL，避免 PID/PGID 被复用
+        if let Ok(pgid) = std::ffi::c_int::try_from(child.id()) {
+            if pgid > 0 {
+                const SIGKILL: std::ffi::c_int = 9;
+                unsafe {
+                    kill(-pgid, SIGKILL);
+                }
+            }
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// 运行外部命令并在超时后强制结束子进程（Unix 下终止整个进程组），同时后台线程排空 stdout/stderr 避免管道写满死锁
 pub fn run_command_with_timeout(
     cmd: &mut std::process::Command,
     timeout: Duration,
     tool_label: &str,
 ) -> Result<std::process::Output, String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+
     let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -70,10 +96,10 @@ pub fn run_command_with_timeout(
             Ok(Some(st)) => break st,
             Ok(None) => {
                 if start.elapsed() >= timeout {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let _ = stdout_handle.join();
-                    let _ = stderr_handle.join();
+                    terminate_child(&mut child);
+                    // 超时分支丢弃输出并直接 drop 线程句柄，避免脱离进程组的孙进程仍持有管道写端导致阻塞
+                    drop(stdout_handle);
+                    drop(stderr_handle);
                     return Err(format!(
                         "{tool_label} 执行超时（超过 {} 秒）",
                         timeout.as_secs()
@@ -82,10 +108,9 @@ pub fn run_command_with_timeout(
                 std::thread::sleep(Duration::from_millis(20));
             }
             Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = stdout_handle.join();
-                let _ = stderr_handle.join();
+                terminate_child(&mut child);
+                drop(stdout_handle);
+                drop(stderr_handle);
                 return Err(format!("等待 {tool_label} 退出失败: {e}"));
             }
         }

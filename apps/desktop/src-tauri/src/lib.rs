@@ -1238,7 +1238,8 @@ mod tests {
 
         let start = Instant::now();
         let mut slow = std::process::Command::new("sh");
-        slow.args(["-c", "sleep 5"]);
+        // `; true` 阻止 bash 对单条命令做 exec 优化，确保在 bash/dash 下都覆盖孙进程与管道清理
+        slow.args(["-c", "sleep 5; true"]);
         let err = run_command_with_timeout(&mut slow, Duration::from_millis(100), "mock-sdcc")
             .unwrap_err();
         assert!(err.contains("执行超时"), "unexpected err: {err}");
