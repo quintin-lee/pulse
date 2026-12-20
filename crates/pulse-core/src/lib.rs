@@ -4,6 +4,7 @@ pub mod bus;
 pub mod debug_map;
 pub mod events;
 pub mod firmware;
+pub mod gdb_rsp;
 pub mod i2c_bus;
 pub mod machine;
 pub mod scheduler;

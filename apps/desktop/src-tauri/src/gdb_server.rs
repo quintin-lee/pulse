@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use pulse_sim::gdb_rsp::{decode_hex, encode_hex, format_packet, verify_checksum};
 use pulse_sim::wire_v2::{decode_wire_v2, TlvType};
 use pulse_sim::{McuArch, RuntimeEngine, WatchpointKind};
 use serde::Serialize;
@@ -194,7 +195,6 @@ fn read_rsp_packet(stream: &mut TcpStream, stop_flag: &Arc<AtomicBool>) -> Packe
         }
 
         let mut payload = Vec::with_capacity(64);
-        let mut sum = 0u8;
         loop {
             let Some(b) = read_byte(stream, stop_flag) else {
                 return PacketRead::Closed;
@@ -202,7 +202,6 @@ fn read_rsp_packet(stream: &mut TcpStream, stop_flag: &Arc<AtomicBool>) -> Packe
             if b == b'#' {
                 break;
             }
-            sum = sum.wrapping_add(b);
             payload.push(b);
         }
 
@@ -212,14 +211,7 @@ fn read_rsp_packet(stream: &mut TcpStream, stop_flag: &Arc<AtomicBool>) -> Packe
         let Some(c2) = read_byte(stream, stop_flag) else {
             return PacketRead::Closed;
         };
-        let csum_bytes = [c1, c2];
-        let Ok(csum_str) = std::str::from_utf8(&csum_bytes) else {
-            return PacketRead::BadChecksum;
-        };
-        let Ok(expected) = u8::from_str_radix(csum_str, 16) else {
-            return PacketRead::BadChecksum;
-        };
-        if expected != sum {
+        if !verify_checksum(&payload, c1, c2) {
             return PacketRead::BadChecksum;
         }
         return PacketRead::Packet(String::from_utf8_lossy(&payload).into_owned());
@@ -227,11 +219,7 @@ fn read_rsp_packet(stream: &mut TcpStream, stop_flag: &Arc<AtomicBool>) -> Packe
 }
 
 fn send_rsp_packet(stream: &mut TcpStream, payload: &str, no_ack: bool) -> std::io::Result<()> {
-    let csum: u8 = payload
-        .as_bytes()
-        .iter()
-        .fold(0u8, |acc, &b| acc.wrapping_add(b));
-    let frame = format!("${payload}#{csum:02x}");
+    let frame = format_packet(payload);
     stream.write_all(frame.as_bytes())?;
     stream.flush()?;
     if !no_ack {
@@ -290,27 +278,6 @@ fn run_continue(
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
     reason
-}
-
-fn encode_hex(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        use std::fmt::Write as _;
-        let _ = write!(out, "{b:02x}");
-    }
-    out
-}
-
-fn decode_hex(hex: &str) -> Option<Vec<u8>> {
-    if !hex.len().is_multiple_of(2) {
-        return None;
-    }
-    let mut out = Vec::with_capacity(hex.len() / 2);
-    for i in (0..hex.len()).step_by(2) {
-        let b = u8::from_str_radix(&hex[i..i + 2], 16).ok()?;
-        out.push(b);
-    }
-    Some(out)
 }
 
 fn read_reg_bytes(inner: &mut SimInner) -> Vec<u8> {

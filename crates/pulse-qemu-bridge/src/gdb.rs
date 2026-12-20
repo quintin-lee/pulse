@@ -2,6 +2,8 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
+use pulse_core::gdb_rsp::{decode_hex, encode_hex, format_packet, verify_checksum};
+
 use crate::error::QemuBridgeError;
 
 const MAX_RETRIES: usize = 2;
@@ -150,8 +152,7 @@ impl GdbRspClient {
     }
 
     pub fn exchange(&mut self, payload: &str) -> Result<String, QemuBridgeError> {
-        let csum: u8 = payload.bytes().fold(0u8, |acc, b| acc.wrapping_add(b));
-        let packet = format!("${payload}#{csum:02x}");
+        let packet = format_packet(payload);
 
         for attempt in 0..=MAX_RETRIES {
             self.stream
@@ -205,7 +206,6 @@ impl GdbRspClient {
     fn read_packet_body_after_dollar(&mut self) -> Result<String, QemuBridgeError> {
         let mut body = Vec::new();
         let mut b = [0u8; 1];
-        let mut sum: u8 = 0;
         loop {
             self.stream
                 .read_exact(&mut b)
@@ -213,23 +213,18 @@ impl GdbRspClient {
             if b[0] == b'#' {
                 break;
             }
-            sum = sum.wrapping_add(b[0]);
             body.push(b[0]);
         }
         let mut hex = [0u8; 2];
         self.stream
             .read_exact(&mut hex)
             .map_err(|e| QemuBridgeError::GdbSyncError(format!("读取 RSP 校验和失败: {e}")))?;
-        let hex_str = std::str::from_utf8(&hex)
-            .map_err(|_| QemuBridgeError::GdbSyncError("RSP 校验和非法字符".to_string()))?;
-        let expected = u8::from_str_radix(hex_str, 16)
-            .map_err(|_| QemuBridgeError::GdbSyncError("RSP 校验和十六进制无效".to_string()))?;
-        if sum != expected {
+        if !verify_checksum(&body, hex[0], hex[1]) {
             let _ = self.stream.write_all(b"-");
             let _ = self.stream.flush();
-            return Err(QemuBridgeError::GdbSyncError(format!(
-                "RSP 校验和不匹配: got={sum:02x} expected={expected:02x}"
-            )));
+            return Err(QemuBridgeError::GdbSyncError(
+                "RSP 校验和不匹配".to_string(),
+            ));
         }
         let _ = self.stream.write_all(b"+");
         let _ = self.stream.flush();
@@ -266,10 +261,7 @@ impl GdbRspClient {
     }
 
     pub fn write_memory(&mut self, addr: u32, data: &[u8]) -> Result<(), QemuBridgeError> {
-        let mut hex = String::with_capacity(data.len() * 2);
-        for &b in data {
-            hex.push_str(&format!("{b:02x}"));
-        }
+        let hex = encode_hex(data);
         let reply = self.exchange(&format!("M{addr:x},{:x}:{hex}", data.len()))?;
         if reply == "OK" {
             Ok(())
@@ -297,8 +289,7 @@ impl GdbRspClient {
     }
 
     pub fn send_continue_nonblocking(&mut self) -> Result<(), QemuBridgeError> {
-        let csum: u8 = b'c';
-        let pkt = format!("$c#{csum:02x}");
+        let pkt = format_packet("c");
         self.stream
             .write_all(pkt.as_bytes())
             .map_err(|e| QemuBridgeError::GdbSyncError(format!("发送 continue 失败: {e}")))?;
@@ -329,19 +320,5 @@ impl GdbRspClient {
 }
 
 fn decode_hex_bytes(hex: &str) -> Result<Vec<u8>, QemuBridgeError> {
-    let bytes = hex.as_bytes();
-    if !bytes.len().is_multiple_of(2) {
-        return Err(QemuBridgeError::GdbSyncError(
-            "RSP 十六进制长度非偶数".to_string(),
-        ));
-    }
-    let mut out = Vec::with_capacity(bytes.len() / 2);
-    for chunk in bytes.as_chunks::<2>().0 {
-        let s = std::str::from_utf8(chunk)
-            .map_err(|_| QemuBridgeError::GdbSyncError("RSP 非 UTF-8 字符".to_string()))?;
-        let val = u8::from_str_radix(s, 16)
-            .map_err(|_| QemuBridgeError::GdbSyncError("RSP 无效十六进制".to_string()))?;
-        out.push(val);
-    }
-    Ok(out)
+    decode_hex(hex).ok_or_else(|| QemuBridgeError::GdbSyncError("RSP 无效十六进制".to_string()))
 }

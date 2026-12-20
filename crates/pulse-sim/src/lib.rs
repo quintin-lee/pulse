@@ -6,6 +6,7 @@ pub use pulse_core::bus;
 pub use pulse_core::debug_map;
 pub use pulse_core::events;
 pub use pulse_core::firmware as loader;
+pub use pulse_core::gdb_rsp;
 pub use pulse_core::i2c_bus;
 pub use pulse_core::scheduler;
 pub use pulse_core::wire as wire_v2;
