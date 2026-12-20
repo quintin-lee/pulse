@@ -308,7 +308,7 @@ export interface VirtualDevice {
 
 点击顶栏 **编辑板卡** 打开可视化板卡编排弹窗：
 - **拖拽编排**：左侧面板支持添加全部 **20 类**虚拟外设（LED、数码管、LCD1602、矩阵键盘、按键组、拨码开关、蜂鸣器、板载逻辑分析仪、8×8 点阵、74HC595、步进电机、RGB LED、直流电机、旋转编码器、DS18B20、AT24C02、DS1302、SSD1306 OLED、WS2812 灯带、ADC 电位器），中心网格预览区拖拽调整坐标（8px 网格对齐，支持跨画布拖拽不丢失焦点）。
-- **引脚映射、属性与校验**：右侧属性检查器修改设备 ID、端口/信号引脚及极性/类型/尺寸等常用属性，支持一键 **复制外设** 与删除；底部实时调用 `validateBoardConfig()` 提示共享引脚警告或配置/JSON 解析错误。
+- **引脚映射、属性与校验**：右侧属性检查器随选中 MCU 型号动态切换可选端口/引脚列表（8051 `P0..P3` / `P0.0..P3.7`、STM32 `PA..PI` / `PA0..PI15`、ESP32 `GPIO0..GPIO48`），添加外设时自动匹配对应架构默认引脚，支持一键 **复制外设** 与删除；底部实时调用 `validateBoardConfig()` 提示共享引脚警告或配置/JSON 解析错误。
 - **双视图与导入导出**：支持可视化模式与 JSON 源码模式互切、本地 `.json` 导入导出以及一键应用到当前工作台。
 
 ### 5.1 MCU 型号与规格弹窗 (`components/McuPickerModal.tsx`)
@@ -318,12 +318,12 @@ export interface VirtualDevice {
 - 右侧详细面板展示 ROM/IRAM/XRAM 容量、端口与中断数量、指令周期模式、硬件特性清单、关键扩展 SFR 列表，以及可选的晶振频率预设覆盖。
 - 确认切换后保留当前已加载固件与 `.cdb` 调试符号，并按新芯片规格复位仿真核。
 
-### 5.2 交互式 DIP-40 引脚图与连线检查器 (`components/PinoutPanel.tsx`)
+### 5.2 交互式多架构引脚图与连线检查器 (`components/PinoutPanel.tsx`)
 
-右侧 **芯片引脚** 标签页基于当前 `McuProfileInfo` 与加载的 `BoardConfig` 实时绘制标准 DIP-40 芯片封装引脚图：
-- 根据当前 MCU 特性动态显示复用功能（如 `hasTimer2` 时标注 `P1.0/T2`、`P1.1/T2EX`，STC12 标注 ADC/CCP 提示）。
-- 实时显示各 GPIO 引脚外部电平（`HIGH`/`LOW`）与内部 Latch 差异提示（外部下拉强拉低时亮橙框）。
-- 解析当前板卡所有外设引脚映射（`board/pinMap.ts`）：悬停或点击图例中的外设可双向高亮该外设连接的全部芯片引脚；暂停态选中 GPIO 引脚可直接一键翻转其端口 Latch 位。
+右侧 **芯片引脚** 标签页基于当前 `McuProfileInfo` 与加载的 `BoardConfig` 自适应绘制对应封装与引脚视图：
+- **8051 / STC（DIP-40 封装图）**：动态标注复用功能（`T2`、`ADC`、`CCP`），显示外部引脚与 Latch 差异（外部下拉强拉低时亮橙框），暂停态可一键翻转端口 Latch 位。
+- **STM32（LQFP-48 / LQFP-144）与 ESP32（QFN / GPIO 网格）**：支持按 **已接线 / 全部 / GPIO Bank（PA–PI 或 GPIO 分组）** 过滤浏览，实时展示每根引脚的 `H/L` 电平与 `IN/OUT` 方向；暂停态选中任意引脚可直接注入 **拉低 0 / 拉高 1 / 浮空** 外部电平。
+- **外设连线双向高亮**：解析当前板卡所有外设引脚映射（`board/pinMap.ts`，兼容 8051 `P0.x` 与 STM32 `PAx..PIx` 端口展开），悬停或点击图例中的外设可高亮其连接的全部芯片引脚。
 
 ## 5.5 寄存器面板与 SFR 位域解码 (`components/RegisterPanel.tsx`)
 
@@ -337,6 +337,10 @@ export interface VirtualDevice {
 - **核心 SFR**：根据当前 `mcuProfile.sfrs` 动态筛选监视（如 AT89C51 自动隐藏 Timer 2 SFR，STC89/STC12 自动展示 `AUXR`、`AUXR1`、`IPH`、`WDT_CONTR` 等），双击可修改十六进制值
 - **SFR 位域解码器 (`backend/sfrBits.ts`)**：单击核心 SFR 或在解码器标签栏选择 `TMOD` / `TCON` / `IE` / `IP` / `IPH` / `SCON` / `PCON` / `T2CON` / `AUXR` / `AUXR1` / `WDT_CONTR`（含 `WDT_F` 复位标志） / `PSW`，展示 8 位逐位功能网格与人类可读配置摘要（如 Timer 工作方式、1T/12T 状态、4 级优先级扩展、UART 模式、看门狗分频与标志），暂停态直接点击可写位即可翻转寄存器对应比特。
 - **中断活动掩码**：bit0=INT0, bit1=INT1, bit2=T0, bit3=T1, bit4=UART
+- **32 位架构视图（ARM Cortex-M / RISC-V RV32 / Xtensa）**：
+  - 展示 `R0–R15` / `MSP` / `PSP` / `xPSR` / `PRIMASK`（均支持暂停态双击改值）、`N/Z/C/V` 标志，以及 RISC-V `x0–x31` / `pc`（支持双击改值）/ `mstatus` / `mcause` / `mepc` 与 Xtensa `A0–A15` / `PC` / `PS` / `SAR`。
+  - **Cortex-M4F FPv4-SP 浮点监视（STM32F4）**：解码 Wire v2 `FpuRegsArmCm (0x05)` TLV，显示 `FPSCR`（可双击修改）、舍入模式 `RM`、`FZ`、`FPCCR` 与 `LSPACT` 延迟压栈待冲刷徽标，以及 `S0–S31`（支持 `f32`/`hex` 切换、S16–S31 折叠与双击按 Hex 改值）。
+  - **GPIO Bank 与 SVD 外设位域**：支持 STM32 最多 9 组（`GPIOA–GPIOI`）及 ESP32 分组 16-bit 实时引脚视图；内嵌 **外设寄存器语义视图 (`PeripheralSvdPanel.tsx`)**，基于 `backend/svdCatalog.ts` 无副作用读取并拆解 STM32F0/F1/F4（含 `SCB / FPU` 的 `ICSR/VTOR/CPACR/FPCCR/FPCAR/FPDSCR`）及 ESP32-C3 外设位域。
 
 **双击改值**（仅暂停态允许，`running` 由 App.tsx 状态驱动）：
 1. 双击 SFR 单元格 → 弹出输入框（hex 0–FF）
@@ -373,7 +377,7 @@ export interface VirtualDevice {
 
 右侧 **寄存器/内存** 标签页中位于 RegisterPanel 下方的内存查看面板，支持 4 个内存空间的实时监视与暂停态编辑。
 
-**空间 Tab 切换**（容量标签随 `mcuProfile` 动态更新）：
+- **空间 Tab 切换**（容量标签随 `mcuProfile` 动态更新；32 位架构切为 `SRAM` / `Flash`，STM32F407 额外提供 `CCM (64KB)` `@ 0x10000000` Tab，并支持写 SRAM 与 CCM RAM）：
 | Tab | 大小 | 数据来源 | 说明 |
 |-----|------|----------|------|
 | IRAM | 128B / 256B（按型号） | `snapshot.iram`（实时） | 内部 RAM，高亮栈顶 SP（橙色）与当前寄存器组 R0-R7（蓝色） |

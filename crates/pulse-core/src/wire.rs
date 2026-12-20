@@ -14,6 +14,7 @@ pub enum TlvType {
     CoreRegsArmCm = 0x02,
     CoreRegsRiscv32 = 0x03,
     CoreRegsXtensa = 0x04,
+    FpuRegsArmCm = 0x05,
     GpioSnapshot = 0x10,
     NetStatus = 0x20,
 }
@@ -25,6 +26,7 @@ impl TlvType {
             0x02 => Some(TlvType::CoreRegsArmCm),
             0x03 => Some(TlvType::CoreRegsRiscv32),
             0x04 => Some(TlvType::CoreRegsXtensa),
+            0x05 => Some(TlvType::FpuRegsArmCm),
             0x10 => Some(TlvType::GpioSnapshot),
             0x20 => Some(TlvType::NetStatus),
             _ => None,
@@ -276,8 +278,11 @@ mod tests {
 
     #[test]
     fn wire_v2_round_trip_and_tlv_decode() {
+        assert_eq!(TlvType::from_u8(0x05), Some(TlvType::FpuRegsArmCm));
         let mut b = WireV2Builder::new(McuArch::ArmCortexM, 0x0800_0123, 987_654_321, 1, 0x0A, 0);
         b.push_tlv(TlvType::CoreRegsArmCm, &[1, 2, 3, 4]);
+        let fpu_stub = [0xAAu8; 136];
+        b.push_tlv(TlvType::FpuRegsArmCm, &fpu_stub);
         b.push_gpio_snapshot(32, &[0xAA, 0x55, 0x00, 0xFF], &[0xFF, 0x00, 0xFF, 0x00]);
         b.push_net_status(true, true, [10, 0, 2, 15], 12, 34);
         b.push_event(EventV2 {
@@ -303,11 +308,13 @@ mod tests {
         assert_eq!(dec.header.total_cycles, 987_654_321);
         assert_eq!(dec.header.run_status, 1);
         assert_eq!(dec.header.irq_active_mask, 0x0A);
-        assert_eq!(dec.header.tlv_count, 3);
+        assert_eq!(dec.header.tlv_count, 4);
         assert_eq!(dec.header.event_count, 2);
-        assert_eq!(dec.tlvs.len(), 3);
+        assert_eq!(dec.tlvs.len(), 4);
         assert_eq!(dec.tlvs[0].raw_type, TlvType::CoreRegsArmCm as u8);
         assert_eq!(dec.tlvs[0].payload, &[1, 2, 3, 4]);
+        assert_eq!(dec.tlvs[1].raw_type, TlvType::FpuRegsArmCm as u8);
+        assert_eq!(dec.tlvs[1].payload.len(), 136);
         assert_eq!(dec.events[0].pin_or_sub, 5);
         assert_eq!(dec.events[1].kind, EventKind::UartTx);
         assert_eq!(dec.events[1].channel, 1);

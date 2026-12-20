@@ -497,7 +497,9 @@ fn handle_command(cmd: &str, inner: &Arc<Mutex<SimInner>>) -> String {
         return if ok { "OK".into() } else { String::new() };
     }
     if cmd == "s" || cmd == "vCont;s" || cmd.starts_with("vCont;s:") {
-        inner.lock().unwrap().sim.step();
+        let mut guard = inner.lock().unwrap();
+        guard.sim.step();
+        let _ = guard.sim.take_watchpoint_hit();
         return "S05".into();
     }
     if let Some(hex_cmd) = cmd.strip_prefix("qRcmd,") {

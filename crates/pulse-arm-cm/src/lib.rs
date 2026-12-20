@@ -1728,4 +1728,94 @@ mod tests {
         assert_eq!(mcu.regs.fpscr, 0x2000_0000);
         assert_eq!(mcu.regs.sp(), sp0);
     }
+
+    #[test]
+    fn wire_v2_fpu_tlv_and_write_register_match_variant() {
+        use pulse_core::wire::{decode_wire_v2, TlvType};
+
+        let mut f0 = ArmCmMcu::with_profile(&PROFILE_STM32F030);
+        f0.write_register_or_mem(0, 32, 1.5f32.to_bits());
+        assert_eq!(f0.regs.s[0], 0);
+        let f0_raw = f0.pack_frame_v2(0);
+        let f0_dec = decode_wire_v2(&f0_raw).expect("f0 frame");
+        assert!(!f0_dec
+            .tlvs
+            .iter()
+            .any(|t| t.raw_type == TlvType::FpuRegsArmCm as u8));
+
+        let mut f4 = ArmCmMcu::with_profile(&PROFILE_STM32F407ZET6);
+        f4.write_register_or_mem(0, 20, 0x60);
+        f4.write_register_or_mem(0, 32, 2.5f32.to_bits());
+        f4.write_register_or_mem(0, 63, (-3.75f32).to_bits());
+        f4.write_register_or_mem(0, 64, 0x8040_0001);
+        assert_eq!(f4.regs.basepri, 0x60);
+
+        let f4_raw = f4.pack_frame_v2(0);
+        let f4_dec = decode_wire_v2(&f4_raw).expect("f4 frame");
+        let fpu_tlv = f4_dec
+            .tlvs
+            .iter()
+            .find(|t| t.raw_type == TlvType::FpuRegsArmCm as u8)
+            .expect("STM32F407 should emit FpuRegsArmCm TLV");
+        assert_eq!(fpu_tlv.payload.len(), 136);
+        let read_u32 = |off: usize| -> u32 {
+            u32::from_le_bytes([
+                fpu_tlv.payload[off],
+                fpu_tlv.payload[off + 1],
+                fpu_tlv.payload[off + 2],
+                fpu_tlv.payload[off + 3],
+            ])
+        };
+        assert_eq!(read_u32(0), 2.5f32.to_bits());
+        assert_eq!(read_u32(31 * 4), (-3.75f32).to_bits());
+        assert_eq!(read_u32(128), 0x8040_0001);
+        assert_eq!(read_u32(132), 0xC000_0000);
+    }
+
+    #[test]
+    fn stm32f4_call_stack_and_locals_support_ccm_ram() {
+        use pulse_core::debug_map::{DebugMap, LocalVar, LocalVarLocation};
+        use pulse_core::machine::McuCore;
+
+        let mut f4 = ArmCmMcu::with_profile(&PROFILE_STM32F407ZET6);
+        let mut dbg = DebugMap::default();
+        dbg.add_func_symbol("caller", 0x0800_0200, 0x0800_0220);
+        dbg.add_func_symbol("callee", 0x0800_0300, 0x0800_0340);
+        dbg.locals.push(LocalVar {
+            name: "ccm_var".into(),
+            func: "callee".into(),
+            location: LocalVarLocation::FbReg(-4),
+            size: 4,
+            is_param: false,
+        });
+        dbg.locals.push(LocalVar {
+            name: "ccm_global".into(),
+            func: "caller".into(),
+            location: LocalVarLocation::Sram(0x1000_0100),
+            size: 4,
+            is_param: false,
+        });
+        dbg.finalize();
+
+        let sp = 0x1000_0400u32;
+        f4.regs.set_pc(0x0800_0310);
+        f4.regs.set_sp(sp);
+        f4.regs.set_reg(14, 0x0800_0211);
+        f4.bus_write32(sp - 4, 0x1234_5678);
+        f4.bus_write32(sp, 0x0800_0209); // stacked return addr in CCM
+        f4.bus_write32(0x1000_0100, 0xCAFE_BABE);
+
+        let stack = f4.call_stack(&dbg, 8);
+        assert!(stack.len() >= 2);
+        assert_eq!(stack[0].func, "callee");
+        assert_eq!(stack[1].func, "caller");
+
+        let locals0 = f4.frame_locals(&dbg, 0);
+        assert_eq!(locals0.len(), 1);
+        assert_eq!(locals0[0].value, Some(0x1234_5678));
+
+        let locals1 = f4.frame_locals(&dbg, 1);
+        assert_eq!(locals1.len(), 1);
+        assert_eq!(locals1[0].value, Some(0xCAFE_BABE));
+    }
 }

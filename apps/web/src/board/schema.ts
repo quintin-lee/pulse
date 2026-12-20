@@ -344,43 +344,60 @@ export function validateBoardConfig(cfg: BoardConfig): ValidationResult {
     }
   }
   const warnings: string[] = [];
-  const portUsers = new Map<number, string[]>();
+  const portUsers = new Map<string, string[]>();
 
-  const track = (port: number, devId: string) => {
-    const list = portUsers.get(port) ?? [];
+  const portLabelForPin = (p: ParsedPin): string => {
+    if (p.arch === "arm-cm") return `P${String.fromCharCode(65 + p.bank)}`;
+    if (p.arch === "esp32") return `GPIO${p.bank * 32}..${p.bank * 32 + 31}`;
+    return `P${p.port}`;
+  };
+
+  const trackPortName = (portName: string, devId: string) => {
+    parsePort(portName);
+    const list = portUsers.get(portName) ?? [];
     list.push(devId);
-    portUsers.set(port, list);
+    portUsers.set(portName, list);
+  };
+
+  const trackPin = (pinStr: string, devId: string) => {
+    const parsed = parsePin(pinStr);
+    const key = portLabelForPin(parsed);
+    const list = portUsers.get(key) ?? [];
+    list.push(devId);
+    portUsers.set(key, list);
   };
 
   for (const dev of cfg.devices) {
     switch (dev.type) {
       case "led-array":
       case "matrix-keypad":
-        track(parsePort(dev.pins.port), dev.id);
+        trackPortName(dev.pins.port, dev.id);
         break;
       case "logic-analyzer":
         parsePort(dev.pins.port); // 逻辑分析仪为只读观察者，不计入冲突
         break;
-      case "seven-seg-4":
-        track(parsePort(dev.pins.segments), `${dev.id}(段选)`);
-        track(parsePinRange(dev.pins.digits).port, `${dev.id}(位选)`);
+      case "seven-seg-4": {
+        trackPortName(dev.pins.segments, `${dev.id}(段选)`);
+        const dig = parsePinRange(dev.pins.digits);
+        const digKey = `P${dig.port}`;
+        const list = portUsers.get(digKey) ?? [];
+        list.push(`${dev.id}(位选)`);
+        portUsers.set(digKey, list);
         break;
+      }
       case "lcd1602": {
-        track(parsePort(dev.pins.data), `${dev.id}(数据)`);
-        const rs = parsePin(dev.pins.rs);
-        const rw = parsePin(dev.pins.rw);
-        const e = parsePin(dev.pins.e);
-        track(rs.port, `${dev.id}(RS)`);
-        track(rw.port, `${dev.id}(RW)`);
-        track(e.port, `${dev.id}(E)`);
+        trackPortName(dev.pins.data, `${dev.id}(数据)`);
+        trackPin(dev.pins.rs, `${dev.id}(RS)`);
+        trackPin(dev.pins.rw, `${dev.id}(RW)`);
+        trackPin(dev.pins.e, `${dev.id}(E)`);
         break;
       }
       case "push-buttons": {
-        for (const p of dev.pins.buttons) track(parsePin(p).port, `${dev.id}(按键)`);
+        for (const p of dev.pins.buttons) trackPin(p, `${dev.id}(按键)`);
         break;
       }
       case "dip-switch": {
-        for (const p of dev.pins.switches) track(parsePin(p).port, `${dev.id}(拨杆)`);
+        for (const p of dev.pins.switches) trackPin(p, `${dev.id}(拨杆)`);
         break;
       }
       case "buzzer": {
@@ -388,8 +405,8 @@ export function validateBoardConfig(cfg: BoardConfig): ValidationResult {
         break;
       }
       case "led-matrix-8x8":
-        track(parsePort(dev.pins.rows), `${dev.id}(行)`);
-        track(parsePort(dev.pins.cols), `${dev.id}(列)`);
+        trackPortName(dev.pins.rows, `${dev.id}(行)`);
+        trackPortName(dev.pins.cols, `${dev.id}(列)`);
         break;
       // 以下外设按单引脚连接：只校验引脚名，并在下方按引脚粒度检测冲突
       case "shift-595":
@@ -410,9 +427,9 @@ export function validateBoardConfig(cfg: BoardConfig): ValidationResult {
     }
   }
 
-  for (const [port, users] of portUsers) {
+  for (const [portLabel, users] of portUsers) {
     if (users.length > 1) {
-      warnings.push(`端口 P${port} 被多个外设共用: ${users.join("、")}`);
+      warnings.push(`端口 ${portLabel} 被多个外设共用: ${users.join("、")}`);
     }
   }
 

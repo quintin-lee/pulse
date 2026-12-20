@@ -237,4 +237,27 @@ describe("protocol Wire v1 & v2 decoder", () => {
     expect(snapshot.totalCycles).toBe(10n);
     expect(events).toHaveLength(0);
   });
+
+  it("decodes Wire v2 FpuRegsArmCm (0x05) TLV with S0..S31, FPSCR, and FPCCR", () => {
+    const fpuPayload = new Uint8Array(136);
+    const fv = new DataView(fpuPayload.buffer);
+    fv.setFloat32(0, 3.5, true);
+    fv.setFloat32(31 * 4, -12.25, true);
+    fv.setUint32(128, 0x6040_0001, true); // FPSCR
+    fv.setUint32(132, 0xc000_0009, true); // FPCCR (ASPEN | LSPEN | THREAD | LSPACT)
+
+    const frame = buildWireV2Frame({
+      archId: ArchId.ArmCm,
+      pc: 0x08000400,
+      totalCycles: 2048n,
+      tlvs: [{ type: TlvType.FpuRegsArmCm, payload: fpuPayload }],
+    });
+    const snap = decodeSnapshot(frame);
+    expect(snap.armFpu).toBeDefined();
+    const s0View = new DataView(snap.armFpu!.s.buffer);
+    expect(s0View.getFloat32(0, true)).toBeCloseTo(3.5);
+    expect(s0View.getFloat32(31 * 4, true)).toBeCloseTo(-12.25);
+    expect(snap.armFpu?.fpscr).toBe(0x6040_0001);
+    expect(snap.armFpu?.fpccr).toBe(0xc000_0009);
+  });
 });

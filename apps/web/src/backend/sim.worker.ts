@@ -101,16 +101,14 @@ function dispatchCommand(cmd: WorkerCommand) {
         break;
       }
       case "getCallStack": {
-        const fn = (sim as unknown as { get_call_stack?: () => string }).get_call_stack;
-        post({ type: "getCallStack", reqId: cmd.reqId, tsv: typeof fn === "function" ? fn.call(sim) : "" });
+        post({ type: "getCallStack", reqId: cmd.reqId, tsv: sim.get_call_stack() });
         break;
       }
       case "getFrameLocals": {
-        const fn = (sim as unknown as { get_frame_locals?: (idx: number) => string }).get_frame_locals;
         post({
           type: "getFrameLocals",
           reqId: cmd.reqId,
-          tsv: typeof fn === "function" ? fn.call(sim, cmd.frameIdx) : "",
+          tsv: sim.get_frame_locals(cmd.frameIdx),
         });
         break;
       }

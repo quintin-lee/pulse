@@ -22,6 +22,7 @@ export const enum TlvType {
   CoreRegsArmCm = 0x02,
   CoreRegsRiscv32 = 0x03,
   CoreRegsXtensa = 0x04,
+  FpuRegsArmCm = 0x05,
   GpioSnapshot = 0x10,
   NetStatus = 0x20,
 }
@@ -45,6 +46,12 @@ export interface ArmCmRegs {
   msp: number;
   psp: number;
   primask: number;
+}
+
+export interface ArmCmFpuRegs {
+  s: Uint32Array; // S0..S31 raw IEEE-754 bits
+  fpscr: number;
+  fpccr: number;
 }
 
 export interface Riscv32Regs {
@@ -89,6 +96,7 @@ export interface CpuSnapshot {
   archId?: ArchId;
   flags?: number;
   armCm?: ArmCmRegs;
+  armFpu?: ArmCmFpuRegs;
   riscv32?: Riscv32Regs;
   xtensa?: XtensaRegs;
   gpio?: GpioSnapshot;
@@ -202,6 +210,7 @@ function decodeFrameV2(raw: Uint8Array): { snapshot: CpuSnapshot; events: SimEve
   let iram: Uint8Array = EMPTY_BYTES;
   let sfr: Uint8Array = EMPTY_BYTES;
   let armCm: ArmCmRegs | undefined;
+  let armFpu: ArmCmFpuRegs | undefined;
   let riscv32: Riscv32Regs | undefined;
   let xtensa: XtensaRegs | undefined;
   let gpio: GpioSnapshot | undefined;
@@ -236,6 +245,17 @@ function decodeFrameV2(raw: Uint8Array): { snapshot: CpuSnapshot; events: SimEve
             msp: pv.getUint32(68, true),
             psp: pv.getUint32(72, true),
             primask: pv.getUint32(76, true),
+          };
+        }
+        break;
+      case TlvType.FpuRegsArmCm:
+        if (payload.byteLength >= 136) {
+          const s = new Uint32Array(32);
+          for (let k = 0; k < 32; k++) s[k] = pv.getUint32(k * 4, true);
+          armFpu = {
+            s,
+            fpscr: pv.getUint32(128, true),
+            fpccr: pv.getUint32(132, true),
           };
         }
         break;
@@ -328,6 +348,7 @@ function decodeFrameV2(raw: Uint8Array): { snapshot: CpuSnapshot; events: SimEve
       sfr,
       flags,
       armCm,
+      armFpu,
       riscv32,
       xtensa,
       gpio,

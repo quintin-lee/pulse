@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { extractBoardPinMap } from "./pinMap";
 import { BOARD_PRESETS } from "./presets";
 import {
   type BoardConfig,
@@ -126,5 +127,27 @@ describe("board schema & pin parser", () => {
         pins: { rst: "P3.5", sclk: "P3.6", io: "P3.4" },
       }),
     ).toBe("ds1302 rst=P3.5 sclk=P3.6 io=P3.4");
+  });
+
+  it("maps STM32 PF port in extractBoardPinMap and reports PF in validateBoardConfig", () => {
+    const map = extractBoardPinMap(BOARD_PRESETS["stm32f407zet6-lab"]);
+    expect(map.byPin.has("PF0")).toBe(true);
+    expect(map.byPin.has("PF7")).toBe(true);
+    expect(map.byPin.has("P5.0")).toBe(false);
+
+    const conflictCfg: BoardConfig = {
+      version: "2.0",
+      id: "f4-port-conflict",
+      name: "F4 Conflict",
+      mcu: { model: "stm32f407zet6", clockHz: 168_000_000, clockMode: "1T" },
+      canvas: { width: 400, height: 300 },
+      devices: [
+        { id: "leds", type: "led-array", x: 0, y: 0, pins: { port: "PF" } },
+        { id: "btns", type: "push-buttons", x: 0, y: 80, pins: { buttons: ["PF0", "PF1"] } },
+      ],
+    };
+    const res = validateBoardConfig(conflictCfg);
+    expect(res.warnings.some((w) => w.includes("端口 PF"))).toBe(true);
+    expect(res.warnings.some((w) => w.includes("P5"))).toBe(false);
   });
 });

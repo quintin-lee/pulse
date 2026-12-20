@@ -224,6 +224,32 @@ impl ArmCmMcu {
         0
     }
 
+    #[inline(always)]
+    fn is_ram_addr(&self, addr: u32) -> bool {
+        let r_start = self.profile.ram_base;
+        let r_end = r_start.saturating_add(self.sram.len() as u32);
+        if addr >= r_start && addr < r_end {
+            return true;
+        }
+        !self.ccm.is_empty()
+            && addr >= CCM_BASE
+            && addr < CCM_BASE.saturating_add(self.ccm.len() as u32)
+    }
+
+    #[inline(always)]
+    fn read_ram_u32(&self, addr: u32) -> Option<u32> {
+        let aligned = addr & !3;
+        if !self.is_ram_addr(aligned) || !self.is_ram_addr(aligned.saturating_add(3)) {
+            return None;
+        }
+        Some(u32::from_le_bytes([
+            self.peek8(aligned),
+            self.peek8(aligned.wrapping_add(1)),
+            self.peek8(aligned.wrapping_add(2)),
+            self.peek8(aligned.wrapping_add(3)),
+        ]))
+    }
+
     /// 无副作用读取（供内存面板/反汇编使用）
     pub fn peek8(&self, addr: u32) -> u8 {
         let f_start = self.profile.flash_base;
@@ -753,6 +779,18 @@ impl McuCore for ArmCmMcu {
                     }
                 }
                 19 => self.regs.primask = value & 1,
+                20 => self.regs.basepri = value & 0xFF,
+                21 => self.regs.faultmask = value & 1,
+                22 => {
+                    self.regs.control = value & 0x07;
+                    self.regs.r[13] = self.regs.sp();
+                }
+                32..=63 if self.periph.scb.variant == Stm32Variant::F4 => {
+                    self.regs.s[(addr - 32) as usize] = value;
+                }
+                64 if self.periph.scb.variant == Stm32Variant::F4 => {
+                    self.regs.fpscr = value;
+                }
                 _ => {}
             },
             2 => self.bus_write8(addr, value as u8),
@@ -802,22 +840,12 @@ impl McuCore for ArmCmMcu {
         }
 
         if dbg.has_funcs() && frames.len() < cap {
-            let r_start = self.profile.ram_base;
-            let r_end = r_start.saturating_add(self.sram.len() as u32);
             let mut scan = sp & !3;
             let mut steps = 0usize;
-            while scan >= r_start
-                && scan.saturating_add(4) <= r_end
-                && steps < 128
-                && frames.len() < cap
-            {
-                let off = (scan - r_start) as usize;
-                let word = u32::from_le_bytes([
-                    self.sram[off],
-                    self.sram[off + 1],
-                    self.sram[off + 2],
-                    self.sram[off + 3],
-                ]);
+            while steps < 128 && frames.len() < cap {
+                let Some(word) = self.read_ram_u32(scan) else {
+                    break;
+                };
                 if (word & 1) == 1 && word < 0xFFFF_FFF0 {
                     let probe = (word & !1).saturating_sub(2);
                     if dbg.has_func_containing(probe) && frames.last().map(|f| f.pc) != Some(probe)
@@ -841,16 +869,14 @@ impl McuCore for ArmCmMcu {
             return Vec::new();
         }
         let read_sram_le = |addr: u32, size: u8| -> Option<u32> {
-            let r_start = self.profile.ram_base;
-            let r_end = r_start.saturating_add(self.sram.len() as u32);
-            if addr < r_start || addr >= r_end {
+            if !self.is_ram_addr(addr) {
                 return None;
             }
             let n = size.clamp(1, 4) as usize;
             let mut val = 0u32;
             for i in 0..n {
                 let a = addr.wrapping_add(i as u32);
-                if a >= r_end {
+                if !self.is_ram_addr(a) {
                     break;
                 }
                 val |= (self.peek8(a) as u32) << (i * 8);
@@ -919,6 +945,15 @@ impl McuCore for ArmCmMcu {
             0,
         );
         builder.push_tlv(TlvType::CoreRegsArmCm, &regs_payload);
+        if self.periph.scb.variant == Stm32Variant::F4 {
+            let mut fpu_payload = Vec::with_capacity(136);
+            for s in self.regs.s {
+                fpu_payload.extend_from_slice(&s.to_le_bytes());
+            }
+            fpu_payload.extend_from_slice(&self.regs.fpscr.to_le_bytes());
+            fpu_payload.extend_from_slice(&self.periph.scb.fpccr.to_le_bytes());
+            builder.push_tlv(TlvType::FpuRegsArmCm, &fpu_payload);
+        }
         builder.push_gpio_snapshot(self.profile.pin_count, &levels, &dirs);
         builder.extend_events(self.events.as_slice());
         builder.finish()

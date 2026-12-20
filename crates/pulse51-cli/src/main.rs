@@ -814,6 +814,29 @@ fn cmd_run_multi_arch(
                     }
                     outln!("R12={:08X}", read_u32(tlv.payload, 12 * 4));
                 }
+                Some(TlvType::FpuRegsArmCm) if tlv.payload.len() >= 136 => {
+                    let fpscr = read_u32(tlv.payload, 128);
+                    let fpccr = read_u32(tlv.payload, 132);
+                    let active_s: Vec<(usize, u32)> = (0..32)
+                        .filter_map(|i| {
+                            let bits = read_u32(tlv.payload, i * 4);
+                            (bits != 0).then_some((i, bits))
+                        })
+                        .collect();
+                    if fpscr != 0 || (fpccr & 1) != 0 || !active_s.is_empty() {
+                        let lspact_tag = if (fpccr & 1) != 0 { " [LSPACT]" } else { "" };
+                        outln!("FPU: FPSCR={fpscr:08X}  FPCCR={fpccr:08X}{lspact_tag}");
+                        for chunk in active_s.chunks(4) {
+                            let row: Vec<String> = chunk
+                                .iter()
+                                .map(|&(i, bits)| {
+                                    format!("S{:<2}={:.6} ({bits:08X})", i, f32::from_bits(bits))
+                                })
+                                .collect();
+                            outln!("{}", row.join("  "));
+                        }
+                    }
+                }
                 Some(TlvType::CoreRegsRiscv32) if tlv.payload.len() >= 144 => {
                     let pc = read_u32(tlv.payload, 128);
                     let mstatus = read_u32(tlv.payload, 132);

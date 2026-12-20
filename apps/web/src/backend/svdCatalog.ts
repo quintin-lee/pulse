@@ -813,8 +813,12 @@ const STM32F4_GROUPS: readonly SvdPeripheralGroup[] = [
           { name: "GPIOA", lsb: 0, width: 1, desc: "GPIOA 时钟" },
           { name: "GPIOB", lsb: 1, width: 1, desc: "GPIOB 时钟" },
           { name: "GPIOC", lsb: 2, width: 1, desc: "GPIOC 时钟" },
+          { name: "GPIOD", lsb: 3, width: 1, desc: "GPIOD 时钟" },
           { name: "GPIOE", lsb: 4, width: 1, desc: "GPIOE 时钟" },
           { name: "GPIOF", lsb: 5, width: 1, desc: "GPIOF 时钟" },
+          { name: "GPIOG", lsb: 6, width: 1, desc: "GPIOG 时钟" },
+          { name: "GPIOH", lsb: 7, width: 1, desc: "GPIOH 时钟" },
+          { name: "GPIOI", lsb: 8, width: 1, desc: "GPIOI 时钟" },
           { name: "CCMDATARAM", lsb: 20, width: 1, desc: "CCM RAM 时钟" },
         ],
       },
@@ -999,6 +1003,68 @@ const STM32F4_GROUPS: readonly SvdPeripheralGroup[] = [
     ],
   },
   STM32_SHARED_GROUPS[4], // SysTick
+  {
+    id: "scb_fpu_f4",
+    name: "SCB / FPU",
+    baseAddr: 0xe000_ed00,
+    registers: [
+      {
+        name: "ICSR",
+        addr: 0xe000_ed04,
+        desc: "中断控制与状态寄存器",
+        fields: [
+          { name: "VECTACTIVE", lsb: 0, width: 9, desc: "当前活跃异常编号" },
+          { name: "VECTPENDING", lsb: 12, width: 9, desc: "最高优先级挂起异常" },
+          { name: "PENDSTSET", lsb: 26, width: 1, desc: "SysTick 挂起状态" },
+          { name: "PENDSVSET", lsb: 28, width: 1, desc: "PendSV 挂起状态" },
+        ],
+      },
+      {
+        name: "VTOR",
+        addr: 0xe000_ed08,
+        desc: "向量表偏移寄存器",
+        fields: [{ name: "TBLOFF", lsb: 7, width: 25, desc: "向量表基址偏移" }],
+      },
+      {
+        name: "CPACR",
+        addr: 0xe000_ed88,
+        desc: "协处理器访问控制寄存器",
+        fields: [
+          { name: "CP10", lsb: 20, width: 2, desc: "FPU CP10 访问权限 (3=全访问)" },
+          { name: "CP11", lsb: 22, width: 2, desc: "FPU CP11 访问权限 (3=全访问)" },
+        ],
+      },
+      {
+        name: "FPCCR",
+        addr: 0xe000_ef34,
+        desc: "浮点上下文控制寄存器",
+        fields: [
+          { name: "LSPACT", lsb: 0, width: 1, desc: "延迟压栈激活 (1=待冲刷)" },
+          { name: "USER", lsb: 1, width: 1, desc: "非特权浮点状态来源" },
+          { name: "THREAD", lsb: 3, width: 1, desc: "Thread 模式浮点状态来源" },
+          { name: "LSPEN", lsb: 30, width: 1, desc: "惰性状态保存使能" },
+          { name: "ASPEN", lsb: 31, width: 1, desc: "自动压栈使能" },
+        ],
+      },
+      {
+        name: "FPCAR",
+        addr: 0xe000_ef38,
+        desc: "浮点上下文地址寄存器",
+        fields: [{ name: "ADDRESS", lsb: 3, width: 29, desc: "预留浮点栈帧地址 [31:3]" }],
+      },
+      {
+        name: "FPDSCR",
+        addr: 0xe000_ef3c,
+        desc: "浮点默认状态控制寄存器",
+        fields: [
+          { name: "RMode", lsb: 22, width: 2, desc: "默认舍入模式" },
+          { name: "FZ", lsb: 24, width: 1, desc: "默认次正规数归零" },
+          { name: "DN", lsb: 25, width: 1, desc: "默认 NaN" },
+          { name: "AHP", lsb: 26, width: 1, desc: "替代半精度" },
+        ],
+      },
+    ],
+  },
   STM32_SHARED_GROUPS[6], // IWDG
 ];
 

@@ -169,9 +169,10 @@ Wire v2 帧 = [32B 公共头] + [TLV 段 × tlv_count] + [12B EventV2 × event_c
 - **公共头**：`[0..2]="P2"`, `[2]=version(2)`, `[3]=arch_id` (`1=Mcs51, 2=ArmCortexM, 3=Riscv32, 4=Xtensa`), `[4..8]=pc: u32`, `[8..16]=total_cycles: u64`, `[16]=run_status`, `[17]=irq_active_mask`, `[18..20]=tlv_count: u16`, `[20..24]=events_offset: u32`, `[24..28]=event_count: u32`, `[28..32]=flags: u32`。
 - **TLV 项**：`[0]=type`, `[1]=reserved(0)`, `[2..4]=len: u16 LE`, `[4..4+len]=payload`。
   - `0x01 CoreRegsMcs51` (392B)
-  - `0x02 CoreRegsArmCm` (80B: `R0-R15, xPSR, MSP, PSP, PRIMASK`；注：Cortex-M4F 的 `S0..S31`/`FPSCR` 暂仅在内核保存，尚未追加进 Wire v2 TLV)
+  - `0x02 CoreRegsArmCm` (80B: `R0-R15, xPSR, MSP, PSP, PRIMASK`)
   - `0x03 CoreRegsRiscv32` (144B: `x0-x31, pc, mstatus, mcause, mepc`，自研核与 QEMU `esp32c3` 共用)
   - `0x04 CoreRegsXtensa` (76B: `a0-a15, pc, ps, sar`)
+  - `0x05 FpuRegsArmCm` (136B，仅 STM32F4 等 Cortex-M4F 芯片输出: `S0..S31` 32×u32 LE + `FPSCR` + `FPCCR`)
   - `0x10 GpioSnapshot` (`pin_count: u16`, `levels`, `dirs`)
   - `0x20 NetStatus` (16B: `connected, link_up, ip[4], rx_packets, tx_packets`)
 - **12B `EventV2`**：`[0..4]=cycle_offset`, `[4]=kind` (`1=PinChange, 2=UartTx, 3=BreakpointHit, 4=I2cTx, 5=SpiXfer, 6=PwmDuty, 7=WifiEvent, 8=Fault`), `[5]=channel`, `[6..8]=pin_or_sub`, `[8..12]=value`。

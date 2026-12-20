@@ -52,6 +52,11 @@ function flattenKeys(snap: CpuSnapshot, sfrWatch: readonly SfrWatchItem[]): Reco
       PRIMASK: snap.armCm.primask,
     };
     for (let i = 0; i < 16; i++) out[`R${i}`] = snap.armCm.r[i] ?? 0;
+    if (snap.armFpu) {
+      out.FPSCR = snap.armFpu.fpscr;
+      out.FPCCR = snap.armFpu.fpccr;
+      for (let i = 0; i < 32; i++) out[`S${i}`] = snap.armFpu.s[i] ?? 0;
+    }
     if (snap.gpio) {
       for (let i = 0; i < snap.gpio.levels.length; i++) out[`GPIO${i}`] = snap.gpio.levels[i] ?? 0;
     }
@@ -107,6 +112,20 @@ function bits8(v: number): string {
 const hex = (v: number, len = 2) =>
   "0x" + v.toString(16).toUpperCase().padStart(len, "0");
 
+const _f32Buf = new ArrayBuffer(4);
+const _f32View = new DataView(_f32Buf);
+function formatF32Bits(bits: number): string {
+  _f32View.setUint32(0, bits >>> 0, true);
+  const v = _f32View.getFloat32(0, true);
+  if (!Number.isFinite(v)) return Number.isNaN(v) ? "NaN" : v > 0 ? "+Inf" : "-Inf";
+  if (v === 0) return Object.is(v, -0) ? "-0.0" : "0.0";
+  const abs = Math.abs(v);
+  if (abs >= 1e6 || abs < 1e-4) return v.toExponential(3);
+  return Number(v.toPrecision(6)).toString();
+}
+
+const FPU_ROUND_MODES = ["RN", "RP", "RM", "RZ"] as const;
+
 interface Props {
   backend: SimulatorBackend;
   snapshot: CpuSnapshot | null;
@@ -132,6 +151,8 @@ export default function RegisterPanel({
   } | null>(null);
   const [editText, setEditText] = useState("");
   const [selectedSfr, setSelectedSfr] = useState<string>("TMOD");
+  const [fpuMode, setFpuMode] = useState<"f32" | "hex">("f32");
+  const [fpuExpanded, setFpuExpanded] = useState(false);
 
   const sfrWatch = useMemo<SfrWatchItem[]>(() => {
     if (!mcuProfile) return DEFAULT_SFR_WATCH;
@@ -272,14 +293,18 @@ export default function RegisterPanel({
     );
 
     const arm = snapshot.armCm;
+    const armFpu = snapshot.armFpu;
     const rv = snapshot.riscv32;
     const xt = snapshot.xtensa;
     const gpio = snapshot.gpio;
 
     const renderGpio16Banks = () => {
-      if (!gpio || gpio.levels.length < 2) return null;
-      const bankCount = Math.floor(gpio.levels.length / 2);
-      const bankNames = ["GPIOA", "GPIOB", "GPIOC", "GPIOD", "GPIOE"];
+      if (!gpio || gpio.levels.length === 0) return null;
+      const isArm = Boolean(arm) || snapshot.archId === ArchId.ArmCm;
+      const bankCount = Math.ceil(gpio.levels.length / 2);
+      const armBankNames = [
+        "GPIOA", "GPIOB", "GPIOC", "GPIOD", "GPIOE", "GPIOF", "GPIOG", "GPIOH", "GPIOI",
+      ];
       return (
         <div>
           <div style={{ fontSize: 11, color: "#64748b", marginBottom: 6, textTransform: "uppercase", letterSpacing: 1 }}>
@@ -289,21 +314,31 @@ export default function RegisterPanel({
             {Array.from({ length: bankCount }, (_, b) => {
               const val = (gpio.levels[b * 2] ?? 0) | ((gpio.levels[b * 2 + 1] ?? 0) << 8);
               const dir = (gpio.dirs[b * 2] ?? 0) | ((gpio.dirs[b * 2 + 1] ?? 0) << 8);
+              const bankLabel = isArm
+                ? (armBankNames[b] ?? `BANK${b}`)
+                : `GPIO${b * 16}–${Math.min(gpio.pinCount - 1, b * 16 + 15)}`;
               return (
                 <div key={b} style={{ background: "#0b0d11", padding: "6px 8px", borderRadius: 6, border: "1px solid var(--border-subtle)" }}>
                   <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
-                    <span style={{ color: "#94a3b8" }}>{bankNames[b] ?? `BANK${b}`}</span>
+                    <span style={{ color: "#94a3b8" }}>{bankLabel}</span>
                     <span style={{ color: "#e2e8f0" }}>IDR={hex(val, 4)} · DIR={hex(dir, 4)}</span>
                   </div>
                   <div style={{ display: "grid", gridTemplateColumns: "repeat(16, 1fr)", gap: 2 }}>
                     {Array.from({ length: 16 }, (_, idx) => {
                       const bit = 15 - idx;
+                      const pinIndex = b * 16 + bit;
+                      if (!isArm && pinIndex >= gpio.pinCount) {
+                        return <div key={bit} style={{ fontSize: 9, padding: "2px 0" }} />;
+                      }
                       const high = ((val >> bit) & 1) !== 0;
                       const isOut = ((dir >> bit) & 1) !== 0;
+                      const pinTitle = isArm
+                        ? `P${String.fromCharCode(65 + b)}${bit}`
+                        : `GPIO${pinIndex}`;
                       return (
                         <div
                           key={bit}
-                          title={`P${String.fromCharCode(65 + b)}${bit}: ${high ? "H" : "L"} (${isOut ? "OUT" : "IN"})`}
+                          title={`${pinTitle}: ${high ? "H" : "L"} (${isOut ? "OUT" : "IN"})`}
                           style={{
                             textAlign: "center",
                             fontSize: 9,
@@ -367,19 +402,42 @@ export default function RegisterPanel({
                     </div>
                   );
                 })}
-                <div style={{ display: "flex", justifyContent: "space-between" }}>
+                <div
+                  onDblClick={() => startEdit("MSP", (nv) => backend.writeRegisterOrMem(0, 17, nv >>> 0), 0xffffffff)}
+                  style={{ display: "flex", justifyContent: "space-between", cursor: running ? "default" : "pointer" }}
+                  title="双击编辑 MSP"
+                >
                   <span style={{ color: "#94a3b8" }}>MSP</span>
                   {regFlash("MSP", hex(arm.msp >>> 0, 8))}
                 </div>
-                <div style={{ display: "flex", justifyContent: "space-between" }}>
+                <div
+                  onDblClick={() => startEdit("PSP", (nv) => backend.writeRegisterOrMem(0, 18, nv >>> 0), 0xffffffff)}
+                  style={{ display: "flex", justifyContent: "space-between", cursor: running ? "default" : "pointer" }}
+                  title="双击编辑 PSP"
+                >
                   <span style={{ color: "#94a3b8" }}>PSP</span>
                   {regFlash("PSP", hex(arm.psp >>> 0, 8))}
                 </div>
               </div>
             </div>
             <div>
-              <div style={{ fontSize: 11, color: "#64748b", marginBottom: 6 }}>
-                xPSR = {hex(arm.xpsr >>> 0, 8)} · PRIMASK = {arm.primask & 1} · EXC = {arm.xpsr & 0x1ff}
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8, fontSize: 11, color: "#64748b", marginBottom: 6 }}>
+                <span
+                  onDblClick={() => startEdit("xPSR", (nv) => backend.writeRegisterOrMem(0, 16, nv >>> 0), 0xffffffff)}
+                  style={{ cursor: running ? "default" : "pointer" }}
+                  title="双击编辑 xPSR"
+                >
+                  xPSR = {hex(arm.xpsr >>> 0, 8)}
+                </span>
+                <span>·</span>
+                <span
+                  onDblClick={() => startEdit("PRIMASK", (nv) => backend.writeRegisterOrMem(0, 19, nv & 1), 1)}
+                  style={{ cursor: running ? "default" : "pointer" }}
+                  title="双击编辑 PRIMASK (0/1)"
+                >
+                  PRIMASK = {arm.primask & 1}
+                </span>
+                <span>· EXC = {arm.xpsr & 0x1ff}</span>
               </div>
               <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 4 }}>
                 {[
@@ -406,16 +464,117 @@ export default function RegisterPanel({
                 ))}
               </div>
             </div>
+
+            {armFpu && (
+              <div style={{ background: "#0b0d11", border: "1px solid var(--border-subtle)", borderRadius: 6, padding: "8px 10px" }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 6, gap: 6 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                    <span style={{ fontSize: 11, color: "#64748b", textTransform: "uppercase", letterSpacing: 1 }}>
+                      FPv4-SP FPU
+                    </span>
+                    {(armFpu.fpccr & 1) !== 0 && (
+                      <span
+                        title="FPCCR.LSPACT=1: 延迟浮点上下文压栈待冲刷"
+                        style={{
+                          fontSize: 10,
+                          padding: "0 5px",
+                          borderRadius: 3,
+                          background: "rgba(245,158,11,0.22)",
+                          color: "#fbbf24",
+                          border: "1px solid rgba(245,158,11,0.5)",
+                        }}
+                      >
+                        LSPACT
+                      </span>
+                    )}
+                  </div>
+                  <div style={{ display: "flex", gap: 4 }}>
+                    <button
+                      type="button"
+                      onClick={() => setFpuMode((m) => (m === "f32" ? "hex" : "f32"))}
+                      style={{
+                        padding: "1px 6px",
+                        fontSize: 10,
+                        borderRadius: 3,
+                        border: "1px solid #334155",
+                        background: "#1e293b",
+                        color: "#94a3b8",
+                        cursor: "pointer",
+                        fontFamily: "inherit",
+                      }}
+                    >
+                      {fpuMode === "f32" ? "f32" : "hex"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFpuExpanded((e) => !e)}
+                      style={{
+                        padding: "1px 6px",
+                        fontSize: 10,
+                        borderRadius: 3,
+                        border: "1px solid #334155",
+                        background: "#1e293b",
+                        color: "#94a3b8",
+                        cursor: "pointer",
+                        fontFamily: "inherit",
+                      }}
+                    >
+                      {fpuExpanded ? "收起 S16–S31" : "展开 S16–S31"}
+                    </button>
+                  </div>
+                </div>
+
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 8, fontSize: 11, color: "#94a3b8", marginBottom: 6 }}>
+                  <span
+                    onDblClick={() => startEdit("FPSCR", (nv) => backend.writeRegisterOrMem(0, 64, nv >>> 0), 0xffffffff)}
+                    style={{ cursor: running ? "default" : "pointer" }}
+                    title="双击编辑 FPSCR"
+                  >
+                    FPSCR={regFlash("FPSCR", hex(armFpu.fpscr >>> 0, 8))}
+                  </span>
+                  <span>RM={FPU_ROUND_MODES[(armFpu.fpscr >>> 22) & 0x03]}</span>
+                  <span>FZ={(armFpu.fpscr >>> 24) & 1}</span>
+                  <span>FPCCR={hex(armFpu.fpccr >>> 0, 8)}</span>
+                </div>
+
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 4, fontSize: 11 }}>
+                  {Array.from({ length: fpuExpanded ? 32 : 16 }, (_, i) => {
+                    const bits = (armFpu.s[i] ?? 0) >>> 0;
+                    const display = fpuMode === "f32" ? formatF32Bits(bits) : hex(bits, 8);
+                    return (
+                      <div
+                        key={i}
+                        onDblClick={() =>
+                          startEdit(
+                            `S${i}`,
+                            (nv) => backend.writeRegisterOrMem(0, 32 + i, nv >>> 0),
+                            0xffffffff,
+                          )
+                        }
+                        title={`S${i}: ${formatF32Bits(bits)} (${hex(bits, 8)}) · 双击按 Hex 修改`}
+                        style={{ display: "flex", justifyContent: "space-between", cursor: running ? "default" : "pointer" }}
+                      >
+                        <span style={{ color: "#94a3b8" }}>S{i}</span>
+                        {regFlash(`S${i}`, display)}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </>
         )}
 
         {rv && (
           <div>
             <div style={{ fontSize: 11, color: "#64748b", marginBottom: 6 }}>
-              RISC-V RV32 寄存器 · mstatus={hex(rv.mstatus >>> 0, 8)} mcause={hex(rv.mcause >>> 0, 8)}
+              RISC-V RV32 寄存器（暂停态双击改值）· mstatus={hex(rv.mstatus >>> 0, 8)} mcause={hex(rv.mcause >>> 0, 8)}
             </div>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 4, fontSize: 12 }}>
-              <div style={{ display: "flex", justifyContent: "space-between" }}>
+              <div
+                onDblClick={() => startEdit("pc", (nv) => backend.writeRegisterOrMem(3, 0, nv >>> 0), 0xffffffff)}
+                style={{ display: "flex", justifyContent: "space-between", cursor: running ? "default" : "pointer" }}
+              >
                 <span style={{ color: "#38bdf8" }}>pc</span>
                 {regFlash("PC", hex(rv.pc >>> 0, 8))}
               </div>
@@ -424,7 +583,15 @@ export default function RegisterPanel({
                 {regFlash("mepc", hex(rv.mepc >>> 0, 8))}
               </div>
               {Array.from({ length: 32 }, (_, i) => (
-                <div key={i} style={{ display: "flex", justifyContent: "space-between" }}>
+                <div
+                  key={i}
+                  onDblClick={
+                    i > 0
+                      ? () => startEdit(`x${i}`, (nv) => backend.writeRegisterOrMem(0, i, nv >>> 0), 0xffffffff)
+                      : undefined
+                  }
+                  style={{ display: "flex", justifyContent: "space-between", cursor: i > 0 && !running ? "pointer" : "default" }}
+                >
                   <span style={{ color: "#94a3b8" }}>x{i}</span>
                   {regFlash(`x${i}`, hex((rv.x[i] ?? 0) >>> 0, 8))}
                 </div>
@@ -463,7 +630,22 @@ export default function RegisterPanel({
         {editModal}
 
         <div style={{ display: "flex", gap: 16, fontSize: 12, color: "#94a3b8" }}>
-          <span>状态: <span style={{ color: snapshot.status ? "#ef4444" : "#22c55e" }}>{snapshot.status === 1 ? "断点命中" : snapshot.status === 2 ? "硬件异常" : running ? "运行" : "暂停"}</span></span>
+          <span>
+            状态:{" "}
+            <span style={{ color: snapshot.status === 1 || snapshot.status === 2 || snapshot.status === 4 ? "#ef4444" : snapshot.status === 3 ? "#38bdf8" : "#22c55e" }}>
+              {snapshot.status === 1
+                ? "断点命中"
+                : snapshot.status === 2
+                  ? "硬件异常"
+                  : snapshot.status === 3
+                    ? "休眠/停机"
+                    : snapshot.status === 4
+                      ? "QEMU 断开"
+                      : running
+                        ? "运行"
+                        : "暂停"}
+            </span>
+          </span>
         </div>
       </div>
     );

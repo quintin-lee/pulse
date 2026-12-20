@@ -71,6 +71,7 @@ describe("svdCatalog", () => {
         expect(groups.some((g) => g.id === "exti_f4" && g.baseAddr === 0x4001_3c00)).toBe(true);
         expect(groups.some((g) => g.id === "usart1_f4" && g.baseAddr === 0x4001_1000)).toBe(true);
         expect(groups.some((g) => g.id === "adc1_f4" && g.baseAddr === 0x4001_2000)).toBe(true);
+        expect(groups.some((g) => g.id === "scb_fpu_f4" && g.baseAddr === 0xe000_ed00)).toBe(true);
         expect(groups.some((g) => g.id === "dma1")).toBe(false);
       } else if (prof.arch === "arm-cm") {
         expect(groups.some((g) => g.id === "dma1")).toBe(true);

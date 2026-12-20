@@ -51,6 +51,12 @@ const DEVICE_STYLE: Record<DeviceConfig["type"], { label: string; tag: string; c
   "adc-pot": { label: "ADC 电位器", tag: "ADC", color: "#fbbf24" },
 };
 
+function formatPortBit(portName: string, bit: number): string {
+  if (/^P[A-I]$/.test(portName)) return `${portName}${bit}`;
+  const port = parsePort(portName);
+  return `P${port}.${bit}`;
+}
+
 export function extractBoardPinMap(config: BoardConfig | null): BoardPinMap {
   const byPin = new Map<string, PinAttachment[]>();
   const devices: DeviceWiringSummary[] = [];
@@ -87,17 +93,24 @@ export function extractBoardPinMap(config: BoardConfig | null): BoardPinMap {
     try {
       switch (dev.type) {
         case "led-array": {
-          const p = parsePort(dev.pins.port);
+          parsePort(dev.pins.port);
           for (let b = 0; b < 8; b++) {
-            attach(`P${p}.${b}`, dev, `D${b}`, style.tag, style.color, devPins);
+            attach(formatPortBit(dev.pins.port, b), dev, `D${b}`, style.tag, style.color, devPins);
           }
           break;
         }
         case "seven-seg-4": {
-          const segP = parsePort(dev.pins.segments);
+          parsePort(dev.pins.segments);
           const segNames = ["a", "b", "c", "d", "e", "f", "g", "dp"];
           for (let b = 0; b < 8; b++) {
-            attach(`P${segP}.${b}`, dev, `SEG.${segNames[b]}`, "SEG", style.color, devPins);
+            attach(
+              formatPortBit(dev.pins.segments, b),
+              dev,
+              `SEG.${segNames[b]}`,
+              "SEG",
+              style.color,
+              devPins,
+            );
           }
           const dig = parsePinRange(dev.pins.digits);
           for (let i = 0; i < 4; i++) {
@@ -113,9 +126,9 @@ export function extractBoardPinMap(config: BoardConfig | null): BoardPinMap {
           break;
         }
         case "lcd1602": {
-          const dp = parsePort(dev.pins.data);
+          parsePort(dev.pins.data);
           for (let b = 0; b < 8; b++) {
-            attach(`P${dp}.${b}`, dev, `D${b}`, style.tag, style.color, devPins);
+            attach(formatPortBit(dev.pins.data, b), dev, `D${b}`, style.tag, style.color, devPins);
           }
           const rs = parsePin(dev.pins.rs);
           const rw = parsePin(dev.pins.rw);
@@ -126,10 +139,10 @@ export function extractBoardPinMap(config: BoardConfig | null): BoardPinMap {
           break;
         }
         case "matrix-keypad": {
-          const kp = parsePort(dev.pins.port);
+          parsePort(dev.pins.port);
           for (let b = 0; b < 8; b++) {
             const rc = b < 4 ? `R${b}` : `C${b - 4}`;
-            attach(`P${kp}.${b}`, dev, rc, style.tag, style.color, devPins);
+            attach(formatPortBit(dev.pins.port, b), dev, rc, style.tag, style.color, devPins);
           }
           break;
         }
@@ -175,18 +188,18 @@ export function extractBoardPinMap(config: BoardConfig | null): BoardPinMap {
           break;
         }
         case "logic-analyzer": {
-          const lp = parsePort(dev.pins.port);
+          parsePort(dev.pins.port);
           for (let b = 0; b < 8; b++) {
-            attach(`P${lp}.${b}`, dev, `CH${b}`, style.tag, style.color, devPins);
+            attach(formatPortBit(dev.pins.port, b), dev, `CH${b}`, style.tag, style.color, devPins);
           }
           break;
         }
         case "led-matrix-8x8": {
-          const rp = parsePort(dev.pins.rows);
-          const cp = parsePort(dev.pins.cols);
+          parsePort(dev.pins.rows);
+          parsePort(dev.pins.cols);
           for (let b = 0; b < 8; b++) {
-            attach(`P${rp}.${b}`, dev, `ROW${b}`, style.tag, style.color, devPins);
-            attach(`P${cp}.${b}`, dev, `COL${b}`, style.tag, style.color, devPins);
+            attach(formatPortBit(dev.pins.rows, b), dev, `ROW${b}`, style.tag, style.color, devPins);
+            attach(formatPortBit(dev.pins.cols, b), dev, `COL${b}`, style.tag, style.color, devPins);
           }
           break;
         }

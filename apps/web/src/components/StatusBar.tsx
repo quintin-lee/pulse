@@ -34,12 +34,34 @@ export default function StatusBar({
   onOpenMcuPicker,
 }: Props) {
   const isBpHit = snapshot?.status === 1 && !running;
-  const dotColor = running ? "#22c55e" : isBpHit ? "#ef4444" : "#f59e0b";
-  const stateLabel = running ? "运行中" : isBpHit ? "断点命中" : "已暂停";
+  const isFault = snapshot?.status === 2 && !running;
+  const isSleeping = snapshot?.status === 3 && !running;
+  const isQemuDown = snapshot?.status === 4 && !running;
+  const dotColor = running
+    ? "#22c55e"
+    : isBpHit || isFault || isQemuDown
+      ? "#ef4444"
+      : isSleeping
+        ? "#38bdf8"
+        : "#f59e0b";
+  const stateLabel = running
+    ? "运行中"
+    : isBpHit
+      ? "断点命中"
+      : isFault
+        ? "硬件异常"
+        : isSleeping
+          ? "休眠/停机"
+          : isQemuDown
+            ? "QEMU 断开"
+            : "已暂停";
 
+  const is32Bit = Boolean(mcuProfile && mcuProfile.arch !== "mcs51");
   const pcHex = snapshot
-    ? `0x${snapshot.pc.toString(16).toUpperCase().padStart(4, "0")}`
-    : "0x0000";
+    ? `0x${(snapshot.pc >>> 0).toString(16).toUpperCase().padStart(is32Bit || snapshot.pc > 0xffff ? 8 : 4, "0")}`
+    : is32Bit
+      ? "0x00000000"
+      : "0x0000";
 
   const totalCycles = snapshot ? Number(snapshot.totalCycles) : 0;
   const equivMs = clockHz > 0 ? totalCycles * ((cyclesPerMachine * 1000) / clockHz) : 0;
@@ -146,7 +168,7 @@ export default function StatusBar({
           }}
         >
           {mcuProfile
-            ? `${mcuProfile.name} (${formatMemorySize(mcuProfile.romSize)}) · ${formatClockMHz(clockHz)} ${cyclesPerMachine}T · ${speed}x`
+            ? `${mcuProfile.name} (${formatMemorySize(mcuProfile.romSize)}) · ${formatClockMHz(clockHz)}${mcuProfile.arch === "mcs51" ? ` ${cyclesPerMachine}T` : ""} · ${speed}x`
             : `${formatClockMHz(clockHz)} ${cyclesPerMachine}T · ${speed}x`}
         </button>
         {desktopMode && mcuProfile?.runtimeEngine !== "qemu" && onToggleGdbServer && (

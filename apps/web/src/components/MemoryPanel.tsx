@@ -2,9 +2,10 @@ import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import type { CpuSnapshot, McuProfileInfo, SimulatorBackend } from "../backend/index";
 import { formatMemorySize } from "../backend/mcu";
 
-type MemSpace = "iram" | "sfr" | "xram" | "rom";
+type MemSpace = "iram" | "sfr" | "xram" | "ccm" | "rom";
 
 const SPACES: MemSpace[] = ["iram", "sfr", "xram", "rom"];
+const CCM_BASE = 0x1000_0000;
 const PAGE_SIZE = 256;
 const COLS = 8;
 
@@ -71,18 +72,25 @@ export default function MemoryPanel({
   const hasExtBus = mcuProfile?.hasExternalBus ?? true;
   const flashBase = mcuProfile?.flashBase ?? 0;
   const ramBase = mcuProfile?.ramBase ?? 0;
-  const visibleSpaces: MemSpace[] = isMcs51 ? SPACES : ["xram", "rom"];
+  const hasCcm = !isMcs51 && mcuProfile?.family === "STM32F4" && xramSize > 0;
+  const visibleSpaces: MemSpace[] = isMcs51
+    ? SPACES
+    : hasCcm
+      ? ["xram", "ccm", "rom"]
+      : ["xram", "rom"];
   const spaceLabels: Record<MemSpace, string> = isMcs51
     ? {
         iram: `IRAM (${formatMemorySize(iramSize)})`,
         sfr: "SFR (128B)",
         xram: `XRAM (${xramSize > 0 ? formatMemorySize(xramSize) : hasExtBus ? "外部" : "0B"})`,
+        ccm: "CCM",
         rom: `ROM (${formatMemorySize(romSize)})`,
       }
     : {
         iram: "IRAM",
         sfr: "SFR",
         xram: `SRAM (${formatMemorySize(iramSize)})`,
+        ccm: `CCM (${formatMemorySize(xramSize)})`,
         rom: `Flash (${formatMemorySize(romSize)})`,
       };
   const effectiveRamBytes = isMcs51 ? xramSize : iramSize;
@@ -91,18 +99,23 @@ export default function MemoryPanel({
       ? hasExtBus
         ? 255
         : Math.max(0, Math.ceil(romSize / PAGE_SIZE) - 1)
-      : space === "xram"
-      ? hasExtBus
-        ? 255
-        : Math.max(0, Math.ceil(effectiveRamBytes / PAGE_SIZE) - 1)
-      : 0;
+      : space === "ccm"
+        ? Math.max(0, Math.ceil(xramSize / PAGE_SIZE) - 1)
+        : space === "xram"
+          ? hasExtBus
+            ? 255
+            : Math.max(0, Math.ceil(effectiveRamBytes / PAGE_SIZE) - 1)
+          : 0;
 
   useEffect(() => {
     if (!isMcs51 && (space === "iram" || space === "sfr")) {
       setSpace("rom");
       setPage(0);
+    } else if (!hasCcm && space === "ccm") {
+      setSpace("rom");
+      setPage(0);
     }
-  }, [isMcs51, space]);
+  }, [isMcs51, hasCcm, space]);
 
   useEffect(() => {
     setPage((p) => Math.min(p, maxPage));
@@ -119,13 +132,14 @@ export default function MemoryPanel({
   const psw = snapshot ? snapshot.sfr[0xD0 - 0x80] : 0;
   const bank = (psw >> 3) & 3;
 
-  /** XRAM / ROM 页数据拉取 */
+  /** XRAM / CCM / ROM 页数据拉取 */
   const fetchPage = useCallback(async (sp: MemSpace, pg: number) => {
-    if (sp !== "xram" && sp !== "rom") return;
+    if (sp !== "xram" && sp !== "ccm" && sp !== "rom") return;
     setLoading(true);
     try {
-      const spaceParam = sp === "rom" ? 0 : 1;
-      const d = await backend.readMemory(spaceParam, pg * PAGE_SIZE, PAGE_SIZE);
+      const spaceParam = sp === "rom" ? 0 : sp === "ccm" ? 2 : 1;
+      const addr = sp === "ccm" ? CCM_BASE + pg * PAGE_SIZE : pg * PAGE_SIZE;
+      const d = await backend.readMemory(spaceParam, addr, PAGE_SIZE);
       setData(new Uint8Array(d));
     } catch {
       setData(new Uint8Array(PAGE_SIZE));
@@ -136,7 +150,7 @@ export default function MemoryPanel({
 
   const pausedCycleKey = running ? -1 : Number(snapshot?.totalCycles ?? 0);
   useEffect(() => {
-    if (space === "xram" || space === "rom") void fetchPage(space, page);
+    if (space === "xram" || space === "ccm" || space === "rom") void fetchPage(space, page);
   }, [space, page, revision, pausedCycleKey, fetchPage]);
 
   /** 单击字节编辑（仅暂停态） */
@@ -168,15 +182,15 @@ export default function MemoryPanel({
     } else if (sp === "sfr") {
       // space 1 = SFR, editingAddr is absolute SFR addr (0x80-0xFF)
       backend.writeRegisterOrMem(1, editingAddr, v);
-    } else if (sp === "xram") {
-      // space 2 = XRAM, editingAddr is absolute XRAM addr (0-0xFFFF)
+    } else if (sp === "xram" || sp === "ccm") {
+      // space 2 = 物理总线写（8051 XRAM 或 ARM SRAM/CCM）
       backend.writeRegisterOrMem(2, editingAddr, v);
     }
     // ROM: 只读，不写
     setEditingAddr(null);
     setEditVal("");
     // 刷新当前页
-    if (sp === "xram" || sp === "rom") {
+    if (sp === "xram" || sp === "ccm" || sp === "rom") {
       await fetchPage(sp, page);
     } else {
       try {
@@ -199,7 +213,7 @@ export default function MemoryPanel({
       targetAddr = Math.min(0xff, Math.max(0x80, v < 0x80 ? v + 0x80 : v));
       setPage(0);
     } else {
-      const baseOff = isMcs51 ? 0 : space === "rom" ? flashBase : ramBase;
+      const baseOff = isMcs51 ? 0 : space === "rom" ? flashBase : space === "ccm" ? CCM_BASE : ramBase;
       const rel = !isMcs51 && v >= baseOff ? v - baseOff : v;
       targetAddr = baseOff + Math.min(maxPage * PAGE_SIZE + PAGE_SIZE - 1, rel);
       const pg = Math.min(Math.floor((targetAddr - baseOff) / PAGE_SIZE), maxPage);
@@ -211,7 +225,7 @@ export default function MemoryPanel({
       const el = scrollBoxRef.current?.querySelector(`[data-mem-addr="${targetAddr}"]`);
       if (el) (el as HTMLElement).scrollIntoView({ block: "center", behavior: "auto" });
     });
-  }, [jumpAddr, space, iramSize, maxPage]);
+  }, [jumpAddr, space, iramSize, maxPage, isMcs51, flashBase, ramBase]);
 
   /** 当前显示数据 */
   let displayData: Uint8Array | null = null;
@@ -227,7 +241,7 @@ export default function MemoryPanel({
   } else {
     if (!data) return <PlaceholderPanel running={running} />;
     displayData = data;
-    const baseOff = space === "rom" ? flashBase : ramBase;
+    const baseOff = space === "rom" ? flashBase : space === "ccm" ? CCM_BASE : ramBase;
     displayBase = baseOff + page * PAGE_SIZE;
   }
 
@@ -263,7 +277,7 @@ export default function MemoryPanel({
 
       {/* 页导航（XRAM/ROM）+ 地址跳转（全空间） */}
       <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
-        {(space === "xram" || space === "rom") && (
+        {(space === "xram" || space === "ccm" || space === "rom") && (
           <>
             <button
               onClick={() => setPage((p) => Math.max(0, p - 1))}
@@ -350,7 +364,7 @@ export default function MemoryPanel({
         style={{
           overflowY: "auto",
           overflowX: "auto",
-          maxHeight: space === "xram" || space === "rom" ? 320 : 400,
+          maxHeight: space === "xram" || space === "ccm" || space === "rom" ? 320 : 400,
           background: "#0b0d11",
           border: "1px solid #334155",
           borderRadius: 6,

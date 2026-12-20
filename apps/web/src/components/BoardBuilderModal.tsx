@@ -9,10 +9,34 @@ import {
 import DarkSelect from "./DarkSelect";
 import { IconBoard, IconCheck, IconClose } from "./Icons";
 
-const PORTS: PortName[] = ["P0", "P1", "P2", "P3"];
-const ALL_PINS: PinName[] = PORTS.flatMap((p) =>
+const MCS51_PORTS: PortName[] = ["P0", "P1", "P2", "P3"];
+const MCS51_PINS: PinName[] = MCS51_PORTS.flatMap((p) =>
   Array.from({ length: 8 }, (_, b) => `${p}.${b}` as PinName),
 );
+const STM32_PORTS_BASE: PortName[] = ["PA", "PB", "PC"];
+const STM32_PORTS_F4: PortName[] = ["PA", "PB", "PC", "PD", "PE", "PF", "PG", "PH", "PI"];
+
+function getArchPinChoices(model: string): { ports: PortName[]; pins: PinName[]; isArm: boolean; isEsp: boolean } {
+  const m = model.trim().toLowerCase();
+  if (m.startsWith("stm32f4")) {
+    const pins = STM32_PORTS_F4.flatMap((p) =>
+      Array.from({ length: 16 }, (_, b) => `${p}${b}` as PinName),
+    );
+    return { ports: STM32_PORTS_F4, pins, isArm: true, isEsp: false };
+  }
+  if (m.startsWith("stm32")) {
+    const pins = STM32_PORTS_BASE.flatMap((p) =>
+      Array.from({ length: 16 }, (_, b) => `${p}${b}` as PinName),
+    );
+    return { ports: STM32_PORTS_BASE, pins, isArm: true, isEsp: false };
+  }
+  if (m.startsWith("esp32")) {
+    const count = m.includes("c3") ? 22 : m.includes("s3") ? 49 : 40;
+    const pins = Array.from({ length: count }, (_, i) => `GPIO${i}` as PinName);
+    return { ports: MCS51_PORTS, pins, isArm: false, isEsp: true };
+  }
+  return { ports: MCS51_PORTS, pins: MCS51_PINS, isArm: false, isEsp: false };
+}
 
 const PALETTE_ITEMS: Array<{
   type: DeviceConfig["type"];
@@ -167,55 +191,183 @@ function summarizeDevicePins(dev: DeviceConfig): string {
   }
 }
 
-function createDefaultDevice(type: DeviceConfig["type"], existing: DeviceConfig[]): DeviceConfig {
+function createDefaultDevice(
+  type: DeviceConfig["type"],
+  existing: DeviceConfig[],
+  mcuModel = "stc89c52rc",
+): DeviceConfig {
   const prefix = type.split("-")[0];
   let idx = existing.length + 1;
   while (existing.some((d) => d.id === `${prefix}${idx}`)) idx++;
   const id = `${prefix}${idx}`;
   const x = 16 + ((existing.length * 24) % 240);
   const y = 16 + ((existing.length * 20) % 180);
+  const m = mcuModel.trim().toLowerCase();
+  const isArm = m.startsWith("stm32");
+  const isEsp = m.startsWith("esp32");
+  const armPort: PortName = m.startsWith("stm32f4") ? "PF" : "PA";
+  const pin = (p51: PinName, pArm: PinName, pEsp: PinName): PinName =>
+    isArm ? pArm : isEsp ? pEsp : p51;
+  const port = (p51: PortName): PortName => (isArm ? armPort : p51);
 
   switch (type) {
     case "led-array":
-      return { id, type, x, y, pins: { port: "P1" } };
+      return { id, type, x, y, pins: { port: port("P1") } };
     case "seven-seg-4":
-      return { id, type, x, y, pins: { segments: "P0", digits: "P2.0..3" } };
+      return { id, type, x, y, pins: { segments: port("P0"), digits: "P2.0..3" } };
     case "lcd1602":
-      return { id, type, x, y, pins: { data: "P0", rs: "P2.6", rw: "P2.5", e: "P2.7" } };
+      return {
+        id,
+        type,
+        x,
+        y,
+        pins: {
+          data: port("P0"),
+          rs: pin("P2.6", "PA0", "GPIO4"),
+          rw: pin("P2.5", "PA1", "GPIO5"),
+          e: pin("P2.7", "PA2", "GPIO6"),
+        },
+      };
     case "matrix-keypad":
-      return { id, type, x, y, pins: { port: "P3" } };
+      return { id, type, x, y, pins: { port: port("P3") } };
     case "push-buttons":
-      return { id, type, x, y, pins: { buttons: ["P3.2", "P3.3"] }, props: { labels: ["K1", "K2"], activeLow: true } };
+      return {
+        id,
+        type,
+        x,
+        y,
+        pins: {
+          buttons: isArm
+            ? m.startsWith("stm32f4")
+              ? ["PE2", "PE3"]
+              : ["PB0", "PB1"]
+            : isEsp
+              ? ["GPIO0", "GPIO2"]
+              : ["P3.2", "P3.3"],
+        },
+        props: { labels: ["K1", "K2"], activeLow: true },
+      };
     case "dip-switch":
-      return { id, type, x, y, pins: { switches: ["P2.0", "P2.1", "P2.2", "P2.3"] } };
+      return {
+        id,
+        type,
+        x,
+        y,
+        pins: {
+          switches: isArm
+            ? ["PA0", "PA1", "PA2", "PA3"]
+            : isEsp
+              ? ["GPIO4", "GPIO5", "GPIO6", "GPIO7"]
+              : ["P2.0", "P2.1", "P2.2", "P2.3"],
+        },
+      };
     case "buzzer":
-      return { id, type, x, y, pins: { pin: "P1.5" }, props: { type: "passive", muted: true } };
+      return {
+        id,
+        type,
+        x,
+        y,
+        pins: { pin: pin("P1.5", "PA8", "GPIO18") },
+        props: { type: "passive", muted: true },
+      };
     case "logic-analyzer":
-      return { id, type, x, y, pins: { port: "P1" }, props: { width: 420, height: 160 } };
+      return { id, type, x, y, pins: { port: port("P1") }, props: { width: 420, height: 160 } };
     case "led-matrix-8x8":
-      return { id, type, x, y, pins: { rows: "P2", cols: "P0" } };
+      return { id, type, x, y, pins: { rows: port("P2"), cols: isArm ? "PB" : "P0" } };
     case "shift-595":
-      return { id, type, x, y, pins: { ser: "P3.4", sck: "P3.6", rck: "P3.5" } };
+      return {
+        id,
+        type,
+        x,
+        y,
+        pins: {
+          ser: pin("P3.4", "PA0", "GPIO4"),
+          sck: pin("P3.6", "PA1", "GPIO5"),
+          rck: pin("P3.5", "PA2", "GPIO6"),
+        },
+      };
     case "stepper":
-      return { id, type, x, y, pins: { a: "P1.0", b: "P1.1", c: "P1.2", d: "P1.3" } };
+      return {
+        id,
+        type,
+        x,
+        y,
+        pins: {
+          a: pin("P1.0", "PA0", "GPIO4"),
+          b: pin("P1.1", "PA1", "GPIO5"),
+          c: pin("P1.2", "PA2", "GPIO6"),
+          d: pin("P1.3", "PA3", "GPIO7"),
+        },
+      };
     case "rgb-led":
-      return { id, type, x, y, pins: { r: "P1.0", g: "P1.1", b: "P1.2" }, props: { commonAnode: true } };
+      return {
+        id,
+        type,
+        x,
+        y,
+        pins: {
+          r: pin("P1.0", "PA0", "GPIO2"),
+          g: pin("P1.1", "PA1", "GPIO4"),
+          b: pin("P1.2", "PA2", "GPIO5"),
+        },
+        props: { commonAnode: !isArm && !isEsp },
+      };
     case "dc-motor":
-      return { id, type, x, y, pins: { pwm: "P1.4", dir: "P1.5" } };
+      return {
+        id,
+        type,
+        x,
+        y,
+        pins: { pwm: pin("P1.4", "PA6", "GPIO10"), dir: pin("P1.5", "PA7", "GPIO11") },
+      };
     case "rotary-encoder":
-      return { id, type, x, y, pins: { a: "P3.2", b: "P3.4", sw: "P3.3" } };
+      return {
+        id,
+        type,
+        x,
+        y,
+        pins: {
+          a: pin("P3.2", "PA0", "GPIO4"),
+          b: pin("P3.4", "PA1", "GPIO5"),
+          sw: pin("P3.3", "PA2", "GPIO6"),
+        },
+      };
     case "ds18b20":
-      return { id, type, x, y, pins: { dq: "P3.7" } };
+      return { id, type, x, y, pins: { dq: pin("P3.7", "PA4", "GPIO4") } };
     case "at24c02":
-      return { id, type, x, y, pins: { scl: "P2.1", sda: "P2.0" }, props: { addr: 0 } };
+      return {
+        id,
+        type,
+        x,
+        y,
+        pins: { scl: pin("P2.1", "PB6", "GPIO6"), sda: pin("P2.0", "PB7", "GPIO5") },
+        props: { addr: 0 },
+      };
     case "ds1302":
-      return { id, type, x, y, pins: { rst: "P3.5", sclk: "P3.6", io: "P3.4" } };
+      return {
+        id,
+        type,
+        x,
+        y,
+        pins: {
+          rst: pin("P3.5", "PB0", "GPIO4"),
+          sclk: pin("P3.6", "PB1", "GPIO5"),
+          io: pin("P3.4", "PB2", "GPIO6"),
+        },
+      };
     case "oled-ssd1306":
-      return { id, type, x, y, pins: { scl: "PB6", sda: "PB7" }, props: { i2cAddr: 0x3c } };
+      return {
+        id,
+        type,
+        x,
+        y,
+        pins: { scl: pin("P2.1", "PB6", "GPIO6"), sda: pin("P2.0", "PB7", "GPIO5") },
+        props: { i2cAddr: 0x3c },
+      };
     case "ws2812-strip":
-      return { id, type, x, y, pins: { din: "GPIO8" }, props: { count: 8, channel: 0 } };
+      return { id, type, x, y, pins: { din: pin("P1.0", "PA5", "GPIO8") }, props: { count: 8, channel: 0 } };
     case "adc-pot":
-      return { id, type, x, y, pins: { pin: "GPIO0" }, props: { initialMv: 1650 } };
+      return { id, type, x, y, pins: { pin: pin("P1.0", "PA0", "GPIO0") }, props: { initialMv: 1650 } };
   }
 }
 
@@ -338,6 +490,10 @@ export default function BoardBuilderModal({
   if (!open) return null;
 
   const selectedDev = draft.devices[selectedIdx] ?? null;
+  const { ports: availablePorts, pins: availablePins } = useMemo(
+    () => getArchPinChoices(draft.mcu.model),
+    [draft.mcu.model],
+  );
 
   const updateDevice = (idx: number, updater: (d: DeviceConfig) => DeviceConfig) => {
     setDraft((prev) => ({
@@ -348,7 +504,7 @@ export default function BoardBuilderModal({
 
   const addDevice = (type: DeviceConfig["type"]) => {
     setDraft((prev) => {
-      const nextDev = createDefaultDevice(type, prev.devices);
+      const nextDev = createDefaultDevice(type, prev.devices, prev.mcu.model);
       const nextDevices = [...prev.devices, nextDev];
       setSelectedIdx(nextDevices.length - 1);
       return { ...prev, devices: nextDevices };
@@ -792,7 +948,7 @@ export default function BoardBuilderModal({
                               : d,
                           )
                         }
-                        options={PORTS.map((p) => ({ value: p, label: p }))}
+                        options={availablePorts.map((p) => ({ value: p, label: p }))}
                       />
                     </FieldRow>
                   )}
@@ -827,7 +983,7 @@ export default function BoardBuilderModal({
                                 : d,
                             )
                           }
-                          options={PORTS.map((p) => ({ value: p, label: p }))}
+                          options={availablePorts.map((p) => ({ value: p, label: p }))}
                         />
                       </FieldRow>
                       <FieldRow label="位选引脚范围">
@@ -847,7 +1003,7 @@ export default function BoardBuilderModal({
                                 : d,
                             )
                           }
-                          options={PORTS.flatMap((p) => [
+                          options={MCS51_PORTS.flatMap((p) => [
                             { value: `${p}.0..3`, label: `${p}.0..3` },
                             { value: `${p}.4..7`, label: `${p}.4..7` },
                           ])}
@@ -897,7 +1053,7 @@ export default function BoardBuilderModal({
                                 : d,
                             )
                           }
-                          options={PORTS.map((p) => ({ value: p, label: p }))}
+                          options={availablePorts.map((p) => ({ value: p, label: p }))}
                         />
                       </FieldRow>
                       {(["rs", "rw", "e"] as const).map((sig) => (
@@ -912,7 +1068,7 @@ export default function BoardBuilderModal({
                                   : d,
                               )
                             }
-                            options={ALL_PINS.map((p) => ({ value: p, label: p }))}
+                            options={availablePins.map((p) => ({ value: p, label: p }))}
                           />
                         </FieldRow>
                       ))}
@@ -971,7 +1127,7 @@ export default function BoardBuilderModal({
                               d.type === "buzzer" ? { ...d, pins: { pin: pin as PinName } } : d,
                             )
                           }
-                          options={ALL_PINS.map((p) => ({ value: p, label: p }))}
+                          options={availablePins.map((p) => ({ value: p, label: p }))}
                         />
                       </FieldRow>
                       <FieldRow label="蜂鸣器类型">
@@ -1056,6 +1212,8 @@ export default function BoardBuilderModal({
                     <GenericDeviceFields
                       dev={selectedDev}
                       form={GENERIC_FORMS[selectedDev.type]!}
+                      ports={availablePorts}
+                      pinsList={availablePins}
                       onChange={(next) => updateDevice(selectedIdx, () => next)}
                     />
                   )}
@@ -1135,10 +1293,14 @@ export default function BoardBuilderModal({
 function GenericDeviceFields({
   dev,
   form,
+  ports,
+  pinsList,
   onChange,
 }: {
   dev: DeviceConfig;
   form: GenericForm;
+  ports: readonly PortName[];
+  pinsList: readonly PinName[];
   onChange: (next: DeviceConfig) => void;
 }) {
   const pins = dev.pins as Record<string, string | undefined>;
@@ -1163,7 +1325,7 @@ function GenericDeviceFields({
             onChange={(v) => setPin(f.key, v)}
             options={[
               ...(f.optional ? [{ value: "", label: "（不连接）" }] : []),
-              ...(f.kind === "port" ? PORTS : ALL_PINS).map((p) => ({ value: p, label: p })),
+              ...(f.kind === "port" ? ports : pinsList).map((p) => ({ value: p, label: p })),
             ]}
           />
         </FieldRow>
