@@ -136,22 +136,24 @@ impl I2c1 {
                 );
             }
             (Stm32Variant::F1 | Stm32Variant::F4, 0x00) => {
-                self.cr1 = val;
+                // 真实 STM32 硬件在发出 STOP 后自动清零 CR1.STOP (bit 9)，避免后续 `CR1 |= START` 误带 STOP
+                self.cr1 = val & !(1 << 9);
+                if (val & (1 << 9)) != 0 {
+                    self.last_dr_byte = None;
+                    self.read_mode = false;
+                }
                 if (val & (1 << 8)) != 0 {
                     self.last_dr_byte = None;
                     self.tx_start = true;
-                    self.read_mode = false;
-                }
-                if (val & (1 << 9)) != 0 {
-                    self.last_dr_byte = None;
                     self.read_mode = false;
                 }
             }
             (Stm32Variant::F1 | Stm32Variant::F4, 0x04) => self.cr2 = val,
             (Stm32Variant::F1 | Stm32Variant::F4, 0x10) => {
                 let b = (val & 0xFF) as u8;
-                // F1 在写 DR 地址帧时先捕获 7-bit 目标地址与读写方向，后续字节收发走从机总线并推送 I2cTx
+                // F1 在写 DR 地址帧时先捕获 7-bit 目标地址与读写方向，随后硬件清零 CR1.START (bit 8)
                 if self.last_dr_byte.is_none() && (self.cr1 & (1 << 8)) != 0 {
+                    self.cr1 &= !(1 << 8);
                     let addr7 = (b >> 1) as u16;
                     if addr7 != 0 {
                         self.target_addr = addr7;
@@ -183,9 +185,6 @@ impl I2c1 {
                         self.target_addr,
                         (b as u32) | mark,
                     );
-                }
-                if (self.cr1 & (1 << 9)) != 0 {
-                    self.last_dr_byte = None;
                 }
             }
             _ => {}

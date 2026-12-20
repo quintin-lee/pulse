@@ -832,4 +832,59 @@ L:Ldemo.worker$tmp$1_0$2:22
             );
         }
     }
+
+    #[test]
+    fn stm32f1_touch_paint_firmware_draws_on_tft_when_touched() {
+        use pulse_core::display::{SpiTftBinding, TftController};
+
+        let bin_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/firmware/stm32f1_st7789_touch_paint.bin");
+        let bin = std::fs::read(&bin_path).expect("touch paint firmware exists");
+
+        let mut sim = Simulator::new();
+        sim.select_mcu("stm32f103c8t6").unwrap();
+        sim.attach_tft(SpiTftBinding::new(
+            1,
+            Some(4),
+            3,
+            Some(2),
+            Some(1),
+            TftController::St7789.default_config(),
+        ));
+        sim.load_firmware(FirmwareImage::RawBin {
+            base_addr: 0x0800_0000,
+            data: &bin,
+        })
+        .unwrap();
+        sim.reset();
+
+        // 运行初始化绘制调色板与深灰画布
+        sim.run_frame(2_000_000);
+        let fb0 = sim.tft_render_rgba().unwrap();
+        let px_off = (120 * 240 + 120) * 4;
+        let bg_rgb = [fb0[px_off], fb0[px_off + 1], fb0[px_off + 2]];
+        assert_ne!(bg_rgb, [0, 255, 255], "initial canvas should not be cyan");
+
+        // 模拟按下 (120, 120)：固件启用了 INVON (0x21)，默认青色 (0x07FF) 反色为 (255, 0, 0)
+        let press_120 = ((1u32) << 24) | (120u32 << 12) | 120u32;
+        sim.set_bus_device_param(0, "touch_packed", press_120 as f64);
+        sim.run_frame(1_000_000);
+        let fb1 = sim.tft_render_rgba().unwrap();
+        assert_eq!(
+            &fb1[px_off..px_off + 3],
+            &[255, 0, 0],
+            "touching (120,120) should paint brush stroke"
+        );
+
+        // 点击右上角清屏区 (220, 10)，画布应恢复背景色
+        let press_clear = ((1u32) << 24) | (220u32 << 12) | 10u32;
+        sim.set_bus_device_param(0, "touch_packed", press_clear as f64);
+        sim.run_frame(2_000_000);
+        let fb2 = sim.tft_render_rgba().unwrap();
+        assert_eq!(
+            &fb2[px_off..px_off + 3],
+            &bg_rgb,
+            "touching clear button should restore canvas background"
+        );
+    }
 }
