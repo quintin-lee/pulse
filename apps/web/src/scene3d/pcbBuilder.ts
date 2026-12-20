@@ -1,5 +1,6 @@
 import * as THREE from "three";
-import { createDipChip, makeSilkscreenLabelMaterial, type SharedMaterials } from "./materials";
+import { createDipChip, type SharedMaterials } from "./materials";
+import { makeSilkscreenPlane } from "./primitives";
 import { MCU_STRIP_DEPTH, PCB_THICKNESS, boardDimensions } from "./types";
 
 export interface PcbBuildResult {
@@ -129,20 +130,19 @@ export function buildPcbAndMcu(
     }
     disposables.push(leadGeo);
 
-    const { material: lblMat, texture: lblTex } = makeSilkscreenLabelMaterial(
+    const lbl = makeSilkscreenPlane(
       mcuLabel || "STM32",
+      bodySize * 0.86,
+      bodySize * 0.86,
       180,
       180,
       "#171a21",
       "#cbd5e1",
       20,
+      disposables,
     );
-    const lblGeo = new THREE.PlaneGeometry(bodySize * 0.86, bodySize * 0.86);
-    const lbl = new THREE.Mesh(lblGeo, lblMat);
-    lbl.rotation.x = -Math.PI / 2;
     lbl.position.set(-0.35, 0.086, mcuZ);
     group.add(lbl);
-    disposables.push(lblGeo, lblMat, lblTex);
   } else if (upperLabel.includes("ESP32")) {
     const carrierGeo = new THREE.BoxGeometry(1.18, 0.04, 0.72);
     const carrier = new THREE.Mesh(carrierGeo, mats.darkHousing);
@@ -165,20 +165,19 @@ export function buildPcbAndMcu(
     group.add(ant);
     disposables.push(antGeo);
 
-    const { material: lblMat, texture: lblTex } = makeSilkscreenLabelMaterial(
+    const lbl = makeSilkscreenPlane(
       mcuLabel || "ESP32",
+      0.72,
+      0.28,
       240,
       96,
       "#9aa5b1",
       "#1e293b",
       24,
+      disposables,
     );
-    const lblGeo = new THREE.PlaneGeometry(0.72, 0.28);
-    const lbl = new THREE.Mesh(lblGeo, lblMat);
-    lbl.rotation.x = -Math.PI / 2;
     lbl.position.set(-0.5, 0.152, mcuZ);
     group.add(lbl);
-    disposables.push(lblGeo, lblMat, lblTex);
   } else {
     // DIP-40 插座
     const sockGeo = new THREE.BoxGeometry(1.78, 0.045, 0.58);
@@ -205,20 +204,19 @@ export function buildPcbAndMcu(
   group.add(xtal);
   disposables.push(xtalGeo);
 
-  const { material: xtalLblMat, texture: xtalLblTex } = makeSilkscreenLabelMaterial(
+  const xtalLbl = makeSilkscreenPlane(
     clockLabel || "11.059M",
+    0.34,
+    0.12,
     160,
     56,
     "#cdd6e0",
     "#1e293b",
     22,
+    disposables,
   );
-  const xtalLblGeo = new THREE.PlaneGeometry(0.34, 0.12);
-  const xtalLbl = new THREE.Mesh(xtalLblGeo, xtalLblMat);
-  xtalLbl.rotation.x = -Math.PI / 2;
   xtalLbl.position.set(xtalX, 0.141, mcuZ - 0.08);
   group.add(xtalLbl);
-  disposables.push(xtalLblGeo, xtalLblMat, xtalLblTex);
 
   const capGeo = new THREE.CylinderGeometry(0.032, 0.032, 0.07, 10);
   const capMat = new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.45, metalness: 0.05 });

@@ -40,19 +40,19 @@ import {
   buildSevenSeg43D,
 } from "./widgetsBasic";
 import {
-  buildAdcPot3D,
-  buildAt24c023D,
-  buildDcMotor3D,
-  buildDs13023D,
-  buildDs18b203D,
   buildLedMatrix3D,
   buildOledSsd13063D,
   buildRgbLed3D,
-  buildRotaryEncoder3D,
   buildShift5953D,
-  buildStepper3D,
   buildWs2812Strip3D,
-} from "./widgetsExtended";
+} from "./widgetsDisplay";
+import {
+  buildAdcPot3D,
+  buildDcMotor3D,
+  buildRotaryEncoder3D,
+  buildStepper3D,
+} from "./widgetsActuators";
+import { buildAt24c023D, buildDs13023D, buildDs18b203D } from "./widgetsBus";
 
 export type CameraPreset = "iso" | "top";
 

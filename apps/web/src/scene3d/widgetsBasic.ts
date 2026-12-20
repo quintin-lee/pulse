@@ -8,7 +8,7 @@ import type { MatrixKeypadDevice } from "../devices/matrixKeypad";
 import type { PushButtonsDevice } from "../devices/pushButtons";
 import type { SevenSeg4Device } from "../devices/sevenSeg4";
 import { makeSilkscreenLabelMaterial } from "./materials";
-import { makePcbBase } from "./primitives";
+import { makeEmissiveScreenPlane, makePcbBase } from "./primitives";
 import {
   boardRectToWorld,
   createCanvasScreen,

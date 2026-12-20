@@ -53,10 +53,12 @@ apps/web/
     ├── scene3d/            # Three.js 3D 场景引擎（仅在切入 3D 模式时动态加载为独立 chunk）
     │   ├── types.ts        # 2D 逻辑坐标→3D 世界坐标映射、Interactable3D / Device3DWidget 接口
     │   ├── materials.ts    # 共享 PBR 材质库、发光精灵贴图、程序化 DIP IC 构建器
-    │   ├── primitives.ts   # 公共 3D 模块底座、丝印标签平面与排针阵列构建工厂
+    │   ├── primitives.ts   # 公共 3D 模块底座、丝印标签平面、自发光屏幕平面与排针阵列构建工厂
     │   ├── pcbBuilder.ts   # 绿油阻焊 PCB + FR-4 芯层 + 铜柱 + 按架构 DIP-40 / LQFP / ESP32 模组封装 / 晶振 / USB-C
     │   ├── widgetsBasic.ts # LED 阵列 / 数码管 / LCD1602 / 矩阵键盘 / 按键 / 拨码 / 蜂鸣器 3D 模型
-    │   ├── widgetsExtended.ts # 8×8 点阵 / 74HC595 / 步进电机 / RGB / 直流电机 / 编码器 / DS18B20 / AT24C02 / DS1302 / OLED / WS2812 / ADC 电位器 3D 模型
+    │   ├── widgetsDisplay.ts # 8×8 点阵 / 74HC595 / RGB / OLED / WS2812 灯带 3D 模型
+    │   ├── widgetsActuators.ts # 步进电机 / 直流电机 / 旋转编码器 / ADC 电位器 3D 模型
+    │   ├── widgetsBus.ts   # DS18B20 / AT24C02 / DS1302 总线器件 3D 模型
     │   └── Board3DScene.ts # WebGLRenderer / RoomEnvironment / OrbitControls / Raycaster 交互与销毁管理
     ├── devices/
     │   ├── types.ts        # VirtualDevice 接口定义

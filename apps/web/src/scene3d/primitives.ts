@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { makeSilkscreenLabelMaterial } from "./materials";
+import type { CanvasScreen } from "./types";
 
 export interface Disposable {
   dispose(): void;
@@ -45,6 +46,32 @@ export function makeSilkscreenPlane(
   const geo = new THREE.PlaneGeometry(planeW, planeD);
   disposables.push(geo, material, texture);
   const mesh = new THREE.Mesh(geo, material);
+  mesh.rotation.x = -Math.PI / 2;
+  return mesh;
+}
+
+/** 创建水平自发光 Canvas 屏幕平面并自动登记 screen / geo / mat 释放 */
+export function makeEmissiveScreenPlane(
+  screen: CanvasScreen,
+  planeW: number,
+  planeD: number,
+  opts: {
+    emissiveColor?: number;
+    emissiveIntensity?: number;
+    roughness?: number;
+  },
+  disposables: Disposable[],
+): THREE.Mesh {
+  const geo = new THREE.PlaneGeometry(planeW, planeD);
+  const mat = new THREE.MeshStandardMaterial({
+    map: screen.texture,
+    emissive: new THREE.Color(opts.emissiveColor ?? 0xffffff),
+    emissiveMap: screen.texture,
+    emissiveIntensity: opts.emissiveIntensity ?? 0.35,
+    ...(opts.roughness !== undefined ? { roughness: opts.roughness } : {}),
+  });
+  disposables.push(screen, geo, mat);
+  const mesh = new THREE.Mesh(geo, mat);
   mesh.rotation.x = -Math.PI / 2;
   return mesh;
 }
