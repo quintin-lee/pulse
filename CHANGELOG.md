@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [v0.1.0] — 2026-12-20
+
 ### 功能（多架构、外设与调试平台）
 - **rename**: 将项目品牌、crate 与包名从 `Pulse51`/`pulse51` 统一重命名为 `Pulse`/`pulse`（`pulse51-core` → `pulse-sim`、`pulse51-wasm` → `pulse-wasm`、`pulse51-cli` → `pulse-cli`、`pulse51-desktop` → `pulse-desktop`、`@pulse51/*` → `@pulse/*`、`com.pulse.desktop`）
 - **multi-arch**: 拆分 `pulse-core` / `pulse-mcs51` / `pulse-arm-cm` / `pulse-riscv` / `pulse-debug` / `pulse-qemu-bridge` 工作空间，内置 20 款 MCU 型号（14 款 MCS-51 含 8 款新增 STC 型号、3 款 STM32、ESP32-C3 与 QEMU 托管 ESP32/ESP32-S3），升级 `McuCore`/`SimSession` 与 **Wire v2 (`"P2"`)** 自描述二进制协议
