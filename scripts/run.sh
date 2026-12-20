@@ -425,10 +425,20 @@ cmd_build() {
   local release=1
   local cargo_args=()
   local arg
+  local explicit_features=0
+  local targets_desktop=0
   for arg in "$@"; do
     case "$arg" in
       --debug) release=0 ;;
       --release) release=1 ;;
+      --features|--features=*|--no-default-features)
+        explicit_features=1
+        cargo_args+=("$arg")
+        ;;
+      pulse51-desktop)
+        targets_desktop=1
+        cargo_args+=("$arg")
+        ;;
       *) cargo_args+=("$arg") ;;
     esac
   done
@@ -439,6 +449,12 @@ cmd_build() {
   fi
   if ! has_pkg_arg ${cargo_args[@]+"${cargo_args[@]}"}; then
     build_args+=(--workspace)
+    targets_desktop=1
+  fi
+  if [[ "$targets_desktop" -eq 1 && "$explicit_features" -eq 0 ]]; then
+    ensure_node_modules
+    run_step build:desktop-ui generic pnpm --filter @pulse51/desktop build
+    build_args+=(--features pulse51-desktop/custom-protocol)
   fi
   if [[ "$SILENT" == "1" && "$SHORT_DIAG" == "1" ]] && ! has_msg_fmt_arg ${cargo_args[@]+"${cargo_args[@]}"}; then
     build_args+=(--message-format=short)
