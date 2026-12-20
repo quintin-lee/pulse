@@ -477,4 +477,78 @@ mod tests {
         assert_eq!(&rgba[0..4], &[0, 0, 255, 255]);
         assert_eq!(mcu.tft_info(), Some((16, 16, true)));
     }
+
+    #[test]
+    fn esp32c3_gdma_transfers_lldesc_to_spi2_tft() {
+        use pulse_core::display::{SpiTftBinding, TftController, TftDirtyRect};
+
+        let mut mcu = Esp32C3Mcu::new();
+        let mut cfg = TftController::Gc9a01.default_config();
+        cfg.width = 16;
+        cfg.height = 16;
+        cfg.invert_default = false;
+        cfg.bgr_default = false;
+        mcu.attach_tft(SpiTftBinding::new(2, Some(7), 2, None, None, cfg));
+
+        let gpio_enable = 0x6000_4020u32;
+        let gpio_out = 0x6000_4004u32;
+        let spi2_base = 0x6002_4000u32;
+        mcu.bus_write32(gpio_enable, (1 << 2) | (1 << 7));
+
+        let send_cmd = |m: &mut Esp32C3Mcu, cmd: u8| {
+            m.bus_write32(gpio_out, 0); // CS=0, DC=0
+            m.bus_write32(spi2_base + 0x98, cmd as u32);
+            m.bus_write32(spi2_base + 0x1C, 7);
+            m.bus_write32(spi2_base, 1 << 24);
+        };
+        let send_data = |m: &mut Esp32C3Mcu, bytes: &[u8]| {
+            m.bus_write32(gpio_out, 1 << 2); // CS=0, DC=1
+            let mut w = 0u32;
+            for (i, &b) in bytes.iter().enumerate() {
+                w |= (b as u32) << (i * 8);
+            }
+            m.bus_write32(spi2_base + 0x98, w);
+            m.bus_write32(spi2_base + 0x1C, (bytes.len() as u32) * 8 - 1);
+            m.bus_write32(spi2_base, 1 << 24);
+        };
+
+        send_cmd(&mut mcu, 0x11);
+        send_cmd(&mut mcu, 0x29);
+        let _ = mcu.take_tft_dirty_rgba();
+
+        send_cmd(&mut mcu, 0x2A);
+        send_data(&mut mcu, &[0, 3, 0, 4]);
+        send_cmd(&mut mcu, 0x2B);
+        send_data(&mut mcu, &[0, 3, 0, 4]);
+        send_cmd(&mut mcu, 0x2C);
+
+        // 在 SRAM 放 4 像素纯红 (0xF800 -> 0xF8, 0x00) + 1 个 lldesc_t 描述符
+        let buf_addr = 0x3FC8_1000u32;
+        let pixels: [u8; 8] = [0xF8, 0x00, 0xF8, 0x00, 0xF8, 0x00, 0xF8, 0x00];
+        for (i, &b) in pixels.iter().enumerate() {
+            mcu.bus_write8(buf_addr + i as u32, b);
+        }
+        let desc_addr = 0x3FC8_0800u32;
+        // word0: size=8 | length=8<<12 | eof(1<<30) | owner(1<<31)
+        mcu.bus_write32(desc_addr, 8 | (8 << 12) | (1 << 30) | (1 << 31));
+        mcu.bus_write32(desc_addr + 4, buf_addr);
+        mcu.bus_write32(desc_addr + 8, 0);
+
+        mcu.bus_write32(gpio_out, 1 << 2); // CS=0, DC=1
+        mcu.bus_write32(0x6003_F0A0, 0); // PERI_SEL = SPI2
+        mcu.bus_write32(0x6003_F080, (1 << 29) | (desc_addr & 0xF_FFFF)); // OUTLINK_START
+
+        let (rect, rgba) = mcu.take_tft_dirty_rgba().expect("expected gdma dirty");
+        assert_eq!(
+            rect,
+            TftDirtyRect {
+                x: 3,
+                y: 3,
+                width: 2,
+                height: 2,
+            }
+        );
+        assert_eq!(&rgba[0..4], &[255, 0, 0, 255]);
+        assert_ne!(mcu.bus_read32(0x6003_F000) & (1 << 3), 0); // OUT_EOF
+    }
 }

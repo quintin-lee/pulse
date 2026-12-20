@@ -386,6 +386,9 @@ impl ArmCmMcu {
             while let Some(ch) = self.periph.dma1.take_pending_channel() {
                 self.execute_dma1_channel(ch);
             }
+            while let Some(st) = self.periph.dma2.take_pending_stream() {
+                self.execute_dma2_stream(st);
+            }
             self.refresh_scheduler();
         }
     }
@@ -445,6 +448,64 @@ impl ArmCmMcu {
             self.periph.dma1.channels[ch].cndtr = 0;
         }
         self.periph.dma1.complete_channel(ch, &mut self.periph.nvic);
+    }
+
+    fn execute_dma2_stream(&mut self, st: usize) {
+        let stream = self.periph.dma2.streams[st];
+        let cr = stream.cr;
+        let count = stream.ndtr.min(65535);
+        let mut par = stream.par;
+        let mut m0ar = stream.m0ar;
+        let dir = (cr >> 6) & 0x03; // 00=P2M, 01=M2P, 10=M2M (par->m0ar)
+        let pinc = (cr & (1 << 9)) != 0;
+        let minc = (cr & (1 << 10)) != 0;
+        let psize = match (cr >> 11) & 3 {
+            1 => 2u32,
+            2 => 4,
+            _ => 1,
+        };
+        let msize = match (cr >> 13) & 3 {
+            1 => 2u32,
+            2 => 4,
+            _ => 1,
+        };
+        for _ in 0..count {
+            if dir == 1 {
+                // Mem (m0ar) -> Periph (par)
+                let v = match msize {
+                    4 => self.bus_read32(m0ar),
+                    2 => self.bus_read16(m0ar) as u32,
+                    _ => self.bus_read8(m0ar) as u32,
+                };
+                match psize {
+                    4 => self.bus_write32(par, v),
+                    2 => self.bus_write16(par, v as u16),
+                    _ => self.bus_write8(par, v as u8),
+                }
+            } else {
+                // P2M (00) or M2M (10): par -> m0ar
+                let v = match psize {
+                    4 => self.bus_read32(par),
+                    2 => self.bus_read16(par) as u32,
+                    _ => self.bus_read8(par) as u32,
+                };
+                match msize {
+                    4 => self.bus_write32(m0ar, v),
+                    2 => self.bus_write16(m0ar, v as u16),
+                    _ => self.bus_write8(m0ar, v as u8),
+                }
+            }
+            if pinc {
+                par = par.wrapping_add(psize);
+            }
+            if minc {
+                m0ar = m0ar.wrapping_add(msize);
+            }
+        }
+        if (cr & (1 << 8)) == 0 {
+            self.periph.dma2.streams[st].ndtr = 0;
+        }
+        self.periph.dma2.complete_stream(st, &mut self.periph.nvic);
     }
 
     #[inline(always)]

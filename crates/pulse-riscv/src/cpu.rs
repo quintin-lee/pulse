@@ -251,6 +251,35 @@ impl Esp32C3Mcu {
         if (0x6000_0000..0x6010_0000).contains(&addr) {
             self.periph
                 .write32(addr & !3, val, self.total_cycles, self.frame_start_cycles);
+            if let Some(desc_addr) = self.periph.take_gdma_tx_pending() {
+                self.execute_gdma_tx(desc_addr);
+            }
+        }
+    }
+
+    /// 遍历 ESP32-C3 GDMA 3-word `lldesc_t` 描述符链表并将缓冲数据推送至 GPSPI2
+    fn execute_gdma_tx(&mut self, mut desc_addr: u32) {
+        let mut payload = Vec::new();
+        for _ in 0..64 {
+            if desc_addr == 0 {
+                break;
+            }
+            let w0 = self.bus_read32(desc_addr);
+            let buf_addr = self.bus_read32(desc_addr.wrapping_add(4));
+            let next_addr = self.bus_read32(desc_addr.wrapping_add(8));
+            let len = (((w0 >> 12) & 0x0FFF) as usize).min(4096);
+            for i in 0..len {
+                payload.push(self.bus_read8(buf_addr.wrapping_add(i as u32)));
+            }
+            let eof = (w0 & (1 << 30)) != 0;
+            if eof || next_addr == 0 {
+                break;
+            }
+            desc_addr = next_addr;
+        }
+        if !payload.is_empty() {
+            let cyc_off = self.total_cycles.saturating_sub(self.frame_start_cycles) as u32;
+            self.periph.push_spi2_dma_bytes(&payload, cyc_off);
         }
     }
 

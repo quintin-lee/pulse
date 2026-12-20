@@ -6,7 +6,7 @@ mod rcc;
 mod timer;
 mod usart;
 
-pub use analog_ctrl::{Adc1, Dma1, DmaChannel, Exti, Iwdg};
+pub use analog_ctrl::{Adc1, Dma1, Dma2, Dma2Stream, DmaChannel, Exti, Iwdg};
 pub use comm::{I2c1, Spi};
 pub use core_periph::{Nvic, Scb, SysTick};
 pub use gpio::GpioBank;
@@ -38,13 +38,14 @@ pub struct Stm32Peripherals {
     pub exti: Exti,
     pub gpio: Vec<GpioBank>,
     pub usart: [Usart; 2],
-    pub tim: [BasicTimer; 2],
+    pub tim: [BasicTimer; 3],
     pub i2c1: I2c1,
     pub adc1: Adc1,
     pub spi1: Spi,
     pub spi2: Spi,
     pub iwdg: Iwdg,
     pub dma1: Dma1,
+    pub dma2: Dma2,
     pub tft: Option<SpiTftBinding>,
 }
 
@@ -77,6 +78,7 @@ impl Stm32Peripherals {
             tim: [
                 BasicTimer::new(2, t2_irq, variant != Stm32Variant::F1),
                 BasicTimer::new(3, t3_irq, false),
+                BasicTimer::new(4, 30, false),
             ],
             i2c1: I2c1::new(variant),
             adc1: Adc1::new(variant),
@@ -84,6 +86,7 @@ impl Stm32Peripherals {
             spi2: Spi::new(1, spi2_irq),
             iwdg: Iwdg::new(clock_hz),
             dma1: Dma1::new(variant),
+            dma2: Dma2::new(),
             tft: None,
         }
     }
@@ -111,6 +114,7 @@ impl Stm32Peripherals {
         self.spi2.reset();
         self.iwdg.reset(clock_hz);
         self.dma1.reset();
+        self.dma2.reset();
         if let Some(tft) = &mut self.tft {
             tft.display.reset();
         }
@@ -183,8 +187,10 @@ impl Stm32Peripherals {
                 }
                 0x4002_3800..=0x4002_38FF => self.rcc.read32(addr - 0x4002_3800),
                 0x4002_3C00 => self.flash_acr,
+                0x4002_6400..=0x4002_64FF => self.dma2.peek32(addr - 0x4002_6400),
                 0x4000_0000..=0x4000_00FF => self.tim[0].peek32(addr - 0x4000_0000),
                 0x4000_0400..=0x4000_04FF => self.tim[1].peek32(addr - 0x4000_0400),
+                0x4000_0800..=0x4000_08FF => self.tim[2].peek32(addr - 0x4000_0800),
                 0x4000_3000..=0x4000_300F => self.iwdg.peek32(addr - 0x4000_3000),
                 0x4000_4400..=0x4000_44FF => self.usart[1].peek32(addr - 0x4000_4400),
                 0x4000_5400..=0x4000_54FF => self.i2c1.peek32(addr - 0x4000_5400),
@@ -209,6 +215,7 @@ impl Stm32Peripherals {
             0x4000_4400..=0x4000_44FF => self.usart[1].peek32(addr - 0x4000_4400),
             0x4000_0000..=0x4000_00FF => self.tim[0].peek32(addr - 0x4000_0000),
             0x4000_0400..=0x4000_04FF => self.tim[1].peek32(addr - 0x4000_0400),
+            0x4000_0800..=0x4000_08FF => self.tim[2].peek32(addr - 0x4000_0800),
             0x4000_5400..=0x4000_54FF => self.i2c1.peek32(addr - 0x4000_5400),
             0x4001_2400..=0x4001_24FF => self.adc1.peek32(addr - 0x4001_2400),
             0x4001_3000..=0x4001_30FF => self.spi1.peek32(addr - 0x4001_3000),
@@ -257,11 +264,15 @@ impl Stm32Peripherals {
                 }
                 0x4002_3800..=0x4002_38FF => self.rcc.read32(addr - 0x4002_3800),
                 0x4002_3C00 => self.flash_acr,
+                0x4002_6400..=0x4002_64FF => self.dma2.read32(addr - 0x4002_6400),
                 0x4000_0000..=0x4000_00FF => {
                     self.tim[0].read32(addr - 0x4000_0000, now, &mut self.nvic)
                 }
                 0x4000_0400..=0x4000_04FF => {
                     self.tim[1].read32(addr - 0x4000_0400, now, &mut self.nvic)
+                }
+                0x4000_0800..=0x4000_08FF => {
+                    self.tim[2].read32(addr - 0x4000_0800, now, &mut self.nvic)
                 }
                 0x4000_3000..=0x4000_300F => self.iwdg.read32(addr - 0x4000_3000),
                 0x4000_4400..=0x4000_44FF => self.usart[1].read32(addr - 0x4000_4400),
@@ -292,6 +303,9 @@ impl Stm32Peripherals {
             }
             0x4000_0400..=0x4000_04FF => {
                 self.tim[1].read32(addr - 0x4000_0400, now, &mut self.nvic)
+            }
+            0x4000_0800..=0x4000_08FF => {
+                self.tim[2].read32(addr - 0x4000_0800, now, &mut self.nvic)
             }
             0x4000_5400..=0x4000_54FF => self.i2c1.read32(addr - 0x4000_5400),
             0x4001_2400..=0x4001_24FF => self.adc1.read32(addr - 0x4001_2400),
@@ -354,6 +368,7 @@ impl Stm32Peripherals {
                 }
                 0x4002_3800..=0x4002_38FF => self.rcc.write32(addr - 0x4002_3800, val),
                 0x4002_3C00 => self.flash_acr = val,
+                0x4002_6400..=0x4002_64FF => self.dma2.write32(addr - 0x4002_6400, val),
                 0x4000_0000..=0x4000_00FF => self.tim[0].write32(
                     addr - 0x4000_0000,
                     val,
@@ -364,6 +379,14 @@ impl Stm32Peripherals {
                 ),
                 0x4000_0400..=0x4000_04FF => self.tim[1].write32(
                     addr - 0x4000_0400,
+                    val,
+                    now,
+                    &mut self.nvic,
+                    events,
+                    cycle_offset,
+                ),
+                0x4000_0800..=0x4000_08FF => self.tim[2].write32(
+                    addr - 0x4000_0800,
                     val,
                     now,
                     &mut self.nvic,
@@ -453,6 +476,14 @@ impl Stm32Peripherals {
             ),
             0x4000_0400..=0x4000_04FF => self.tim[1].write32(
                 addr - 0x4000_0400,
+                val,
+                now,
+                &mut self.nvic,
+                events,
+                cycle_offset,
+            ),
+            0x4000_0800..=0x4000_08FF => self.tim[2].write32(
+                addr - 0x4000_0800,
                 val,
                 now,
                 &mut self.nvic,

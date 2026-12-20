@@ -96,6 +96,11 @@ pub struct Esp32C3Peripherals {
     pub spi2_int_raw: u32,
     pub spi2_w: [u32; 16],
     pub spi2_rx_fifo: VecDeque<u8>,
+    pub gdma_out_conf0: u32,
+    pub gdma_out_link: u32,
+    pub gdma_out_peri_sel: u32,
+    pub gdma_int_raw: u32,
+    gdma_tx_pending: Option<u32>,
     pub tft: Option<SpiTftBinding>,
 
     pub events: Vec<EventV2>,
@@ -187,6 +192,11 @@ impl Esp32C3Peripherals {
             spi2_int_raw: 0,
             spi2_w: [0; 16],
             spi2_rx_fifo: VecDeque::new(),
+            gdma_out_conf0: 0,
+            gdma_out_link: 0,
+            gdma_out_peri_sel: 0,
+            gdma_int_raw: 0,
+            gdma_tx_pending: None,
             tft: None,
 
             events: Vec::new(),
@@ -511,6 +521,13 @@ impl Esp32C3Peripherals {
                 0x10 => self.usb_jtag_int_ena,
                 _ => 0,
             },
+            0x6003_F000..=0x6003_FFFF => match addr & 0xFFF {
+                0x00 => self.gdma_int_raw,
+                0x60 => self.gdma_out_conf0,
+                0x80 => self.gdma_out_link,
+                0xA0 => self.gdma_out_peri_sel,
+                _ => 0,
+            },
             0x600C_0000..=0x600C_0FFF => match addr & 0xFFF {
                 0x08 => self.system_cpu_per_conf,
                 0x10 => self.system_perip_clk_en0,
@@ -832,6 +849,20 @@ impl Esp32C3Peripherals {
                 0x14 => self.usb_jtag_int_raw &= !val,
                 _ => {}
             },
+            // GDMA (Ch0 TX -> GPSPI2)
+            0x6003_F000..=0x6003_FFFF => match addr & 0xFFF {
+                0x0C => self.gdma_int_raw &= !val,
+                0x60 => self.gdma_out_conf0 = val,
+                0x80 => {
+                    self.gdma_out_link = val;
+                    if (val & (1 << 29)) != 0 {
+                        // OUTLINK_START: 低 20 位为内部 SRAM 描述符偏移
+                        self.gdma_tx_pending = Some(0x3FC8_0000 | (val & 0x000F_FFFF));
+                    }
+                }
+                0xA0 => self.gdma_out_peri_sel = val,
+                _ => {}
+            },
             // SYSTEM
             0x600C_0000..=0x600C_0FFF => match addr & 0xFFF {
                 0x08 => self.system_cpu_per_conf = val,
@@ -879,6 +910,31 @@ impl Esp32C3Peripherals {
                 });
             }
         }
+    }
+
+    pub fn take_gdma_tx_pending(&mut self) -> Option<u32> {
+        self.gdma_tx_pending.take()
+    }
+
+    /// GDMA 链表传输完成后将字节流直接推送到 GPSPI2 / 绑定的 TFT
+    pub fn push_spi2_dma_bytes(&mut self, bytes: &[u8], cyc_off: u32) {
+        let gpio_out = self.gpio_out;
+        for &b in bytes {
+            self.push_event(EventV2 {
+                cycle_offset: cyc_off,
+                kind: EventKind::SpiXfer,
+                channel: 2,
+                pin_or_sub: 0,
+                value: b as u32,
+            });
+            if let Some(tft) = &mut self.tft {
+                if tft.spi_channel == 0 || tft.spi_channel == 2 {
+                    tft.on_spi_tx_byte(b, |p| (gpio_out & (1u32 << (p & 31))) != 0);
+                }
+            }
+        }
+        // OUT_DONE (bit 2) | OUT_EOF (bit 3) | OUT_TOTAL_EOF (bit 8)
+        self.gdma_int_raw |= (1 << 2) | (1 << 3) | (1 << 8);
     }
 
     fn execute_spi2_transfer(&mut self, cyc_off: u32) {

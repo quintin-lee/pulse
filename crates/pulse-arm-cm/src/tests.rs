@@ -2018,3 +2018,66 @@ fn stm32f1_spi2_and_dma_drive_tft_display() {
     assert_eq!(&rgba[0..4], &[0, 0, 255, 255]);
     assert_eq!(&rgba[12..16], &[0, 0, 255, 255]);
 }
+
+#[test]
+fn stm32f407_dma2_drives_fsmc_tft_and_tim4_fires_irq() {
+    use pulse_core::display::{SpiTftBinding, TftController, TftDirtyRect};
+
+    let mut mcu = ArmCmMcu::with_profile(&PROFILE_STM32F407ZET6);
+    let mut cfg = TftController::Ili9341.default_config();
+    cfg.width = 16;
+    cfg.height = 16;
+    mcu.attach_tft(SpiTftBinding::new(0, None, 0, None, None, cfg));
+
+    let lcd_reg = 0x6C00_0000u32;
+    let lcd_ram = 0x6C00_0080u32;
+    mcu.bus_write16(lcd_reg, 0x11);
+    mcu.bus_write16(lcd_reg, 0x29);
+    let _ = mcu.take_tft_dirty_rgba();
+
+    mcu.bus_write16(lcd_reg, 0x2A);
+    for b in [0, 1, 0, 2] {
+        mcu.bus_write16(lcd_ram, b);
+    }
+    mcu.bus_write16(lcd_reg, 0x2B);
+    for b in [0, 2, 0, 3] {
+        mcu.bus_write16(lcd_ram, b);
+    }
+    mcu.bus_write16(lcd_reg, 0x2C);
+
+    // 在 SRAM 准备 4 个纯绿 RGB565 像素 (0x07E0)
+    let src = 0x2000_0200u32;
+    for i in 0..4u32 {
+        mcu.bus_write16(src + i * 2, 0x07E0);
+    }
+    // DMA2 Stream 0 (0x4002_6410): M2M (DIR=10), PSIZE=16bit(1<<11), MSIZE=16bit(1<<13), PINC(1<<9), TCIE(1<<4), EN(1)
+    let dma2_s0 = 0x4002_6410u32;
+    mcu.bus_write32(dma2_s0 + 0x04, 4); // S0NDTR = 4 halfwords
+    mcu.bus_write32(dma2_s0 + 0x08, src); // S0PAR = SRAM source
+    mcu.bus_write32(dma2_s0 + 0x0C, lcd_ram); // S0M0AR = FSMC LCD_RAM
+    mcu.bus_write32(
+        dma2_s0,
+        (2 << 6) | (1 << 9) | (1 << 11) | (1 << 13) | (1 << 4) | 1,
+    );
+
+    let (rect, rgba) = mcu.take_tft_dirty_rgba().expect("expected dma2 fsmc dirty");
+    assert_eq!(
+        rect,
+        TftDirtyRect {
+            x: 1,
+            y: 2,
+            width: 2,
+            height: 2,
+        }
+    );
+    assert_eq!(&rgba[0..4], &[0, 255, 0, 255]);
+    assert_ne!(mcu.bus_read32(0x4002_6400) & (1 << 5), 0); // LISR.TCIF0
+
+    // TIM4 (0x4000_0800) ARR=10, PSC=0, DIER=1, CR1=1 => 溢出置位 UIF
+    mcu.bus_write32(0x4000_0828, 0); // PSC
+    mcu.bus_write32(0x4000_082C, 10); // ARR
+    mcu.bus_write32(0x4000_080C, 1); // DIER
+    mcu.bus_write32(0x4000_0800, 1); // CR1 CEN
+    mcu.periph.sync_all(20);
+    assert_ne!(mcu.bus_read32(0x4000_0810) & 1, 0); // SR.UIF
+}
