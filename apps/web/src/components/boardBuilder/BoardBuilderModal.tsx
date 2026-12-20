@@ -5,6 +5,7 @@ import {
   type PaletteCategory,
 } from "../../board/deviceRegistry";
 import { computeConflictIndices } from "../../board/editorUtils";
+import { getArchPinChoices } from "../../board/pinCatalog";
 import { BOARD_PRESETS } from "../../board/presets";
 import { validateBoardConfig, type BoardConfig, type DeviceConfig } from "../../board/schema";
 import DarkSelect from "../DarkSelect";
@@ -13,7 +14,7 @@ import { BoardSystemEditor } from "./BoardSystemEditor";
 import BuilderCanvas from "./BuilderCanvas";
 import BuilderPalette from "./BuilderPalette";
 import DeviceInspector from "./DeviceInspector";
-import { getArchPinChoices, inputStyle } from "./shared";
+import { inputStyle } from "./shared";
 
 const FALLBACK_BOARD: BoardConfig = {
   version: "1.0",

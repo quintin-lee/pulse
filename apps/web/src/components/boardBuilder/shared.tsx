@@ -1,39 +1,5 @@
 import type { ComponentChildren } from "preact";
-import type { DeviceConfig, PinName, PortName } from "../../board/schema";
-
-const MCS51_PORTS: PortName[] = ["P0", "P1", "P2", "P3"];
-const MCS51_PINS: PinName[] = MCS51_PORTS.flatMap((p) =>
-  Array.from({ length: 8 }, (_, b) => `${p}.${b}` as PinName),
-);
-const STM32_PORTS_BASE: PortName[] = ["PA", "PB", "PC"];
-const STM32_PORTS_F4: PortName[] = ["PA", "PB", "PC", "PD", "PE", "PF", "PG", "PH", "PI"];
-
-export function getArchPinChoices(model: string): {
-  ports: PortName[];
-  pins: PinName[];
-  isArm: boolean;
-  isEsp: boolean;
-} {
-  const m = model.trim().toLowerCase();
-  if (m.startsWith("stm32f4")) {
-    const pins = STM32_PORTS_F4.flatMap((p) =>
-      Array.from({ length: 16 }, (_, b) => `${p}${b}` as PinName),
-    );
-    return { ports: STM32_PORTS_F4, pins, isArm: true, isEsp: false };
-  }
-  if (m.startsWith("stm32")) {
-    const pins = STM32_PORTS_BASE.flatMap((p) =>
-      Array.from({ length: 16 }, (_, b) => `${p}${b}` as PinName),
-    );
-    return { ports: STM32_PORTS_BASE, pins, isArm: true, isEsp: false };
-  }
-  if (m.startsWith("esp32")) {
-    const count = m.includes("c3") ? 22 : m.includes("s3") ? 49 : 40;
-    const pins = Array.from({ length: count }, (_, i) => `GPIO${i}` as PinName);
-    return { ports: MCS51_PORTS, pins, isArm: false, isEsp: true };
-  }
-  return { ports: MCS51_PORTS, pins: MCS51_PINS, isArm: false, isEsp: false };
-}
+import type { DeviceConfig } from "../../board/schema";
 
 export const QUICK_COLORS = ["#22c55e", "#38bdf8", "#ef4444", "#f59e0b", "#a855f7", "#ec4899", "#ffffff"];
 

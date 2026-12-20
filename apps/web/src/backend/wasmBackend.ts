@@ -57,6 +57,7 @@ export class WasmSimulatorBackend extends BaseSimulatorBackend implements Simula
     build: (reqId: number) => WorkerCommand,
     mapFn: (payload: Raw) => T,
     timeoutMs = 5000,
+    transfer: Transferable[] = [],
   ): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       const reqId = ++this.reqCounter;
@@ -77,8 +78,24 @@ export class WasmSimulatorBackend extends BaseSimulatorBackend implements Simula
           reject(err);
         },
       } as PendingReq);
-      this.send(build(reqId));
+      this.send(build(reqId), transfer);
     });
+  }
+
+  private settleReq<K extends PendingReq["kind"]>(reqId: number, kind: K, value?: unknown) {
+    const req = this.pendingReqs.get(reqId);
+    if (req && req.kind === kind) {
+      this.pendingReqs.delete(reqId);
+      (req.resolve as (v: unknown) => void)(value);
+    }
+  }
+
+  private rejectReq<K extends PendingReq["kind"]>(reqId: number, kind: K, message: string) {
+    const req = this.pendingReqs.get(reqId);
+    if (req && req.kind === kind) {
+      this.pendingReqs.delete(reqId);
+      req.reject?.(new Error(message));
+    }
   }
 
   private handleMessage(msg: WorkerMessage) {
@@ -86,152 +103,66 @@ export class WasmSimulatorBackend extends BaseSimulatorBackend implements Simula
       case "ready":
         this.onReady?.();
         break;
-      case "loaded": {
-        const req = this.pendingReqs.get(msg.reqId);
-        if (req && req.kind === "loadFirmware") {
-          req.resolve();
-          this.pendingReqs.delete(msg.reqId);
-        }
+      case "loaded":
+        this.settleReq(msg.reqId, "loadFirmware");
         break;
-      }
-      case "loadError": {
-        const req = this.pendingReqs.get(msg.reqId);
-        if (req && req.kind === "loadFirmware") {
-          req.reject?.(new Error(msg.message));
-          this.pendingReqs.delete(msg.reqId);
-        }
+      case "loadError":
+        this.rejectReq(msg.reqId, "loadFirmware", msg.message);
         break;
-      }
       case "error":
         this.running = false;
         this.inFlight = false;
         this.onError?.(msg.message);
         break;
-      case "frame": {
+      case "frame":
         this.inFlight = false;
         this.processWireFrame(msg.frame);
         break;
-      }
-      case "disasm": {
-        const req = this.pendingReqs.get(msg.reqId);
-        if (req && req.kind === "disasm") {
-          req.resolve(msg.tsv);
-          this.pendingReqs.delete(msg.reqId);
-        }
+      case "disasm":
+        this.settleReq(msg.reqId, "disasm", msg.tsv);
         break;
-      }
-      case "readMemory": {
-        const req = this.pendingReqs.get(msg.reqId);
-        if (req && req.kind === "readMemory") {
-          req.resolve(msg.data);
-          this.pendingReqs.delete(msg.reqId);
-        }
+      case "readMemory":
+        this.settleReq(msg.reqId, "readMemory", msg.data);
         break;
-      }
-      case "lookupPc": {
-        const req = this.pendingReqs.get(msg.reqId);
-        if (req && req.kind === "lookupPc") {
-          req.resolve(msg.tsv);
-          this.pendingReqs.delete(msg.reqId);
-        }
+      case "lookupPc":
+        this.settleReq(msg.reqId, "lookupPc", msg.tsv);
         break;
-      }
-      case "toggleSourceBreakpoint": {
-        const req = this.pendingReqs.get(msg.reqId);
-        if (req && req.kind === "toggleSourceBreakpoint") {
-          req.resolve(msg.addr);
-          this.pendingReqs.delete(msg.reqId);
-        }
+      case "toggleSourceBreakpoint":
+        this.settleReq(msg.reqId, "toggleSourceBreakpoint", msg.addr);
         break;
-      }
-      case "stepSource": {
-        const req = this.pendingReqs.get(msg.reqId);
-        if (req && req.kind === "stepSource") {
-          req.resolve();
-          this.pendingReqs.delete(msg.reqId);
-        }
+      case "stepSource":
+        this.settleReq(msg.reqId, "stepSource");
         break;
-      }
-      case "getGlobals": {
-        const req = this.pendingReqs.get(msg.reqId);
-        if (req && req.kind === "getGlobals") {
-          req.resolve(msg.tsv);
-          this.pendingReqs.delete(msg.reqId);
-        }
+      case "getGlobals":
+        this.settleReq(msg.reqId, "getGlobals", msg.tsv);
         break;
-      }
-      case "debugInfo": {
-        const req = this.pendingReqs.get(msg.reqId);
-        if (req && req.kind === "getDebugInfo") {
-          req.resolve(msg.json);
-          this.pendingReqs.delete(msg.reqId);
-        }
+      case "debugInfo":
+        this.settleReq(msg.reqId, "getDebugInfo", msg.json);
         break;
-      }
-      case "getCallStack": {
-        const req = this.pendingReqs.get(msg.reqId);
-        if (req && req.kind === "getCallStack") {
-          req.resolve(msg.tsv);
-          this.pendingReqs.delete(msg.reqId);
-        }
+      case "getCallStack":
+        this.settleReq(msg.reqId, "getCallStack", msg.tsv);
         break;
-      }
-      case "getFrameLocals": {
-        const req = this.pendingReqs.get(msg.reqId);
-        if (req && req.kind === "getFrameLocals") {
-          req.resolve(msg.tsv);
-          this.pendingReqs.delete(msg.reqId);
-        }
+      case "getFrameLocals":
+        this.settleReq(msg.reqId, "getFrameLocals", msg.tsv);
         break;
-      }
-      case "fetchFrame": {
-        const req = this.pendingReqs.get(msg.reqId);
-        if (req && req.kind === "fetchFrame") {
-          req.resolve(msg.snapshot);
-          this.pendingReqs.delete(msg.reqId);
-        }
+      case "fetchFrame":
+        this.settleReq(msg.reqId, "fetchFrame", msg.snapshot);
         break;
-      }
-      case "mcuProfiles": {
-        const req = this.pendingReqs.get(msg.reqId);
-        if (req && req.kind === "listMcuProfiles") {
-          req.resolve(msg.json);
-          this.pendingReqs.delete(msg.reqId);
-        }
+      case "mcuProfiles":
+        this.settleReq(msg.reqId, "listMcuProfiles", msg.json);
         break;
-      }
-      case "mcuProfile": {
-        const req = this.pendingReqs.get(msg.reqId);
-        if (req && req.kind === "getMcuProfile") {
-          req.resolve(msg.json);
-          this.pendingReqs.delete(msg.reqId);
-        }
+      case "mcuProfile":
+        this.settleReq(msg.reqId, "getMcuProfile", msg.json);
         break;
-      }
-      case "mcuModelSet": {
-        const req = this.pendingReqs.get(msg.reqId);
-        if (req && req.kind === "setMcuModel") {
-          req.resolve(msg.json);
-          this.pendingReqs.delete(msg.reqId);
-        }
+      case "mcuModelSet":
+        this.settleReq(msg.reqId, "setMcuModel", msg.json);
         break;
-      }
-      case "mcuModelError": {
-        const req = this.pendingReqs.get(msg.reqId);
-        if (req && req.kind === "setMcuModel") {
-          req.reject(new Error(msg.message));
-          this.pendingReqs.delete(msg.reqId);
-        }
+      case "mcuModelError":
+        this.rejectReq(msg.reqId, "setMcuModel", msg.message);
         break;
-      }
-      case "busDeviceState": {
-        const req = this.pendingReqs.get(msg.reqId);
-        if (req && req.kind === "getBusDeviceState") {
-          req.resolve(msg.state);
-          this.pendingReqs.delete(msg.reqId);
-        }
+      case "busDeviceState":
+        this.settleReq(msg.reqId, "getBusDeviceState", msg.state);
         break;
-      }
     }
   }
 
@@ -246,29 +177,13 @@ export class WasmSimulatorBackend extends BaseSimulatorBackend implements Simula
         ? new TextEncoder().encode(req.data)
         : new Uint8Array(req.data);
     const baseAddr = req.baseAddr ?? 0;
-    return new Promise<void>((resolve, reject) => {
-      const reqId = ++this.reqCounter;
-      const timer = setTimeout(() => {
-        if (this.pendingReqs.has(reqId)) {
-          this.pendingReqs.delete(reqId);
-          reject(new Error(`request ${reqId} timeout`));
-        }
-      }, 5000);
-      this.pendingReqs.set(reqId, {
-        kind: "loadFirmware",
-        resolve: () => {
-          clearTimeout(timer);
-          resolve();
-        },
-        reject: (err: Error) => {
-          clearTimeout(timer);
-          reject(err);
-        },
-      });
-      this.send({ type: "loadFirmware", format: req.format, data: raw, baseAddr, reqId }, [
-        raw.buffer,
-      ]);
-    });
+    return this.withReq(
+      "loadFirmware",
+      (reqId) => ({ type: "loadFirmware", format: req.format, data: raw, baseAddr, reqId }),
+      () => undefined,
+      5000,
+      [raw.buffer],
+    );
   }
 
   public step() {
@@ -396,7 +311,7 @@ export class WasmSimulatorBackend extends BaseSimulatorBackend implements Simula
     );
   }
 
-  /** 按需拉取最新 404B 快照（零周期推进），供寄存器面板双击改值后局部刷新 */
+  /** 按需拉取最新 Wire v2 快照（零周期推进），供寄存器面板双击改值后局部刷新 */
   public fetchSnapshot(): Promise<CpuSnapshot> {
     return this.withReq(
       "fetchFrame",

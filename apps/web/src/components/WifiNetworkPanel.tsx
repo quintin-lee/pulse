@@ -3,12 +3,11 @@ import type {
   CpuSnapshot,
   DesktopToolchainBackend,
   McuProfileInfo,
-  QemuDownloadManifest,
-  QemuDownloadProgress,
   QemuRuntimeBackend,
-  QemuRuntimeStatus,
   WifiControlResponse,
 } from "../backend/index";
+import { useQemuRuntime } from "../hooks/useQemuRuntime";
+import QemuRuntimeCard from "./QemuRuntimeCard";
 
 export interface WifiEventLogItem {
   id: number;
@@ -34,10 +33,6 @@ export default function WifiNetworkPanel({
   defaultSsid = "PulseLab-2.4G",
   wifiEvents,
 }: Props) {
-  const [qemuStatus, setQemuStatus] = useState<QemuRuntimeStatus | null>(null);
-  const [qemuManifest, setQemuManifest] = useState<QemuDownloadManifest | null>(null);
-  const [dlProgress, setDlProgress] = useState<QemuDownloadProgress | null>(null);
-  const [downloading, setDownloading] = useState(false);
   const [ssid, setSsid] = useState(defaultSsid);
   useEffect(() => {
     setSsid(defaultSsid);
@@ -52,84 +47,24 @@ export default function WifiNetworkPanel({
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
 
-  const refreshQemuStatus = useCallback(async () => {
-    if (!backend.getQemuStatus) return;
-    try {
-      const st = await backend.getQemuStatus();
-      setQemuStatus(st);
-    } catch {
-      // ignore
-    }
-  }, [backend]);
-
   const isQemuMcu = mcuProfile?.runtimeEngine === "qemu";
-  const isRiscvQemu = mcuProfile?.arch === "riscv32";
-  const targetArch = isRiscvQemu ? "riscv32" : "xtensa";
-  const expectedBin = isRiscvQemu ? "qemu-system-riscv32" : "qemu-system-xtensa";
-  const targetBinPath = isRiscvQemu ? qemuStatus?.riscvPath : qemuStatus?.xtensaPath;
-  const archInstalled = isQemuMcu
-    ? Boolean(targetBinPath)
-    : Boolean(qemuStatus?.installed);
-
-  useEffect(() => {
-    void refreshQemuStatus();
-    if (desktopMode && backend.getQemuManifest) {
-      backend
-        .getQemuManifest(targetArch)
-        .then((m) => setQemuManifest(m))
-        .catch(() => {});
-    }
-  }, [refreshQemuStatus, mcuProfile?.id, targetArch, desktopMode, backend]);
+  const handleNotice = useCallback((msg: string) => {
+    setMessage(msg || null);
+  }, []);
+  const qemu = useQemuRuntime({
+    enabled: desktopMode,
+    arch: mcuProfile?.arch,
+    isQemuMcu,
+    backend,
+    fetchManifestAlways: true,
+    onNotice: handleNotice,
+  });
 
   const net = snapshot?.netStatus;
   const guestIp = ctrlState?.guestIp ?? net?.ip ?? "10.0.2.15";
   const connected = ctrlState?.connected ?? net?.connected ?? false;
   const activeLinkUp = net ? net.linkUp : linkUp;
   const activeForwards = ctrlState?.activeForwards ?? [];
-
-  const handlePickQemuBinary = async () => {
-    if (!backend.pickFile || !backend.setQemuPath) return;
-    const picked = await backend.pickFile(`选择 ${expectedBin} 可执行文件`, "QEMU", ["exe", "*"]);
-    if (!picked) return;
-    try {
-      const st = await backend.setQemuPath(picked);
-      setQemuStatus(st);
-      setMessage(`已绑定 QEMU 运行时: ${picked}`);
-    } catch (err) {
-      setMessage(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const handleDownloadQemu = async () => {
-    if (!backend.downloadQemuRuntime || downloading) return;
-    setDownloading(true);
-    setMessage(null);
-    setDlProgress({
-      stage: "preparing",
-      downloadedBytes: 0,
-      totalBytes: null,
-      percent: null,
-      message: "正在初始化 QEMU 运行时下载…",
-    });
-    try {
-      const st = await backend.downloadQemuRuntime((p) => setDlProgress(p), targetArch);
-      setQemuStatus(st);
-      setMessage(`QEMU 运行时已安装就绪: ${st.riscvPath ?? st.xtensaPath ?? st.managedBinDir ?? ""}`);
-    } catch (err) {
-      setMessage(err instanceof Error ? err.message : String(err));
-    } finally {
-      setDownloading(false);
-    }
-  };
-
-  const handleCancelDownload = async () => {
-    if (!backend.cancelQemuDownload) return;
-    try {
-      await backend.cancelQemuDownload();
-    } catch {
-      // ignore
-    }
-  };
 
   const handleApplyAp = async () => {
     if (!backend.wifiControl) return;
@@ -246,77 +181,16 @@ export default function WifiNetworkPanel({
         </div>
       )}
 
-      {desktopMode && qemuStatus && (
-        <div
-          style={{
-            fontSize: 11,
-            padding: "8px 10px",
-            borderRadius: 6,
-            border: "1px solid var(--border-subtle)",
-            background: "var(--bg-elevated)",
-            display: "flex",
-            flexDirection: "column",
-            gap: 6,
-          }}
-        >
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            <span style={{ color: archInstalled ? "var(--success)" : "#fbbf24" }}>
-              {archInstalled
-                ? `QEMU 就绪: ${targetBinPath ?? qemuStatus.xtensaPath ?? qemuStatus.riscvPath}`
-                : `[4041] 未检测到 ${expectedBin}，可一键下载官方运行时或手动指定路径`}
-            </span>
-            <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-              {!archInstalled && backend.downloadQemuRuntime && qemuManifest?.supported && !downloading && (
-                <button type="button" className="btn-secondary" onClick={() => void handleDownloadQemu()}>
-                  一键下载 ({qemuManifest.tag})
-                </button>
-              )}
-              {downloading && backend.cancelQemuDownload && (
-                <button type="button" className="btn-secondary" onClick={() => void handleCancelDownload()}>
-                  取消下载
-                </button>
-              )}
-              <button type="button" className="btn-secondary" onClick={() => void handlePickQemuBinary()}>
-                指定路径
-              </button>
-            </div>
-          </div>
-          {!archInstalled && qemuManifest && (
-            <div style={{ fontSize: 10, color: "var(--text-muted)", display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-              <span>
-                目标平台: {qemuManifest.targetOs}/{qemuManifest.targetArch}
-                {qemuStatus.managedBinDir ? ` · 安装目录: ${qemuStatus.managedBinDir}` : ""}
-              </span>
-              {qemuManifest.releasePage && (
-                <a
-                  href={qemuManifest.releasePage}
-                  target="_blank"
-                  rel="noreferrer"
-                  style={{ color: "var(--cyan)", textDecoration: "none" }}
-                >
-                  官方 Release 页
-                </a>
-              )}
-            </div>
-          )}
-          {dlProgress && (downloading || dlProgress.stage === "done") && (
-            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-              <div style={{ height: 6, borderRadius: 999, background: "var(--bg-panel)", overflow: "hidden" }}>
-                <div
-                  style={{
-                    height: "100%",
-                    width: `${dlProgress.percent ?? (dlProgress.stage === "done" ? 100 : 12)}%`,
-                    background: dlProgress.stage === "done" ? "var(--success)" : "var(--cyan)",
-                    transition: "width 180ms ease",
-                  }}
-                />
-              </div>
-              <div style={{ fontSize: 10, color: "var(--text-muted)", fontFamily: "monospace" }}>
-                [{dlProgress.stage}] {dlProgress.message}
-              </div>
-            </div>
-          )}
-        </div>
+      {desktopMode && qemu.status && (
+        <QemuRuntimeCard
+          runtime={qemu}
+          compact
+          buttonVariant="secondary"
+          canCancel={Boolean(backend.cancelQemuDownload)}
+          allowPickPath
+          showProgressBar
+          showReleaseLink
+        />
       )}
 
       <div

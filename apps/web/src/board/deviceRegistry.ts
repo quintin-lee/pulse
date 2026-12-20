@@ -1,6 +1,6 @@
 import type { DeviceConfig, PinName, PortName } from "./schema";
 
-export type PaletteCategory = "all" | "display" | "input" | "bus" | "actuator" | "debug";
+export type PaletteCategory = "all" | "display" | "input" | "bus" | "actuator";
 export type DeviceCategory = Exclude<PaletteCategory, "all">;
 
 export const CATEGORY_LABELS: ReadonlyArray<{ id: PaletteCategory; label: string }> = [
@@ -9,7 +9,6 @@ export const CATEGORY_LABELS: ReadonlyArray<{ id: PaletteCategory; label: string
   { id: "input", label: "输入" },
   { id: "bus", label: "总线" },
   { id: "actuator", label: "执行" },
-  { id: "debug", label: "调试" },
 ];
 
 export interface DeviceDescriptor<T extends DeviceConfig = DeviceConfig> {
@@ -17,7 +16,7 @@ export interface DeviceDescriptor<T extends DeviceConfig = DeviceConfig> {
   label: string;
   builderLabel: string;
   shortTag: string;
-  category: DeviceCategory;
+  category: DeviceCategory | "legacy";
   color: string;
   defaultSize: { w: number; h: number };
   measureSize?: (dev: T) => { w: number; h: number };
@@ -450,7 +449,7 @@ const LEGACY_LA_DESCRIPTOR: DeviceDescriptor = {
   label: "逻辑分析仪 (已迁移)",
   builderLabel: "逻辑分析仪 (已迁移至底部抽屉)",
   shortTag: "LA",
-  category: "debug",
+  category: "legacy",
   color: "#64748b",
   defaultSize: { w: 260, h: 120 },
   measureSize: (dev) =>

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  CATEGORY_LABELS,
   DEVICE_PALETTE_LIST,
   DEVICE_REGISTRY,
   createDefaultDevice,
@@ -32,6 +33,13 @@ describe("deviceRegistry", () => {
         devices: [dev],
       };
       expect(() => validateBoardConfig(cfg)).not.toThrow();
+    }
+  });
+
+  it("keeps every non-all palette category populated", () => {
+    for (const cat of CATEGORY_LABELS) {
+      if (cat.id === "all") continue;
+      expect(DEVICE_PALETTE_LIST.some((d) => d.category === cat.id)).toBe(true);
     }
   });
 

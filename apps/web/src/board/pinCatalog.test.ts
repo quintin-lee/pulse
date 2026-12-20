@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { McuProfileInfo } from "../backend/index";
-import { buildMultiArchPins, buildPinGroups, fallbackPinsForArch } from "./pinCatalog";
+import {
+  buildMultiArchPins,
+  buildPinGroups,
+  fallbackPinsForArch,
+  getArchPinChoices,
+} from "./pinCatalog";
 
 function makeProfile(overrides: Partial<McuProfileInfo>): McuProfileInfo {
   return {
@@ -56,5 +61,28 @@ describe("pinCatalog", () => {
     expect(fallbackPinsForArch("arm-cm")).toContain("PA0");
     expect(fallbackPinsForArch("riscv32")).toContain("GPIO2");
     expect(fallbackPinsForArch("mcs51")).toContain("P1.0");
+  });
+
+  it("returns architecture pin choices for board builder models", () => {
+    const mcs = getArchPinChoices("stc89c52rc");
+    expect(mcs.ports).toEqual(["P0", "P1", "P2", "P3"]);
+    expect(mcs.pins).toHaveLength(32);
+    expect(mcs.isArm).toBe(false);
+    expect(mcs.isEsp).toBe(false);
+
+    const f1 = getArchPinChoices("stm32f103c8t6");
+    expect(f1.ports).toEqual(["PA", "PB", "PC"]);
+    expect(f1.pins).toHaveLength(48);
+    expect(f1.isArm).toBe(true);
+
+    const f4 = getArchPinChoices("stm32f407zet6");
+    expect(f4.ports).toHaveLength(9);
+    expect(f4.pins).toHaveLength(144);
+    expect(f4.isArm).toBe(true);
+
+    expect(getArchPinChoices("esp32-c3").pins).toHaveLength(22);
+    expect(getArchPinChoices("esp32-devkitc").pins).toHaveLength(40);
+    expect(getArchPinChoices("esp32-s3-devkitc").pins).toHaveLength(49);
+    expect(getArchPinChoices("esp32-c3").isEsp).toBe(true);
   });
 });

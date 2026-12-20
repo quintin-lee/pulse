@@ -9,7 +9,7 @@ function post(msg: WorkerMessage, transfer: Transferable[] = []) {
   self.postMessage(msg, transfer);
 }
 
-/** 获取二进制帧（Wire v1 或 Wire v2）并零拷贝转发给主线程 */
+/** 获取 Wire v2 二进制帧并零拷贝转发给主线程 */
 function sendFrame(deltaCycles: number) {
   if (!sim) return;
   const frame = sim.take_frame();
