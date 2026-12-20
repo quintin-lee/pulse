@@ -904,4 +904,88 @@ mod tests {
         assert_eq!(f0.bus_read32(0x4000_5424), 0xF5);
         assert_eq!(f0.bus_read32(0x4000_5424), 0x80);
     }
+
+    #[test]
+    fn cortex_m3_thumb2_strd_ldrd_modes_and_disasm() {
+        fn push_t32(code: &mut Vec<u8>, hw1: u16, hw2: u16) {
+            code.extend_from_slice(&hw1.to_le_bytes());
+            code.extend_from_slice(&hw2.to_le_bytes());
+        }
+
+        let mut code = Vec::new();
+        // 0x00: STRD R0, R1, [R2, #8]        (P=1, U=1, W=0, L=0, Rn=2, Rt=0, Rt2=1, imm8=2)
+        push_t32(&mut code, 0xE9C2, 0x0102);
+        // 0x04: LDRD R3, R4, [R2, #8]        (P=1, U=1, W=0, L=1, Rn=2, Rt=3, Rt2=4, imm8=2)
+        push_t32(&mut code, 0xE9D2, 0x3402);
+        // 0x08: STRD R0, R1, [R2, #-8]!      (P=1, U=0, W=1, L=0, Rn=2, Rt=0, Rt2=1, imm8=2)
+        push_t32(&mut code, 0xE962, 0x0102);
+        // 0x0C: LDRD R5, R6, [R2], #16       (P=0, U=1, W=1, L=1, Rn=2, Rt=5, Rt2=6, imm8=4)
+        push_t32(&mut code, 0xE8F2, 0x5604);
+        // 0x10: LDRD R7, R8, [PC, #8]        (P=1, U=1, W=0, L=1, Rn=15, Rt=7, Rt2=8, imm8=2)
+        //       PC+4 = 0x0800_0114 -> lit_addr = 0x0800_011C (offset 0x1C in code)
+        push_t32(&mut code, 0xE9DF, 0x7802);
+        // 0x14: B .
+        code.extend_from_slice(&0xE7FEu16.to_le_bytes());
+        // 0x16: NOP padding to 0x1C
+        code.extend_from_slice(&0xBF00u16.to_le_bytes());
+        emit32(&mut code, 0);
+        // 0x1C: literal pair
+        emit32(&mut code, 0xCAFE_BABE);
+        emit32(&mut code, 0x1234_5678);
+
+        let image = make_image(0x0800_0100, 0x0800_0100, 0x0800_0100, 0x0800_0100, &code);
+        let mut mcu = ArmCmMcu::with_profile(&PROFILE_STM32F103C8T6);
+        mcu.load_firmware(FirmwareImage::RawBin {
+            data: &image,
+            base_addr: 0x0800_0000,
+        })
+        .unwrap();
+        mcu.regs.set_reg(0, 0x1122_3344);
+        mcu.regs.set_reg(1, 0x5566_7788);
+        mcu.regs.set_reg(2, 0x2000_0100);
+
+        // Execute 5 instructions
+        for _ in 0..5 {
+            mcu.step();
+        }
+
+        // Offset STRD/LDRD verified at [0x2000_0108]
+        assert_eq!(mcu.bus_read32(0x2000_0108), 0x1122_3344);
+        assert_eq!(mcu.bus_read32(0x2000_010C), 0x5566_7788);
+        assert_eq!(mcu.regs.reg(3), 0x1122_3344);
+        assert_eq!(mcu.regs.reg(4), 0x5566_7788);
+
+        // Pre-indexed STRD [R2, #-8]! wrote at 0x2000_00F8, then post-indexed LDRD read from 0x2000_00F8 and added 16
+        assert_eq!(mcu.bus_read32(0x2000_00F8), 0x1122_3344);
+        assert_eq!(mcu.bus_read32(0x2000_00FC), 0x5566_7788);
+        assert_eq!(mcu.regs.reg(5), 0x1122_3344);
+        assert_eq!(mcu.regs.reg(6), 0x5566_7788);
+        assert_eq!(mcu.regs.reg(2), 0x2000_0108);
+
+        // Literal LDRD [PC, #8]
+        assert_eq!(mcu.regs.reg(7), 0xCAFE_BABE);
+        assert_eq!(mcu.regs.reg(8), 0x1234_5678);
+
+        // Disassembly checks
+        let read16 = |a: u32| {
+            let b = mcu.read_memory(0, a, 2);
+            u16::from_le_bytes([b[0], b[1]])
+        };
+        let r0 = crate::disasm::disasm_thumb_at(0x0800_0100, &read16);
+        let r1 = crate::disasm::disasm_thumb_at(0x0800_0104, &read16);
+        let r2 = crate::disasm::disasm_thumb_at(0x0800_0108, &read16);
+        let r3 = crate::disasm::disasm_thumb_at(0x0800_010C, &read16);
+        let r4 = crate::disasm::disasm_thumb_at(0x0800_0110, &read16);
+        assert_eq!(r0.mnemonic, "STRD");
+        assert_eq!(r0.operands, "R0, R1, [R2, #8]");
+        assert_eq!(r1.mnemonic, "LDRD");
+        assert_eq!(r1.operands, "R3, R4, [R2, #8]");
+        assert_eq!(r2.mnemonic, "STRD");
+        assert_eq!(r2.operands, "R0, R1, [R2, #-8]!");
+        assert_eq!(r3.mnemonic, "LDRD");
+        assert_eq!(r3.operands, "R5, R6, [R2], #16");
+        assert_eq!(r4.mnemonic, "LDRD");
+        assert_eq!(r4.operands, "R7, R8, [PC, #8]");
+        assert_eq!(r4.target, Some(0x0800_011C));
+    }
 }

@@ -227,6 +227,61 @@ pub fn disasm_thumb_at<F: Fn(u32) -> u16>(addr: u32, read16: &F) -> DisasmRow {
                 target: None,
             };
         }
+        // STRD / LDRD (immediate & literal)
+        if (hw1 & 0xFE40) == 0xE840 && (hw1 & 0x0120) != 0 {
+            let p = (hw1 & 0x0100) != 0;
+            let u = (hw1 & 0x0080) != 0;
+            let w = (hw1 & 0x0020) != 0;
+            let is_load = (hw1 & 0x0010) != 0;
+            let rn = (hw1 & 0x0F) as usize;
+            let rt = ((hw2 >> 12) & 0x0F) as usize;
+            let rt2 = ((hw2 >> 8) & 0x0F) as usize;
+            let imm32 = ((hw2 & 0x00FF) as u32) << 2;
+            let sign = if u { "" } else { "-" };
+            let mnem = if is_load { "LDRD" } else { "STRD" };
+            let (operands, target) = if is_load && rn == 15 {
+                let base = addr.wrapping_add(4) & !3;
+                let lit_addr = if u {
+                    base.wrapping_add(imm32)
+                } else {
+                    base.wrapping_sub(imm32)
+                };
+                (
+                    format!(
+                        "{}, {}, [PC, #{sign}{imm32}]",
+                        REG_NAMES[rt], REG_NAMES[rt2]
+                    ),
+                    Some(lit_addr),
+                )
+            } else if p {
+                let wb = if w { "!" } else { "" };
+                let ops = if imm32 == 0 && !w {
+                    format!("{}, {}, [{}]", REG_NAMES[rt], REG_NAMES[rt2], REG_NAMES[rn])
+                } else {
+                    format!(
+                        "{}, {}, [{}, #{sign}{imm32}]{wb}",
+                        REG_NAMES[rt], REG_NAMES[rt2], REG_NAMES[rn]
+                    )
+                };
+                (ops, None)
+            } else {
+                (
+                    format!(
+                        "{}, {}, [{}], #{sign}{imm32}",
+                        REG_NAMES[rt], REG_NAMES[rt2], REG_NAMES[rn]
+                    ),
+                    None,
+                )
+            };
+            return DisasmRow {
+                addr,
+                len: 4,
+                bytes,
+                mnemonic: mnem,
+                operands,
+                target,
+            };
+        }
         // PUSH.W / POP.W
         if hw1 == 0xE92D || hw1 == 0xE8BD {
             let mnem = if hw1 == 0xE92D { "PUSH.W" } else { "POP.W" };

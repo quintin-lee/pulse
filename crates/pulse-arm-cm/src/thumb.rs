@@ -1029,6 +1029,46 @@ fn exec_thumb32(mcu: &mut ArmCmMcu, pc: u32, hw1: u16, hw2: u16) -> u8 {
         return cycles;
     }
 
+    // 32-bit STRD / LDRD (immediate & literal)
+    // Encoding: 1110 100 P U 1 W L Rn | Rt Rt2 imm8 (with P==1 || W==1)
+    if (hw1 & 0xFE40) == 0xE840 && (hw1 & 0x0120) != 0 {
+        let p = (hw1 & 0x0100) != 0;
+        let u = (hw1 & 0x0080) != 0;
+        let w = (hw1 & 0x0020) != 0;
+        let is_load = (hw1 & 0x0010) != 0;
+        let rn = (hw1 & 0x0F) as usize;
+        let rt = ((hw2 >> 12) & 0x0F) as usize;
+        let rt2 = ((hw2 >> 8) & 0x0F) as usize;
+        let imm32 = ((hw2 & 0x00FF) as u32) << 2;
+        let base = if rn == 15 {
+            pc.wrapping_add(4) & !3
+        } else {
+            mcu.regs.reg(rn)
+        };
+        let offset_addr = if u {
+            base.wrapping_add(imm32)
+        } else {
+            base.wrapping_sub(imm32)
+        };
+        let addr = if p { offset_addr } else { base };
+        if is_load {
+            let val1 = mcu.bus_read32(addr);
+            let val2 = mcu.bus_read32(addr.wrapping_add(4));
+            if w && rn != 15 {
+                mcu.regs.set_reg(rn, offset_addr);
+            }
+            mcu.regs.set_reg(rt, val1);
+            mcu.regs.set_reg(rt2, val2);
+        } else {
+            mcu.bus_write32(addr, mcu.regs.reg(rt));
+            mcu.bus_write32(addr.wrapping_add(4), mcu.regs.reg(rt2));
+            if w && rn != 15 {
+                mcu.regs.set_reg(rn, offset_addr);
+            }
+        }
+        return 3;
+    }
+
     // TBB / TBH
     if (hw1 & 0xFFF0) == 0xE8D0 && (hw2 & 0xFFE0) == 0xF000 {
         let is_half = (hw2 & 0x0010) != 0;
