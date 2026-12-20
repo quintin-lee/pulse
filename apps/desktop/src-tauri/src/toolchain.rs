@@ -620,4 +620,127 @@ mod tests {
             .expect("QEMU arch must guide user to idf.py");
         assert!(err.contains("idf.py build"), "err={err}");
     }
+
+    #[test]
+    fn tft_demo_firmware_compiles_and_renders_expected_pixels() {
+        use pulse_sim::display::{SpiTftBinding, TftController};
+        use pulse_sim::{FirmwareImage, Simulator};
+
+        if probe_compiler_version("arm-none-eabi-gcc").is_none() {
+            return;
+        }
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .and_then(|p| p.parent())
+            .expect("repo root");
+
+        let px = |rgba: &[u8], w: usize, x: usize, y: usize| -> [u8; 4] {
+            let o = (y * w + x) * 4;
+            [rgba[o], rgba[o + 1], rgba[o + 2], rgba[o + 3]]
+        };
+
+        let tmp_dir = std::env::temp_dir().join(format!("pulse-tft-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+
+        let compile_elf = |rel: &str, mcu: &str| -> Vec<u8> {
+            let profile = find_mcu_profile(mcu).unwrap();
+            let src_path = repo_root.join(rel);
+            let dst_path = tmp_dir.join(src_path.file_name().unwrap());
+            std::fs::copy(&src_path, &dst_path).unwrap();
+            match compile_c_for_profile(dst_path.to_str().unwrap(), profile)
+                .unwrap_or_else(|e| panic!("compile {rel} failed: {e}"))
+            {
+                CompiledArtifact::Elf { elf_bytes, .. } => elf_bytes,
+                CompiledArtifact::IntelHex { .. } => panic!("expected ELF for {rel}"),
+            }
+        };
+
+        // 1. STM32F103 + ST7789 (240x240) 8 色竖彩条
+        {
+            let elf = compile_elf("examples/firmware/stm32_st7789_bars.c", "stm32f103c8t6");
+            let mut sim = Simulator::new();
+            sim.select_mcu("stm32f103c8t6").unwrap();
+            sim.load_firmware(FirmwareImage::Elf(&elf)).unwrap();
+            sim.attach_tft(SpiTftBinding::new(
+                1,
+                Some(4),
+                3,
+                Some(2),
+                Some(1),
+                TftController::St7789.default_config(),
+            ));
+            sim.run_frame(8_000_000);
+            let rgba = sim.tft_render_rgba().expect("st7789 frame");
+            assert_eq!(px(&rgba, 240, 15, 120), [255, 0, 0, 255], "bar 0 red");
+            assert_eq!(px(&rgba, 240, 105, 120), [0, 255, 0, 255], "bar 3 green");
+            assert_eq!(px(&rgba, 240, 165, 120), [0, 0, 255, 255], "bar 5 blue");
+            assert_eq!(
+                px(&rgba, 240, 225, 120),
+                [255, 255, 255, 255],
+                "bar 7 white"
+            );
+        }
+
+        // 2. STM32F407 + ILI9341 (240x320) FSMC 8080 16-bit
+        {
+            let elf = compile_elf(
+                "examples/firmware/stm32f407_ili9341_fsmc.c",
+                "stm32f407zet6",
+            );
+            let mut sim = Simulator::new();
+            sim.select_mcu("stm32f407zet6").unwrap();
+            sim.load_firmware(FirmwareImage::Elf(&elf)).unwrap();
+            sim.attach_tft(SpiTftBinding::new(
+                0,
+                None,
+                0,
+                None,
+                None,
+                TftController::Ili9341.default_config(),
+            ));
+            sim.run_frame(8_000_000);
+            let rgba = sim.tft_render_rgba().expect("ili9341 frame");
+            assert_eq!(px(&rgba, 240, 30, 70), [255, 0, 0, 255], "red swatch");
+            assert_eq!(px(&rgba, 240, 140, 70), [0, 255, 0, 255], "green swatch");
+            assert_eq!(px(&rgba, 240, 30, 150), [0, 0, 255, 255], "blue swatch");
+            assert_eq!(
+                px(&rgba, 240, 140, 150),
+                [255, 255, 0, 255],
+                "yellow swatch"
+            );
+        }
+
+        // 3. STM32F030 + ST7735 (128x160) 2D RGB565 渐变
+        {
+            let elf = compile_elf("examples/firmware/stm32f0_st7735_gradient.c", "stm32f030");
+            let mut sim = Simulator::new();
+            sim.select_mcu("stm32f030").unwrap();
+            sim.load_firmware(FirmwareImage::Elf(&elf)).unwrap();
+            sim.attach_tft(SpiTftBinding::new(
+                1,
+                Some(4),
+                3,
+                Some(2),
+                None,
+                TftController::St7735.default_config(),
+            ));
+            sim.run_frame(8_000_000);
+            let rgba = sim.tft_render_rgba().expect("st7735 frame");
+            assert_eq!(px(&rgba, 128, 0, 0), [0, 0, 255, 255], "top-left blue");
+            assert_eq!(px(&rgba, 128, 127, 0), [255, 0, 0, 255], "top-right red");
+            assert_eq!(
+                px(&rgba, 128, 0, 159),
+                [0, 255, 255, 255],
+                "bottom-left cyan"
+            );
+            assert_eq!(
+                px(&rgba, 128, 127, 159),
+                [255, 255, 0, 255],
+                "bottom-right yellow"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
 }

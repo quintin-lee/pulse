@@ -56,11 +56,11 @@ int main(void) {
     tft_data(0);
     tft_data(159);
 
-    tft_cmd(0x2C); /* RAMWR: 2D RGB565 gradient */
+    tft_cmd(0x2C); /* RAMWR: 2D RGB565 gradient (shift-only for Cortex-M0 -nostdlib) */
     for (uint32_t y = 0; y < 160; y++) {
-        uint16_t g6 = (y * 63u) / 159u;
+        uint16_t g6 = (uint16_t)((y * 103u) >> 8);
         for (uint32_t x = 0; x < 128; x++) {
-            uint16_t r5 = (x * 31u) / 127u;
+            uint16_t r5 = (uint16_t)(x >> 2);
             uint16_t b5 = 31u - r5;
             uint16_t color = (r5 << 11) | (g6 << 5) | b5;
             tft_data(color >> 8);
