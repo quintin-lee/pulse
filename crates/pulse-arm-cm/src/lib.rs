@@ -1347,4 +1347,120 @@ mod tests {
         assert_eq!(mcu.regs.reg(0), 81);
         assert_eq!(mcu.regs.current_exception(), 16 + 81);
     }
+
+    #[test]
+    fn cortex_m3_basepri_and_basepri_max_mask_pendsv() {
+        fn push_t32(code: &mut Vec<u8>, hw1: u16, hw2: u16) {
+            code.extend_from_slice(&hw1.to_le_bytes());
+            code.extend_from_slice(&hw2.to_le_bytes());
+        }
+
+        let mut code = Vec::new();
+        // MSR BASEPRI_MAX, R0  (SYSm = 18 = 0x12)
+        push_t32(&mut code, 0xF380, 0x8812);
+        // MRS R1, BASEPRI      (SYSm = 17 = 0x11)
+        push_t32(&mut code, 0xF3EF, 0x8111);
+        // MSR BASEPRI_MAX, R2  (R2 = 0x80 -> must NOT loosen 0x50)
+        push_t32(&mut code, 0xF382, 0x8812);
+        // MRS R3, BASEPRI
+        push_t32(&mut code, 0xF3EF, 0x8311);
+        // MSR BASEPRI_MAX, R4  (R4 = 0x00 -> no-op)
+        push_t32(&mut code, 0xF384, 0x8812);
+        // MRS R5, BASEPRI
+        push_t32(&mut code, 0xF3EF, 0x8511);
+        // MSR BASEPRI_MAX, R6  (R6 = 0x30 -> tightens to 0x30)
+        push_t32(&mut code, 0xF386, 0x8812);
+        // MRS R7, BASEPRI
+        push_t32(&mut code, 0xF3EF, 0x8711);
+        // MSR BASEPRI, R4      (R4 = 0x00 -> clears BASEPRI, unmasks PendSV)
+        push_t32(&mut code, 0xF384, 0x8811);
+        // NOP; B .
+        emit16(&mut code, 0xBF00);
+        emit16(&mut code, 0xE7FE);
+
+        // PendSV handler at 0x0800_0200: MOVS R8, #1; B .
+        let mut bin = make_image(0x0800_0100, 0x0800_0100, 0x0800_0100, 0x0800_0100, &code);
+        bin[14 * 4..14 * 4 + 4].copy_from_slice(&0x0800_0201u32.to_le_bytes()); // PendSV vector
+        bin[0x200..0x202].copy_from_slice(&0x2001u16.to_le_bytes()); // MOVS R0, #1
+        bin[0x202..0x204].copy_from_slice(&0xE7FEu16.to_le_bytes()); // B .
+
+        let mut mcu = ArmCmMcu::with_profile(&PROFILE_STM32F103C8T6);
+        mcu.load_firmware(FirmwareImage::RawBin {
+            data: &bin,
+            base_addr: 0x0800_0000,
+        })
+        .unwrap();
+        // PendSV priority = 0xF0 (lowest)
+        mcu.periph.scb.shpr3 = 0x00F0_0000;
+        mcu.regs.set_reg(0, 0x50);
+        mcu.regs.set_reg(2, 0x80);
+        mcu.regs.set_reg(4, 0x00);
+        mcu.regs.set_reg(6, 0x30);
+
+        // Step first 4 instructions (BASEPRI_MAX=0x50, read R1, attempt 0x80, read R3)
+        for _ in 0..4 {
+            mcu.step();
+        }
+        // Pend PendSV while BASEPRI == 0x50: must stay masked!
+        mcu.periph.scb.icsr |= 1 << 28;
+        mcu.step(); // MSR BASEPRI_MAX, 0
+        mcu.step(); // MRS R5, BASEPRI
+        assert!(
+            !mcu.regs.in_handler,
+            "PendSV (prio 0xF0) must remain masked when BASEPRI=0x50"
+        );
+        mcu.step(); // MSR BASEPRI_MAX, 0x30
+        mcu.step(); // MRS R7, BASEPRI
+        assert!(!mcu.regs.in_handler);
+        assert_eq!(mcu.regs.reg(1), 0x50);
+        assert_eq!(mcu.regs.reg(3), 0x50);
+        assert_eq!(mcu.regs.reg(5), 0x50);
+        assert_eq!(mcu.regs.reg(7), 0x30);
+
+        // Clear BASEPRI -> PendSV fires immediately
+        mcu.step();
+        assert!(mcu.regs.in_handler);
+        assert_eq!(mcu.regs.current_exception(), 14);
+        mcu.step();
+        assert_eq!(mcu.regs.reg(0), 1);
+    }
+
+    #[test]
+    fn wfi_wakes_on_systick_even_when_primask_is_set() {
+        let mut code = Vec::new();
+        // CPSID i; WFI; MOVS R0, #0x42; CPSIE i; B .
+        emit16(&mut code, 0xB672); // CPSID i
+        emit16(&mut code, 0xBF30); // WFI
+        emit16(&mut code, 0x2042); // MOVS R0, #0x42
+        emit16(&mut code, 0xB662); // CPSIE i
+        emit16(&mut code, 0xE7FE); // B .
+
+        let mut bin = make_image(0x0800_0100, 0x0800_0100, 0x0800_0100, 0x0800_0100, &code);
+        // SysTick handler at 0x0800_0200: MOVS R1, #0x99; B .
+        bin[15 * 4..15 * 4 + 4].copy_from_slice(&0x0800_0201u32.to_le_bytes());
+        bin[0x200..0x202].copy_from_slice(&0x2199u16.to_le_bytes());
+        bin[0x202..0x204].copy_from_slice(&0xE7FEu16.to_le_bytes());
+
+        let mut mcu = ArmCmMcu::with_profile(&PROFILE_STM32F103C8T6);
+        mcu.load_firmware(FirmwareImage::RawBin {
+            data: &bin,
+            base_addr: 0x0800_0000,
+        })
+        .unwrap();
+        // SysTick RVR=99, CVR=0, CSR=7 (Enable+TickInt+ClkSrc)
+        mcu.bus_write32(0xE000_E014, 99);
+        mcu.bus_write32(0xE000_E018, 0);
+        mcu.bus_write32(0xE000_E010, 7);
+
+        mcu.run_cycles(200);
+        assert!(!mcu.sleeping, "WFI must wake on pending enabled SysTick");
+        assert_eq!(
+            mcu.regs.reg(0),
+            0x42,
+            "CPU must execute past WFI after wake"
+        );
+        assert!(mcu.regs.in_handler, "SysTick must run after CPSIE i");
+        assert_eq!(mcu.regs.current_exception(), 15);
+        assert_eq!(mcu.regs.reg(1), 0x99);
+    }
 }

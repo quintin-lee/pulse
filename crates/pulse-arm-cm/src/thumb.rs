@@ -4,31 +4,45 @@ use crate::regs::{add_with_carry, XPSR_T};
 const EXC_BASE_RETURN: u32 = 0xFFFF_FFF0;
 
 pub fn check_and_enter_exception(mcu: &mut ArmCmMcu) -> bool {
+    let icsr = mcu.periph.scb.icsr;
+    let systick_pending = (icsr & (1 << 26)) != 0;
+    let pendsv_pending = (icsr & (1 << 28)) != 0;
+    let nvic_pending =
+        (0..3usize).any(|word| (mcu.periph.nvic.ispr[word] & mcu.periph.nvic.iser[word]) != 0);
+
+    // ARMv7-M §B1.5.18: WFI/WFE wakes on any pending enabled exception even when masked by PRIMASK/BASEPRI
+    if mcu.sleeping && (systick_pending || pendsv_pending || nvic_pending) {
+        mcu.sleeping = false;
+    }
+
+    if (mcu.regs.primask & 1) != 0 || (mcu.regs.faultmask & 1) != 0 {
+        return false;
+    }
+
     // 计算当前激活异常的最高抢占优先级（Thread mode = 256）
     let active_exc = mcu.regs.current_exception();
-    let active_prio = if active_exc == 0 {
+    let mut effective_prio = if active_exc == 0 {
         256u16
     } else {
         exception_priority(mcu, active_exc) as u16
     };
-
-    if (mcu.regs.primask & 1) != 0 {
-        return false;
+    let basepri = (mcu.regs.basepri & 0xFF) as u16;
+    if basepri != 0 && basepri < effective_prio {
+        effective_prio = basepri;
     }
 
     let mut best: Option<(u16, u16)> = None; // (prio, exc_num)
 
     // SVCall (11), PendSV (14), SysTick (15)
-    let icsr = mcu.periph.scb.icsr;
-    if (icsr & (1 << 26)) != 0 {
+    if systick_pending {
         let p = exception_priority(mcu, 15) as u16;
-        if p < active_prio {
+        if p < effective_prio {
             best = Some((p, 15));
         }
     }
-    if (icsr & (1 << 28)) != 0 {
+    if pendsv_pending {
         let p = exception_priority(mcu, 14) as u16;
-        if p < active_prio && best.is_none_or(|(bp, be)| (p, 14) < (bp, be)) {
+        if p < effective_prio && best.is_none_or(|(bp, be)| (p, 14) < (bp, be)) {
             best = Some((p, 14));
         }
     }
@@ -42,7 +56,7 @@ pub fn check_and_enter_exception(mcu: &mut ArmCmMcu) -> bool {
                     let irq = (word as u8) * 32 + bit;
                     let p = mcu.periph.nvic.irq_priority(irq) as u16;
                     let exc = 16 + (irq as u16);
-                    if p < active_prio && best.is_none_or(|(bp, be)| (p, exc) < (bp, be)) {
+                    if p < effective_prio && best.is_none_or(|(bp, be)| (p, exc) < (bp, be)) {
                         best = Some((p, exc));
                     }
                 }
@@ -775,6 +789,8 @@ fn exec_thumb32(mcu: &mut ArmCmMcu, pc: u32, hw1: u16, hw2: u16) -> u8 {
             8 => mcu.regs.msp,
             9 => mcu.regs.psp,
             16 => mcu.regs.primask & 1,
+            17 | 18 => mcu.regs.basepri & 0xF0,
+            19 => mcu.regs.faultmask & 1,
             20 => mcu.regs.control & 0x02,
             _ => 0,
         };
@@ -804,6 +820,14 @@ fn exec_thumb32(mcu: &mut ArmCmMcu, pc: u32, hw1: u16, hw2: u16) -> u8 {
                 }
             }
             16 => mcu.regs.primask = val & 1,
+            17 => mcu.regs.basepri = val & 0xF0,
+            18 => {
+                let masked = val & 0xF0;
+                if masked != 0 && (mcu.regs.basepri == 0 || masked < mcu.regs.basepri) {
+                    mcu.regs.basepri = masked;
+                }
+            }
+            19 => mcu.regs.faultmask = val & 1,
             20 if !mcu.regs.in_handler => {
                 mcu.regs.control = val & 0x02;
                 mcu.regs.r[13] = mcu.regs.sp();

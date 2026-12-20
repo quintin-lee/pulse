@@ -11,6 +11,8 @@ pub struct ArmRegs {
     pub msp: u32,
     pub psp: u32,
     pub primask: u32,
+    pub basepri: u32,
+    pub faultmask: u32,
     pub control: u32,
     pub in_handler: bool,
     /// Cortex-M3 IT[7:0] 状态（bits[7:5]=base_cond_hi3, bits[4:0]=cond0+mask）
@@ -25,6 +27,8 @@ impl ArmRegs {
             msp: 0,
             psp: 0,
             primask: 0,
+            basepri: 0,
+            faultmask: 0,
             control: 0,
             in_handler: false,
             it_state: 0,
