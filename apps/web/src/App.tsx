@@ -2,6 +2,7 @@ import type { ComponentType } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { isTauriEnv, type SimulatorBackend } from "./backend/index";
 import type { LoadedBoard } from "./board/loader";
+import { parseProjectBundle, serializeProjectBundle } from "./board/projectBundle";
 import Board3DCanvas from "./components/Board3DCanvas";
 import type { BoardBuilderModalProps } from "./components/boardBuilder/BoardBuilderModal";
 import { IconClose } from "./components/Icons";
@@ -172,6 +173,59 @@ export default function App() {
     }
   }, [layout.rightTab, layout.selectRightTab, mcuProfile?.supportsWifi, mcuProfile?.runtimeEngine]);
 
+  const projectInputRef = useRef<HTMLInputElement>(null);
+
+  const handleExportProject = () => {
+    if (!activeBoardConfig || !mcuProfile) return;
+    const raw = serializeProjectBundle({
+      name: activeBoardConfig.name || mcuProfile.name,
+      mcuId: mcuProfile.id,
+      boardConfig: activeBoardConfig,
+      sourceFile: dbg.cFile || "main.c",
+      sourceCode: dbg.cSource || "",
+      breakpoints: Array.from(dbg.breakpoints),
+    });
+    const blob = new Blob([raw], { type: "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${(activeBoardConfig.name || mcuProfile.id).replace(/[^a-zA-Z0-9_-]+/g, "_")}.pulseproj`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    pushToast("success", "已导出 .pulseproj 工程文件");
+  };
+
+  const handleImportProjectFile = async (e: Event) => {
+    const input = e.target as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = "";
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = parseProjectBundle(text);
+      if (!parsed.ok) {
+        pushToast("error", parsed.error);
+        return;
+      }
+      const { bundle } = parsed;
+      if (bundle.mcuId && bundle.mcuId !== mcuProfile?.id) {
+        await handleSelectMcu(bundle.mcuId);
+      }
+      await applyBoardConfig(bundle.boardConfig, null);
+      if (bundle.sourceCode) {
+        dbg.setCFile(bundle.sourceFile);
+        dbg.setCSource(bundle.sourceCode);
+      }
+      dbg.clearBreakpoints();
+      for (const addr of bundle.breakpoints) {
+        dbg.toggleBreakpoint(addr);
+      }
+      pushToast("success", `已导入工程 "${bundle.name}" (${bundle.mcuId})`);
+    } catch (err) {
+      pushToast("error", `导入工程失败: ${String(err)}`);
+    }
+  };
+
   return (
     <div className="app-shell">
       <TopToolbar
@@ -194,12 +248,22 @@ export default function App() {
         onSelectBoard={(id) => void loadBoard(id)}
         onOpenBoardBuilder={() => setBoardBuilderOpen(true)}
         onOpenMcuPicker={() => setMcuModalOpen(true)}
+        onExportProject={handleExportProject}
+        onImportProject={() => projectInputRef.current?.click()}
         onClockHzChange={handleClockHzChange}
         onPlay={handlePlay}
         onPause={handlePause}
         onStep={() => handleStep(dbg.cdbLoaded)}
         onReset={handleReset}
         onSpeedChange={handleSpeedChange}
+      />
+
+      <input
+        ref={projectInputRef}
+        type="file"
+        accept=".pulseproj,.json"
+        style={{ display: "none" }}
+        onChange={(e) => void handleImportProjectFile(e)}
       />
 
       <input

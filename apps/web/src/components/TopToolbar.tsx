@@ -106,6 +106,8 @@ interface Props {
   onSelectBoard: (id: string) => void;
   onOpenBoardBuilder: () => void;
   onOpenMcuPicker: () => void;
+  onExportProject?: () => void;
+  onImportProject?: () => void;
   onClockHzChange: (hz: number) => void;
   onPlay: () => void;
   onPause: () => void;
@@ -131,6 +133,8 @@ export default function TopToolbar({
   onSelectBoard,
   onOpenBoardBuilder,
   onOpenMcuPicker,
+  onExportProject,
+  onImportProject,
   onClockHzChange,
   onPlay,
   onPause,
@@ -244,6 +248,28 @@ export default function TopToolbar({
           <IconSliders size={13} />
           <span className="btn-label">编辑板卡</span>
         </button>
+        {onExportProject && (
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={onExportProject}
+            disabled={!backendReady}
+            title="将当前 MCU、自定义板卡、源码与断点打包导出为 .pulseproj 工程文件"
+          >
+            <span className="btn-label">导出工程</span>
+          </button>
+        )}
+        {onImportProject && (
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={onImportProject}
+            disabled={!backendReady}
+            title="从 .pulseproj 工程文件恢复 MCU、板卡、源码与断点"
+          >
+            <span className="btn-label">导入工程</span>
+          </button>
+        )}
         <button
           type="button"
           className="btn btn-mcu"
