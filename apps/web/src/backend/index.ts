@@ -70,6 +70,26 @@ export interface QemuRuntimeStatus {
   xtensaPath: string | null;
   riscvPath: string | null;
   searchDirs: string[];
+  managedBinDir?: string | null;
+}
+
+export interface QemuDownloadManifest {
+  tag: string;
+  url: string;
+  sha256: string;
+  filename: string;
+  targetOs: string;
+  targetArch: string;
+  supported: boolean;
+  releasePage: string;
+}
+
+export interface QemuDownloadProgress {
+  stage: "preparing" | "downloading" | "verifying" | "extracting" | "done" | string;
+  downloadedBytes: number;
+  totalBytes: number | null;
+  percent: number | null;
+  message: string;
 }
 
 /** 统一前后端调试接口（WASM Worker 与 Tauri invoke 双实现，方法签名完全一致） */
@@ -126,6 +146,10 @@ export interface SimulatorBackend {
   stepSource(mode: 0 | 1 | 2): Promise<void>;
   /** 获取 .cdb 全局变量表 TSV："name\tspace\taddr" */
   getGlobals(): Promise<string>;
+  /** 获取当前调用栈 TSV："pc_hex\tsp_hex\tfunc\toffset\tfile\tline" */
+  getCallStack(): Promise<string>;
+  /** 获取指定帧局部变量 TSV："name\tlocation\tsize\tvalue_hex\tis_param" */
+  getFrameLocals(frameIdx: number): Promise<string>;
   /** 按需拉取最新 404B 快照（零周期推进），供寄存器面板双击改值后局部刷新 */
   fetchSnapshot(): Promise<CpuSnapshot>;
   /** 获取内置 MCU 型号列表 */
@@ -146,6 +170,12 @@ export interface SimulatorBackend {
   getQemuStatus?(): Promise<QemuRuntimeStatus>;
   /** 手动指定本地 QEMU 可执行文件路径 */
   setQemuPath?(path: string): Promise<QemuRuntimeStatus>;
+  /** 查询当前平台推荐的官方 QEMU 下载清单 */
+  getQemuManifest?(): Promise<QemuDownloadManifest>;
+  /** 应用内下载并安装 QEMU 运行时（可通过回调接收进度事件） */
+  downloadQemuRuntime?(onProgress?: (p: QemuDownloadProgress) => void): Promise<QemuRuntimeStatus>;
+  /** 取消正在进行的 QEMU 下载任务 */
+  cancelQemuDownload?(): Promise<void>;
 
   dispose(): void;
 }

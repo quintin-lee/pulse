@@ -2,7 +2,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks"
 import type { CSSProperties } from "preact";
 import type { CpuSnapshot, McuProfileInfo, SimulatorBackend } from "../backend/index";
 import { INVALID_BREAKPOINT_ADDR } from "../backend/protocol";
-import { TOKEN_COLORS, tokenizeCSource, watchVarReadSpace, type SdccDiagnostic, type WatchMemSpace } from "./cSyntax";
+import {
+  TOKEN_COLORS,
+  parseCallStackTsv,
+  parseLocalsTsv,
+  tokenizeCSource,
+  watchVarReadSpace,
+  type CallFrameInfo,
+  type LocalVarInfo,
+  type SdccDiagnostic,
+  type WatchMemSpace,
+} from "./cSyntax";
 import { activeToolchainLabel } from "./TopToolbar";
 
 export { watchVarReadSpace, type WatchMemSpace };
@@ -81,6 +91,9 @@ export default function SourceDebugPanel({
   const [bpLinesByFile, setBpLinesByFile] = useState<Map<string, ReadonlySet<number>>>(new Map());
   const [selLine, setSelLine] = useState(0);
   const [watchVars, setWatchVars] = useState<WatchVar[]>([]);
+  const [callFrames, setCallFrames] = useState<CallFrameInfo[]>([]);
+  const [selectedFrame, setSelectedFrame] = useState(0);
+  const [frameLocals, setFrameLocals] = useState<LocalVarInfo[]>([]);
   const [base, setBase] = useState<"dec" | "hex">("dec");
 
   const [editMode, setEditMode] = useState(false);
@@ -123,6 +136,9 @@ export default function SourceDebugPanel({
     setSelLine(0);
     if (!cdbLoaded) {
       setWatchVars([]);
+      setCallFrames([]);
+      setFrameLocals([]);
+      setSelectedFrame(0);
     }
   }, [cFile, cdbLoaded]);
 
@@ -253,6 +269,43 @@ export default function SourceDebugPanel({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [snapshot?.totalCycles, running, watchVars.length, backend]);
+
+  /** 暂停态拉取 Call Stack 与当前选中帧局部变量 */
+  useEffect(() => {
+    if (!snapshot || running || !cdbLoaded) {
+      return;
+    }
+    let alive = true;
+    backend
+      .getCallStack()
+      .then((tsv) => {
+        if (!alive) return;
+        const parsed = parseCallStackTsv(tsv);
+        setCallFrames(parsed);
+        setSelectedFrame((prev) => (prev < parsed.length ? prev : 0));
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [snapshot?.pc, snapshot?.totalCycles, running, cdbLoaded, backend]);
+
+  useEffect(() => {
+    if (!snapshot || running || !cdbLoaded) {
+      return;
+    }
+    let alive = true;
+    backend
+      .getFrameLocals(selectedFrame)
+      .then((tsv) => {
+        if (!alive) return;
+        setFrameLocals(parseLocalsTsv(tsv));
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [snapshot?.pc, snapshot?.totalCycles, running, cdbLoaded, selectedFrame, backend]);
 
   /** 源码行自动滚动居中 */
   useEffect(() => {
@@ -732,6 +785,123 @@ export default function SourceDebugPanel({
           ))}
         </div>
       )}
+
+      {/* Call Stack 与局部变量面板 */}
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
+          <div style={{ fontSize: 12, color: "var(--cyan)", fontWeight: 600 }}>
+            Call Stack <span style={{ color: "var(--text-muted)", fontWeight: 400 }}>（{callFrames.length}）</span>
+          </div>
+          {callFrames.length === 0 ? (
+            <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+              {running ? "暂停后显示调用栈。" : "加载调试符号并暂停后解析调用栈。"}
+            </div>
+          ) : (
+            <div
+              style={{
+                maxHeight: 120,
+                overflowY: "auto",
+                background: "var(--bg-inset)",
+                border: "1px solid var(--border-strong)",
+                borderRadius: 6,
+                padding: 4,
+                fontFamily: "var(--font-mono)",
+                fontSize: 11,
+                display: "flex",
+                flexDirection: "column",
+                gap: 2,
+              }}
+            >
+              {callFrames.map((f, idx) => {
+                const active = idx === selectedFrame;
+                const pcHex = `0x${f.pc.toString(16).toUpperCase().padStart(f.pc > 0xffff ? 8 : 4, "0")}`;
+                const label = f.func ? `${f.func}+${f.offset}` : pcHex;
+                const loc = f.file && f.line > 0 ? `${f.file}:${f.line}` : pcHex;
+                return (
+                  <button
+                    key={`${idx}-${f.pc}`}
+                    type="button"
+                    onClick={() => {
+                      setSelectedFrame(idx);
+                      if (f.file && f.line > 0) {
+                        if (f.file !== cFile && sourceFiles?.some((sf) => sf.name === f.file)) {
+                          onSelectFile?.(f.file);
+                        }
+                        setSelLine(f.line);
+                        requestAnimationFrame(() => {
+                          const el = scrollRef.current?.querySelector(`[data-line="${f.line}"]`);
+                          if (el) (el as HTMLElement).scrollIntoView({ block: "center", behavior: "smooth" });
+                        });
+                      }
+                      onJumpToDisasm?.(f.pc);
+                    }}
+                    title={`#${idx} ${label} · PC=${pcHex} SP=0x${f.sp.toString(16).toUpperCase()}`}
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      gap: 6,
+                      padding: "2px 6px",
+                      borderRadius: 4,
+                      border: "none",
+                      background: active ? "rgba(56,189,248,0.18)" : "transparent",
+                      color: active ? "var(--text-primary)" : "var(--text-muted)",
+                      fontFamily: "var(--font-mono)",
+                      fontSize: 11,
+                      cursor: "pointer",
+                      textAlign: "left",
+                    }}
+                  >
+                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      #{idx} {label}
+                    </span>
+                    <span style={{ fontSize: 10, opacity: 0.85, flexShrink: 0 }}>{loc}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
+          <div style={{ fontSize: 12, color: "var(--cyan)", fontWeight: 600 }}>
+            局部变量 <span style={{ color: "var(--text-muted)", fontWeight: 400 }}>（{frameLocals.length}）</span>
+          </div>
+          {frameLocals.length === 0 ? (
+            <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+              {cdbLoaded ? "当前帧无可用局部符号。" : "加载 .cdb / .elf 后显示当前帧局部变量。"}
+            </div>
+          ) : (
+            <div
+              style={{
+                maxHeight: 120,
+                overflowY: "auto",
+                background: "var(--bg-inset)",
+                border: "1px solid var(--border-strong)",
+                borderRadius: 6,
+                padding: "4px 8px",
+                fontFamily: "var(--font-mono)",
+                fontSize: 11,
+              }}
+            >
+              {frameLocals.map((v, idx) => (
+                <div
+                  key={`${v.name}-${v.location}-${idx}`}
+                  title={`${v.isParam ? "参数" : "局部"} ${v.name} @ ${v.location} (${v.size}B)`}
+                  style={{ display: "flex", justifyContent: "space-between", gap: 6, padding: "1px 0" }}
+                >
+                  <span style={{ color: v.isParam ? "#38bdf8" : "var(--text-primary)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {v.name}
+                  </span>
+                  <span style={{ color: "var(--text-muted)", fontSize: 10, flexShrink: 0 }}>{v.location}</span>
+                  <span style={{ color: v.value === null ? "var(--text-muted)" : "#f59e0b", flexShrink: 0 }}>
+                    {v.value === null ? "—" : fmtVal(v.value, v.size)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
 
       {/* Watch 全局变量面板 */}
       <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>

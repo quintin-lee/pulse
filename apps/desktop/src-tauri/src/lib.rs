@@ -3,6 +3,7 @@ mod toolchain;
 
 use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -12,8 +13,8 @@ use pulse51_core::{
     RuntimeEngine, SimSession, Simulator,
 };
 use pulse_qemu_bridge::{
-    QemuOptions, QemuRuntimeManager, QemuRuntimeStatus, QemuSession, WifiControlRequest,
-    WifiControlResponse,
+    QemuDownloadManifest, QemuOptions, QemuRuntimeManager, QemuRuntimeStatus, QemuSession,
+    WifiControlRequest, WifiControlResponse,
 };
 use serde::Serialize;
 use tauri::ipc::Response;
@@ -29,7 +30,7 @@ use toolchain::{
 use toolchain::{compile_with_sdcc_artifact, run_command_with_timeout};
 
 pub(crate) enum ActiveSession {
-    Native(Simulator),
+    Native(Box<Simulator>),
     Qemu(Box<QemuSession>),
 }
 
@@ -38,7 +39,7 @@ impl Deref for ActiveSession {
 
     fn deref(&self) -> &Self::Target {
         match self {
-            ActiveSession::Native(s) => s,
+            ActiveSession::Native(s) => &**s,
             ActiveSession::Qemu(q) => &**q,
         }
     }
@@ -47,7 +48,7 @@ impl Deref for ActiveSession {
 impl DerefMut for ActiveSession {
     fn deref_mut(&mut self) -> &mut Self::Target {
         match self {
-            ActiveSession::Native(s) => s,
+            ActiveSession::Native(s) => &mut **s,
             ActiveSession::Qemu(q) => &mut **q,
         }
     }
@@ -58,24 +59,30 @@ pub(crate) struct SimInner {
     /// 最近一次编译的 C 源文件（用于定位 .cdb 中引用的源码）
     pub(crate) c_source: Option<PathBuf>,
     pub(crate) qemu_custom_path: Option<PathBuf>,
+    pub(crate) qemu_app_data_dir: Option<PathBuf>,
 }
 
 pub struct SimState {
     inner: Arc<Mutex<SimInner>>,
     watcher: Mutex<Option<RecommendedWatcher>>,
     gdb_server: Mutex<Option<GdbServerHandle>>,
+    qemu_downloading: Arc<AtomicBool>,
+    qemu_download_cancel: Arc<AtomicBool>,
 }
 
 impl SimState {
     fn new() -> Self {
         Self {
             inner: Arc::new(Mutex::new(SimInner {
-                sim: ActiveSession::Native(Simulator::new()),
+                sim: ActiveSession::Native(Box::new(Simulator::new())),
                 c_source: None,
                 qemu_custom_path: None,
+                qemu_app_data_dir: None,
             })),
             watcher: Mutex::new(None),
             gdb_server: Mutex::new(None),
+            qemu_downloading: Arc::new(AtomicBool::new(false)),
+            qemu_download_cancel: Arc::new(AtomicBool::new(false)),
         }
     }
 }
@@ -84,13 +91,17 @@ fn switch_session_mcu(inner: &mut SimInner, model_id: &str) -> Result<&'static M
     let profile = find_mcu_profile(model_id).ok_or_else(|| format!("未知 MCU 型号: {model_id}"))?;
     if profile.runtime_engine == RuntimeEngine::Qemu {
         // 先销毁旧 QEMU 子进程再创建新会话，确保端口与锁释放
-        inner.sim = ActiveSession::Native(Simulator::new());
-        let q = QemuSession::new(profile, None, inner.qemu_custom_path.clone());
+        inner.sim = ActiveSession::Native(Box::new(Simulator::new()));
+        let q = QemuSession::new(
+            profile,
+            inner.qemu_app_data_dir.clone(),
+            inner.qemu_custom_path.clone(),
+        );
         inner.sim = ActiveSession::Qemu(Box::new(q));
         Ok(profile)
     } else {
         if matches!(inner.sim, ActiveSession::Qemu(_)) {
-            inner.sim = ActiveSession::Native(Simulator::new());
+            inner.sim = ActiveSession::Native(Box::new(Simulator::new()));
         }
         match &mut inner.sim {
             ActiveSession::Native(s) => s.select_mcu(model_id),
@@ -477,12 +488,16 @@ fn sim_wifi_control(
 
 /// 查询桌面端 QEMU 运行时探测状态
 #[tauri::command]
-fn sim_qemu_status(state: State<'_, SimState>) -> QemuRuntimeStatus {
-    let guard = state.inner.lock().unwrap();
+fn sim_qemu_status(app: AppHandle, state: State<'_, SimState>) -> QemuRuntimeStatus {
+    let app_data_dir = app.path().app_data_dir().ok();
+    let mut guard = state.inner.lock().unwrap();
+    if guard.qemu_app_data_dir.is_none() {
+        guard.qemu_app_data_dir = app_data_dir.clone();
+    }
     match &guard.sim {
         ActiveSession::Qemu(q) => q.runtime_status(),
         ActiveSession::Native(_) => {
-            let mut mgr = QemuRuntimeManager::new(None);
+            let mut mgr = QemuRuntimeManager::new(guard.qemu_app_data_dir.clone());
             if let Some(p) = guard.qemu_custom_path.clone() {
                 let _ = mgr.set_custom_binary(p);
             }
@@ -491,17 +506,78 @@ fn sim_qemu_status(state: State<'_, SimState>) -> QemuRuntimeStatus {
     }
 }
 
+/// 返回当前平台推荐的官方 Espressif QEMU 预编译包清单
+#[tauri::command]
+fn sim_qemu_manifest() -> QemuDownloadManifest {
+    QemuRuntimeManager::recommended_manifest()
+}
+
+/// 在应用内下载、校验并安装 QEMU 运行时至 app_data_dir/runtimes/qemu
+#[tauri::command]
+async fn sim_qemu_download(
+    app: AppHandle,
+    state: State<'_, SimState>,
+) -> Result<QemuRuntimeStatus, String> {
+    if state
+        .qemu_downloading
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err("[4091] QEMU 运行时下载任务已在执行中".into());
+    }
+    state.qemu_download_cancel.store(false, Ordering::SeqCst);
+
+    let app_data_dir = app.path().app_data_dir().map_err(|e| {
+        state.qemu_downloading.store(false, Ordering::SeqCst);
+        format!("获取应用数据目录失败: {e}")
+    })?;
+    {
+        let mut guard = state.inner.lock().unwrap();
+        guard.qemu_app_data_dir = Some(app_data_dir.clone());
+    }
+
+    let manifest = QemuRuntimeManager::recommended_manifest();
+    let cancel_flag = Arc::clone(&state.qemu_download_cancel);
+    let downloading_flag = Arc::clone(&state.qemu_downloading);
+    let app_handle = app.clone();
+
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        let mgr = QemuRuntimeManager::new(Some(app_data_dir));
+        mgr.download_and_install(&manifest, &cancel_flag, |progress| {
+            let _ = app_handle.emit("pulse51://qemu-download-progress", progress);
+        })
+        .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("QEMU 下载线程异常中止: {e}"))
+    .and_then(|r| r);
+
+    downloading_flag.store(false, Ordering::SeqCst);
+    res
+}
+
+/// 请求取消正在进行的 QEMU 运行时下载
+#[tauri::command]
+fn sim_qemu_download_cancel(state: State<'_, SimState>) {
+    state.qemu_download_cancel.store(true, Ordering::SeqCst);
+}
+
 /// 手动指定本地 `qemu-system-xtensa` / `qemu-system-riscv32` 路径
 #[tauri::command]
 fn sim_set_qemu_path(
     path: String,
+    app: AppHandle,
     state: State<'_, SimState>,
 ) -> Result<QemuRuntimeStatus, String> {
+    let app_data_dir = app.path().app_data_dir().ok();
     let p = PathBuf::from(&path);
-    let mut mgr = QemuRuntimeManager::new(None);
+    let mut guard = state.inner.lock().unwrap();
+    if guard.qemu_app_data_dir.is_none() {
+        guard.qemu_app_data_dir = app_data_dir;
+    }
+    let mut mgr = QemuRuntimeManager::new(guard.qemu_app_data_dir.clone());
     mgr.set_custom_binary(p.clone())
         .map_err(|e| e.to_string())?;
-    let mut guard = state.inner.lock().unwrap();
     guard.qemu_custom_path = Some(p.clone());
     if let ActiveSession::Qemu(q) = &mut guard.sim {
         return q.set_custom_qemu_binary(p).map_err(|e| e.to_string());
@@ -843,6 +919,23 @@ fn sim_get_globals(state: State<'_, SimState>) -> String {
     state.inner.lock().unwrap().sim.get_globals_tsv()
 }
 
+/// 获取调用栈 TSV："pc_hex\tsp_hex\tfunc\toffset\tfile\tline"
+#[tauri::command]
+fn sim_get_call_stack(state: State<'_, SimState>) -> String {
+    state.inner.lock().unwrap().sim.get_call_stack_tsv()
+}
+
+/// 获取指定调用帧局部变量 TSV："name\tlocation\tsize\tvalue_hex\tis_param"
+#[tauri::command]
+fn sim_get_frame_locals(frame_idx: usize, state: State<'_, SimState>) -> String {
+    state
+        .inner
+        .lock()
+        .unwrap()
+        .sim
+        .get_frame_locals_tsv(frame_idx)
+}
+
 /// 加载 .cdb 调试信息（Web 端拖入 .cdb 文件时调用）
 #[tauri::command]
 fn sim_load_cdb(cdb: String, state: State<'_, SimState>) {
@@ -943,9 +1036,14 @@ pub fn run() {
             sim_write_register_or_mem,
             sim_fetch_snapshot,
             sim_get_globals,
+            sim_get_call_stack,
+            sim_get_frame_locals,
             sim_load_cdb,
             sim_wifi_control,
             sim_qemu_status,
+            sim_qemu_manifest,
+            sim_qemu_download,
+            sim_qemu_download_cancel,
             sim_set_qemu_path,
             sim_gdb_server_start,
             sim_gdb_server_stop,
@@ -960,7 +1058,7 @@ pub fn run() {
                         stop_gdb_server(&mut slot);
                     }
                     if let Ok(mut guard) = st.inner.lock() {
-                        guard.sim = ActiveSession::Native(Simulator::new());
+                        guard.sim = ActiveSession::Native(Box::new(Simulator::new()));
                     }
                 }
             }
@@ -979,9 +1077,10 @@ mod tests {
         let mut sim = Simulator::new();
         sim.load_cdb(cdb);
         SimInner {
-            sim: ActiveSession::Native(sim),
+            sim: ActiveSession::Native(Box::new(sim)),
             c_source,
             qemu_custom_path: None,
+            qemu_app_data_dir: None,
         }
     }
 
@@ -1125,9 +1224,10 @@ mod tests {
     #[test]
     fn switch_session_mcu_esp32_and_wifi_control() {
         let mut inner = SimInner {
-            sim: ActiveSession::Native(Simulator::new()),
+            sim: ActiveSession::Native(Box::new(Simulator::new())),
             c_source: None,
             qemu_custom_path: None,
+            qemu_app_data_dir: None,
         };
         let esp = switch_session_mcu(&mut inner, "esp32-devkitc-v4").unwrap();
         assert_eq!(esp.arch, McuArch::Xtensa);

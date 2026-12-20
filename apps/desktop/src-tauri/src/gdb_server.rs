@@ -594,9 +594,10 @@ mod tests {
         let entry_pc = sim.pc();
 
         let inner = Arc::new(Mutex::new(SimInner {
-            sim: ActiveSession::Native(sim),
+            sim: ActiveSession::Native(Box::new(sim)),
             c_source: None,
             qemu_custom_path: None,
+            qemu_app_data_dir: None,
         }));
         let mut handle = Some(start_gdb_server(Arc::clone(&inner), 0).unwrap());
         let port = handle.as_ref().unwrap().port;
@@ -651,9 +652,10 @@ mod tests {
         .unwrap();
 
         let inner = Arc::new(Mutex::new(SimInner {
-            sim: ActiveSession::Native(sim),
+            sim: ActiveSession::Native(Box::new(sim)),
             c_source: None,
             qemu_custom_path: None,
+            qemu_app_data_dir: None,
         }));
         let mut handle = Some(start_gdb_server(Arc::clone(&inner), 0).unwrap());
         let port = handle.as_ref().unwrap().port;
@@ -699,9 +701,10 @@ mod tests {
         .unwrap();
 
         let inner = Arc::new(Mutex::new(SimInner {
-            sim: ActiveSession::Native(sim),
+            sim: ActiveSession::Native(Box::new(sim)),
             c_source: None,
             qemu_custom_path: None,
+            qemu_app_data_dir: None,
         }));
         let mut handle = Some(start_gdb_server(Arc::clone(&inner), 0).unwrap());
         let port = handle.as_ref().unwrap().port;

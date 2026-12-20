@@ -24,6 +24,8 @@ type PendingReq =
   | { kind: "toggleSourceBreakpoint"; resolve: (v: number) => void; reject?: (err: Error) => void }
   | { kind: "stepSource"; resolve: () => void; reject?: (err: Error) => void }
   | { kind: "getGlobals"; resolve: (v: string) => void; reject?: (err: Error) => void }
+  | { kind: "getCallStack"; resolve: (v: string) => void; reject?: (err: Error) => void }
+  | { kind: "getFrameLocals"; resolve: (v: string) => void; reject?: (err: Error) => void }
   | { kind: "fetchFrame"; resolve: (v: Uint8Array) => void; reject?: (err: Error) => void }
   | { kind: "listMcuProfiles"; resolve: (v: string) => void; reject?: (err: Error) => void }
   | { kind: "getMcuProfile"; resolve: (v: string) => void; reject?: (err: Error) => void }
@@ -203,6 +205,22 @@ export class WasmSimulatorBackend {
       case "getGlobals": {
         const req = this.pendingReqs.get(msg.reqId);
         if (req && req.kind === "getGlobals") {
+          req.resolve(msg.tsv);
+          this.pendingReqs.delete(msg.reqId);
+        }
+        break;
+      }
+      case "getCallStack": {
+        const req = this.pendingReqs.get(msg.reqId);
+        if (req && req.kind === "getCallStack") {
+          req.resolve(msg.tsv);
+          this.pendingReqs.delete(msg.reqId);
+        }
+        break;
+      }
+      case "getFrameLocals": {
+        const req = this.pendingReqs.get(msg.reqId);
+        if (req && req.kind === "getFrameLocals") {
           req.resolve(msg.tsv);
           this.pendingReqs.delete(msg.reqId);
         }
@@ -417,6 +435,22 @@ export class WasmSimulatorBackend {
     return this.withReq(
       "getGlobals",
       (reqId) => ({ type: "getGlobals", reqId }),
+      (tsv: string) => tsv,
+    );
+  }
+
+  public getCallStack(): Promise<string> {
+    return this.withReq(
+      "getCallStack",
+      (reqId) => ({ type: "getCallStack", reqId }),
+      (tsv: string) => tsv,
+    );
+  }
+
+  public getFrameLocals(frameIdx: number): Promise<string> {
+    return this.withReq(
+      "getFrameLocals",
+      (reqId) => ({ type: "getFrameLocals", frameIdx, reqId }),
       (tsv: string) => tsv,
     );
   }

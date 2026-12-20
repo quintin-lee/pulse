@@ -12,6 +12,8 @@ import type {
   CompileResult,
   DebugInfo,
   GdbServerStatus,
+  QemuDownloadManifest,
+  QemuDownloadProgress,
   QemuRuntimeStatus,
   SimulatorBackend,
   ToolchainInfo,
@@ -315,6 +317,16 @@ export class TauriSimulatorBackend {
     return invoke<string>("sim_get_globals");
   }
 
+  /** 获取当前调用栈 TSV："pc_hex\tsp_hex\tfunc\toffset\tfile\tline" */
+  public async getCallStack(): Promise<string> {
+    return invoke<string>("sim_get_call_stack");
+  }
+
+  /** 获取指定调用帧局部变量 TSV："name\tlocation\tsize\tvalue_hex\tis_param" */
+  public async getFrameLocals(frameIdx: number): Promise<string> {
+    return invoke<string>("sim_get_frame_locals", { frameIdx });
+  }
+
   /** 按需拉取最新帧快照（零周期推进，不清除事件） */
   public async fetchSnapshot(): Promise<CpuSnapshot> {
     const buf = await invoke<ArrayBuffer>("sim_fetch_snapshot", {});
@@ -363,6 +375,29 @@ export class TauriSimulatorBackend {
 
   public setQemuPath(path: string): Promise<QemuRuntimeStatus> {
     return invoke<QemuRuntimeStatus>("sim_set_qemu_path", { path });
+  }
+
+  public getQemuManifest(): Promise<QemuDownloadManifest> {
+    return invoke<QemuDownloadManifest>("sim_qemu_manifest");
+  }
+
+  public async downloadQemuRuntime(
+    onProgress?: (p: QemuDownloadProgress) => void,
+  ): Promise<QemuRuntimeStatus> {
+    const unlisten = onProgress
+      ? await listen<QemuDownloadProgress>("pulse51://qemu-download-progress", (ev) => {
+          onProgress(ev.payload);
+        })
+      : undefined;
+    try {
+      return await invoke<QemuRuntimeStatus>("sim_qemu_download");
+    } finally {
+      unlisten?.();
+    }
+  }
+
+  public async cancelQemuDownload(): Promise<void> {
+    await invoke("sim_qemu_download_cancel");
   }
 
   private loop = (now: number) => {

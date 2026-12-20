@@ -11,7 +11,9 @@ pub use error::QemuBridgeError;
 pub use flash::{FlashImageBuilder, FlashPrepared};
 pub use gdb::{GdbRspClient, XtensaRegsSnapshot};
 pub use qmp::QmpClient;
-pub use runtime::{QemuDownloadManifest, QemuRuntimeManager, QemuRuntimeStatus};
+pub use runtime::{
+    QemuDownloadManifest, QemuDownloadProgress, QemuRuntimeManager, QemuRuntimeStatus,
+};
 pub use session::QemuSession;
 pub use sha256::{file_sha256_hex, sha256_bytes, sha256_hex, verify_file_sha256};
 pub use wifi::{
@@ -56,6 +58,19 @@ mod tests {
             "https://github.com/espressif/qemu.tar.xz"
         )
         .is_ok());
+
+        let manifest = QemuRuntimeManager::recommended_manifest();
+        assert!(manifest
+            .release_page
+            .starts_with("https://github.com/espressif/qemu/"));
+        if manifest.supported {
+            assert!(QemuRuntimeManager::validate_download_url(&manifest.url).is_ok());
+        }
+        assert!(
+            QemuRuntimeManager::validate_archive_member_paths(["bin/qemu-system-xtensa"]).is_ok()
+        );
+        assert!(QemuRuntimeManager::validate_archive_member_paths(["../etc/passwd"]).is_err());
+        assert!(QemuRuntimeManager::validate_archive_member_paths(["/usr/bin/qemu"]).is_err());
     }
 
     #[test]

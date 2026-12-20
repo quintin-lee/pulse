@@ -77,6 +77,8 @@ apps/desktop/
 | `sim_gdb_server_start` | `{ port?: u16 }` → `GdbServerStatusDto` | 服务地址、端口与架构 | 在 `127.0.0.1` 启动本地 GDB RSP Server（默认 `3333`，支持 8051 / STM32 / ESP32-C3） |
 | `sim_gdb_server_stop` | `{}` → `GdbServerStatusDto` | 停服后的状态 | 停止本地 GDB RSP Server |
 | `sim_gdb_server_status` | `{}` → `GdbServerStatusDto` | 当前运行与连接状态 | 查询本地 GDB RSP Server 状态 |
+| `sim_get_call_stack` | `{}` → `String` | TSV 文本 | 返回调用栈 `pc_hex\tsp_hex\tfunc\toffset\tfile\tline` |
+| `sim_get_frame_locals` | `{ frameIdx: usize }` → `String` | TSV 文本 | 返回指定调用帧局部变量/参数实时值 |
 | `sim_toggle_source_breakpoint` | `{ file, line, enabled }` → `Option<u16>` | 实际绑定的 ROM 地址 | 点击 C 源码行号设置/取消源码断点 |
 | `sim_lookup_pc` | `{ pc: u16 }` → `Option<SourceLocDto>` | C 源码位置 | PC 反查 C 源码文件与行号 |
 | `sim_step_source` | `{ mode: String }` → `Response(ArrayBuffer)` | 二进制帧 | C 源码级单步 (into/over/out) |
@@ -246,7 +248,8 @@ cargo build --release -p pulse51-desktop --features custom-protocol
 
 - **`sim_load_firmware` / `sim_load_firmware_bytes`**：统一支持 `.hex` / `.ihx` / `.elf` / `.bin` / `esp-flash`，切换型号并广播 `pulse://session-meta` 事件。
 - **`sim_wifi_control`**：仅在 `engine="qemu"` 会话生效，管理虚拟 AP（`configure_ap`）、断网/弱网延迟（`toggle_link`）及 `127.0.0.1` 回环端口转发（`add_hostfwd` / `remove_hostfwd`），AP 密码仅存于内存、严禁明文落盘。
-- **`sim_qemu_status` / `sim_set_qemu_path`**：探测或绑定本地 `qemu-system-xtensa` / `qemu-system-riscv32`，并在 Tauri `RunEvent::Exit` 时清理全部 QEMU 进程组。
+- **`sim_qemu_status` / `sim_set_qemu_path`**：探测（含 Tauri `app_data_dir/runtimes/qemu/bin` 托管目录）或手动绑定本地 `qemu-system-xtensa` / `qemu-system-riscv32`，并在 Tauri `RunEvent::Exit` 时清理全部 QEMU 进程组。
+- **`sim_qemu_manifest` / `sim_qemu_download` / `sim_qemu_download_cancel`**：提供按当前 OS/架构匹配的官方 Espressif QEMU 下载清单，通过 `curl` + `tar` 零新增依赖流式下载、校验归档 SHA-256 与路径安全性（拒绝绝对路径及 `..`），并通过 `pulse51://qemu-download-progress` 事件推送实时进度与取消支持。
 
 ## 9. 相关文档
 

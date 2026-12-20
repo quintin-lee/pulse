@@ -113,6 +113,8 @@ export type WorkerCommand =
   | { type: "toggleSourceBreakpoint"; file: string; line: number; enabled: boolean; reqId: number }
   | { type: "stepSource"; mode: number; reqId: number }
   | { type: "getGlobals"; reqId: number }
+  | { type: "getCallStack"; reqId: number }
+  | { type: "getFrameLocals"; frameIdx: number; reqId: number }
   | { type: "disassemble"; start_pc: number; count: number; reqId: number }
   | { type: "fetchFrame"; reqId: number }
   | { type: "listMcuProfiles"; reqId: number }
@@ -135,6 +137,8 @@ export type WorkerMessage =
   | { type: "toggleSourceBreakpoint"; reqId: number; addr: number }
   | { type: "stepSource"; reqId: number; status: number }
   | { type: "getGlobals"; reqId: number; tsv: string }
+  | { type: "getCallStack"; reqId: number; tsv: string }
+  | { type: "getFrameLocals"; reqId: number; tsv: string }
   | { type: "fetchFrame"; reqId: number; snapshot: Uint8Array }
   | { type: "mcuProfiles"; reqId: number; json: string }
   | { type: "mcuProfile"; reqId: number; json: string }

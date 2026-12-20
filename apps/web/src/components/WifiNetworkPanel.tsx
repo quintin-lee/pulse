@@ -2,6 +2,8 @@ import { useEffect, useState, useCallback } from "preact/hooks";
 import type {
   CpuSnapshot,
   McuProfileInfo,
+  QemuDownloadManifest,
+  QemuDownloadProgress,
   QemuRuntimeStatus,
   SimulatorBackend,
   WifiControlResponse,
@@ -32,6 +34,9 @@ export default function WifiNetworkPanel({
   wifiEvents,
 }: Props) {
   const [qemuStatus, setQemuStatus] = useState<QemuRuntimeStatus | null>(null);
+  const [qemuManifest, setQemuManifest] = useState<QemuDownloadManifest | null>(null);
+  const [dlProgress, setDlProgress] = useState<QemuDownloadProgress | null>(null);
+  const [downloading, setDownloading] = useState(false);
   const [ssid, setSsid] = useState(defaultSsid);
   const [password, setPassword] = useState("");
   const [linkUp, setLinkUp] = useState(true);
@@ -55,7 +60,13 @@ export default function WifiNetworkPanel({
 
   useEffect(() => {
     void refreshQemuStatus();
-  }, [refreshQemuStatus, mcuProfile?.id]);
+    if (desktopMode && backend.getQemuManifest) {
+      backend
+        .getQemuManifest()
+        .then((m) => setQemuManifest(m))
+        .catch(() => {});
+    }
+  }, [refreshQemuStatus, mcuProfile?.id, desktopMode, backend]);
 
   const isQemuMcu = mcuProfile?.runtimeEngine === "qemu";
   const net = snapshot?.netStatus;
@@ -74,6 +85,37 @@ export default function WifiNetworkPanel({
       setMessage(`已绑定 QEMU 运行时: ${picked}`);
     } catch (err) {
       setMessage(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleDownloadQemu = async () => {
+    if (!backend.downloadQemuRuntime || downloading) return;
+    setDownloading(true);
+    setMessage(null);
+    setDlProgress({
+      stage: "preparing",
+      downloadedBytes: 0,
+      totalBytes: null,
+      percent: null,
+      message: "正在初始化 QEMU 运行时下载…",
+    });
+    try {
+      const st = await backend.downloadQemuRuntime((p) => setDlProgress(p));
+      setQemuStatus(st);
+      setMessage(`QEMU 运行时已安装就绪: ${st.xtensaPath ?? st.riscvPath ?? st.managedBinDir ?? ""}`);
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDownloading(false);
+    }
+  };
+
+  const handleCancelDownload = async () => {
+    if (!backend.cancelQemuDownload) return;
+    try {
+      await backend.cancelQemuDownload();
+    } catch {
+      // ignore
     }
   };
 
@@ -205,16 +247,63 @@ export default function WifiNetworkPanel({
             gap: 6,
           }}
         >
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             <span style={{ color: qemuStatus.installed ? "var(--success)" : "#fbbf24" }}>
               {qemuStatus.installed
                 ? `QEMU 就绪: ${qemuStatus.xtensaPath ?? qemuStatus.riscvPath}`
-                : "[4041] 未检测到 qemu-system-xtensa，请安装 Espressif QEMU 或手动选择路径"}
+                : "[4041] 未检测到 qemu-system-xtensa，可一键下载官方运行时或手动指定路径"}
             </span>
-            <button type="button" className="btn-secondary" onClick={() => void handlePickQemuBinary()}>
-              指定路径
-            </button>
+            <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+              {!qemuStatus.installed && backend.downloadQemuRuntime && qemuManifest?.supported && !downloading && (
+                <button type="button" className="btn-secondary" onClick={() => void handleDownloadQemu()}>
+                  一键下载 ({qemuManifest.tag})
+                </button>
+              )}
+              {downloading && backend.cancelQemuDownload && (
+                <button type="button" className="btn-secondary" onClick={() => void handleCancelDownload()}>
+                  取消下载
+                </button>
+              )}
+              <button type="button" className="btn-secondary" onClick={() => void handlePickQemuBinary()}>
+                指定路径
+              </button>
+            </div>
           </div>
+          {!qemuStatus.installed && qemuManifest && (
+            <div style={{ fontSize: 10, color: "var(--text-muted)", display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+              <span>
+                目标平台: {qemuManifest.targetOs}/{qemuManifest.targetArch}
+                {qemuStatus.managedBinDir ? ` · 安装目录: ${qemuStatus.managedBinDir}` : ""}
+              </span>
+              {qemuManifest.releasePage && (
+                <a
+                  href={qemuManifest.releasePage}
+                  target="_blank"
+                  rel="noreferrer"
+                  style={{ color: "var(--cyan)", textDecoration: "none" }}
+                >
+                  官方 Release 页
+                </a>
+              )}
+            </div>
+          )}
+          {dlProgress && (downloading || dlProgress.stage === "done") && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              <div style={{ height: 6, borderRadius: 999, background: "var(--bg-panel)", overflow: "hidden" }}>
+                <div
+                  style={{
+                    height: "100%",
+                    width: `${dlProgress.percent ?? (dlProgress.stage === "done" ? 100 : 12)}%`,
+                    background: dlProgress.stage === "done" ? "var(--success)" : "var(--cyan)",
+                    transition: "width 180ms ease",
+                  }}
+                />
+              </div>
+              <div style={{ fontSize: 10, color: "var(--text-muted)", fontFamily: "monospace" }}>
+                [{dlProgress.stage}] {dlProgress.message}
+              </div>
+            </div>
+          )}
         </div>
       )}
 

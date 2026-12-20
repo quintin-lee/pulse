@@ -100,6 +100,20 @@ function dispatchCommand(cmd: WorkerCommand) {
         post({ type: "getGlobals", reqId: cmd.reqId, tsv: sim.get_globals() });
         break;
       }
+      case "getCallStack": {
+        const fn = (sim as unknown as { get_call_stack?: () => string }).get_call_stack;
+        post({ type: "getCallStack", reqId: cmd.reqId, tsv: typeof fn === "function" ? fn.call(sim) : "" });
+        break;
+      }
+      case "getFrameLocals": {
+        const fn = (sim as unknown as { get_frame_locals?: (idx: number) => string }).get_frame_locals;
+        post({
+          type: "getFrameLocals",
+          reqId: cmd.reqId,
+          tsv: typeof fn === "function" ? fn.call(sim, cmd.frameIdx) : "",
+        });
+        break;
+      }
       case "disassemble": {
         const tsv = sim.disassemble(cmd.start_pc, cmd.count);
         post({ type: "disasm", tsv, reqId: cmd.reqId });

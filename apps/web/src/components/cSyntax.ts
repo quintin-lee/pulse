@@ -218,3 +218,63 @@ export function watchVarReadSpace(space: WatchMemSpace): 0 | 1 | 2 {
       return 1;
   }
 }
+
+export interface CallFrameInfo {
+  pc: number;
+  sp: number;
+  func: string;
+  offset: number;
+  file: string;
+  line: number;
+}
+
+export interface LocalVarInfo {
+  name: string;
+  location: string;
+  size: number;
+  value: number | null;
+  isParam: boolean;
+}
+
+export function parseCallStackTsv(tsv: string): CallFrameInfo[] {
+  const frames: CallFrameInfo[] = [];
+  for (const raw of tsv.split("\n")) {
+    const line = raw.trimEnd();
+    if (!line) continue;
+    const [pcHex, spHex, func = "", offStr = "0", file = "", lineStr = "0"] = line.split("\t");
+    const pc = parseInt(pcHex, 16);
+    if (!Number.isFinite(pc)) continue;
+    const sp = parseInt(spHex, 16);
+    const offset = parseInt(offStr, 10);
+    const lineNo = parseInt(lineStr, 10);
+    frames.push({
+      pc: pc >>> 0,
+      sp: Number.isFinite(sp) ? sp >>> 0 : 0,
+      func,
+      offset: Number.isFinite(offset) ? offset : 0,
+      file,
+      line: Number.isFinite(lineNo) ? lineNo : 0,
+    });
+  }
+  return frames;
+}
+
+export function parseLocalsTsv(tsv: string): LocalVarInfo[] {
+  const vars: LocalVarInfo[] = [];
+  for (const raw of tsv.split("\n")) {
+    const line = raw.trimEnd();
+    if (!line) continue;
+    const [name, location = "", sizeStr = "1", valHex = "", isParamStr = "0"] = line.split("\t");
+    if (!name) continue;
+    const parsedSize = parseInt(sizeStr, 10);
+    const value = valHex ? parseInt(valHex, 16) >>> 0 : null;
+    vars.push({
+      name,
+      location,
+      size: Number.isFinite(parsedSize) && parsedSize >= 1 ? Math.min(4, parsedSize) : 1,
+      value: value !== null && Number.isFinite(value) ? value : null,
+      isParam: isParamStr === "1",
+    });
+  }
+  return vars;
+}

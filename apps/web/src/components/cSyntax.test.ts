@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { parseSdccDiagnostics, tokenizeCSource, watchVarReadSpace } from "./cSyntax";
+import {
+  parseCallStackTsv,
+  parseLocalsTsv,
+  parseSdccDiagnostics,
+  tokenizeCSource,
+  watchVarReadSpace,
+} from "./cSyntax";
 
 describe("cSyntax tokenizer and SDCC diagnostics", () => {
   it("tokenizes preprocessor, comments, keywords, SFR words, and strings", () => {
@@ -91,5 +97,23 @@ describe("cSyntax tokenizer and SDCC diagnostics", () => {
     expect(watchVarReadSpace("sram")).toBe(2);
     expect(watchVarReadSpace("flash")).toBe(2);
     expect(watchVarReadSpace("mmio")).toBe(2);
+  });
+
+  it("parses call stack and frame locals TSV", () => {
+    const frames = parseCallStackTsv(
+      "08000112\t20004FF0\tworker\t18\tsrc/main.c\t42\n08000040\t20004FFC\tmain\t12\tsrc/main.c\t15\n",
+    );
+    expect(frames).toEqual([
+      { pc: 0x08000112, sp: 0x20004ff0, func: "worker", offset: 18, file: "src/main.c", line: 42 },
+      { pc: 0x08000040, sp: 0x20004ffc, func: "main", offset: 12, file: "src/main.c", line: 15 },
+    ]);
+
+    const locals = parseLocalsTsv(
+      "count\treg:[r6,r7]\t2\t1234\t0\narg\tr0\t4\t\t1\n",
+    );
+    expect(locals).toEqual([
+      { name: "count", location: "reg:[r6,r7]", size: 2, value: 0x1234, isParam: false },
+      { name: "arg", location: "r0", size: 4, value: null, isParam: true },
+    ]);
   });
 });
