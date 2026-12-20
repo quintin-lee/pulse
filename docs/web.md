@@ -159,10 +159,10 @@ send runFrame(budget) → 收到二进制帧 → 解码 → 渲染
 
 ## 3. 二进制协议 (Wire)
 
-前后端共用 `apps/web/src/backend/protocol.ts` 定义的 TS 类型与解码器，同时兼容 **Wire v1（404B + 8B）** 与 **Wire v2（`"P2"` 32B + TLV + 12B EventV2）**：
+前后端共用 `apps/web/src/backend/protocol.ts` 定义的 TS 类型与解码器，全架构统一使用 **Wire v2（`"P2"` 32B 公共头 + 自描述 TLV + 12B EventV2）**：
 
-- **CpuSnapshot**：8051 返回 404B 快照（含 `pc`, `totalCycles`, `pins(4)`, `latches(4)`, `status`, `irqActiveMask`, `iram(256)`, `sfr(128)`）；32 位架构附带 `wireVersion=2`, `archId`, `armCm`/`riscv32`/`xtensa`, `gpio`, `netStatus`。
-- **SimEvent**：Wire v1 为 8B，Wire v2 为 12B（含 `cycleOffset`, `kind`, `port/channel`, `pinOrSub`, `value`）。
+- **CpuSnapshot**：从 TLV 段解码公共字段（`pc`, `totalCycles`, `status`, `irqActiveMask`）及架构专属状态（8051 `pins(4)`/`latches(4)`/`iram(256)`/`sfr(128)`；32 位架构 `armCm`/`riscv32`/`xtensa`, `gpio`, `netStatus`）。
+- **SimEvent**：统一为 12B `EventV2`（含 `cycleOffset`, `kind`, `port/channel`, `pinOrSub`, `value`）。
 - `decodeFrame(buf)` / `decodeSnapshot(buf)` / `decodeEvents(buf)`：从 `Uint8Array` 解码为 TS 对象。
 
 详细布局见 [docs/wire.md](./wire.md)。
@@ -497,7 +497,7 @@ pnpm --filter @pulse/web build    # 生产构建 → apps/web/dist
 |------|------|
 | Web Worker 承载 WASM | 避免仿真帧循环阻塞主线程渲染 |
 | Transferable ArrayBuffer | 二进制帧零拷贝传输，减少 GC 压力 |
-| 固定 404B 快照 + 8B 事件 | 前端可预分配缓冲区，每帧解码开销固定 |
+| 统一 Wire v2（32B 头 + TLV + 12B 事件） | 全架构共享一套解码器与零 JSON 传输路径 |
 | `inFlight` 串行帧请求 | 避免积压过多未处理帧导致内存增长 |
 | 单帧 dt 上限 50ms | 切回标签页后避免瞬间爆发大量周期 |
 | 示例固件通过 `import.meta.glob` 惰性分包按需加载 | 保留零外网依赖的同时避免首屏打包体积膨胀，选择示例时再加载对应 `.ihx`/`.c`/`.cdb`；Three.js 亦拆分为独立 `vendor-three` chunk |

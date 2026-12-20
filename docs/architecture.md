@@ -134,8 +134,7 @@ bind_page_ops!  (8× AJMP/ACALL 页码跳转)
 
 ### 2.9 二进制 Wire 协议 (`crates/pulse-mcs51/src/wire.rs` & `crates/pulse-core/src/wire.rs`)
 
-- **Wire v1（8051 兼容）**：`SNAPSHOT_BYTES = 404` 固定快照 + 8B/条事件流（`pack_frame()`）。
-- **Wire v2（多架构 `"P2"`）**：32B 公共头 + 自描述 TLV 段（核心寄存器、`GpioSnapshot`、`NetStatus`）+ 12B/条 `EventV2`（`PinChange`/`UartTx`/`BreakpointHit`/`I2cTx`/`SpiXfer`/`PwmDuty`/`WifiEvent`/`Fault`）。
+- **Wire v2（全架构统一 `"P2"`）**：32B 公共头 + 自描述 TLV 段（`CoreRegsMcs51`/ARM/RISC-V/Xtensa 核心寄存器、`GpioSnapshot`、`NetStatus`）+ 12B/条 `EventV2`（`PinChange`/`UartTx`/`BreakpointHit`/`I2cTx`/`SpiXfer`/`PwmDuty`/`WifiEvent`/`Fault`）。
 - 零 JSON 序列化，WASM 与 Tauri 共用同一套前端解码器（详见 [docs/wire.md](./wire.md)）。
 
 ### 2.10 源码级调试与调用栈 (`crates/pulse-core/src/debug_map.rs` & `crates/pulse-debug/`)

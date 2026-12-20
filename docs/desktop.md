@@ -62,7 +62,6 @@ apps/desktop/
 | `sim_load_firmware_bytes` | `{ format, data, baseAddr }` → `Response(ArrayBuffer)` | 二进制帧 | 从内存字节加载 `.ihx`/`.hex`/`.elf`/`.bin`/`.esp-flash` 多架构固件（停止旧的热重载监听） |
 | `sim_load_firmware` | `{ modelId, format, path, baseAddr, autoReload, qemuOptions }` → `Response(ArrayBuffer)` | 二进制帧 | 统一本地固件加载入口：按型号切换 Native/QEMU 会话，`.hex`/`.ihx` 自动载入伴随 `.cdb`/`.c` 并可选热重载，发送 `pulse://session-meta` |
 | `sim_fetch_snapshot` | `{}` → `Response(ArrayBuffer)` | 二进制帧 | 无副作用读取最新完整快照，不清除事件状态 |
-| `sim_rom_bytes` | `{}` → `usize` | 字节数 | 最近一次加载写入 ROM/Flash 的字节数 |
 | `sim_list_mcu_profiles` | `{}` → `String` | JSON 数组 | 获取内置 20 款 MCU 型号档案 |
 | `sim_get_mcu_profile` | `{}` → `String` | JSON 对象 | 获取当前激活 MCU 型号档案 |
 | `sim_set_mcu_model` | `{ modelId: String }` → `String` | 激活型号 JSON | 切换 MCU 型号（Native/QEMU 自动切换）并迁移已挂载总线器件 |
