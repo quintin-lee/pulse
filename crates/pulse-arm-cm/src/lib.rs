@@ -387,7 +387,7 @@ mod tests {
         assert_eq!(dec.header.arch_id, McuArch::ArmCortexM.arch_id());
         assert_eq!(dec.header.pc, 0x0800_000A);
         assert_eq!(dec.tlvs[0].raw_type, TlvType::CoreRegsArmCm as u8);
-        assert_eq!(dec.tlvs[0].payload.len(), 80);
+        assert_eq!(dec.tlvs[0].payload.len(), 92);
         assert_eq!(dec.tlvs[1].raw_type, TlvType::GpioSnapshot as u8);
     }
 
@@ -1862,5 +1862,8 @@ mod tests {
         })
         .unwrap();
         assert_eq!(mcu.read_memory(2, 0x2000_0100, 4), payload);
+
+        mcu.set_bus_device_param(0, "temp_mc", 30_500.0);
+        assert!(mcu.bus_device_state(0).contains("temp_mc=30500"));
     }
 }

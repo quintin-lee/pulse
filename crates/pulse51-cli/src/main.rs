@@ -68,48 +68,8 @@ fn main() {
     }
 }
 
-fn json_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                use std::fmt::Write as _;
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out
-}
-
 fn format_mcu_json(p: &McuProfile) -> String {
-    format!(
-        "{{\"id\":\"{}\",\"name\":\"{}\",\"vendor\":\"{}\",\"arch\":\"{}\",\"engine\":\"{}\",\"family\":\"{}\",\"description\":\"{}\",\"defaultClockHz\":{},\"clockMode\":\"{}\",\"flashBase\":\"0x{:08X}\",\"ramBase\":\"0x{:08X}\",\"romSize\":{},\"iramSize\":{},\"xramSize\":{},\"hasExternalBus\":{},\"portCount\":{},\"pinCount\":{},\"irqCount\":{},\"supportsWifi\":{}}}",
-        json_escape(p.id),
-        json_escape(p.name),
-        json_escape(p.vendor),
-        p.arch.as_str(),
-        p.runtime_engine.as_str(),
-        json_escape(p.family),
-        json_escape(p.description),
-        p.default_clock_hz,
-        p.clock_mode.as_str(),
-        p.flash_base,
-        p.ram_base,
-        p.rom_size,
-        p.iram_size,
-        p.xram_size,
-        p.has_external_bus,
-        p.port_count,
-        p.pin_count,
-        p.irq_count,
-        p.supports_wifi,
-    )
+    p.to_json()
 }
 
 fn pad_chars(s: &str, width: usize) -> String {
@@ -743,7 +703,9 @@ fn cmd_run_multi_arch(
     let mut tx_bytes: Vec<u8> = Vec::new();
     let mut pin_changes = 0usize;
     let mut i2c_events = 0usize;
+    let mut spi_events = 0usize;
     let mut pwm_events = 0usize;
+    let mut fault_events = 0usize;
     let mut last_frame = Vec::new();
 
     let mut cycles_executed = 0u64;
@@ -762,7 +724,9 @@ fn cmd_run_multi_arch(
                     EventKind::UartTx => tx_bytes.push((ev.value & 0xFF) as u8),
                     EventKind::PinChange => pin_changes += 1,
                     EventKind::I2cTx => i2c_events += 1,
+                    EventKind::SpiXfer => spi_events += 1,
                     EventKind::PwmDuty => pwm_events += 1,
+                    EventKind::Fault => fault_events += 1,
                     _ => {}
                 }
             }
@@ -825,8 +789,18 @@ fn cmd_run_multi_arch(
                     let msp = read_u32(tlv.payload, 68);
                     let psp = read_u32(tlv.payload, 72);
                     let primask = read_u32(tlv.payload, 76);
+                    let extra = if tlv.payload.len() >= 92 {
+                        format!(
+                            "  BASEPRI={:02X}  FAULTMASK={}  CONTROL={:X}",
+                            read_u32(tlv.payload, 80) & 0xFF,
+                            read_u32(tlv.payload, 84) & 1,
+                            read_u32(tlv.payload, 88) & 7
+                        )
+                    } else {
+                        String::new()
+                    };
                     outln!(
-                        "PC={pc:08X}  SP={sp:08X}  LR={lr:08X}  xPSR={xpsr:08X}  MSP={msp:08X}  PSP={psp:08X}  PRIMASK={primask}"
+                        "PC={pc:08X}  SP={sp:08X}  LR={lr:08X}  xPSR={xpsr:08X}  MSP={msp:08X}  PSP={psp:08X}  PRIMASK={primask}{extra}"
                     );
                     for row in 0..3 {
                         let base = row * 4;
@@ -893,6 +867,34 @@ fn cmd_run_multi_arch(
                         read_u32(tlv.payload, 16 * 4),
                         read_u32(tlv.payload, 17 * 4),
                     );
+                    outln!(
+                        "t0={:08X}  t1={:08X}  t2={:08X}  t3={:08X}  t4={:08X}  t5={:08X}  t6={:08X}",
+                        read_u32(tlv.payload, 5 * 4),
+                        read_u32(tlv.payload, 6 * 4),
+                        read_u32(tlv.payload, 7 * 4),
+                        read_u32(tlv.payload, 28 * 4),
+                        read_u32(tlv.payload, 29 * 4),
+                        read_u32(tlv.payload, 30 * 4),
+                        read_u32(tlv.payload, 31 * 4),
+                    );
+                    outln!(
+                        "s0={:08X}  s1={:08X}  s2={:08X}  s3={:08X}  s4={:08X}  s5={:08X}",
+                        read_u32(tlv.payload, 8 * 4),
+                        read_u32(tlv.payload, 9 * 4),
+                        read_u32(tlv.payload, 18 * 4),
+                        read_u32(tlv.payload, 19 * 4),
+                        read_u32(tlv.payload, 20 * 4),
+                        read_u32(tlv.payload, 21 * 4),
+                    );
+                    outln!(
+                        "s6={:08X}  s7={:08X}  s8={:08X}  s9={:08X}  s10={:08X} s11={:08X}",
+                        read_u32(tlv.payload, 22 * 4),
+                        read_u32(tlv.payload, 23 * 4),
+                        read_u32(tlv.payload, 24 * 4),
+                        read_u32(tlv.payload, 25 * 4),
+                        read_u32(tlv.payload, 26 * 4),
+                        read_u32(tlv.payload, 27 * 4),
+                    );
                 }
                 Some(TlvType::GpioSnapshot) if tlv.payload.len() >= 4 => {
                     gpio_payload = Some(tlv.payload);
@@ -922,9 +924,11 @@ fn cmd_run_multi_arch(
         outln!("PC={:08X}", sim.pc());
     }
 
-    if pin_changes > 0 || i2c_events > 0 || pwm_events > 0 {
+    if pin_changes > 0 || i2c_events > 0 || spi_events > 0 || pwm_events > 0 || fault_events > 0 {
         outln!();
-        outln!("Events: PinChange={pin_changes}, I2cTx={i2c_events}, PwmDuty={pwm_events}");
+        outln!(
+            "Events: PinChange={pin_changes}, I2cTx={i2c_events}, SpiXfer={spi_events}, PwmDuty={pwm_events}, Fault={fault_events}"
+        );
     }
 
     outln!();

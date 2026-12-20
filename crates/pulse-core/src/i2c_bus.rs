@@ -190,6 +190,22 @@ impl I2cSlaveBus {
             0xFF
         }
     }
+
+    pub fn set_device_param(&mut self, key: &str, value: f64) {
+        match key {
+            "temp_mc" => self.temp_sensor.temp_mc = value.round() as i32,
+            "clear" if value > 0.0 => self.eeprom.mem.fill(0xFF),
+            _ => {}
+        }
+    }
+
+    pub fn state_summary(&self) -> String {
+        let non_ff = self.eeprom.mem.iter().filter(|&&b| b != 0xFF).count();
+        format!(
+            "temp_mc={};eeprom_non_ff={non_ff};at24_addr=0x{:02X};lm75_addr=0x{:02X}",
+            self.temp_sensor.temp_mc, self.eeprom.addr7, self.temp_sensor.addr7
+        )
+    }
 }
 
 #[cfg(test)]

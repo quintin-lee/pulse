@@ -420,5 +420,8 @@ mod tests {
         // Debug write to GPIO_ENABLE (0x6000_4020) via space=2 MMIO
         mcu.write_register_or_mem(2, 0x6000_4020, 0x04);
         assert_eq!(mcu.bus_read32(0x6000_4020) & 0x04, 0x04);
+
+        mcu.set_bus_device_param(0, "temp_mc", -12_000.0);
+        assert!(mcu.bus_device_state(0).contains("temp_mc=-12000"));
     }
 }

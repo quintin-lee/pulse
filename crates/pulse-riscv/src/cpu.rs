@@ -860,4 +860,12 @@ impl McuCore for Esp32C3Mcu {
             self.clock_hz = hz;
         }
     }
+
+    fn set_bus_device_param(&mut self, _index: usize, key: &str, value: f64) {
+        self.periph.i2c0_bus.set_device_param(key, value);
+    }
+
+    fn bus_device_state(&mut self, _index: usize) -> String {
+        self.periph.i2c0_bus.state_summary()
+    }
 }

@@ -46,6 +46,9 @@ export interface ArmCmRegs {
   msp: number;
   psp: number;
   primask: number;
+  basepri?: number;
+  faultmask?: number;
+  control?: number;
 }
 
 export interface ArmCmFpuRegs {
@@ -247,6 +250,13 @@ function decodeFrameV2(raw: Uint8Array): { snapshot: CpuSnapshot; events: SimEve
             msp: pv.getUint32(68, true),
             psp: pv.getUint32(72, true),
             primask: pv.getUint32(76, true),
+            ...(payload.byteLength >= 92
+              ? {
+                  basepri: pv.getUint32(80, true),
+                  faultmask: pv.getUint32(84, true),
+                  control: pv.getUint32(88, true),
+                }
+              : {}),
           };
         }
         break;

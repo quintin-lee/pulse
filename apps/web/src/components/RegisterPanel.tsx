@@ -437,6 +437,42 @@ export default function RegisterPanel({
                 >
                   PRIMASK = {arm.primask & 1}
                 </span>
+                {arm.basepri !== undefined && (
+                  <>
+                    <span>·</span>
+                    <span
+                      onDblClick={() => startEdit("BASEPRI", (nv) => backend.writeRegisterOrMem(0, 20, nv & 0xf0), 0xff)}
+                      style={{ cursor: running ? "default" : "pointer" }}
+                      title="双击编辑 BASEPRI (高 4 位优先级)"
+                    >
+                      BASEPRI = {hex(arm.basepri & 0xff, 2)}
+                    </span>
+                  </>
+                )}
+                {arm.faultmask !== undefined && (
+                  <>
+                    <span>·</span>
+                    <span
+                      onDblClick={() => startEdit("FAULTMASK", (nv) => backend.writeRegisterOrMem(0, 21, nv & 1), 1)}
+                      style={{ cursor: running ? "default" : "pointer" }}
+                      title="双击编辑 FAULTMASK (0/1)"
+                    >
+                      FAULTMASK = {arm.faultmask & 1}
+                    </span>
+                  </>
+                )}
+                {arm.control !== undefined && (
+                  <>
+                    <span>·</span>
+                    <span
+                      onDblClick={() => startEdit("CONTROL", (nv) => backend.writeRegisterOrMem(0, 22, nv & 7), 7)}
+                      style={{ cursor: running ? "default" : "pointer" }}
+                      title="双击编辑 CONTROL (0..7)"
+                    >
+                      CONTROL = {hex(arm.control & 7, 1)}
+                    </span>
+                  </>
+                )}
                 <span>· EXC = {arm.xpsr & 0x1ff}</span>
               </div>
               <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 4 }}>

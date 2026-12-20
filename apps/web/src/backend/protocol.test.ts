@@ -260,4 +260,27 @@ describe("protocol Wire v1 & v2 decoder", () => {
     expect(snap.armFpu?.fpscr).toBe(0x6040_0001);
     expect(snap.armFpu?.fpccr).toBe(0xc000_0009);
   });
+
+  it("decodes extended 92-byte CoreRegsArmCm with BASEPRI, FAULTMASK, and CONTROL", () => {
+    const p = new Uint8Array(92);
+    const pv = new DataView(p.buffer);
+    pv.setUint32(64, 0x0100_0000, true);
+    pv.setUint32(68, 0x2000_2000, true);
+    pv.setUint32(72, 0x2000_1000, true);
+    pv.setUint32(76, 1, true);
+    pv.setUint32(80, 0x40, true); // BASEPRI
+    pv.setUint32(84, 1, true); // FAULTMASK
+    pv.setUint32(88, 0x06, true); // CONTROL
+
+    const frame = buildWireV2Frame({
+      archId: ArchId.ArmCm,
+      pc: 0x08000100,
+      totalCycles: 1n,
+      tlvs: [{ type: TlvType.CoreRegsArmCm, payload: p }],
+    });
+    const snap = decodeSnapshot(frame);
+    expect(snap.armCm?.basepri).toBe(0x40);
+    expect(snap.armCm?.faultmask).toBe(1);
+    expect(snap.armCm?.control).toBe(0x06);
+  });
 });

@@ -948,7 +948,7 @@ impl McuCore for ArmCmMcu {
         self.periph.sync_all(self.total_cycles);
         self.refresh_scheduler();
 
-        let mut regs_payload = Vec::with_capacity(80);
+        let mut regs_payload = Vec::with_capacity(92);
         for i in 0..16 {
             regs_payload.extend_from_slice(&self.regs.reg(i).to_le_bytes());
         }
@@ -956,6 +956,9 @@ impl McuCore for ArmCmMcu {
         regs_payload.extend_from_slice(&self.regs.msp.to_le_bytes());
         regs_payload.extend_from_slice(&self.regs.psp.to_le_bytes());
         regs_payload.extend_from_slice(&self.regs.primask.to_le_bytes());
+        regs_payload.extend_from_slice(&self.regs.basepri.to_le_bytes());
+        regs_payload.extend_from_slice(&self.regs.faultmask.to_le_bytes());
+        regs_payload.extend_from_slice(&self.regs.control.to_le_bytes());
 
         // 3 banks (48 pins) for F0/F1; 9 banks (144 pins) for F4
         let mut levels = Vec::with_capacity(self.periph.gpio.len() * 2);
@@ -994,5 +997,13 @@ impl McuCore for ArmCmMcu {
             self.periph.iwdg.set_clock_hz(hz);
             self.periph.systick.calib = (hz / 100).min(0x00FF_FFFF);
         }
+    }
+
+    fn set_bus_device_param(&mut self, _index: usize, key: &str, value: f64) {
+        self.periph.i2c1.bus.set_device_param(key, value);
+    }
+
+    fn bus_device_state(&mut self, _index: usize) -> String {
+        self.periph.i2c1.bus.state_summary()
     }
 }
