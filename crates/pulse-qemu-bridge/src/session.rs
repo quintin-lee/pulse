@@ -74,7 +74,8 @@ fn sync_regs_from_gdb(
 struct QemuProcess {
     child: Child,
     qmp: QmpClient,
-    gdb: GdbRspClient,
+    gdb: Mutex<GdbRspClient>,
+    uart0_tx: Arc<Mutex<Option<TcpStream>>>,
     work_dir: PathBuf,
     running: bool,
     stderr_buf: Arc<Mutex<VecDeque<u8>>>,
@@ -82,6 +83,7 @@ struct QemuProcess {
 
 impl QemuProcess {
     fn shutdown(mut self) {
+        *self.uart0_tx.lock().unwrap() = None;
         let _ = self.qmp.quit();
         kill_child_process(&mut self.child);
         let _ = std::fs::remove_dir_all(&self.work_dir);
@@ -373,9 +375,11 @@ impl QemuSession {
             }
         };
 
+        let uart0_tx = Arc::new(Mutex::new(None));
         spawn_uart0_pump(
             SocketAddr::from(([127, 0, 0, 1], uart0_port)),
             Arc::clone(&self.events),
+            Arc::clone(&uart0_tx),
         );
         if self.options.enable_wifi_shim {
             spawn_wifi_uart1_pump(
@@ -398,7 +402,8 @@ impl QemuSession {
         self.process = Some(QemuProcess {
             child,
             qmp,
-            gdb,
+            gdb: Mutex::new(gdb),
+            uart0_tx,
             work_dir,
             running: false,
             stderr_buf,
@@ -422,18 +427,19 @@ impl QemuSession {
         let Some(proc) = self.process.as_mut() else {
             return;
         };
+        let mut gdb = proc.gdb.lock().unwrap();
         sync_regs_from_gdb(
             self.profile.arch,
-            &mut proc.gdb,
+            &mut gdb,
             &mut self.last_regs,
             &mut self.last_rv_regs,
         );
         // Level-1 GPIO MMIO 轮询（仅在暂停态通过 GDB 读寄存器，避免高频中断 TCG）
         let (out_reg, en_reg, in_reg) = gpio_regs_for_profile(self.profile);
         if let (Ok(out_b), Ok(en_b), Ok(in_b)) = (
-            proc.gdb.read_memory(out_reg, 4),
-            proc.gdb.read_memory(en_reg, 4),
-            proc.gdb.read_memory(in_reg, 4),
+            gdb.read_memory(out_reg, 4),
+            gdb.read_memory(en_reg, 4),
+            gdb.read_memory(in_reg, 4),
         ) {
             if out_b.len() == 4 && en_b.len() == 4 && in_b.len() == 4 {
                 let out_w = u32::from_le_bytes([out_b[0], out_b[1], out_b[2], out_b[3]]);
@@ -523,7 +529,7 @@ impl SimSession for QemuSession {
                 let _ = proc.qmp.stop();
                 proc.running = false;
             }
-            let _ = proc.gdb.step();
+            let _ = proc.gdb.lock().unwrap().step();
             self.sync_paused_state();
             self.total_cycles = self.total_cycles.saturating_add(1);
             self.last_status = 0;
@@ -535,20 +541,88 @@ impl SimSession for QemuSession {
         if let Some(status) = self.poll_child_exit() {
             return status;
         }
-        if let Some(proc) = self.process.as_mut() {
-            if !proc.running && proc.qmp.cont().is_ok() {
-                proc.running = true;
+        let stopped_hit = if let Some(proc) = self.process.as_mut() {
+            if proc.running {
+                match proc.qmp.query_running() {
+                    Ok(false) => {
+                        proc.running = false;
+                        true
+                    }
+                    _ => false,
+                }
+            } else {
+                if proc.qmp.cont().is_ok() {
+                    proc.running = true;
+                }
+                false
             }
-            self.total_cycles = self.total_cycles.saturating_add(budget);
-            self.last_status = 0;
         } else {
             self.last_status = 4;
+            return self.last_status;
+        };
+        if stopped_hit {
+            self.sync_paused_state();
+            let pc = self.current_pc();
+            let mut evs = self.events.lock().unwrap();
+            if evs.len() < MAX_FRAME_EVENTS_V2 {
+                evs.push(EventV2 {
+                    cycle_offset: 0,
+                    kind: EventKind::BreakpointHit,
+                    channel: 0,
+                    pin_or_sub: 0,
+                    value: pc,
+                });
+            }
+            self.last_status = 1;
+            return 1;
+        }
+        self.total_cycles = self.total_cycles.saturating_add(budget);
+        self.last_status = 0;
+        self.last_status
+    }
+
+    fn step_source(&mut self, mode: SourceStepMode, max_ins: usize) -> u8 {
+        if !self.debug_map.has_line_info() {
+            return self.step();
+        }
+        let start_loc = self.debug_map.lookup_pc(self.current_pc()).cloned();
+        let limit = max_ins.clamp(1, 256);
+        for _ in 0..limit {
+            let st = self.step();
+            if st != 0 {
+                return st;
+            }
+            let pc = self.current_pc();
+            if self.breakpoints.contains(&pc) {
+                self.last_status = 1;
+                return 1;
+            }
+            if mode == SourceStepMode::Into || mode == SourceStepMode::Over {
+                let cur = self.debug_map.lookup_pc(pc);
+                if cur.is_some() && cur != start_loc.as_ref() {
+                    return 0;
+                }
+            }
         }
         self.last_status
     }
 
-    fn step_source(&mut self, _mode: SourceStepMode, _max_ins: usize) -> u8 {
-        self.step()
+    fn pause(&mut self) {
+        let did_stop = if let Some(proc) = self.process.as_mut() {
+            if proc.running {
+                let _ = proc.qmp.stop();
+                proc.running = false;
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if did_stop {
+            self.sync_paused_state();
+            self.last_status = 3;
+        }
     }
 
     fn take_frame(&mut self) -> Vec<u8> {
@@ -594,14 +668,24 @@ impl SimSession for QemuSession {
         builder.finish()
     }
 
-    fn read_memory(&self, _space: u8, _addr: u32, _len: u32) -> Vec<u8> {
-        Vec::new()
+    fn read_memory(&self, _space: u8, addr: u32, len: u32) -> Vec<u8> {
+        let Some(proc) = self.process.as_ref() else {
+            return Vec::new();
+        };
+        if proc.running {
+            return Vec::new();
+        }
+        proc.gdb
+            .lock()
+            .unwrap()
+            .read_memory(addr, len.min(4096))
+            .unwrap_or_default()
     }
 
     fn write_register_or_mem(&mut self, space: u8, addr: u32, value: u32) {
         if let Some(proc) = self.process.as_mut() {
             if space == 2 && !proc.running {
-                let _ = proc.gdb.write_memory(addr, &[value as u8]);
+                let _ = proc.gdb.lock().unwrap().write_memory(addr, &[value as u8]);
             }
         }
     }
@@ -664,7 +748,7 @@ impl SimSession for QemuSession {
             self.breakpoints.retain(|&b| b != addr);
         }
         if let Some(proc) = self.process.as_mut() {
-            let _ = proc.gdb.set_sw_breakpoint(addr, enabled);
+            let _ = proc.gdb.lock().unwrap().set_sw_breakpoint(addr, enabled);
         }
     }
 
@@ -688,8 +772,23 @@ impl SimSession for QemuSession {
         }
     }
 
-    fn uart_rx_bytes(&mut self, _bytes: &[u8]) -> usize {
-        0
+    fn uart_rx_bytes(&mut self, bytes: &[u8]) -> usize {
+        if bytes.is_empty() {
+            return 0;
+        }
+        let Some(proc) = self.process.as_ref() else {
+            return 0;
+        };
+        let mut guard = proc.uart0_tx.lock().unwrap();
+        let Some(stream) = guard.as_mut() else {
+            return 0;
+        };
+        if stream.write_all(bytes).is_ok() && stream.flush().is_ok() {
+            bytes.len()
+        } else {
+            *guard = None;
+            0
+        }
     }
 
     fn rom_bytes(&self) -> usize {
@@ -773,7 +872,11 @@ fn pump_stderr(mut stderr: impl Read, ring: Arc<Mutex<VecDeque<u8>>>) {
     }
 }
 
-fn spawn_uart0_pump(addr: SocketAddr, events: Arc<Mutex<Vec<EventV2>>>) {
+fn spawn_uart0_pump(
+    addr: SocketAddr,
+    events: Arc<Mutex<Vec<EventV2>>>,
+    uart0_tx: Arc<Mutex<Option<TcpStream>>>,
+) {
     thread::spawn(move || {
         let mut stream = loop {
             if let Ok(s) = TcpStream::connect_timeout(&addr, Duration::from_millis(200)) {
@@ -781,6 +884,9 @@ fn spawn_uart0_pump(addr: SocketAddr, events: Arc<Mutex<Vec<EventV2>>>) {
             }
             thread::sleep(Duration::from_millis(25));
         };
+        if let Ok(writer) = stream.try_clone() {
+            *uart0_tx.lock().unwrap() = Some(writer);
+        }
         let mut buf = [0u8; 256];
         while let Ok(n) = stream.read(&mut buf) {
             if n == 0 {
@@ -800,6 +906,7 @@ fn spawn_uart0_pump(addr: SocketAddr, events: Arc<Mutex<Vec<EventV2>>>) {
                 });
             }
         }
+        *uart0_tx.lock().unwrap() = None;
     });
 }
 
@@ -841,4 +948,84 @@ fn spawn_wifi_uart1_pump(
             line.clear();
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pulse_core::arch::{ClockMode, McuFeatures, RuntimeEngine};
+
+    static TEST_ESP_PROFILE: McuProfile = McuProfile {
+        id: "esp32-test",
+        name: "ESP32 Test",
+        vendor: "Espressif",
+        arch: McuArch::Xtensa,
+        runtime_engine: RuntimeEngine::Qemu,
+        family: "ESP32",
+        description: "",
+        default_clock_hz: 240_000_000,
+        clock_mode: ClockMode::T1,
+        flash_base: 0x400D_0000,
+        ram_base: 0x3FFB_0000,
+        rom_size: 4 * 1024 * 1024,
+        iram_size: 320 * 1024,
+        xram_size: 0,
+        has_external_bus: false,
+        port_count: 1,
+        pin_count: 34,
+        irq_count: 32,
+        supports_wifi: true,
+        features: McuFeatures {
+            has_timer2: false,
+            has_upper_iram: false,
+            has_auxr: false,
+            has_1t_timers: true,
+            has_wdt: false,
+            has_dual_dptr: false,
+        },
+        extra_sfrs: &[],
+    };
+
+    #[test]
+    fn uart0_pump_bridges_bidirectional_tx_and_rx() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let uart0_tx = Arc::new(Mutex::new(None));
+        spawn_uart0_pump(addr, Arc::clone(&events), Arc::clone(&uart0_tx));
+
+        let (mut peer, _) = listener.accept().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        peer.write_all(b"TX").unwrap();
+        peer.flush().unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while uart0_tx.lock().unwrap().is_none() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        {
+            let mut tx = uart0_tx.lock().unwrap();
+            let s = tx.as_mut().expect("uart0_tx should be connected");
+            s.write_all(b"RX").unwrap();
+            s.flush().unwrap();
+        }
+        let mut rx_buf = [0u8; 2];
+        peer.read_exact(&mut rx_buf).unwrap();
+        assert_eq!(&rx_buf, b"RX");
+
+        while events.lock().unwrap().len() < 2 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        let got: Vec<u8> = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e.kind == EventKind::UartTx)
+            .map(|e| e.value as u8)
+            .collect();
+        assert_eq!(got, b"TX");
+
+        let s = QemuSession::new(&TEST_ESP_PROFILE, None, None);
+        assert!(s.read_memory(2, 0x3FFB_0000, 4).is_empty());
+    }
 }

@@ -422,7 +422,26 @@ async fn sim_load_firmware(
         guard.c_source = None;
         guard.source_root = None;
         let base = base_addr.unwrap_or_else(|| guard.sim.profile().flash_base);
-        let image_bytes = load_firmware_by_format(&mut *guard.sim, &format, &bytes, base)?;
+        let flasher_args_hint = target
+            .parent()
+            .map(|d| d.join("flasher_args.json"))
+            .filter(|p| p.is_file());
+        let image_bytes = if let (ActiveSession::Qemu(q), Some(args_path)) =
+            (&mut guard.sim, flasher_args_hint.as_deref())
+        {
+            let img = match format.trim().to_ascii_lowercase().as_str() {
+                "elf" => FirmwareImage::Elf(&bytes),
+                "esp-flash" => FirmwareImage::EspFlashImage(&bytes),
+                _ => FirmwareImage::RawBin {
+                    data: &bytes,
+                    base_addr: base,
+                },
+            };
+            q.load_firmware_with_dir(img, Some(args_path))
+                .map_err(|e| format!("{e}"))?
+        } else {
+            load_firmware_by_format(&mut *guard.sim, &format, &bytes, base)?
+        };
         if format.eq_ignore_ascii_case("ihx") || format.eq_ignore_ascii_case("hex") {
             load_companion_debug_info(&mut guard, &target);
         } else if format.eq_ignore_ascii_case("elf") {
@@ -946,6 +965,14 @@ fn sim_fetch_snapshot(state: State<'_, SimState>) -> Response {
     Response::new(guard.sim.take_frame())
 }
 
+/// 暂停异步仿真会话（如 QEMU），返回暂停后最新寄存器与 GPIO 快照
+#[tauri::command]
+fn sim_pause(state: State<'_, SimState>) -> Response {
+    let mut guard = state.inner.lock().unwrap();
+    guard.sim.pause();
+    Response::new(guard.sim.take_frame())
+}
+
 /// 获取 .cdb 全局变量表 TSV："name\tspace\taddr\tsize"
 #[tauri::command]
 fn sim_get_globals(state: State<'_, SimState>) -> String {
@@ -1068,6 +1095,7 @@ pub fn run() {
             sim_read_memory,
             sim_write_register_or_mem,
             sim_fetch_snapshot,
+            sim_pause,
             sim_get_globals,
             sim_get_call_stack,
             sim_get_frame_locals,

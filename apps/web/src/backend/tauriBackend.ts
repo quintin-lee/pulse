@@ -170,8 +170,14 @@ export class TauriSimulatorBackend implements SimulatorBackend {
   }
 
   public pause() {
+    const wasRunning = this.running;
     this.running = false;
     if (this.rafId) cancelAnimationFrame(this.rafId);
+    if (wasRunning) {
+      void invoke<ArrayBuffer>("sim_pause")
+        .then((buf) => this.handleBinaryFrame(buf))
+        .catch(() => {});
+    }
   }
 
   public step() {

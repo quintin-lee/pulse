@@ -214,4 +214,7 @@ pub trait SimSession: Send {
     fn is_async_session(&self) -> bool {
         false
     }
+
+    /// 暂停异步会话（如 QEMU），原生同步会话默认为空操作
+    fn pause(&mut self) {}
 }
