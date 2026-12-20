@@ -7,14 +7,14 @@
 //! - UART Mode 2 (fixed baud, 11 × (SMOD?16:32) cycles/byte)
 //! - UART Mode 3 (11 bits incl. TB8/RB8, Timer-1 or Timer-2 driven)
 
-use pulse51_core::cpu::Mcu;
-use pulse51_core::memory::{
+use pulse_sim::cpu::Mcu;
+use pulse_sim::memory::{
     PCON, RCAP2H, RCAP2L, SBUF, SCON, T2CON, TCON, TH0, TH1, TH2, TL0, TL1, TL2, TMOD,
 };
-use pulse51_core::timers::{
+use pulse_sim::timers::{
     T2CON_RCLK, T2CON_TCLK, T2CON_TR2, TCON_TF0, TCON_TF1, TCON_TR0, TCON_TR1,
 };
-use pulse51_core::uart::{SCON_RI, SCON_TI};
+use pulse_sim::uart::{SCON_RI, SCON_TI};
 
 // ── Timer 0 Mode 3 (dual 8-bit split) ─────────────────────────────────
 

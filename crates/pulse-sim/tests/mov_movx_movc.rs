@@ -1,6 +1,6 @@
 //! MOV / MOVX / MOVC / XCH / XCHD / stack tests.
 //!
-//! Uses pulse51-core's custom opcode table (see `opcodes.rs`).
+//! Uses pulse-sim's custom opcode table (see `opcodes.rs`).
 //! Key non-standard mappings in this project:
 //!   0x74 = MOV A, #imm      0x75 = MOV dir, #imm (2 cycles)
 //!   0x78 = MOV R0, #imm     0x79 = MOV R1, #imm
@@ -20,8 +20,8 @@
 //!   0x93 = MOVC A, @A+DPTR  0x83 = MOVC A, @A+PC
 //!   0x90 = MOV DPTR, #imm16
 
-use pulse51_core::cpu::Mcu;
-use pulse51_core::memory::{ACC, B, P0, P2, SP};
+use pulse_sim::cpu::Mcu;
+use pulse_sim::memory::{ACC, B, P0, P2, SP};
 
 // ── MOV A, #imm / MOV dir, #imm ─────────────────────────────────────────
 

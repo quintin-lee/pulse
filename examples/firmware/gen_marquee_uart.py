@@ -2,13 +2,13 @@
 """生成 examples/firmware/marquee_uart.hex（无需 sdcc 的手工汇编示例固件）。
 
 功能：
-  1. Timer1 Mode2 9600bps（11.0592MHz）串口输出 "Hello, Pulse51!\r\n"（MOVC A,@A+DPTR 查表）
+  1. Timer1 Mode2 9600bps（11.0592MHz）串口输出 "Hello, Pulse!\r\n"（MOVC A,@A+DPTR 查表）
   2. P1 流水灯（RL A，低电平点亮），每步约 108ms
   3. 按住 P3.2（拉低）时流水灯暂停（JNB P3.2 读引脚）
 """
 import os
 
-MSG = b"Hello, Pulse51!\r\n\x00"
+MSG = b"Hello, Pulse!\r\n\x00"
 
 code = bytearray(0x100)
 labels = {}

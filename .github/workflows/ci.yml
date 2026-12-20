@@ -75,13 +75,13 @@ jobs:
         run: pnpm build:wasm
 
       - name: TypeScript check
-        run: pnpm --filter @pulse51/web exec tsc --noEmit
+        run: pnpm --filter @pulse/web exec tsc --noEmit
 
       - name: Run web unit tests
-        run: pnpm --filter @pulse51/web test
+        run: pnpm --filter @pulse/web test
 
       - name: Build web app
-        run: pnpm --filter @pulse51/web build
+        run: pnpm --filter @pulse/web build
 
   # ------------------------------------------------------------------
   # Differential test: SDCC + ucsim
@@ -101,11 +101,11 @@ jobs:
           sudo apt-get install -y sdcc sdcc-ucsim
 
       - name: Build CLI
-        run: cargo build -p pulse51-cli
+        run: cargo build -p pulse-cli
 
       - name: Run differential tests
         run: |
           for fw in tests/firmware/*.c; do
             echo "=== $fw ==="
-            cargo run -p pulse51-cli -- diff "$fw" 5000
+            cargo run -p pulse-cli -- diff "$fw" 5000
           done

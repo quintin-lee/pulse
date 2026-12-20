@@ -1,4 +1,4 @@
-use pulse51_core::{EventKind, FirmwareImage, PinLevel, Simulator};
+use pulse_sim::{EventKind, FirmwareImage, PinLevel, Simulator};
 
 fn run_demo(model_id: &str, bin: &[u8], base_addr: u32, adc_pin: Option<(u16, u16)>) {
     let mut sim = Simulator::new();
@@ -16,7 +16,7 @@ fn run_demo(model_id: &str, bin: &[u8], base_addr: u32, adc_pin: Option<(u16, u1
     }
     sim.run_frame(160_000);
     let frame = sim.take_frame_v2();
-    let decoded = pulse51_core::wire_v2::decode_wire_v2(&frame).expect("解码 Wire v2 失败");
+    let decoded = pulse_sim::wire_v2::decode_wire_v2(&frame).expect("解码 Wire v2 失败");
 
     let mut uart0 = String::new();
     let mut i2c_bytes = 0usize;

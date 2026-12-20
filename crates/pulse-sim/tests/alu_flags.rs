@@ -4,8 +4,8 @@
 //! All tests drive real machine-code sequences through `Mcu::step()` so that
 //! PSW flag arithmetic, parity, and cycle counts are verified end-to-end.
 
-use pulse51_core::cpu::Mcu;
-use pulse51_core::memory::{ACC, B, PSW, PSW_AC, PSW_CY, PSW_OV, PSW_P};
+use pulse_sim::cpu::Mcu;
+use pulse_sim::memory::{ACC, B, PSW, PSW_AC, PSW_CY, PSW_OV, PSW_P};
 
 // ── PSW CY / AC / OV on ADD ───────────────────────────────────────────────
 

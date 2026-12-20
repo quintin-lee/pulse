@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use pulse51_core::{McuArch, McuProfile, RuntimeEngine};
+use pulse_sim::{McuArch, McuProfile, RuntimeEngine};
 use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize)]
@@ -202,7 +202,7 @@ fn prepare_build_paths(c_path: &str) -> Result<(PathBuf, PathBuf, String), Strin
     if src.extension().and_then(|e| e.to_str()) != Some("c") {
         return Err("仅支持编译 .c 源文件".into());
     }
-    let out_dir = src.parent().ok_or("无效源文件路径")?.join(".pulse51-build");
+    let out_dir = src.parent().ok_or("无效源文件路径")?.join(".pulse-build");
     std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
     let stem = src
         .file_stem()
@@ -588,7 +588,7 @@ pub fn resolve_safe_source_file(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pulse51_core::find_mcu_profile;
+    use pulse_sim::find_mcu_profile;
 
     #[test]
     fn generates_valid_arm_and_riscv_linker_and_startup_artifacts() {

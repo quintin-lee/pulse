@@ -32,12 +32,12 @@ fn find_s51_bin() -> &'static str {
 ///   `SP 0xNN -> ..`
 ///   `   DPTR= 0xNNNN ..`
 /// 按「Stop at」行切帧，块内先消费寄存器 dump 行再解析其余 SFR，避免 R-dump 行
-/// 误触 PC/键值解析；`stepped N ticks` 累加得到累计机器周期，与 pulse51 的
+/// 误触 PC/键值解析；`stepped N ticks` 累加得到累计机器周期，与 pulse 的
 /// `total_cycles` 口径一致。
 pub fn capture_s51(ihx_path: &Path, steps: usize) -> Result<Vec<TraceFrame>, String> {
     let bin = find_s51_bin();
     let mut script = String::with_capacity(steps * 8);
-    // uCsim 0.9.9 加载 .ihx 后 IRAM 由内部 RNG 填充固定非零模式，而 pulse51
+    // uCsim 0.9.9 加载 .ihx 后 IRAM 由内部 RNG 填充固定非零模式，而 pulse
     // 复位语义为 IRAM 全零；在首个 step 之前将 IRAM 清零，使两侧初值一致。
     script.push_str("reset\nfill iram 0 255 00\n");
     for _ in 0..steps {

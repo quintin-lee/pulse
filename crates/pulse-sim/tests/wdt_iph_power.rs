@@ -1,8 +1,8 @@
-use pulse51_core::memory::{
+use pulse_sim::memory::{
     IE, IP, IPH, P0, P1, P2, PCON, PCON_IDL, PCON_PD, TCON, TH0, TL0, TMOD, WDT_CONTR_STC12,
     WDT_CONTR_STC89,
 };
-use pulse51_core::Mcu;
+use pulse_sim::Mcu;
 
 #[test]
 fn stc89_and_stc12_wdt_feed_and_timeout_reset() {

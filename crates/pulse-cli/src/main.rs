@@ -29,11 +29,11 @@ macro_rules! outln {
     };
 }
 
-use pulse51_core::disasm::{disasm_at_for_profile, disasm_window_for_profile};
-use pulse51_core::mcu_profile::PROFILE_GENERIC_8052;
-use pulse51_core::memory::{ACC, B, DPH, DPL, IE, IP, IPH, PCON, PSW, SP};
-use pulse51_core::wire_v2::{decode_wire_v2, TlvType};
-use pulse51_core::{
+use pulse_sim::disasm::{disasm_at_for_profile, disasm_window_for_profile};
+use pulse_sim::mcu_profile::PROFILE_GENERIC_8052;
+use pulse_sim::memory::{ACC, B, DPH, DPL, IE, IP, IPH, PCON, PSW, SP};
+use pulse_sim::wire_v2::{decode_wire_v2, TlvType};
+use pulse_sim::{
     find_mcu_profile, EventKind, FirmwareImage, Mcu, McuArch, McuCore, McuProfile, RunStatus,
     RuntimeEngine, Simulator, MCU_PROFILES,
 };
@@ -60,10 +60,10 @@ fn main() {
         }
         _ => {
             outln!("Usage:");
-            outln!("  pulse51-cli diff <firmware.c|firmware.ihx> [max_steps]");
-            outln!("  pulse51-cli run <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--max-cycles N] [--uart-rx \"...\"] [--base-addr HEX]");
-            outln!("  pulse51-cli disasm <fw.ihx|fw.elf|fw.bin> [start_hex] [count] [--mcu ID] [--base-addr HEX]");
-            outln!("  pulse51-cli mcus [ID] [--arch ARCH] [--engine ENGINE] [--json]");
+            outln!("  pulse-cli diff <firmware.c|firmware.ihx> [max_steps]");
+            outln!("  pulse-cli run <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--max-cycles N] [--uart-rx \"...\"] [--base-addr HEX]");
+            outln!("  pulse-cli disasm <fw.ihx|fw.elf|fw.bin> [start_hex] [count] [--mcu ID] [--base-addr HEX]");
+            outln!("  pulse-cli mcus [ID] [--arch ARCH] [--engine ENGINE] [--json]");
         }
     }
 }
@@ -150,12 +150,12 @@ fn cmd_mcus(args: &[String]) {
                 i += 1;
             }
             "--help" | "-h" => {
-                outln!("Usage: pulse51-cli mcus [ID] [--arch ARCH] [--engine ENGINE] [--json]");
+                outln!("Usage: pulse-cli mcus [ID] [--arch ARCH] [--engine ENGINE] [--json]");
                 return;
             }
             arg if arg.starts_with('-') => {
                 eprintln!("Unknown option for `mcus`: {arg}");
-                eprintln!("Usage: pulse51-cli mcus [ID] [--arch ARCH] [--engine ENGINE] [--json]");
+                eprintln!("Usage: pulse-cli mcus [ID] [--arch ARCH] [--engine ENGINE] [--json]");
                 process::exit(1);
             }
             id => {
@@ -171,7 +171,7 @@ fn cmd_mcus(args: &[String]) {
 
     if let Some(id) = target_id {
         let Some(p) = find_mcu_profile(&id) else {
-            eprintln!("Unknown MCU model: {id} (run `pulse51-cli mcus` to list models)");
+            eprintln!("Unknown MCU model: {id} (run `pulse-cli mcus` to list models)");
             process::exit(1);
         };
         if as_json {
@@ -270,7 +270,7 @@ fn resolve_profile_or_exit(mcu_id: Option<&str>) -> &'static McuProfile {
         match find_mcu_profile(id) {
             Some(p) => p,
             None => {
-                eprintln!("Unknown MCU model: {id} (run `pulse51-cli mcus` to list models)");
+                eprintln!("Unknown MCU model: {id} (run `pulse-cli mcus` to list models)");
                 process::exit(1);
             }
         }
@@ -338,7 +338,7 @@ fn load_firmware_into_sim(
 // ---------------------------------------------------------------------------
 
 fn compile_with_sdcc(c_file: &Path) -> Result<PathBuf, String> {
-    let out_dir = std::env::temp_dir().join("pulse51-diff");
+    let out_dir = std::env::temp_dir().join("pulse-diff");
     std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
 
     let stem = c_file.file_stem().and_then(|s| s.to_str()).unwrap_or("fw");
@@ -381,7 +381,7 @@ fn cmd_diff(firmware: &str, max_steps: usize) -> ! {
         }
     };
 
-    let (mcu, ours) = match trace::capture_pulse51(&hex, iters) {
+    let (mcu, ours) = match trace::capture_pulse(&hex, iters) {
         Ok(v) => v,
         Err(e) => {
             eprintln!("{e}");
@@ -476,7 +476,7 @@ fn cmd_run(args: &[String]) {
         Some(p) => p,
         None => {
             eprintln!(
-                "Usage: pulse51-cli run <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--max-cycles N] [--uart-rx \"...\"] [--base-addr HEX]"
+                "Usage: pulse-cli run <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--max-cycles N] [--uart-rx \"...\"] [--base-addr HEX]"
             );
             process::exit(1);
         }
@@ -511,7 +511,7 @@ fn cmd_run(args: &[String]) {
         match find_mcu_profile(id) {
             Some(profile) => Mcu::with_profile(profile),
             None => {
-                eprintln!("Unknown MCU model: {id} (run `pulse51-cli mcus` to list models)");
+                eprintln!("Unknown MCU model: {id} (run `pulse-cli mcus` to list models)");
                 process::exit(1);
             }
         }
@@ -1015,7 +1015,7 @@ fn cmd_disasm(args: &[String]) {
     let path_str = match fw_path {
         Some(p) => p,
         None => {
-            eprintln!("Usage: pulse51-cli disasm <fw.ihx|fw.elf|fw.bin> [start_hex] [count] [--mcu ID] [--base-addr HEX]");
+            eprintln!("Usage: pulse-cli disasm <fw.ihx|fw.elf|fw.bin> [start_hex] [count] [--mcu ID] [--base-addr HEX]");
             process::exit(1);
         }
     };
@@ -1081,7 +1081,7 @@ fn cmd_disasm(args: &[String]) {
                 process::exit(1);
             }
         };
-        match pulse51_core::loader::load_intel_hex(&hex_text, &mut rom) {
+        match pulse_sim::loader::load_intel_hex(&hex_text, &mut rom) {
             Ok(_) => {}
             Err(e) => {
                 eprintln!("Error: failed to parse HEX: {e:?}");
@@ -1126,7 +1126,7 @@ fn cmd_disasm(args: &[String]) {
     );
 }
 
-fn format_disasm_tsv_lines(tsv: &str, debug_map: &pulse51_core::DebugMap) -> Vec<String> {
+fn format_disasm_tsv_lines(tsv: &str, debug_map: &pulse_sim::DebugMap) -> Vec<String> {
     let mut out = Vec::new();
     let mut prev_loc: Option<(String, u32)> = None;
     for line in tsv.lines() {
@@ -1164,7 +1164,7 @@ fn format_disasm_tsv_lines(tsv: &str, debug_map: &pulse51_core::DebugMap) -> Vec
 #[cfg(test)]
 mod tests {
     use super::format_disasm_tsv_lines;
-    use pulse51_core::DebugMap;
+    use pulse_sim::DebugMap;
 
     #[test]
     fn formats_disasm_with_function_labels_and_source_comments() {

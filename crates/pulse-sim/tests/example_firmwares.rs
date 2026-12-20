@@ -1,7 +1,7 @@
-use pulse51_core::wire_v2::decode_wire_v2;
-use pulse51_core::{EventKind, FirmwareImage, PinLevel, Simulator};
+use pulse_sim::wire_v2::decode_wire_v2;
+use pulse_sim::{EventKind, FirmwareImage, PinLevel, Simulator};
 
-fn collect_uart(events: &[pulse51_core::EventV2], channel: u8) -> String {
+fn collect_uart(events: &[pulse_sim::EventV2], channel: u8) -> String {
     let mut s = String::new();
     for ev in events {
         if ev.kind == EventKind::UartTx && ev.channel == channel {

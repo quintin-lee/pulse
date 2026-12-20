@@ -1,6 +1,6 @@
-# Pulse51 贡献指南
+# Pulse 贡献指南
 
-欢迎为 Pulse51 贡献代码！本项目是一个核心零外部依赖、WASM/`no_std` 友好的多架构微控制器仿真平台（支持 8051/STC、STM32 Cortex-M、ESP32-C3 与桌面端 QEMU ESP32）。
+欢迎为 Pulse 贡献代码！本项目是一个核心零外部依赖、WASM/`no_std` 友好的多架构微控制器仿真平台（支持 8051/STC、STM32 Cortex-M、ESP32-C3 与桌面端 QEMU ESP32）。
 
 ## 1. 行为准则
 
@@ -38,7 +38,7 @@ rustup target add wasm32-unknown-unknown
 
 # 核心与前端单元测试
 ./scripts/test.sh all
-cargo test -p pulse51-core
+cargo test -p pulse-sim
 
 # 前端开发服务器与桌面构建（根目录）
 pnpm install
@@ -64,7 +64,7 @@ pnpm dev:desktop
 
 ### 核心 crate 零依赖原则
 
-`crates/pulse51-core/Cargo.toml` 显式注释“保持零外部依赖，确保编译极快、可无缝编译至 WASM 与 no_std”。新增依赖需谨慎，并同步更新注释说明。
+`crates/pulse-sim/Cargo.toml` 显式注释“保持零外部依赖，确保编译极快、可无缝编译至 WASM 与 no_std”。新增依赖需谨慎，并同步更新注释说明。
 
 ### 新增指令族
 
@@ -83,16 +83,16 @@ pnpm dev:desktop
 
 ## 6. 差分测试
 
-`pulse51-cli` 将脉冲仿真器与 s51/ucsim_51 参考模拟器逐指令比对。贡献新的固件用例时，请确保：
+`pulse-cli` 将脉冲仿真器与 s51/ucsim_51 参考模拟器逐指令比对。贡献新的固件用例时，请确保：
 
 1. 用例位于 `tests/firmware/`，并包含 `while(1)` 作为自动停机信号
-2. 通过 `cargo run -p pulse51-cli -- diff <file>.c <steps>` 验证寄存器与周期完全一致
+2. 通过 `cargo run -p pulse-cli -- diff <file>.c <steps>` 验证寄存器与周期完全一致
 
 ## 7. 提交流程
 
 1. Fork 仓库并创建功能分支（建议从 `master` 分出）
 2. 在功能分支上开发，提交符合规范的消息
-3. 运行 `cargo check` 和 `cargo test -p pulse51-core` 确保测试通过
+3. 运行 `cargo check` 和 `cargo test -p pulse-sim` 确保测试通过
 4. 提交 Pull Request 到 `master` 分支
 5. 维护者审查后合并
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Pulse51 low-token build / check / lint / test / format / verify runner
+# Pulse low-token build / check / lint / test / format / verify runner
 #
 # Usage:
 #   scripts/run.sh <command> [args...]
@@ -12,7 +12,7 @@
 #   build [--debug|--release] [cargo args...]     build workspace or selected crate
 #   format [--check]                              cargo fmt --all (or check only)
 #   verify [--fix] [--full] [--changed]           smart verify scoped to git changes
-#   wasm [args...]                                build pulse51-wasm for web
+#   wasm [args...]                                build pulse-wasm for web
 #   diff [file.c] [steps]                         differential test vs ucsim_51
 #   package [web|desktop]                         package web or desktop release artifact
 #   all                                           check + test all + build
@@ -331,7 +331,7 @@ cmd_check() {
 
   if [[ "$only_rust" -eq 0 ]] && ! has_pkg_arg ${cargo_args[@]+"${cargo_args[@]}"}; then
     ensure_node_modules
-    run_step check:tsc tsc pnpm --filter @pulse51/web exec tsc --noEmit
+    run_step check:tsc tsc pnpm --filter @pulse/web exec tsc --noEmit
   fi
 }
 
@@ -367,16 +367,16 @@ cmd_lint() {
 
   if [[ "$only_rust" -eq 0 ]] && ! has_pkg_arg ${cargo_args[@]+"${cargo_args[@]}"}; then
     ensure_node_modules
-    run_step lint:tsc tsc pnpm --filter @pulse51/web exec tsc --noEmit
+    run_step lint:tsc tsc pnpm --filter @pulse/web exec tsc --noEmit
   fi
 }
 
 run_web_tests() {
   ensure_node_modules
   if [[ $# -gt 0 ]]; then
-    run_step test:web vitest pnpm --filter @pulse51/web exec vitest run "$@"
+    run_step test:web vitest pnpm --filter @pulse/web exec vitest run "$@"
   else
-    run_step test:web vitest pnpm --filter @pulse51/web test
+    run_step test:web vitest pnpm --filter @pulse/web test
   fi
 }
 
@@ -435,7 +435,7 @@ cmd_build() {
         explicit_features=1
         cargo_args+=("$arg")
         ;;
-      pulse51-desktop)
+      pulse-desktop)
         targets_desktop=1
         cargo_args+=("$arg")
         ;;
@@ -453,8 +453,8 @@ cmd_build() {
   fi
   if [[ "$targets_desktop" -eq 1 && "$explicit_features" -eq 0 ]]; then
     ensure_node_modules
-    run_step build:desktop-ui generic pnpm --filter @pulse51/desktop build
-    build_args+=(--features pulse51-desktop/custom-protocol)
+    run_step build:desktop-ui generic pnpm --filter @pulse/desktop build
+    build_args+=(--features pulse-desktop/custom-protocol)
   fi
   if [[ "$SILENT" == "1" && "$SHORT_DIAG" == "1" ]] && ! has_msg_fmt_arg ${cargo_args[@]+"${cargo_args[@]}"}; then
     build_args+=(--message-format=short)
@@ -484,13 +484,13 @@ cmd_format() {
 }
 
 cmd_wasm() {
-  run_step wasm generic wasm-pack build crates/pulse51-wasm --target web --out-dir ../../apps/web/src/wasm "$@"
+  run_step wasm generic wasm-pack build crates/pulse-wasm --target web --out-dir ../../apps/web/src/wasm "$@"
 }
 
 cmd_diff() {
   local fw="${1:-tests/firmware/alu_stress.c}"
   local steps="${2:-5000}"
-  run_step diff generic cargo run -p pulse51-cli -- diff "$fw" "$steps"
+  run_step diff generic cargo run -p pulse-cli -- diff "$fw" "$steps"
 }
 
 cmd_package() {
@@ -498,20 +498,20 @@ cmd_package() {
   case "$target" in
     web)
       ensure_node_modules
-      run_step package:web generic pnpm --filter @pulse51/web build
+      run_step package:web generic pnpm --filter @pulse/web build
       ;;
     desktop)
       shift || true
       ensure_node_modules
       if [[ "${1:-}" == "--bin-only" ]]; then
-        run_step package:desktop-ui generic pnpm --filter @pulse51/desktop build
+        run_step package:desktop-ui generic pnpm --filter @pulse/desktop build
         if [[ "$SILENT" == "1" && "$SHORT_DIAG" == "1" ]]; then
-          run_step package:desktop-bin cargo cargo build --release --message-format=short -p pulse51-desktop --features custom-protocol
+          run_step package:desktop-bin cargo cargo build --release --message-format=short -p pulse-desktop --features custom-protocol
         else
-          run_step package:desktop-bin cargo cargo build --release -p pulse51-desktop --features custom-protocol
+          run_step package:desktop-bin cargo cargo build --release -p pulse-desktop --features custom-protocol
         fi
       else
-        run_step package:desktop-bundle generic pnpm --filter @pulse51/desktop tauri build "$@"
+        run_step package:desktop-bundle generic pnpm --filter @pulse/desktop tauri build "$@"
       fi
       ;;
     *)
@@ -570,7 +570,7 @@ cmd_verify() {
   while IFS= read -r path; do
     [[ -z "$path" ]] && continue
     case "$path" in
-      Cargo.toml|Cargo.lock|crates/pulse-core/*)
+      Cargo.toml|Cargo.lock|crates/pulse-core/*|crates/pulse-sim/*)
         rust_all=1
         ;;
       crates/*)
@@ -581,7 +581,7 @@ cmd_verify() {
         fi
         ;;
       apps/desktop/src-tauri/*)
-        add_unique_crate "pulse51-desktop"
+        add_unique_crate "pulse-desktop"
         ;;
       apps/web/*|apps/desktop/*|package.json|pnpm-lock.yaml)
         web_changed=1
@@ -626,7 +626,7 @@ cmd_verify() {
   fi
 
   if [[ "$web_changed" -eq 1 && -d node_modules ]]; then
-    run_step check:tsc tsc pnpm --filter @pulse51/web exec tsc --noEmit
+    run_step check:tsc tsc pnpm --filter @pulse/web exec tsc --noEmit
     run_web_tests
   fi
 }

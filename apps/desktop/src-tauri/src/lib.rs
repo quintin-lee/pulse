@@ -8,13 +8,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use notify::{EventKind as NotifyKind, RecommendedWatcher, RecursiveMode, Watcher};
-use pulse51_core::{
-    debug_map::SourceStepMode, find_mcu_profile, FirmwareImage, McuArch, McuProfile, PinLevel,
-    RuntimeEngine, SimSession, Simulator,
-};
 use pulse_qemu_bridge::{
     QemuDownloadManifest, QemuOptions, QemuRuntimeManager, QemuRuntimeStatus, QemuSession,
     WifiControlRequest, WifiControlResponse,
+};
+use pulse_sim::{
+    debug_map::SourceStepMode, find_mcu_profile, FirmwareImage, McuArch, McuProfile, PinLevel,
+    RuntimeEngine, SimSession, Simulator,
 };
 use serde::Serialize;
 use tauri::ipc::Response;
@@ -305,7 +305,7 @@ fn sim_load_hex_file(
                     guard.c_source = None;
                     load_companion_debug_info(&mut guard, &target_file);
                     let _ = app_handle.emit(
-                        "pulse51://hex-reloaded",
+                        "pulse://hex-reloaded",
                         HexReloadedPayload {
                             path: target_file.to_string_lossy().into_owned(),
                             bytes,
@@ -596,7 +596,7 @@ async fn sim_qemu_download(
     let res = tauri::async_runtime::spawn_blocking(move || {
         let mgr = QemuRuntimeManager::new(Some(app_data_dir));
         mgr.download_and_install(&manifest, &cancel_flag, |progress| {
-            let _ = app_handle.emit("pulse51://qemu-download-progress", progress);
+            let _ = app_handle.emit("pulse://qemu-download-progress", progress);
         })
         .map_err(|e| e.to_string())
     })
@@ -850,7 +850,7 @@ fn resolve_save_c_target(file_name: &str, file_path: Option<&str>) -> Result<Pat
             .unwrap_or("scratch");
         format!("{stem}.c")
     };
-    let dir = std::env::temp_dir().join("pulse51-scratch");
+    let dir = std::env::temp_dir().join("pulse-scratch");
     std::fs::create_dir_all(&dir).map_err(|e| format!("创建临时编译目录失败: {e}"))?;
     Ok(dir.join(clean_name))
 }
@@ -1111,7 +1111,7 @@ pub fn run() {
             sim_gdb_server_status,
         ])
         .build(tauri::generate_context!())
-        .expect("构建 Pulse51 桌面端失败")
+        .expect("构建 Pulse 桌面端失败")
         .run(|app_handle, event| {
             if let tauri::RunEvent::Exit = event {
                 if let Some(st) = app_handle.try_state::<SimState>() {
@@ -1190,7 +1190,7 @@ mod tests {
             eprintln!("跳过：未找到 sdcc");
             return;
         }
-        let tmp = std::env::temp_dir().join(format!("pulse51-desktop-test-{}", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!("pulse-desktop-test-{}", std::process::id()));
         std::fs::create_dir_all(&tmp).unwrap();
         let c = tmp.join("blink_debug.c");
         std::fs::copy(fixture_dir().join("blink_debug.c"), &c).unwrap();
@@ -1198,7 +1198,7 @@ mod tests {
         let out = compile_with_sdcc(c.to_str().unwrap()).expect("sdcc 编译应成功");
         assert!(out
             .ihx_path
-            .starts_with(tmp.join(".pulse51-build").canonicalize().unwrap()));
+            .starts_with(tmp.join(".pulse-build").canonicalize().unwrap()));
         let mut inner = inner_with("", Some(out.src.clone()));
         assert!(inner.sim.load_hex(&out.hex).unwrap() > 0);
         inner.sim.load_cdb(&out.cdb);
@@ -1274,13 +1274,13 @@ mod tests {
     fn resolve_save_c_target_sanitizes_paths() {
         let scratch = resolve_save_c_target("../../evil/demo.c", None).unwrap();
         assert_eq!(scratch.file_name().and_then(|s| s.to_str()), Some("demo.c"));
-        assert!(scratch.to_string_lossy().contains("pulse51-scratch"));
+        assert!(scratch.to_string_lossy().contains("pulse-scratch"));
 
         let renamed = resolve_save_c_target("main", None).unwrap();
         assert_eq!(renamed.file_name().and_then(|s| s.to_str()), Some("main.c"));
 
-        let explicit_ok = resolve_save_c_target("a.c", Some("/tmp/pulse51-explicit.c")).unwrap();
-        assert_eq!(explicit_ok, PathBuf::from("/tmp/pulse51-explicit.c"));
+        let explicit_ok = resolve_save_c_target("a.c", Some("/tmp/pulse-explicit.c")).unwrap();
+        assert_eq!(explicit_ok, PathBuf::from("/tmp/pulse-explicit.c"));
 
         assert!(resolve_save_c_target("a.c", Some("/tmp/not_c.txt")).is_err());
     }

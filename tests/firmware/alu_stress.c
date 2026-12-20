@@ -27,5 +27,5 @@ void main(void) {
     static const unsigned char tbl[4] = { 11, 22, 33, 44 };
     P2 = sum_array(tbl, 4);
 
-    while (1); // 触发 pulse51-cli 的 80 FE 自动停机检测
+    while (1); // 触发 pulse-cli 的 80 FE 自动停机检测
 }

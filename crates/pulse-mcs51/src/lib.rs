@@ -1031,7 +1031,7 @@ mod tests {
     }
 
     /// 端到端：示例固件 examples/firmware/marquee_uart.hex
-    /// 串口输出 "Hello, Pulse51!\r\n"，P1 流水灯 RL A 移位，按住 P3.2 暂停。
+    /// 串口输出 "Hello, Pulse!\r\n"，P1 流水灯 RL A 移位，按住 P3.2 暂停。
     #[test]
     fn test_example_marquee_uart_firmware() {
         use crate::events::EventKind;
@@ -1052,7 +1052,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(uart, b"Hello, Pulse51!\r\n");
+        assert_eq!(uart, b"Hello, Pulse!\r\n");
         // 400k 周期 / 每步约 100k 周期 → 至少看到 FE、FD、FB 依次点亮
         assert!(p1.len() >= 3, "流水灯应至少移位 3 次，实际 {p1:02X?}");
         assert_eq!(&p1[..3], &[0xFE, 0xFD, 0xFB]);

@@ -7,9 +7,9 @@ members = [
     "crates/pulse-arm-cm",
     "crates/pulse-riscv",
     "crates/pulse-qemu-bridge",
-    "crates/pulse51-core",
-    "crates/pulse51-wasm",
-    "crates/pulse51-cli",
+    "crates/pulse-sim",
+    "crates/pulse-wasm",
+    "crates/pulse-cli",
     "apps/desktop/src-tauri",
 ]
 

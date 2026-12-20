@@ -1,5 +1,5 @@
 [package]
-name = "pulse51-wasm"
+name = "pulse-wasm"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,5 +8,5 @@ license.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-pulse51-core = { path = "../pulse51-core" }
+pulse-sim = { path = "../pulse-sim" }
 wasm-bindgen = "0.2"

@@ -1,6 +1,6 @@
 # STM32F407ZET6 Explorer Bare-Metal Example
 
-This directory provides a minimal, self-contained `arm-none-eabi-gcc` project targeting Pulse51's `stm32f407zet6` (Cortex-M4F, FPv4-SP single-precision FPU, 168 MHz, 512 KB Flash, 128 KB SRAM, 64 KB CCM RAM) profile.
+This directory provides a minimal, self-contained `arm-none-eabi-gcc` project targeting Pulse's `stm32f407zet6` (Cortex-M4F, FPv4-SP single-precision FPU, 168 MHz, 512 KB Flash, 128 KB SRAM, 64 KB CCM RAM) profile.
 
 ## Board Presets (Web / Desktop)
 
@@ -22,7 +22,7 @@ This directory provides a minimal, self-contained `arm-none-eabi-gcc` project ta
 
 ```bash
 make -C examples/stm32f407
-cargo run -p pulse51-cli -- run --mcu stm32f407zet6 --max-cycles 20000 examples/stm32f407/build/stm32f407_explorer.elf
+cargo run -p pulse-cli -- run --mcu stm32f407zet6 --max-cycles 20000 examples/stm32f407/build/stm32f407_explorer.elf
 ```
 
 The built-in browser/desktop example (`stm32f407-explorer-demo`) uses the pre-generated raw binary `examples/firmware/stm32f407_explorer_demo.bin` (via `python3 examples/firmware/gen_multi_arch_examples.py`), so it runs without installing `arm-none-eabi-gcc`.

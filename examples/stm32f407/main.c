@@ -3,8 +3,8 @@
  *
  * Build:
  *   make -C examples/stm32f407
- * Run in Pulse51 CLI:
- *   cargo run -p pulse51-cli -- run --mcu stm32f407zet6 --max-cycles 20000 examples/stm32f407/build/stm32f407_explorer.elf
+ * Run in Pulse CLI:
+ *   cargo run -p pulse-cli -- run --mcu stm32f407zet6 --max-cycles 20000 examples/stm32f407/build/stm32f407_explorer.elf
  */
 #include <stdint.h>
 

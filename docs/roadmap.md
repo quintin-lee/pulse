@@ -1,8 +1,8 @@
-# Pulse51 可用性完善路线图与任务计划
+# Pulse 可用性完善路线图与任务计划
 
 > **状态归档**：本路线图规划的 M1–M5（5 个阶段共 18 项任务）已**全部完成**。后续多架构扩展（STM32 Cortex-M0/M3/M4F + ESP32-C3 + QEMU ESP32/S3）设计与验收归档详见 [docs/multi-arch-design.md](./multi-arch-design.md)。
 
-本文档梳理了将 Pulse51 推进到“真正可用”状态的完整开发计划，共分为 **5 个阶段（M1–M5）、18 个原子任务**。
+本文档梳理了将 Pulse 推进到“真正可用”状态的完整开发计划，共分为 **5 个阶段（M1–M5）、18 个原子任务**。
 
 ## 总览路线图
 
@@ -21,7 +21,7 @@
   - [x] Task 1.2：补齐反汇编器全指令集解码
   - [x] Task 1.3：修复核心硬件语义 Bug（RMW / 唤醒 / 标志位 / 外部引脚事件）
   - [x] Task 1.4：实现外部中断 `INT0` / `INT1` 触发机制
-  - [x] Task 1.5：建立全指令单元测试与 `pulse51-cli` 差分测试闭环
+  - [x] Task 1.5：建立全指令单元测试与 `pulse-cli` 差分测试闭环
 - [x] **M2：Web/Desktop 架构统一与后端通信闭环**
   - [x] Task 2.1：统一 Web 与 Desktop 共享前端，修复构建配置
   - [x] Task 2.2：修复前端生命周期、Tauri 初始化及帧周期计算 Bug
@@ -39,7 +39,7 @@
   - [x] Task 4.3：升级虚拟 LCD1602 与逻辑分析仪控制能力
   - [x] Task 4.4：扩展 `board.json` 常用 51 交互外设
 - [x] **M5：CLI 扩展、工程 CI 与文档对齐**
-  - [x] Task 5.1：增强 `pulse51-cli` 无头运行能力与 HEX 加载器
+  - [x] Task 5.1：增强 `pulse-cli` 无头运行能力与 HEX 加载器
   - [x] Task 5.2：补齐 GitHub Actions CI 并同步全部文档
 
 ---
@@ -60,7 +60,7 @@
   2. 移除未使用的死代码 `op_cpl_bit`（消除编译警告）；仅保留 `0xA5`（8051 规范唯一保留未定义操作码）指向 `op_unimplemented`。
 - **验收标准**：
   - 单元测试断言 `OPCODE_TABLE` 中仅有索引 `0xA5` 为未定义操作码，其余 255 项全部绑定。
-  - `cargo check -p pulse51-core` 零警告。
+  - `cargo check -p pulse-sim` 零警告。
 
 ### - [x] Task 1.2：补齐反汇编器全指令集解码
 - **依赖**：无（可与 Task 1.1 并行）
@@ -95,19 +95,19 @@
 - **验收标准**：
   - 单元测试覆盖 `INT0`/`INT1` 的下降沿触发、低电平触发、以及高优先级 `INT0` 抢占低优先级 `Timer0` ISR 嵌套返回。
 
-### - [x] Task 1.5：建立全指令单元测试与 `pulse51-cli` 差分测试闭环
+### - [x] Task 1.5：建立全指令单元测试与 `pulse-cli` 差分测试闭环
 - **依赖**：Task 1.1, Task 1.2, Task 1.3, Task 1.4
-- **涉及文件**：[lib.rs](../crates/pulse-mcs51/src/lib.rs)、[s51_runner.rs](../crates/pulse51-cli/src/s51_runner.rs)、[tests/firmware/](../tests/firmware/)
+- **涉及文件**：[lib.rs](../crates/pulse-mcs51/src/lib.rs)、[s51_runner.rs](../crates/pulse-cli/src/s51_runner.rs)、[tests/firmware/](../tests/firmware/)
 - **具体内容**：
-  1. 扩充 `pulse51-core` 单元测试套件（拆分为 `tests/` 集成测试文件，避免 `lib.rs` 臃肿）：
+  1. 扩充 `pulse-sim` 单元测试套件（拆分为 `tests/` 集成测试文件，避免 `lib.rs` 臃肿）：
      - 全指令集覆盖（ALU 标志位边界、`DA A` BCD 修正、`MUL/DIV` 除零、`MOV dir,dir`、`MOVX/MOVC`、`XCH/XCHD`、`SWAP/RL/RLC/RR/RRC`、堆栈回绕）
      - 中断优先级嵌套、`RETI`/`IE`/`IP` 单指令延迟
      - `DebugMap::parse_cdb()` 与 `Mcu::step_source()`（Into/Over/Out + 断点命中）
   2. 修复 `s51_runner.rs` 解析 Bug：先判断 `R0..R7` 内存转储行再解析 PC 行，避免 `0x00 ..` 覆写 `f.pc`，并校验输出帧数非空。
   3. 在 `tests/firmware/` 新增 3 个 SDCC C 固件验证用例：`timer_irq.c`（定时中断 + 全局计数）、`uart_echo.c`（串口收发）、`xram_bitops.c`（XRAM 读写 + 位操作 + 指针查表）。
 - **验收标准**：
-  - `cargo test -p pulse51-core` 全通过（核心用例 >= 40 个）。
-  - 在安装 `sdcc` 与 `ucsim_51`/`s51` 的环境下，`cargo run -p pulse51-cli -- diff tests/firmware/alu_stress.c 5000` 及新增固件全部输出 `PASS`。
+  - `cargo test -p pulse-sim` 全通过（核心用例 >= 40 个）。
+  - 在安装 `sdcc` 与 `ucsim_51`/`s51` 的环境下，`cargo run -p pulse-cli -- diff tests/firmware/alu_stress.c 5000` 及新增固件全部输出 `PASS`。
 
 ---
 
@@ -117,13 +117,13 @@
 - **依赖**：无（可与 M1 并行）
 - **涉及文件**：[package.json](../package.json)、[apps/web/vite.config.ts](../apps/web/vite.config.ts)、[apps/desktop/src-tauri/tauri.conf.json](../apps/desktop/src-tauri/tauri.conf.json)、[apps/desktop/](../apps/desktop/)
 - **具体内容**：
-  1. 消除 `apps/desktop/src/` 的代码拷贝与分叉：让 `apps/desktop/src-tauri/tauri.conf.json` 直接复用 `@pulse51/web` 的开发服务和构建产物：
+  1. 消除 `apps/desktop/src/` 的代码拷贝与分叉：让 `apps/desktop/src-tauri/tauri.conf.json` 直接复用 `@pulse/web` 的开发服务和构建产物：
      - 修正 `apps/web/vite.config.ts` 的 `outDir` 为 `"dist"`（当前 `"../dist"` 会输出到 `apps/dist`）。
-     - 修正 `tauri.conf.json`：`beforeDevCommand` 指向 `pnpm --filter @pulse51/web dev`，`beforeBuildCommand` 指向 `pnpm --filter @pulse51/web build`，`frontendDist` 指向 `../../web/dist`。
+     - 修正 `tauri.conf.json`：`beforeDevCommand` 指向 `pnpm --filter @pulse/web dev`，`beforeBuildCommand` 指向 `pnpm --filter @pulse/web build`，`frontendDist` 指向 `../../web/dist`。
      - 删除 `apps/desktop/src/` 重复前端代码与冗余 `vite.config.ts`/`index.html`（或把 `apps/desktop` 仅保留为 Tauri 壳包）。
   2. 为桌面端引入 `@tauri-apps/plugin-dialog`（Rust 侧 `tauri-plugin-dialog` + capabilities 权限配置），供 M3 打开本地 `.hex`/`.c` 文件。
 - **验收标准**：
-  - `pnpm --filter @pulse51/web build` 生成 `apps/web/dist/index.html`。
+  - `pnpm --filter @pulse/web build` 生成 `apps/web/dist/index.html`。
   - `cd apps/desktop/src-tauri && cargo check` 通过，且 `tauri.conf.json` 引用的 `frontendDist` 路径真实存在。
 
 ### - [x] Task 2.2：修复前端生命周期、Tauri 初始化及帧周期计算 Bug
@@ -140,7 +140,7 @@
 
 ### - [x] Task 2.3：完善 WASM & Tauri 后端统一接口与协议优化
 - **依赖**：Task 1.3, Task 2.2
-- **涉及文件**：[crates/pulse51-wasm/src/lib.rs](../crates/pulse51-wasm/src/lib.rs)、[apps/desktop/src-tauri/src/lib.rs](../apps/desktop/src-tauri/src/lib.rs)、[protocol.ts](../apps/web/src/backend/protocol.ts)、[sim.worker.ts](../apps/web/src/backend/sim.worker.ts)、[wasmBackend.ts](../apps/web/src/backend/wasmBackend.ts)、[tauriBackend.ts](../apps/web/src/backend/tauriBackend.ts)
+- **涉及文件**：[crates/pulse-wasm/src/lib.rs](../crates/pulse-wasm/src/lib.rs)、[apps/desktop/src-tauri/src/lib.rs](../apps/desktop/src-tauri/src/lib.rs)、[protocol.ts](../apps/web/src/backend/protocol.ts)、[sim.worker.ts](../apps/web/src/backend/sim.worker.ts)、[wasmBackend.ts](../apps/web/src/backend/wasmBackend.ts)、[tauriBackend.ts](../apps/web/src/backend/tauriBackend.ts)
 - **具体内容**：
   1. **合并帧传输**：`WasmSimulator` 增加 `take_frame() -> Vec<u8>`，`sim.worker.ts` 每帧仅调用一次 `pack_frame()` 并零拷贝传输整个 `ArrayBuffer`（与 Tauri 协议完全一致）。
   2. **定义统一 `SimulatorBackend` TS 接口**：收敛 `WasmSimulatorBackend` 与 `TauriSimulatorBackend` 的方法签名（移除 `App.tsx` 中手写的 `BackendLike` 重复接口），同时支持：
@@ -153,7 +153,7 @@
      - WASM 端引入 `debug_map: DebugMap`，暴露 `load_cdb(cdb)`、`lookup_pc(pc)`、`toggle_source_breakpoint(file, line, enabled)`、`step_source(mode)`、`get_globals()`。
      - Tauri 端新增 `sim_get_globals` 并在 `tauriBackend.ts` 补齐 `compileAndLoadC`、`toggleSourceBreakpoint`、`lookupPc`、`stepSource`、`getGlobals` 封装。
 - **验收标准**：
-  - `pnpm build:wasm` 与 `cargo check --workspace`、`pnpm --filter @pulse51/web build` 全通过。
+  - `pnpm build:wasm` 与 `cargo check --workspace`、`pnpm --filter @pulse/web build` 全通过。
   - `WasmSimulatorBackend` 与 `TauriSimulatorBackend` 严格 `implements SimulatorBackend`，TypeScript 无 `any` 强转。
 
 ---
@@ -289,16 +289,16 @@
 
 ## M5：CLI 扩展、工程 CI 与文档对齐
 
-### - [x] Task 5.1：增强 `pulse51-cli` 无头运行能力与 HEX 加载器
+### - [x] Task 5.1：增强 `pulse-cli` 无头运行能力与 HEX 加载器
 - **依赖**：Task 1.5
-- **涉及文件**：[crates/pulse51-cli/src/main.rs](../crates/pulse51-cli/src/main.rs)、[firmware.rs](../crates/pulse-core/src/firmware.rs)
+- **涉及文件**：[crates/pulse-cli/src/main.rs](../crates/pulse-cli/src/main.rs)、[firmware.rs](../crates/pulse-core/src/firmware.rs)
 - **具体内容**：
-  1. `pulse51-cli` 增加两个实用子命令：
-     - `pulse51-cli run <fw.c|fw.ihx> [--max-cycles N] [--uart-rx "..."]`：无头运行到 `while(1)` 或周期上限，输出串口 TX 文本、最终寄存器、`P0..P3` 电平与耗时，便于脚本化测试。
-     - `pulse51-cli disasm <fw.ihx> [start_hex] [count]`：命令行快速反汇编检查。
+  1. `pulse-cli` 增加两个实用子命令：
+     - `pulse-cli run <fw.c|fw.ihx> [--max-cycles N] [--uart-rx "..."]`：无头运行到 `while(1)` 或周期上限，输出串口 TX 文本、最终寄存器、`P0..P3` 电平与耗时，便于脚本化测试。
+     - `pulse-cli disasm <fw.ihx> [start_hex] [count]`：命令行快速反汇编检查。
   2. `loader.rs` 补充 Intel HEX 扩展段/线性地址记录（`02`/`04`）校验，并显式测试空行、小写十六进制、校验和错误与越界错误。
 - **验收标准**：
-  - `cargo run -p pulse51-cli -- run tests/firmware/uart_echo.c --uart-rx "hi"` 正常打印回显内容并返回退出码 `0`。
+  - `cargo run -p pulse-cli -- run tests/firmware/uart_echo.c --uart-rx "hi"` 正常打印回显内容并返回退出码 `0`。
 
 ### - [x] Task 5.2：补齐 GitHub Actions CI 并同步全部文档
 - **依赖**：M1–M4 全部任务
@@ -306,8 +306,8 @@
 - **具体内容**：
   1. 新增 CI 工作流，自动执行：
      - `cargo test --workspace` & `cargo clippy --workspace -- -D warnings`
-     - `wasm-pack build crates/pulse51-wasm --target web`
-     - `pnpm --filter @pulse51/web build` + TypeScript `tsc --noEmit`
+     - `wasm-pack build crates/pulse-wasm --target web`
+     - `pnpm --filter @pulse/web build` + TypeScript `tsc --noEmit`
      - 可选 job：安装 `sdcc` + `ucsim` 自动跑 `tests/firmware/*.c` 全量差分测试。
   2. 按 [AGENTS.md](../AGENTS.md) 约定同步更新 `docs/opcodes.md`、`docs/wire.md`、`docs/debug.md`、`docs/web.md`、`docs/desktop.md`、`docs/cli.md`、`docs/examples.md` 与 `README.md`（含测试徽章与功能清单）。
 - **验收标准**：
@@ -317,5 +317,5 @@
 
 ## 建议执行策略
 
-- **最小可用版本（MVP）**：完成 **M1 + M2 + M3 (Task 3.1~3.5)** 后，Pulse51 就已经是一个真正可用、能跑真实 8051 固件且具备完整调试与串口交互体验的仿真器。
+- **最小可用版本（MVP）**：完成 **M1 + M2 + M3 (Task 3.1~3.5)** 后，Pulse 就已经是一个真正可用、能跑真实 8051 固件且具备完整调试与串口交互体验的仿真器。
 - **可并行推进**：在实施 M1（纯 Rust 核心）的同时，Task 2.1（合并 Web/Desktop 工程结构）可以独立先行。

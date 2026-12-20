@@ -1,10 +1,10 @@
 [package]
-name = "pulse51-desktop"
+name = "pulse-desktop"
 version.workspace = true
 edition.workspace = true
 
 [lib]
-name = "pulse51_desktop_lib"
+name = "pulse_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [lints.rust]
@@ -14,7 +14,7 @@ unexpected_cfgs = { level = "allow", check-cfg = ['cfg(mobile)'] }
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-pulse51-core = { path = "../../../crates/pulse51-core" }
+pulse-sim = { path = "../../../crates/pulse-sim" }
 pulse-qemu-bridge = { path = "../../../crates/pulse-qemu-bridge" }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"

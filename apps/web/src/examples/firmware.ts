@@ -1,5 +1,5 @@
 // 内置 23 个经典示例固件元数据（二进制 / .cdb / 源码改用 Vite 惰性分包按需加载，显著降低首屏主包体积）
-// 重新生成 8051 产物: mkdir -p /tmp/pulse51-examples-build && for f in blink_led seven_seg_counter lcd1602_hello uart_echo_keypad int0_button buzzer_melody dip_switch_logic lcd1602_marquee_cgram timer2_uart_idle stc12_1t_pwm_wdt led_matrix_scroll hc595_marquee stepper_control rgb_motor_pwm encoder_counter ds18b20_thermometer at24c02_boot_counter ds1302_clock ucos8051; do sdcc -mmcs51 --debug --model-small --out-fmt-ihx -o /tmp/pulse51-examples-build/${f}.ihx apps/web/src/examples/src/${f}.c && cp /tmp/pulse51-examples-build/${f}.ihx /tmp/pulse51-examples-build/${f}.cdb apps/web/src/examples/bin/; done
+// 重新生成 8051 产物: mkdir -p /tmp/pulse-examples-build && for f in blink_led seven_seg_counter lcd1602_hello uart_echo_keypad int0_button buzzer_melody dip_switch_logic lcd1602_marquee_cgram timer2_uart_idle stc12_1t_pwm_wdt led_matrix_scroll hc595_marquee stepper_control rgb_motor_pwm encoder_counter ds18b20_thermometer at24c02_boot_counter ds1302_clock ucos8051; do sdcc -mmcs51 --debug --model-small --out-fmt-ihx -o /tmp/pulse-examples-build/${f}.ihx apps/web/src/examples/src/${f}.c && cp /tmp/pulse-examples-build/${f}.ihx /tmp/pulse-examples-build/${f}.cdb apps/web/src/examples/bin/; done
 
 const RAW_BIN_LOADERS = import.meta.glob<string>("./bin/*", {
   query: "?raw",

@@ -10,7 +10,7 @@ fn repo_root() -> PathBuf {
 }
 
 fn cli_bin() -> &'static str {
-    env!("CARGO_BIN_EXE_pulse51-cli")
+    env!("CARGO_BIN_EXE_pulse-cli")
 }
 
 #[test]

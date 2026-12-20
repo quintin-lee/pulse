@@ -1,5 +1,5 @@
 /// <reference lib="webworker" />
-import init, { WasmSimulator } from "../wasm/pulse51_wasm";
+import init, { WasmSimulator } from "../wasm/pulse_wasm";
 import type { WorkerCommand, WorkerMessage } from "./protocol";
 
 let sim: WasmSimulator | null = null;

@@ -11,8 +11,8 @@ export default defineConfig({
   resolve: {
     alias: [
       {
-        find: /^\.\.\/wasm\/pulse51_wasm$/,
-        replacement: resolve(__dirname, "wasm-stub/pulse51_wasm.ts"),
+        find: /^\.\.\/wasm\/pulse_wasm$/,
+        replacement: resolve(__dirname, "wasm-stub/pulse_wasm.ts"),
       },
     ],
   },

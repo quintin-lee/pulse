@@ -1,6 +1,6 @@
-# Pulse51 Web 前端集成与虚拟外设
+# Pulse Web 前端集成与虚拟外设
 
-Pulse51 Web 前端基于 **Vite + Preact + TypeScript**，运行在浏览器中，通过 **WASM + Web Worker** 作为纯 Rust 多架构仿真后端（8051/STC、STM32 ARM Cortex-M、ESP32-C3 RV32IMC）。前端与后端共用二进制 Wire 协议（8051 Wire v1 404B+8B 与多架构 Wire v2 `"P2"`），实现零拷贝帧传输和循环准确的 2D/3D 虚拟外设渲染。
+Pulse Web 前端基于 **Vite + Preact + TypeScript**，运行在浏览器中，通过 **WASM + Web Worker** 作为纯 Rust 多架构仿真后端（8051/STC、STM32 ARM Cortex-M、ESP32-C3 RV32IMC）。前端与后端共用二进制 Wire 协议（8051 Wire v1 404B+8B 与多架构 Wire v2 `"P2"`），实现零拷贝帧传输和循环准确的 2D/3D 虚拟外设渲染。
 
 ## 1. 项目结构
 
@@ -79,7 +79,7 @@ apps/web/
     └── wasm/               # wasm-pack 生成的 WASM 绑定（pnpm build:wasm 生成，不入库）
 ```
 
-> 这是 Web 端与桌面端**唯一**的前端源码：`apps/desktop/vite.config.ts` 以 `apps/web` 为 root 构建，并把 `../wasm/pulse51_wasm` 别名到 `apps/desktop/wasm-stub`，桌面端构建无需先编译 WASM。
+> 这是 Web 端与桌面端**唯一**的前端源码：`apps/desktop/vite.config.ts` 以 `apps/web` 为 root 构建，并把 `../wasm/pulse_wasm` 别名到 `apps/desktop/wasm-stub`，桌面端构建无需先编译 WASM。
 
 ## 2. 后端架构
 
@@ -102,7 +102,7 @@ export function createSimulatorBackend(): SimulatorBackend {
 
 WASM 后端运行在专属 Web Worker 中，避免阻塞主线程渲染：
 
-1. `bootstrap()` 初始化 `WasmSimulator`（`pulse51-wasm` 生成的 WASM 绑定）。
+1. `bootstrap()` 初始化 `WasmSimulator`（`pulse-wasm` 生成的 WASM 绑定）。
 2. 主线程通过 `worker.postMessage(cmd)` 发送命令（`loadHex` / `runFrame` / `step` / `reset` 等）。
 3. Worker 执行后用 `postMessage(..., [snapshot.buffer, events.buffer])` 以 **Transferable ArrayBuffer** 零拷贝返回二进制帧。
 4. 主线程 `decodeSnapshot` / `decodeEvents` 解码，驱动虚拟外设渲染。
@@ -280,7 +280,7 @@ export interface VirtualDevice {
 ### 4.15 3D 交互开发板视图 (`scene3d/` & `components/Board3DCanvas.tsx`)
 
 - **按需懒加载**：全部 `three` 依赖封装在 `apps/web/src/scene3d/`，由 `Board3DCanvas.tsx` 通过动态 `import("../scene3d/Board3DScene")` 延迟加载，Vite 自动将其拆分为独立异步 chunk，不增加默认 2D 首屏体积；环境光采用离线 `RoomEnvironment` + `PMREMGenerator`，无需联网加载外部 HDR。
-- **2D / 3D 一键切换与共享状态**：舞台右下角悬浮控制栏支持在 `2D`（默认，适配 / 1:1 缩放）与 `3D`（`斜视` / `俯视` 视角预设）之间切换并持久化到 `localStorage`（`pulse51.layout.viewMode`）。切入 3D 时设置 `BoardRenderer.skip2dPaint = true` 跳过主 2D 画布绘制，3D Widget 直接从各 `VirtualDevice` 实例的 `getSnapshot()` / `renderScreenTo()` 读取实时状态并在 60fps WebGL 循环中同步发光、指针旋转、叶片动画及 LCD/分析仪实时纹理。
+- **2D / 3D 一键切换与共享状态**：舞台右下角悬浮控制栏支持在 `2D`（默认，适配 / 1:1 缩放）与 `3D`（`斜视` / `俯视` 视角预设）之间切换并持久化到 `localStorage`（`pulse.layout.viewMode`）。切入 3D 时设置 `BoardRenderer.skip2dPaint = true` 跳过主 2D 画布绘制，3D Widget 直接从各 `VirtualDevice` 实例的 `getSnapshot()` / `renderScreenTo()` 读取实时状态并在 60fps WebGL 循环中同步发光、指针旋转、叶片动画及 LCD/分析仪实时纹理。
 - **立体建模与直接交互**：
   - **底板与主控区**：`pcbBuilder.ts` 为每块板卡生成带铜箔走线与板卡名称丝印的绿油阻焊 PCB、FR-4 边层、四角黄铜铜柱与 M3 螺丝，并在后方独立条带预留 **DIP-40 8051 MCU 芯片**（激光丝印型号名）、HC-49S 晶振、USB-C 接口与电源指示灯。
   - **全部 20 种外设**：涵盖 3D 穹顶 LED 与辉光、立体七段码、LCD1602 实时背光屏与电位器、可按压的 4×4 键帽/微动开关/红壳拨码滑块、发声波纹蜂鸣器、8×8 1088AS 点阵、DIP-16 74HC595、28BYJ-48 步进电机及 3D 指针臂、10mm 磨砂混色 RGB LED、三叶直流风扇、EC11 滚花旋转编码器、TO-92 封装 DS18B20、DIP-8 AT24C02、带 CR2032 纽扣电池座的 DS1302、桌面示波仪造型的逻辑分析仪，以及 `oled-ssd1306`（SSD1306 OLED 屏）、`ws2812-strip`（RGB 灯带）与 `adc-pot`（可旋转电位器）。
@@ -294,7 +294,7 @@ export interface VirtualDevice {
 2. **顶部工具栏 (`TopToolbar.tsx`)**：分为三组——「示例固件 / 加载固件 / 桌面端编译 .c」、「板卡预设 / 编辑板卡 / MCU 型号弹窗按钮 / 晶振频率下拉」、「运行 / 暂停 / 单步 / 复位 / 全局倍速下拉（`0.1x..5x`）」。按 `matchMedia` 分三档密度保持单行：`≤ 1380px` 进入 compact（按钮仅图标，文字保留在 `title` 提示中），`≤ 1100px` 进入 tight（进一步收窄下拉框，MCU 按钮只保留 1T/6T/12T 标签）。
 3. **左侧主视口与底部抽屉**：上方在 PCB 网格舞台中**居中**展示虚拟开发板画布（支持 `board.json` / `.hex` / `.ihx` / `.cdb` / `.c` 全窗口拖放导入），右下角缩放控件可在 **适应**（`ResizeObserver` 随舞台尺寸自动缩放，范围 50%–200%）与 **1:1** 间切换并持久化。缩放由 `BoardRenderer.setDisplayScale()` 按 `dpr × scale` 重建后备缓冲，放大后依然清晰；外设绘制与点击命中仍使用 `board.json` 逻辑坐标。下方底部抽屉支持上下拖拽调高和一键收起/展开，标签为 **反汇编** ⇄ **逻辑分析仪** ⇄ **编译输出**（桌面端常驻；Web 端仅在有日志时出现；SDCC 编译失败时自动展开并切换到该标签）。
 4. **右侧多标签检查区**：包含 **寄存器**（含 32 位 SVD 外设视图）、**芯片引脚**、**源码**（含 Watch、Call Stack 与局部变量）、**串口**、**网络**（虚拟 Wi-Fi 与本机端口转发）、**说明** 六个标签页，切页时保持组件挂载，以保留串口日志、Watch、内存页码和引脚选中状态。右侧区和底部抽屉共用同一套下划线式标签栏样式（`.tab-bar` / `.tab-btn`）。
-5. **分栏比例自适应**：右侧宽度和底部抽屉高度都按比例保存到 `localStorage`（`pulse51.layout.rightRatio` 范围 0.2–0.6，默认 0.32；`pulse51.layout.bottomRatio` 范围 0.12–0.7，默认 0.3），窗口缩放时按比例跟随。另由 CSS 的 `min-width` / `max-width` / `max-height` 兜底，保证右侧区不窄于 340px、左侧保留至少 380px、板卡舞台至少 140px。
+5. **分栏比例自适应**：右侧宽度和底部抽屉高度都按比例保存到 `localStorage`（`pulse.layout.rightRatio` 范围 0.2–0.6，默认 0.32；`pulse.layout.bottomRatio` 范围 0.12–0.7，默认 0.3），窗口缩放时按比例跟随。另由 CSS 的 `min-width` / `max-width` / `max-height` 兜底，保证右侧区不窄于 340px、左侧保留至少 380px、板卡舞台至少 140px。
 6. **底部状态栏 (`StatusBar.tsx`)**：常驻显示运行状态指示点、最近事件文本、当前 `PC`、累计周期、**单步周期与微秒增量（`+N cyc (X μs)`）**、等效真实时间、实时 FPS、快捷 MCU 规格按钮及当前后端类型（Tauri / WASM），关键操作与异常通过右下角 Toast 自动提醒。
 
 ### 5.3 多通道逻辑分析仪抽屉 (`components/LogicAnalyzerDrawer.tsx` & `devices/logicCapture.ts`)
@@ -442,7 +442,7 @@ export interface VirtualDevice {
 
 **内置编辑器与诊断定位**：
 - 点击工具栏 **编辑 .c** 切换到等宽文本编辑模式（支持 `Tab` 缩进、修改状态提示及新建空白 `scratch.c` 模板）：
-  - **桌面端 (Tauri)**：按 `Ctrl+S` 或点击 **保存并编译** 调用 `sim_save_and_compile_c` 将修改写回原 `.c` 文件（内嵌示例写入临时编译目录 `pulse51-scratch`）并立即运行 `sdcc --debug` 重新编译、加载 `.ihx` 与 `.cdb`。
+  - **桌面端 (Tauri)**：按 `Ctrl+S` 或点击 **保存并编译** 调用 `sim_save_and_compile_c` 将修改写回原 `.c` 文件（内嵌示例写入临时编译目录 `pulse-scratch`）并立即运行 `sdcc --debug` 重新编译、加载 `.ihx` 与 `.cdb`。
   - **Web 端 (WASM)**：支持将修改应用到当前视图缓冲区或一键下载 `.c` 源文件。
 - 编译出错或产生警告时，使用 `parseSdccDiagnostics()` 解析行号并在源码行标红/标黄，点击错误提示栏可直接跳转到出错行。
 
@@ -472,10 +472,10 @@ cargo install wasm-pack
 pnpm install
 pnpm build:wasm                     # 生成 apps/web/src/wasm/
 pnpm dev:web                        # http://localhost:5173
-pnpm --filter @pulse51/web build    # 生产构建 → apps/web/dist
+pnpm --filter @pulse/web build    # 生产构建 → apps/web/dist
 ```
 
-快速体验：打开页面后加载 `examples/firmware/marquee_uart.hex`，点 **运行**，串口终端输出 `Hello, Pulse51!`，P1 LED 流水；在 CPU 面板点 P3 的第 2 位（模拟按住 P3.2）流水灯暂停。
+快速体验：打开页面后加载 `examples/firmware/marquee_uart.hex`，点 **运行**，串口终端输出 `Hello, Pulse!`，P1 LED 流水；在 CPU 面板点 P3 的第 2 位（模拟按住 P3.2）流水灯暂停。
 
 > 注意：未执行 `pnpm build:wasm` 时 `src/wasm/` 不存在，Web 端无法启动仿真。
 

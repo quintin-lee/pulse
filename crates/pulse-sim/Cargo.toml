@@ -1,5 +1,5 @@
 [package]
-name = "pulse51-core"
+name = "pulse-sim"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

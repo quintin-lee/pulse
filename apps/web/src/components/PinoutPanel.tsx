@@ -635,7 +635,7 @@ export default function PinoutPanel({
               userSelect: "none",
             }}
           >
-            {mcuProfile?.name ?? "PULSE51"}
+            {mcuProfile?.name ?? "PULSE"}
           </div>
         </div>
 

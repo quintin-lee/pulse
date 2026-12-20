@@ -5,13 +5,13 @@
 //! - Timer 2 interrupt fires at vector 0x002B (ET2)
 //! - Timer 2 as UART baud-rate generator (Mode 1, TX + RX)
 
-use pulse51_core::cpu::Mcu;
-use pulse51_core::memory::{IE, PCON, RCAP2H, RCAP2L, SBUF, SCON, T2CON, TCON, TH2, TL2};
-use pulse51_core::timers::{
+use pulse_sim::cpu::Mcu;
+use pulse_sim::memory::{IE, PCON, RCAP2H, RCAP2L, SBUF, SCON, T2CON, TCON, TH2, TL2};
+use pulse_sim::timers::{
     T2CON_CPRL, T2CON_EXEN2, T2CON_EXF2, T2CON_RCLK, T2CON_T2C, T2CON_TCLK, T2CON_TF2, T2CON_TR2,
     TCON_TF0, TCON_TR0,
 };
-use pulse51_core::uart::{SCON_RI, SCON_TI};
+use pulse_sim::uart::{SCON_RI, SCON_TI};
 
 // ── Timer 2 16-bit auto-reload overflow sets TF2 ───────────────────────
 

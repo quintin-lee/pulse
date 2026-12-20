@@ -1,5 +1,5 @@
 // Debug version of the test
-use pulse51_core::{Mcu, RunStatus, memory, timers};
+use pulse_sim::{Mcu, RunStatus, memory, timers};
 
 fn main() {
     let mut mcu = Mcu::new();

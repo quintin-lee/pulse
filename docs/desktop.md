@@ -1,6 +1,6 @@
-# Pulse51 Tauri 桌面应用集成
+# Pulse Tauri 桌面应用集成
 
-Pulse51 桌面应用基于 **Tauri v2 + Rust**，前端与 Web 端（Vite + Preact + TypeScript）共享同一套 UI 代码，后端运行原生 Rust 仿真器（`pulse51-core`），支持本地 `.hex` 固件加载、SDCC C 源码级调试、文件热重载以及二进制 Wire 帧通过 Tauri `invoke` 传输。
+Pulse 桌面应用基于 **Tauri v2 + Rust**，前端与 Web 端（Vite + Preact + TypeScript）共享同一套 UI 代码，后端运行原生 Rust 仿真器（`pulse-sim`），支持本地 `.hex` 固件加载、SDCC C 源码级调试、文件热重载以及二进制 Wire 帧通过 Tauri `invoke` 传输。
 
 ## 1. 项目结构
 
@@ -17,7 +17,7 @@ apps/desktop/
     ├── capabilities/
     │   └── default.json  # 主窗口权限（core:default：事件监听、拖拽事件）
     └── src/
-        ├── main.rs       # 入口：pulse51_desktop_lib::run()
+        ├── main.rs       # 入口：pulse_desktop_lib::run()
         ├── lib.rs        # Tauri 命令 + SimState 会话调度与热重载
         ├── toolchain.rs  # 多架构 C 源码编译（sdcc / arm-none-eabi-gcc / riscv32-gcc）
         └── gdb_server.rs # 本地 GDB RSP Server（127.0.0.1:3333，断点/Z2-Z4 观察点）
@@ -87,11 +87,11 @@ apps/desktop/
 | `sim_wifi_control` | `{ req: WifiControlRequest }` → `WifiControlResponse` | 虚拟 Wi-Fi 状态 | 管理 QEMU 会话虚拟 AP、弱网延迟及 `127.0.0.1` 端口转发 |
 | `sim_qemu_status` | `{}` → `QemuRuntimeStatus` | 运行时状态 | 查询 `qemu-system-xtensa` / `riscv32` 探测与安装路径 |
 | `sim_qemu_manifest` | `{ arch?: String }` → `QemuDownloadManifest` | 下载清单 | 按架构（`xtensa` / `riscv32`）与宿主机平台返回官方 QEMU 下载元数据 |
-| `sim_qemu_download` | `{ arch?: String }` → `QemuRuntimeStatus` | 安装后状态 | 流式下载并校验 SHA-256，推送 `pulse51://qemu-download-progress` |
+| `sim_qemu_download` | `{ arch?: String }` → `QemuRuntimeStatus` | 安装后状态 | 流式下载并校验 SHA-256，推送 `pulse://qemu-download-progress` |
 | `sim_qemu_download_cancel` | `{}` → 空 | — | 取消正在进行的 QEMU 下载任务 |
 | `sim_set_qemu_path` | `{ path: String }` → `QemuRuntimeStatus` | 更新后状态 | 手动指定并校验支持 ESP 机型的 QEMU 可执行路径 |
 | `sim_compile_and_load_c` | `{ cPath }` → `CompileResult` | 编译结果（含输出路径、`cdbLoaded`、`toolchain`、编译器 `log`） | 按当前激活 MCU 架构调用 `sdcc`（8051）/ `arm-none-eabi-gcc`（STM32）/ `riscv32-gcc`（ESP32-C3）编译 `.c` 并自动加载 `.ihx+.cdb` 或 `.elf`（含 DWARF 调试映射） |
-| `sim_save_and_compile_c` | `{ fileName, content, filePath }` → `CompileResult` | 编译结果（含编译器 `log` 与 `toolchain`） | 将内置编辑器中的 C 源码写盘（未传 `filePath` 时安全写入临时 `pulse51-scratch` 目录）并立即调用当前架构编译器编译加载 |
+| `sim_save_and_compile_c` | `{ fileName, content, filePath }` → `CompileResult` | 编译结果（含编译器 `log` 与 `toolchain`） | 将内置编辑器中的 C 源码写盘（未传 `filePath` 时安全写入临时 `pulse-scratch` 目录）并立即调用当前架构编译器编译加载 |
 | `sim_detect_toolchains` | `{}` → `Vec<ToolchainInfoDto>` | 各架构编译器可用性与版本 | 探测宿主机 `sdcc`、`arm-none-eabi-gcc` 与 `riscv32-esp-elf-gcc` / `riscv32-unknown-elf-gcc` 安装状态 |
 | `sim_gdb_server_start` | `{ port?: u16 }` → `GdbServerStatusDto` | 服务地址、端口与架构 | 在 `127.0.0.1` 启动本地 GDB RSP Server（默认 `3333`，支持 8051 / STM32 / ESP32-C3） |
 | `sim_gdb_server_stop` | `{}` → `GdbServerStatusDto` | 停服后的状态 | 停止本地 GDB RSP Server |
@@ -109,7 +109,7 @@ apps/desktop/
 
 - 编译器（SDCC）重新生成 `.hex` 时，通过原子重命名写入文件，`notify` 捕获 `Modify` / `Create` 事件（同时匹配规范化完整路径与文件名兜底，兼容符号链接差异）。
 - 加入 **150ms 防抖**，避免编译器连续写盘触发多次重载。
-- 文件落盘后轻微等待 30ms，再重新 `load_hex`，并向前端发送 Tauri 事件 `pulse51://hex-reloaded`，携带 `{ path, bytes }`。
+- 文件落盘后轻微等待 30ms，再重新 `load_hex`，并向前端发送 Tauri 事件 `pulse://hex-reloaded`，携带 `{ path, bytes }`。
 - 前端收到事件后，若处于暂停状态则立即拉取一帧复位快照刷新 UI。
 
 ## 3. 前后端通信
@@ -158,7 +158,7 @@ apps/desktop/
 
 ### 4.1 界面操作
 
-1. 点击工具栏 **⚙ 编译 .c** 按钮或直接把 `.c` 文件拖进桌面窗口，桌面后端自动调用 `sdcc -mmcs51 --debug` 编译到源文件同目录的 `.pulse51-build/` 并载入 `.ihx` 与 `.cdb`；`sdcc` 输出显示在底部抽屉的 **编译输出** 标签中（标签圆点：琥珀色表示有警告，红色表示失败）。编译失败时抽屉会自动展开并切换到该标签，可用“清除”按钮清空日志。
+1. 点击工具栏 **⚙ 编译 .c** 按钮或直接把 `.c` 文件拖进桌面窗口，桌面后端自动调用 `sdcc -mmcs51 --debug` 编译到源文件同目录的 `.pulse-build/` 并载入 `.ihx` 与 `.cdb`；`sdcc` 输出显示在底部抽屉的 **编译输出** 标签中（标签圆点：琥珀色表示有警告，红色表示失败）。编译失败时抽屉会自动展开并切换到该标签，可用“清除”按钮清空日志。
 2. 右侧 **源码/Watch** 标签页支持多文件页签、可设断点行指示、点击行号设源码断点、Step Into/Over/Out 与全局 Watch。
 3. 工具栏 / 快捷键：
 
@@ -188,11 +188,11 @@ pnpm dev:desktop
 ./scripts/package.sh desktop --bin-only
 # 或直接使用 pnpm：
 pnpm build:desktop
-# 等价于：pnpm --filter @pulse51/desktop tauri build
+# 等价于：pnpm --filter @pulse/desktop tauri build
 
 # 若手动分步构建，须先构建前端并显式启用 custom-protocol（否则会以 dev 模式连接 http://localhost:5173）
-pnpm --filter @pulse51/desktop build
-cargo build --release -p pulse51-desktop --features custom-protocol
+pnpm --filter @pulse/desktop build
+cargo build --release -p pulse-desktop --features custom-protocol
 ```
 
 桌面端构建**不需要**先执行 `pnpm build:wasm`。
@@ -216,9 +216,9 @@ cargo build --release -p pulse51-desktop --features custom-protocol
 
 ```json
 {
-  "productName": "Pulse51",
+  "productName": "Pulse",
   "version": "0.1.0",
-  "identifier": "com.pulse51.desktop",
+  "identifier": "com.pulse.desktop",
   "build": {
     "beforeDevCommand": "pnpm dev",
     "beforeBuildCommand": "pnpm build",
@@ -228,7 +228,7 @@ cargo build --release -p pulse51-desktop --features custom-protocol
   "app": {
     "windows": [
       {
-        "title": "Pulse51 多架构 MCU 仿真器",
+        "title": "Pulse 多架构 MCU 仿真器",
         "width": 1280,
         "height": 840,
         "minWidth": 960,
@@ -246,7 +246,7 @@ cargo build --release -p pulse51-desktop --features custom-protocol
     "targets": "all",
     "category": "DeveloperTool",
     "shortDescription": "Multi-architecture MCU simulator (8051, STM32, ESP32)",
-    "longDescription": "Pulse51 is a cycle-accurate multi-architecture MCU simulator with virtual peripherals, source-level debugging, built-in C compilation, and GDB RSP server support.",
+    "longDescription": "Pulse is a cycle-accurate multi-architecture MCU simulator with virtual peripherals, source-level debugging, built-in C compilation, and GDB RSP server support.",
     "icon": [
       "icons/32x32.png",
       "icons/64x64.png",
@@ -262,13 +262,13 @@ cargo build --release -p pulse51-desktop --features custom-protocol
 
 - `frontendDist: "../dist"`：指向 `apps/desktop/dist`，即 `apps/desktop/vite.config.ts` 的构建输出目录。
 - `beforeDevCommand: "pnpm dev"`：开发时先启动 Vite dev server。
-- `bundle`：启用安装包打包（`./scripts/package.sh desktop` 默认执行 `tauri build` 生成当前平台安装包；加 `--bin-only` 可仅构建 `custom-protocol` 独立二进制 `target/release/pulse51-desktop`）。
+- `bundle`：启用安装包打包（`./scripts/package.sh desktop` 默认执行 `tauri build` 生成当前平台安装包；加 `--bin-only` 可仅构建 `custom-protocol` 独立二进制 `target/release/pulse-desktop`）。
 
 ### `Cargo.toml` 依赖
 
 | 依赖 | 用途 |
 |------|------|
-| `pulse51-core` | 核心仿真器门面与 20 款 MCU 注册表 |
+| `pulse-sim` | 核心仿真器门面与 20 款 MCU 注册表 |
 | `pulse-qemu-bridge` | 桌面端 Espressif QEMU 进程/QMP/GDB/SLiRP/下载管理 |
 | `tauri` (v2) | Tauri 框架（含 `custom-protocol` 生产内嵌特性） |
 | `tauri-plugin-dialog` | 系统原生文件选择对话框 |
@@ -281,7 +281,7 @@ cargo build --release -p pulse51-desktop --features custom-protocol
 | 决策 | 理由 |
 |------|------|
 | 前端代码与 Web 端完全共享 | 减少重复维护，虚拟外设、画布渲染、协议解码一致 |
-| 后端用原生 Rust 而非 WASM | 桌面端无需 WASM 编译步骤，启动更快，可直接调用 `pulse51-core` |
+| 后端用原生 Rust 而非 WASM | 桌面端无需 WASM 编译步骤，启动更快，可直接调用 `pulse-sim` |
 | `Arc<Mutex<SimInner>>` | Tauri 命令可能并发调用，Mutex 保证仿真器状态一致性 |
 | 二进制帧而非 JSON 序列化 | 与 Web 端共用同一 Wire 布局，零 JSON 开销 |
 | `notify` 监听固件目录 | 适配 SDCC 等编译器原子重命名写入，实现编译后自动刷新仿真器 |
@@ -294,7 +294,7 @@ cargo build --release -p pulse51-desktop --features custom-protocol
 - **`sim_load_firmware` / `sim_load_firmware_bytes`**：统一支持 `.hex` / `.ihx` / `.elf` / `.bin` / `esp-flash`，切换型号并广播 `pulse://session-meta` 事件。
 - **`sim_wifi_control`**：仅在 `engine="qemu"` 会话生效，管理虚拟 AP（`configure_ap`）、断网/弱网延迟（`toggle_link`）及 `127.0.0.1` 回环端口转发（`add_hostfwd` / `remove_hostfwd`），AP 密码仅存于内存、严禁明文落盘。
 - **`sim_qemu_status` / `sim_set_qemu_path`**：通过带 `(len, mtime)` 缓存的 `-machine help` 探测（含 Tauri `app_data_dir/runtimes/qemu/bin` 托管目录）或手动绑定支持 `esp32` / `esp32c3` 的 Espressif 定制版 `qemu-system-xtensa` / `qemu-system-riscv32`（拒绝不含 ESP 机型的上游 QEMU），并在 Tauri `RunEvent::Exit` 时清理全部 QEMU 进程组。桌面端芯片选择弹窗（`McuPickerModal`）与 Wi-Fi 面板均会按当前架构提示状态并引导一键下载。
-- **`sim_qemu_manifest` / `sim_qemu_download` / `sim_qemu_download_cancel`**：支持可选 `arch` 参数（`xtensa` / `riscv32`）提供按目标架构与当前 OS/CPU 匹配的官方 Espressif QEMU 下载清单，通过 `curl` + `tar` 零新增依赖流式下载、校验归档 SHA-256 与路径安全性（拒绝绝对路径及 `..`），合并安装以保留已安装的另一架构二进制，并通过 `pulse51://qemu-download-progress` 事件推送实时进度与取消支持。
+- **`sim_qemu_manifest` / `sim_qemu_download` / `sim_qemu_download_cancel`**：支持可选 `arch` 参数（`xtensa` / `riscv32`）提供按目标架构与当前 OS/CPU 匹配的官方 Espressif QEMU 下载清单，通过 `curl` + `tar` 零新增依赖流式下载、校验归档 SHA-256 与路径安全性（拒绝绝对路径及 `..`），合并安装以保留已安装的另一架构二进制，并通过 `pulse://qemu-download-progress` 事件推送实时进度与取消支持。
 
 ## 9. 相关文档
 

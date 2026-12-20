@@ -1,6 +1,6 @@
-use pulse51_core::disasm::disasm_at;
-use pulse51_core::memory::{ACC, B, DPH, DPL, PSW, SP};
-use pulse51_core::Mcu;
+use pulse_sim::disasm::disasm_at;
+use pulse_sim::memory::{ACC, B, DPH, DPL, PSW, SP};
+use pulse_sim::Mcu;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TraceFrame {
@@ -36,8 +36,8 @@ impl TraceFrame {
     }
 }
 
-/// 运行 pulse51-core 并采集逐条指令轨迹；遇到 SJMP -2 (while(1)) 自动结束
-pub fn capture_pulse51(hex: &str, max_steps: usize) -> Result<(Mcu, Vec<TraceFrame>), String> {
+/// 运行 pulse-sim 并采集逐条指令轨迹；遇到 SJMP -2 (while(1)) 自动结束
+pub fn capture_pulse(hex: &str, max_steps: usize) -> Result<(Mcu, Vec<TraceFrame>), String> {
     let mut mcu = Mcu::new();
     mcu.load_hex(hex)
         .map_err(|e| format!("HEX 加载失败: {e:?}"))?;
@@ -67,7 +67,7 @@ fn fmt_psw_bits(psw: u8) -> String {
     )
 }
 
-/// 逐条比对 pulse51 与参考模拟器轨迹，遇到首个分歧立即打印完整上下文
+/// 逐条比对 pulse 与参考模拟器轨迹，遇到首个分歧立即打印完整上下文
 pub fn diff_traces(
     rom: &[u8; 65536],
     ours: &[TraceFrame],
@@ -92,7 +92,7 @@ pub fn diff_traces(
             let ins = disasm_at(rom, prev_pc);
             return Err(format!(
                 "差分失败 @ 第 {} 步 | 执行指令 {:04X}: {} {}\n\
-                 - 字段   | pulse51          | s51 (参考)\n\
+                 - 字段   | pulse            | s51 (参考)\n\
                  - PC     | {:04X}             | {:04X}\n\
                  - A / B  | {:02X} / {:02X}          | {:02X} / {:02X}\n\
                  - SP     | {:02X}               | {:02X}\n\

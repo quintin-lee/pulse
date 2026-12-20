@@ -1,13 +1,13 @@
 use std::collections::HashSet;
 
-use pulse51_core::disasm::disasm_at_for_profile;
-use pulse51_core::memory::{
+use pulse_sim::disasm::disasm_at_for_profile;
+use pulse_sim::memory::{
     AUXR, AUXR1, DPH, DPL, IE, P1, SBUF, SCON, T2CON, TCON, TH0, TH1, TH2, TL0, TL1, TL2, TMOD,
     WDT_CONTR_STC12, WDT_CONTR_STC89,
 };
-use pulse51_core::timers::{T2CON_TF2, T2CON_TR2, TCON_TR0, TCON_TR1};
-use pulse51_core::uart::SCON_TI;
-use pulse51_core::{
+use pulse_sim::timers::{T2CON_TF2, T2CON_TR2, TCON_TR0, TCON_TR1};
+use pulse_sim::uart::SCON_TI;
+use pulse_sim::{
     find_mcu_profile, profiles_json, ClockMode, EventKind, Mcu, Simulator, MCU_PROFILES,
 };
 
@@ -221,8 +221,8 @@ fn simulator_select_mcu_preserves_firmware_and_resets() {
 
 #[test]
 fn sim_session_trait_v2_raw_bin_and_pin_input() {
-    use pulse51_core::wire_v2::decode_wire_v2;
-    use pulse51_core::{FirmwareImage, PinLevel, SimSession};
+    use pulse_sim::wire_v2::decode_wire_v2;
+    use pulse_sim::{FirmwareImage, PinLevel, SimSession};
 
     let mut session: Box<dyn SimSession + Send> = Box::new(Simulator::new());
     // 0000: MOV A, #0x42 (74 42); 0002: SJMP -2 (80 FE)
@@ -248,8 +248,8 @@ fn sim_session_trait_v2_raw_bin_and_pin_input() {
 
 #[test]
 fn simulator_stm32f030_cross_arch_switch_and_wire_v2() {
-    use pulse51_core::wire_v2::{decode_wire_v2, TlvType};
-    use pulse51_core::{EventKind, FirmwareImage, McuArch};
+    use pulse_sim::wire_v2::{decode_wire_v2, TlvType};
+    use pulse_sim::{EventKind, FirmwareImage, McuArch};
 
     let mut sim = Simulator::new();
     let hex_8051 = ":0300000080FE007F\n:00000001FF\n";

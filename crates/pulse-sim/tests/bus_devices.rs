@@ -1,7 +1,7 @@
 //! 外部总线器件端到端测试：加载 SDCC 编译的示例固件（apps/web/src/examples/bin），
 //! 挂载 DS18B20 / AT24C02 / DS1302 后运行，校验串口输出与器件状态。
 
-use pulse51_core::Simulator;
+use pulse_sim::Simulator;
 
 const CYCLES_PER_SEC: u64 = 11_059_200 / 12;
 const FRAME: u64 = CYCLES_PER_SEC / 50; // 20ms

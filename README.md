@@ -1,17 +1,17 @@
-# Pulse51 — 多架构 MCU 循环准确仿真器
+# Pulse — 多架构 MCU 循环准确仿真器
 
 [![Rust](https://img.shields.io/badge/language-Rust-orange.svg)](https://www.rust-lang.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Tests](https://img.shields.io/badge/tests-275%20passed-brightgreen.svg)](.)
 
-Pulse51 是用 Rust 编写的 **核心零外部依赖**、**WASM/`no_std` 友好** 的多架构微控制器仿真平台，支持 **8051/STC**（14 款型号循环准确内核）、**STM32 ARM Cortex-M0/M3/M4F**（含 FPv4-SP 单精度 FPU 与 `FPCCR.LSPACT` 惰性压栈）、**ESP32-C3**（RV32IMC），以及桌面端通过 **Espressif QEMU 桥接** 运行的 **经典 ESP32 / ESP32-S3**（含 OpenETH + 虚拟 Wi-Fi）。提供 2D/3D 虚拟开发板、ELF32/DWARF 与 SDCC `.cdb` 源码级调试、调用栈与局部变量查看、本地 GDB RSP Server、32 位 SVD 外设寄存器视图及 `s51` 差分测试。
+Pulse 是用 Rust 编写的 **核心零外部依赖**、**WASM/`no_std` 友好** 的多架构微控制器仿真平台，支持 **8051/STC**（14 款型号循环准确内核）、**STM32 ARM Cortex-M0/M3/M4F**（含 FPv4-SP 单精度 FPU 与 `FPCCR.LSPACT` 惰性压栈）、**ESP32-C3**（RV32IMC），以及桌面端通过 **Espressif QEMU 桥接** 运行的 **经典 ESP32 / ESP32-S3**（含 OpenETH + 虚拟 Wi-Fi）。提供 2D/3D 虚拟开发板、ELF32/DWARF 与 SDCC `.cdb` 源码级调试、调用栈与局部变量查看、本地 GDB RSP Server、32 位 SVD 外设寄存器视图及 `s51` 差分测试。
 
 CI 工作流（`.github/workflows/ci.yml`）自动执行 Rust 测试/Clippy、Web TypeScript 构建与 SDCC + ucsim 差分测试。
 
 ## 项目结构
 
 ```
-Pulse51/
+Pulse/
 ├── crates/
 │   ├── pulse-core/         # 多架构公共抽象层 (McuCore / SimSession / Wire v2 / EventScheduler / I2C Bus)
 │   ├── pulse-mcs51/        # MCS-51 (8051/8052/STC89/STC90/STC12/STC15/STC8, 14 款型号) 循环准确内核
@@ -19,9 +19,9 @@ Pulse51/
 │   ├── pulse-riscv/        # RISC-V RV32IMC (ESP32-C3 + 最小 HAL 外设) 内核
 │   ├── pulse-debug/        # ELF32 / DWARF v2-v5 (.debug_line/.debug_info/.debug_abbrev) 与调用栈/局部变量
 │   ├── pulse-qemu-bridge/  # 桌面端 ESP32/ESP32-S3/ESP32-C3 QEMU、应用内下载引导与虚拟 Wi-Fi 桥接
-│   ├── pulse51-core/       # 统一 Simulator 门面与 20 款 MCU 档案注册表（零外部依赖）
-│   ├── pulse51-wasm/       # WASM 绑定层
-│   └── pulse51-cli/        # 多架构无头运行、ELF/HEX/BIN 反汇编、mcus 查询与 8051 差分测试工具
+│   ├── pulse-sim/       # 统一 Simulator 门面与 20 款 MCU 档案注册表（零外部依赖）
+│   ├── pulse-wasm/       # WASM 绑定层
+│   └── pulse-cli/        # 多架构无头运行、ELF/HEX/BIN 反汇编、mcus 查询与 8051 差分测试工具
 ├── apps/
 │   ├── desktop/src-tauri/  # Tauri v2 桌面应用后端（多工具链编译、热重载、GDB RSP、QEMU 托管与打包配置）
 │   └── web/                # Vite + Preact + TypeScript + Three.js 共享 Web/桌面前端
@@ -37,12 +37,12 @@ Pulse51/
 
 | 特性 | 说明 |
 |------|------|
-| **零外部依赖** | 核心仿真/调试 crate（`pulse-core` / `pulse-mcs51` / `pulse-arm-cm` / `pulse-riscv` / `pulse-debug` / `pulse51-core`）无外部依赖，WASM/`no_std` 友好 |
+| **零外部依赖** | 核心仿真/调试 crate（`pulse-core` / `pulse-mcs51` / `pulse-arm-cm` / `pulse-riscv` / `pulse-debug` / `pulse-sim`）无外部依赖，WASM/`no_std` 友好 |
 | **多架构 20 款芯片** | 内置 14 款 MCS-51（AT89/STC89/STC90/STC12/STC15/STC8）、3 款 STM32（F030/F103/F407）、ESP32-C3 及 QEMU 托管 ESP32/ESP32-S3 |
 | **循环准确 8051** | 255 条操作码 const generics 单态化、惰性定时器、4 级中断、8052 Timer 2、Timer 0 Mode 3、UART 全模式（64B RX FIFO）、看门狗与核心总线器件 |
 | **STM32 Cortex-M4F** | Thumb-1/Thumb-2、NVIC、`BASEPRI`/`BASEPRI_MAX`、FPv4-SP 单精度 FPU + `FPCCR.LSPACT` 惰性压栈、128KB SRAM + 64KB CCM RAM、GPIOA–I/EXTI/TIM/USART/I2C/SPI/ADC/DMA/IWDG |
 | **ESP32-C3 & QEMU Wi-Fi** | 纯 Rust RV32IMC（SYSTIMER/TIMG0/UART0/USB-JTAG/I2C0/SPI2/LEDC/ADC）浏览器直跑；桌面端支持 QEMU Xtensa/RISC-V 下载引导与虚拟 Wi-Fi/SLiRP NAT |
-| **多格式 CLI** | `pulse51-cli` 支持 `diff`（s51 差分）、`run`、`disasm`（含 ELF 函数标签与源码注释）与 `mcus`（筛选/JSON/详情） |
+| **多格式 CLI** | `pulse-cli` 支持 `diff`（s51 差分）、`run`、`disasm`（含 ELF 函数标签与源码注释）与 `mcus`（筛选/JSON/详情） |
 | **Wire v1 / v2 协议** | 8051 404B+8B（Wire v1）与多架构 32B+TLV+12B（Wire v2 `"P2"`）零 JSON 二进制帧，WASM 与 Tauri 共用解码 |
 | **源码调试与调用栈** | 解析 SDCC `.cdb` 与 ELF32/DWARF v2–v5，支持 PC↔C 源码双向定位、步入/步过/跳出、多架构 Call Stack 与局部变量查看 |
 | **GDB RSP 与 SVD 视图** | 桌面端内置本地 GDB RSP Server（支持 Z2–Z4 硬件观察点）与 32 位 SVD 外设位域无副作用面板 |
@@ -100,22 +100,22 @@ pnpm dev:web
 需要系统安装 `sdcc` 与 `s51`/`ucsim_51`：
 
 ```bash
-cargo run -p pulse51-cli -- diff tests/firmware/alu_stress.c 5000
+cargo run -p pulse-cli -- diff tests/firmware/alu_stress.c 5000
 ```
 
 ### 4. 无头运行、反汇编与型号查询（无需外部工具）
 
 ```bash
 # 列出或筛选内置 MCU 型号
-cargo run -p pulse51-cli -- mcus --arch arm-cm
+cargo run -p pulse-cli -- mcus --arch arm-cm
 
 # 运行已编译固件至 while(1)/B ./j .，打印 UART TX 与最终状态
-cargo run -p pulse51-cli -- run /path/to/fw.ihx --max-cycles 500000
-cargo run -p pulse51-cli -- run examples/firmware/stm32f407_explorer_demo.bin --mcu stm32f407zet6 --max-cycles 50000
+cargo run -p pulse-cli -- run /path/to/fw.ihx --max-cycles 500000
+cargo run -p pulse-cli -- run examples/firmware/stm32f407_explorer_demo.bin --mcu stm32f407zet6 --max-cycles 50000
 
 # 反汇编 ROM/Flash 内容（支持 .ihx / .elf / .bin）
-cargo run -p pulse51-cli -- disasm /path/to/fw.ihx 004E 32
-cargo run -p pulse51-cli -- disasm examples/firmware/stm32f407_explorer_demo.bin 08000008 16 --mcu stm32f407zet6
+cargo run -p pulse-cli -- disasm /path/to/fw.ihx 004E 32
+cargo run -p pulse-cli -- disasm examples/firmware/stm32f407_explorer_demo.bin 08000008 16 --mcu stm32f407zet6
 ```
 
 ### 5. Tauri 桌面应用
@@ -134,8 +134,8 @@ pnpm build:desktop
 如手动分步构建，须先构建前端再启用 `custom-protocol`（否则 Release 二进制仍会尝试连接 `localhost:5173`）：
 
 ```bash
-pnpm --filter @pulse51/desktop build
-cargo build --release -p pulse51-desktop --features custom-protocol
+pnpm --filter @pulse/desktop build
+cargo build --release -p pulse-desktop --features custom-protocol
 ```
 
 ## 文档索引
@@ -146,7 +146,7 @@ cargo build --release -p pulse51-desktop --features custom-protocol
 | [docs/opcodes.md](docs/opcodes.md) | 操作码分派表与指令编码 |
 | [docs/debug.md](docs/debug.md) | 多架构反汇编、SDCC `.cdb` / ELF32 DWARF、调用栈、GDB RSP 与 SVD |
 | [docs/wire.md](docs/wire.md) | 二进制帧协议（Wire v1 404B+8B 与 Wire v2 `"P2"`） |
-| [docs/cli.md](docs/cli.md) | `pulse51-cli` 差分测试 / 无头运行 / 反汇编 / `mcus` 查询 |
+| [docs/cli.md](docs/cli.md) | `pulse-cli` 差分测试 / 无头运行 / 反汇编 / `mcus` 查询 |
 | [docs/web.md](docs/web.md) | Web 前端集成、2D/3D 视图与虚拟外设 |
 | [docs/desktop.md](docs/desktop.md) | Tauri 桌面应用集成、多工具链编译与 QEMU 托管 |
 | [docs/examples.md](docs/examples.md) | 示例程序、内置固件库与多架构示例工程 |

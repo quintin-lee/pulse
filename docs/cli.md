@@ -1,6 +1,6 @@
-# Pulse51 CLI 工具
+# Pulse CLI 工具
 
-`pulse51-cli` 是 Pulse51 的命令行工具集，提供差分测试、多架构无头运行、多架构反汇编与内置型号查询四大子命令（管道下游提前关闭时如 `| head` 会自动识别 `BrokenPipe` 并以退出码 `0` 优雅退出）。
+`pulse-cli` 是 Pulse 的命令行工具集，提供差分测试、多架构无头运行、多架构反汇编与内置型号查询四大子命令（管道下游提前关闭时如 `| head` 会自动识别 `BrokenPipe` 并以退出码 `0` 优雅退出）。
 
 ## 1. 安装依赖
 
@@ -28,7 +28,7 @@ sudo pacman -S sdcc ucsim
 ## 3. diff — 差分测试
 
 ```bash
-cargo run -p pulse51-cli -- diff <firmware.c | firmware.ihx> [max_steps]
+cargo run -p pulse-cli -- diff <firmware.c | firmware.ihx> [max_steps]
 ```
 
 | 参数 | 说明 | 默认值 |
@@ -41,10 +41,10 @@ cargo run -p pulse51-cli -- diff <firmware.c | firmware.ihx> [max_steps]
 
 ```bash
 # 对 C 源码做差分测试（自动 sdcc 编译；或直接运行 ./scripts/diff-test.sh tests/firmware/alu_stress.c 5000）
-cargo run -p pulse51-cli -- diff tests/firmware/alu_stress.c 5000
+cargo run -p pulse-cli -- diff tests/firmware/alu_stress.c 5000
 
 # 对已编译的 .ihx 做差分测试
-cargo run -p pulse51-cli -- diff build/firmware.ihx 10000
+cargo run -p pulse-cli -- diff build/firmware.ihx 10000
 ```
 
 ### 输出示例
@@ -59,7 +59,7 @@ PASS: 1847 条指令寄存器与周期完全一致 (tests/firmware/alu_stress.ih
 
 ```
 差分失败 @ 第 12 步 | 执行指令 0004: ADD A, #10H
- - 字段   | pulse51          | s51 (参考)
+ - 字段   | pulse          | s51 (参考)
  - PC     | 0006             | 0006
  - A / B  | 00 / 00          | 0A / 00
  ...
@@ -69,7 +69,7 @@ PASS: 1847 条指令寄存器与周期完全一致 (tests/firmware/alu_stress.ih
 ## 4. run — 无头运行
 
 ```bash
-cargo run -p pulse51-cli -- run <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--max-cycles N] [--uart-rx "..."] [--base-addr HEX]
+cargo run -p pulse-cli -- run <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--max-cycles N] [--uart-rx "..."] [--base-addr HEX]
 ```
 
 | 参数 | 说明 | 默认值 |
@@ -93,16 +93,16 @@ cargo run -p pulse51-cli -- run <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--max-cy
 
 ```bash
 # 运行 8051 UART 固件，注入 2 字节 RX，限 50 万周期
-cargo run -p pulse51-cli -- run /tmp/uart_test.ihx --max-cycles 500000 --uart-rx "hi"
+cargo run -p pulse-cli -- run /tmp/uart_test.ihx --max-cycles 500000 --uart-rx "hi"
 
 # 运行 STM32F030 示例固件
-cargo run -p pulse51-cli -- run examples/firmware/stm32f030_blink_uart.bin --mcu stm32f030 --max-cycles 200000
+cargo run -p pulse-cli -- run examples/firmware/stm32f030_blink_uart.bin --mcu stm32f030 --max-cycles 200000
 
 # 运行 STM32F407ZET6 示例固件
-cargo run -p pulse51-cli -- run examples/firmware/stm32f407_explorer_demo.bin --mcu stm32f407zet6 --max-cycles 20000
+cargo run -p pulse-cli -- run examples/firmware/stm32f407_explorer_demo.bin --mcu stm32f407zet6 --max-cycles 20000
 
 # 运行 ESP32-C3 示例固件
-cargo run -p pulse51-cli -- run examples/firmware/esp32c3_oled_rgb_adc.bin --mcu esp32-c3 --max-cycles 200000
+cargo run -p pulse-cli -- run examples/firmware/esp32c3_oled_rgb_adc.bin --mcu esp32-c3 --max-cycles 200000
 ```
 
 ### 输出示例
@@ -127,7 +127,7 @@ Loaded 271 bytes, executed 50000 cycles in 0 ms
 ## 5. disasm — 反汇编
 
 ```bash
-cargo run -p pulse51-cli -- disasm <fw.ihx|fw.elf|fw.bin> [start_hex] [count] [--mcu ID] [--base-addr HEX]
+cargo run -p pulse-cli -- disasm <fw.ihx|fw.elf|fw.bin> [start_hex] [count] [--mcu ID] [--base-addr HEX]
 ```
 
 | 参数 | 说明 | 默认值 |
@@ -142,16 +142,16 @@ cargo run -p pulse51-cli -- disasm <fw.ihx|fw.elf|fw.bin> [start_hex] [count] [-
 
 ```bash
 # 从地址 0 反汇编 8051 固件 32 条指令
-cargo run -p pulse51-cli -- disasm /tmp/alu_test.ihx 0000 32
+cargo run -p pulse-cli -- disasm /tmp/alu_test.ihx 0000 32
 
 # 反汇编 STM32F103 Thumb/Thumb-2 固件
-cargo run -p pulse51-cli -- disasm examples/firmware/stm32f103_bluepill_oled_pwm.bin 08000008 16 --mcu stm32f103c8t6
+cargo run -p pulse-cli -- disasm examples/firmware/stm32f103_bluepill_oled_pwm.bin 08000008 16 --mcu stm32f103c8t6
 
 # 反汇编 STM32F407 Cortex-M4F 固件（含 FPv4-SP 与 Thumb-2）
-cargo run -p pulse51-cli -- disasm examples/firmware/stm32f407_explorer_demo.bin 08000008 24 --mcu stm32f407zet6
+cargo run -p pulse-cli -- disasm examples/firmware/stm32f407_explorer_demo.bin 08000008 24 --mcu stm32f407zet6
 
 # 从默认入口 PC 反汇编 ESP32-C3 RV32IMC 固件（加载 .elf 时自动标注 <func>: 标签与 ; file:line 源码注释）
-cargo run -p pulse51-cli -- disasm examples/firmware/esp32c3_oled_rgb_adc.bin --mcu esp32-c3
+cargo run -p pulse-cli -- disasm examples/firmware/esp32c3_oled_rgb_adc.bin --mcu esp32-c3
 ```
 
 ### 输出示例
@@ -168,7 +168,7 @@ Instruction at 0000: LJMP 004EH
 ## 6. mcus — 查询内置 MCU 型号
 
 ```bash
-cargo run -p pulse51-cli -- mcus [ID] [--arch ARCH] [--engine ENGINE] [--json]
+cargo run -p pulse-cli -- mcus [ID] [--arch ARCH] [--engine ENGINE] [--json]
 ```
 
 | 参数 | 说明 |
@@ -180,13 +180,13 @@ cargo run -p pulse51-cli -- mcus [ID] [--arch ARCH] [--engine ENGINE] [--json]
 
 ```bash
 # 查看全部 20 款内置芯片摘要表
-cargo run -p pulse51-cli -- mcus
+cargo run -p pulse-cli -- mcus
 
 # 按架构筛选并输出 JSON
-cargo run -p pulse51-cli -- mcus --arch arm-cm --json
+cargo run -p pulse-cli -- mcus --arch arm-cm --json
 
 # 查看单个型号详情
-cargo run -p pulse51-cli -- mcus stm32f407zet6
+cargo run -p pulse-cli -- mcus stm32f407zet6
 ```
 
 ## 7. 工作原理
@@ -195,7 +195,7 @@ cargo run -p pulse51-cli -- mcus stm32f407zet6
 
 对 `.c` 输入调用 `sdcc -mmcs51 --model-small -o <out>.ihx <file>.c`，生成 Intel HEX 格式固件。
 
-### 6.2 脉冲仿真器轨迹采集 (`trace.rs::capture_pulse51`)
+### 6.2 脉冲仿真器轨迹采集 (`trace.rs::capture_pulse`)
 
 1. `Mcu::new()` 创建仿真器，`load_hex()` 加载 HEX 固件到 ROM。
 2. 逐条 `step()` 执行指令，每条后记录 `TraceFrame`（PC、A、B、PSW、SP、DPTR、R0–R7、累计周期）。
@@ -232,7 +232,7 @@ PSW 位布局：`CY=bit7, AC=bit6, F0=bit5, RS=bit4-3 (RS1=bit4, RS0=bit3), OV=b
 
 ## 9. Intel HEX 加载器
 
-`pulse51-core::loader` 支持标准 Intel HEX 格式，包括：
+`pulse-sim::loader` 支持标准 Intel HEX 格式，包括：
 
 - **Type 00**：数据记录（标准 16 位地址）
 - **Type 01**：EOF 记录

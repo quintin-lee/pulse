@@ -1,6 +1,6 @@
-# Pulse51 二进制帧协议 (Wire Protocol)
+# Pulse 二进制帧协议 (Wire Protocol)
 
-Pulse51 使用 **零 JSON** 的二进制帧协议在仿真器后端与 WASM / Tauri 前端之间传输状态。8051 内核沿用兼容的 **Wire v1**（404 字节快照 + 8 字节事件流）；32 位多架构内核与 QEMU 会话采用自描述的 **Wire v2（`"P2"`）**（32 字节公共头 + TLV 可变段 + 12 字节 `EventV2` 流），WASM 可通过 `Transferable ArrayBuffer` 零拷贝传输。
+Pulse 使用 **零 JSON** 的二进制帧协议在仿真器后端与 WASM / Tauri 前端之间传输状态。8051 内核沿用兼容的 **Wire v1**（404 字节快照 + 8 字节事件流）；32 位多架构内核与 QEMU 会话采用自描述的 **Wire v2（`"P2"`）**（32 字节公共头 + TLV 可变段 + 12 字节 `EventV2` 流），WASM 可通过 `Transferable ArrayBuffer` 零拷贝传输。
 
 ## 1. Wire v1 帧总览（8051）
 
@@ -95,7 +95,7 @@ Pulse51 使用 **零 JSON** 的二进制帧协议在仿真器后端与 WASM / Ta
 5. 写入完整 `iram[256]` 和 `sfr[128]`。
 6. 遍历事件环形缓冲区，每条写入 8 字节：`cycle_offset`(LE) + `kind` + `port` + `value` + `0`。
 
-WASM 绑定（`crates/pulse51-wasm/src/lib.rs`）：
+WASM 绑定（`crates/pulse-wasm/src/lib.rs`）：
 
 - `take_frame()` → 按当前激活内核返回 Wire v1（8051）或 Wire v2（32 位架构）合并帧。
 - `take_frame_v2()` → 显式按 Wire v2 格式返回当前帧。

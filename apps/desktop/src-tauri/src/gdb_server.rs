@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use pulse51_core::wire_v2::{decode_wire_v2, TlvType};
-use pulse51_core::{McuArch, RuntimeEngine, WatchpointKind};
+use pulse_sim::wire_v2::{decode_wire_v2, TlvType};
+use pulse_sim::{McuArch, RuntimeEngine, WatchpointKind};
 use serde::Serialize;
 
 use crate::SimInner;
@@ -594,7 +594,7 @@ fn parse_watchpoint_packet(cmd: &str) -> Option<(WatchpointKind, bool, &str)> {
 mod tests {
     use super::*;
     use crate::{ActiveSession, SimInner};
-    use pulse51_core::{FirmwareImage, Simulator};
+    use pulse_sim::{FirmwareImage, Simulator};
     use std::path::PathBuf;
 
     fn send_and_read_rsp(stream: &mut TcpStream, cmd: &str) -> String {

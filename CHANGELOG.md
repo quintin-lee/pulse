@@ -1,20 +1,21 @@
-# Pulse51 变更日志
+# Pulse 变更日志
 
-本文档记录了 Pulse51 项目的所有显著变更。
+本文档记录了 Pulse 项目的所有显著变更。
 
 ## [Unreleased]
 
 ### 功能（多架构、外设与调试平台）
+- **rename**: 将项目品牌、crate 与包名从 `Pulse51`/`pulse51` 统一重命名为 `Pulse`/`pulse`（`pulse51-core` → `pulse-sim`、`pulse51-wasm` → `pulse-wasm`、`pulse51-cli` → `pulse-cli`、`pulse51-desktop` → `pulse-desktop`、`@pulse51/*` → `@pulse/*`、`com.pulse.desktop`）
 - **multi-arch**: 拆分 `pulse-core` / `pulse-mcs51` / `pulse-arm-cm` / `pulse-riscv` / `pulse-debug` / `pulse-qemu-bridge` 工作空间，内置 20 款 MCU 型号（14 款 MCS-51 含 8 款新增 STC 型号、3 款 STM32、ESP32-C3 与 QEMU 托管 ESP32/ESP32-S3），升级 `McuCore`/`SimSession` 与 **Wire v2 (`"P2"`)** 自描述二进制协议
 - **arm-cm**: 实现 Cortex-M0 (`stm32f030`)、Cortex-M3 (`stm32f103c8t6`) 与 Cortex-M4F (`stm32f407zet6`，512KB Flash / 128KB SRAM / 64KB CCM RAM / GPIOA–I / `BASEPRI` / FPv4-SP 单精度 FPU + `FPCCR.LSPACT` 惰性压栈与 `FPDSCR` 传播），支持 EXTI/ADC1/SPI1/DMA1/IWDG/I2C1 与 Thumb-2 移位/扩展/双字访存/位域指令与反汇编
 - **riscv**: 实现 ESP32-C3 RV32IMC、INTC、SYSTIMER、TIMG0、GPIO Matrix、UART0、USB-Serial-JTAG、I2C0、SPI2 (`GPSPI2`)、LEDC PWM 与 ADC，并共享 32 位 I2C 从机总线（`AT24C02` / `LM75`）与数据观察点
 - **debug**: 新增 ELF32 与 DWARF v2–v5（`.debug_line` / `.debug_info` / `.debug_abbrev` / `.debug_line_str` / `.debug_str`）解析、多架构 Call Stack 回溯与 SDCC/DWARF 局部变量实时查看、桌面端本地 GDB RSP Server（支持 Z2–Z4 观察点）及 32 位 SVD 外设位域无副作用面板
 - **qemu-bridge & desktop**: 集成 Espressif QEMU（Xtensa LX6/LX7 与 RISC-V32）、OpenETH + SLiRP NAT 与 `pulse_wifi_shim` 虚拟 Wi-Fi 控制，新增按架构探测与 SHA-256 校验的应用内下载引导（含进度/取消）、`sdcc`/`arm-none-eabi-gcc`（含 F4 硬浮点标志）/`riscv32-*-gcc` 在线编译，以及 Tauri v2 安装包 `bundle` 配置与应用图标
 - **web/examples**: 新增基于 Three.js 按需懒加载的 3D 开发板视图、支持全部 20 类外设的可视化板卡编辑器（含 `oled-ssd1306`/`ws2812-strip`/`adc-pot`）、14 套预设板卡、按架构提示 QEMU 状态的芯片选择弹窗、23 个按需懒加载示例固件（含 `uCos/8051` 与 `stm32f407-explorer-demo`）以及独立 `examples/stm32f407/` 裸机工程
-- **cli**: `pulse51-cli` 支持多架构 `.elf`/`.bin`/`.ihx`/`.c` 无头 `run`、`disasm`（含 ELF 函数标签与源码行注释）及 `mcus`（支持 `--arch`/`--engine`/`--json` 与详情视图）
+- **cli**: `pulse-cli` 支持多架构 `.elf`/`.bin`/`.ihx`/`.c` 无头 `run`、`disasm`（含 ELF 函数标签与源码行注释）及 `mcus`（支持 `--arch`/`--engine`/`--json` 与详情视图）
 
 ### 修复
-- **arm-cm / riscv / debug / web**: 修复 `WFI` 在被屏蔽挂起中断上的唤醒、32 位 `Watch` 空间分类与总线读、SDCC 寄存器局部变量去重、`uart_echo_keypad` / `ucos8051` 串口 IRQ 风暴与 LCD DDRAM 寻址、`pulse51-cli` 管道退出 `BrokenPipe`，以及 QEMU Xtensa/RISC-V GDB 寄存器包布局
+- **arm-cm / riscv / debug / web**: 修复 `WFI` 在被屏蔽挂起中断上的唤醒、32 位 `Watch` 空间分类与总线读、SDCC 寄存器局部变量去重、`uart_echo_keypad` / `ucos8051` 串口 IRQ 风暴与 LCD DDRAM 寻址、`pulse-cli` 管道退出 `BrokenPipe`，以及 QEMU Xtensa/RISC-V GDB 寄存器包布局
 
 ### 性能与工程化
 - **web**: 示例固件切换为 `import.meta.glob` 按需懒加载，Three.js 拆分为独立异步 chunk，降低首屏体积
@@ -65,7 +66,7 @@
 - 补全缺失的参考文档：
   - `docs/debug.md`：反汇编器、SDCC `.cdb` 源码级调试（步入/步过/跳出）
   - `docs/wire.md`：二进制帧协议（404B 快照 + 8B 事件）
-  - `docs/cli.md`：`pulse51-cli` s51 逐指令差分测试工具
+  - `docs/cli.md`：`pulse-cli` s51 逐指令差分测试工具
   - `docs/web.md`：Web 前端集成与虚拟外设（矩阵键盘、逻辑分析仪等）
   - `docs/desktop.md`：Tauri 桌面应用集成（`.hex` 热重载、源码级调试命令）
 

@@ -1,10 +1,10 @@
 export const STORAGE_KEYS = {
-  rightRatio: "pulse51.layout.rightRatio",
-  bottomRatio: "pulse51.layout.bottomRatio",
-  bottomCollapsed: "pulse51.layout.bottomCollapsed",
-  boardZoom: "pulse51.layout.boardZoom",
-  viewMode: "pulse51.layout.viewMode",
-  speed: "pulse51.sim.speed",
+  rightRatio: "pulse.layout.rightRatio",
+  bottomRatio: "pulse.layout.bottomRatio",
+  bottomCollapsed: "pulse.layout.bottomCollapsed",
+  boardZoom: "pulse.layout.boardZoom",
+  viewMode: "pulse.layout.viewMode",
+  speed: "pulse.sim.speed",
 } as const;
 
 /** 分栏按窗口比例自适应；像素级下限由 CSS min/max 兜底 */

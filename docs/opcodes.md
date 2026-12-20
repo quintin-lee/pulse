@@ -1,8 +1,8 @@
-# Pulse51 操作码分派表文档
+# Pulse 操作码分派表文档
 
 ## 1. 总览
 
-Pulse51 的 255 条 8051 操作码使用 **const generics + `macro_rules!`** 实现，无需 `paste` 宏。每条指令编译为单态化函数 `op_XXX::<ALU_OP, N>`，LLVM 在编译期消除所有 `match OP` 分支，性能等同于手写 255 个独立函数。
+Pulse 的 255 条 8051 操作码使用 **const generics + `macro_rules!`** 实现，无需 `paste` 宏。每条指令编译为单态化函数 `op_XXX::<ALU_OP, N>`，LLVM 在编译期消除所有 `match OP` 分支，性能等同于手写 255 个独立函数。
 
 ## 2. 绑定宏
 

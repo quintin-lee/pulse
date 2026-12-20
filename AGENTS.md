@@ -1,10 +1,10 @@
-# Pulse51 AGENTS.md
+# Pulse AGENTS.md
 
-Pulse51 是 Rust 编写的**核心零外部依赖**、**WASM/`no_std` 友好**的多架构微控制器仿真平台（8051/STC、STM32 Cortex-M0/M3/M4F、ESP32-C3 RV32IMC 及桌面端 QEMU ESP32/S3）。
+Pulse 是 Rust 编写的**核心零外部依赖**、**WASM/`no_std` 友好**的多架构微控制器仿真平台（8051/STC、STM32 Cortex-M0/M3/M4F、ESP32-C3 RV32IMC 及桌面端 QEMU ESP32/S3）。
 
 ## 工作区结构
 
-- **Rust**: `crates/pulse-core`（多架构公共抽象）、`crates/pulse-mcs51`（8051/8052/STC89/90/12/15/8 内核）、`crates/pulse-arm-cm`（STM32 Cortex-M0/M3/M4F，含 FPv4-SP FPU + LSPACT）、`crates/pulse-riscv`（ESP32-C3 RV32IMC）、`crates/pulse-debug`（ELF/DWARF 与调用栈/局部变量）、`crates/pulse-qemu-bridge`（QEMU 桥接与下载管理）、`crates/pulse51-core`（统一门面）、`crates/pulse51-wasm`（WASM 绑定）、`crates/pulse51-cli`（多架构 CLI 与差分测试）、`apps/desktop/src-tauri`（Tauri v2 后端）
+- **Rust**: `crates/pulse-core`（多架构公共抽象）、`crates/pulse-mcs51`（8051/8052/STC89/90/12/15/8 内核）、`crates/pulse-arm-cm`（STM32 Cortex-M0/M3/M4F，含 FPv4-SP FPU + LSPACT）、`crates/pulse-riscv`（ESP32-C3 RV32IMC）、`crates/pulse-debug`（ELF/DWARF 与调用栈/局部变量）、`crates/pulse-qemu-bridge`（QEMU 桥接与下载管理）、`crates/pulse-sim`（统一门面）、`crates/pulse-wasm`（WASM 绑定）、`crates/pulse-cli`（多架构 CLI 与差分测试）、`apps/desktop/src-tauri`（Tauri v2 后端）
 - **pnpm**: `apps/web`（Vite + Preact + TS + Vitest）、`apps/desktop`
 - **其他**: `tests/firmware/`（SDCC C 验证用例）、`examples/`（多架构示例固件）、`docs/`（项目文档）
 
@@ -12,17 +12,17 @@ Pulse51 是 Rust 编写的**核心零外部依赖**、**WASM/`no_std` 友好**�
 
 ```bash
 cargo check                                                       # Rust 工作空间检查
-cargo test -p pulse51-core                                        # 核心库单元测试
+cargo test -p pulse-sim                                        # 核心库单元测试
 pnpm test:web                                                     # Web 前端 Vitest 单元测试
 pnpm build:wasm                                                   # 构建 WASM 至 apps/web/src/wasm/（需 wasm32-unknown-unknown）
-pnpm dev:web                                                      # Web 开发；生产构建：pnpm --filter @pulse51/web build
-pnpm dev:desktop                                                  # Tauri 桌面开发；生产打包：pnpm build:desktop（手动 cargo build --release -p pulse51-desktop --features custom-protocol 前须先执行 pnpm --filter @pulse51/desktop build）
-cargo run -p pulse51-cli -- diff tests/firmware/alu_stress.c 5000 # 差分测试（需 sdcc + s51/ucsim_51）
+pnpm dev:web                                                      # Web 开发；生产构建：pnpm --filter @pulse/web build
+pnpm dev:desktop                                                  # Tauri 桌面开发；生产打包：pnpm build:desktop（手动 cargo build --release -p pulse-desktop --features custom-protocol 前须先执行 pnpm --filter @pulse/desktop build）
+cargo run -p pulse-cli -- diff tests/firmware/alu_stress.c 5000 # 差分测试（需 sdcc + s51/ucsim_51）
 ```
 
 ## 开发约定
 
-- **零依赖原则**：`crates/pulse51-core` 保持零外部依赖（`no_std`/WASM 友好）；新增依赖须谨慎并同步更新 `Cargo.toml` 注释。
+- **零依赖原则**：`crates/pulse-sim` 保持零外部依赖（`no_std`/WASM 友好）；新增依赖须谨慎并同步更新 `Cargo.toml` 注释。
 - **新增指令族**：遵循 `crates/pulse-mcs51/src/opcodes.rs` 的 `const generics` + `macro_rules!` 单态化模式（`bind_rn!`、`bind_ri!`、`bind_alu_family!`、`bind_page_ops!`），并在 `crates/pulse-mcs51/src/lib.rs` 的 `mod tests` 补充单元测试。
 - **测试固件**：`tests/firmware/` 下的 SDCC C 用例编译为 `.ihx`，须包含 `while(1)`（机器码 `80 FE`）作为自动停机信号。
 
@@ -59,8 +59,8 @@ cargo run -p pulse51-cli -- diff tests/firmware/alu_stress.c 5000 # 差分测试
 | `./scripts/test.sh [rust\|web\|all] [args...]` | 运行 Rust（支持 `-p <crate>`，不再强加 `--workspace`）或 Web Vitest 单元测试 |
 | `./scripts/build.sh [--debug\|--release] [cargo args...]` | 构建工作空间或指定 crate（默认 `--release`） |
 | `./scripts/format.sh [--check]` | `cargo fmt --all`（传 `--check` 仅检查不修改） |
-| `./scripts/wasm.sh [args...]` | 构建 `pulse51-wasm` 至 `apps/web/src/wasm/` |
-| `./scripts/diff-test.sh [file] [steps]` | `cargo run -p pulse51-cli -- diff <file> <steps>` |
+| `./scripts/wasm.sh [args...]` | 构建 `pulse-wasm` 至 `apps/web/src/wasm/` |
+| `./scripts/diff-test.sh [file] [steps]` | `cargo run -p pulse-cli -- diff <file> <steps>` |
 | `./scripts/package.sh [web\|desktop] [--bin-only\|<tauri build args>]` | 构建前端 / 桌面完整安装包或 `--bin-only` 发布二进制 |
 
 ### 低噪声模式与 Agent 工作流

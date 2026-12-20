@@ -1,4 +1,4 @@
-use pulse51_core::{debug_map::SourceStepMode, FirmwareImage, PinLevel, Simulator};
+use pulse_sim::{debug_map::SourceStepMode, FirmwareImage, PinLevel, Simulator};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]

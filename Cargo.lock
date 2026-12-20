@@ -2266,6 +2266,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pulse-cli"
+version = "0.1.0"
+dependencies = [
+ "pulse-sim",
+]
+
+[[package]]
 name = "pulse-core"
 version = "0.1.0"
 
@@ -2274,6 +2281,20 @@ name = "pulse-debug"
 version = "0.1.0"
 dependencies = [
  "pulse-core",
+]
+
+[[package]]
+name = "pulse-desktop"
+version = "0.1.0"
+dependencies = [
+ "notify",
+ "pulse-qemu-bridge",
+ "pulse-sim",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
 ]
 
 [[package]]
@@ -2302,14 +2323,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "pulse51-cli"
-version = "0.1.0"
-dependencies = [
- "pulse51-core",
-]
-
-[[package]]
-name = "pulse51-core"
+name = "pulse-sim"
 version = "0.1.0"
 dependencies = [
  "pulse-arm-cm",
@@ -2320,24 +2334,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "pulse51-desktop"
+name = "pulse-wasm"
 version = "0.1.0"
 dependencies = [
- "notify",
- "pulse-qemu-bridge",
- "pulse51-core",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "tauri-plugin-dialog",
-]
-
-[[package]]
-name = "pulse51-wasm"
-version = "0.1.0"
-dependencies = [
- "pulse51-core",
+ "pulse-sim",
  "wasm-bindgen",
 ]
 

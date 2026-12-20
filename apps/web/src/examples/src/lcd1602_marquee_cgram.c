@@ -74,7 +74,7 @@ void main(void) {
     /* 第一行：自定义图标 + 横幅 */
     lcd_cmd(0x80);
     lcd_write(1, 0); /* 心形 */
-    lcd_puts(" Pulse51 8051 IDE ");
+    lcd_puts("  Pulse 8051 IDE  ");
     lcd_write(1, 1); /* 音符 */
     lcd_puts(" CGRAM+Shift ");
     lcd_write(1, 3); /* 笑脸 */

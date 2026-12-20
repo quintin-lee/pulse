@@ -3,9 +3,9 @@
 //! Drives `Mcu::sync_timers()`, `Mcu::update_ext_interrupts()`,
 //! `Mcu::check_interrupts()`, and `Mcu::execute_reti()` directly.
 
-use pulse51_core::cpu::Mcu;
-use pulse51_core::memory::{ACC, IE, P3, PSW, PSW_CY, SBUF, SCON, TCON, TH1, TL1};
-use pulse51_core::timers::{TCON_TF0, TCON_TR0};
+use pulse_sim::cpu::Mcu;
+use pulse_sim::memory::{ACC, IE, P3, PSW, PSW_CY, SBUF, SCON, TCON, TH1, TL1};
+use pulse_sim::timers::{TCON_TF0, TCON_TR0};
 
 // ── Timer 0 overflow sets TF0 ─────────────────────────────────────────────
 

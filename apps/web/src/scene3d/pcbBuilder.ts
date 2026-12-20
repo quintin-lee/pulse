@@ -314,11 +314,11 @@ function createPcbSilkscreen(pcbW: number, pcbD: number, title: string): THREE.C
     ctx.stroke();
   }
 
-  // 板卡名与 Pulse51 丝印（置于底部边距空白区，避免被后方 DIP-40 芯片遮挡）
+  // 板卡名与 Pulse 丝印（置于底部边距空白区，避免被后方 DIP-40 芯片遮挡）
   ctx.fillStyle = "rgba(241, 245, 249, 0.78)";
   ctx.font = "bold 18px ui-monospace, monospace";
   ctx.textAlign = "left";
-  ctx.fillText(`PULSE51 · ${title}`, 48, h - 26, w * 0.62);
+  ctx.fillText(`PULSE · ${title}`, 48, h - 26, w * 0.62);
   ctx.textAlign = "right";
   ctx.font = "15px ui-monospace, monospace";
   ctx.fillStyle = "rgba(241, 245, 249, 0.45)";

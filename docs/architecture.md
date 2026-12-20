@@ -1,16 +1,16 @@
-# Pulse51 架构设计文档
+# Pulse 架构设计文档
 
 ## 1. 总览
 
-Pulse51 是一个用 Rust 编写的 **核心零外部依赖**、**WASM/`no_std` 友好** 的多架构微控制器循环准确仿真平台，采用 **双引擎分层架构**：
+Pulse 是一个用 Rust 编写的 **核心零外部依赖**、**WASM/`no_std` 友好** 的多架构微控制器循环准确仿真平台，采用 **双引擎分层架构**：
 
 ```
 ┌────────────────────────────────────────────────────────────────────┐
 │                    应用层 (WASM / Tauri / Web / CLI)                │
 ├────────────────────────────────────────────────────────────────────┤
-│              pulse51-wasm / pulse51-cli / apps/desktop             │
+│              pulse-wasm / pulse-cli / apps/desktop             │
 ├────────────────────────────────────────────────────────────────────┤
-│           pulse51-core (统一 Simulator 门面 & 20 款 MCU 注册表)       │
+│           pulse-sim (统一 Simulator 门面 & 20 款 MCU 注册表)       │
 ├──────────────┬───────────────┬──────────────┬───────────┬──────────┤
 │ pulse-mcs51  │ pulse-arm-cm  │ pulse-riscv  │pulse-debug│qemu-bridge│
 │(8051/STC 14款)│(Cortex-M0/3/4F)│(ESP32-C3 RV32)│(ELF/DWARF)│(ESP32/S3) │
@@ -23,21 +23,21 @@ Pulse51 是一个用 Rust 编写的 **核心零外部依赖**、**WASM/`no_std` 
 
 ### 2.1 `McuProfile` / `McuCore` / `Simulator` 与 `Mcu` (`arch.rs`, `machine.rs`, `mcu_profile.rs`, `cpu.rs`)
 
-Pulse51 通过三层解耦支持多 MCU 变体与多指令集架构扩展：
+Pulse 通过三层解耦支持多 MCU 变体与多指令集架构扩展：
 
-- **声明式型号注册表（`crates/pulse51-core/src/mcu_profile.rs` 汇总各内核静态表）**：静态注册表 `MCU_PROFILES` 作为前后端唯一事实来源（Single Source of Truth），描述芯片的架构（`McuArch`）、运行引擎（`RuntimeEngine`：`RustNative` / `Qemu`）、时钟分频（`ClockMode`：`12T`/`6T`/`1T`）、存储基址与容量（`flash_base` / `ram_base` / `rom_size` / `iram_size` / `xram_size` / `has_external_bus`）、硬件特性开关（`McuFeatures`）与扩展 SFR 表（`extra_sfrs`），并提供零外部依赖的 `to_json()` / `profiles_json()`。
+- **声明式型号注册表（`crates/pulse-sim/src/mcu_profile.rs` 汇总各内核静态表）**：静态注册表 `MCU_PROFILES` 作为前后端唯一事实来源（Single Source of Truth），描述芯片的架构（`McuArch`）、运行引擎（`RuntimeEngine`：`RustNative` / `Qemu`）、时钟分频（`ClockMode`：`12T`/`6T`/`1T`）、存储基址与容量（`flash_base` / `ram_base` / `rom_size` / `iram_size` / `xram_size` / `has_external_bus`）、硬件特性开关（`McuFeatures`）与扩展 SFR 表（`extra_sfrs`），并提供零外部依赖的 `to_json()` / `profiles_json()`。
   - 目前共内置 **20 款**型号：
     - **MCS-51（14 款，`pulse-mcs51`）**：`stc89c51rc`、`stc89c52rc`（12T，默认）、`stc89c52rc-6t`（6T）、`stc89c516rdp`、`stc90c516rdp`、`at89c51`、`at89c52`、`stc12c2052ad`（1T）、`stc12c5a60s2`（1T）、`stc15f2k60s2`（1T）、`stc8a8k64d4`（1T）、`stc8g1k08`（1T）、`stc8h8k64u`（1T）、`generic-8052`。
     - **ARM Cortex-M（3 款，`pulse-arm-cm`）**：`stm32f030`（Cortex-M0，48MHz）、`stm32f103c8t6`（Cortex-M3，72MHz）、`stm32f407zet6`（Cortex-M4F，168MHz，512KB Flash，128KB SRAM + 64KB CCM RAM）。
     - **RISC-V（1 款，`pulse-riscv`）**：`esp32-c3`（RV32IMC，160MHz）。
-    - **Xtensa QEMU（2 款，`pulse51-core` + `pulse-qemu-bridge`）**：`esp32-devkitc-v4`（LX6）、`esp32-s3-devkitc`（LX7）。
+    - **Xtensa QEMU（2 款，`pulse-sim` + `pulse-qemu-bridge`）**：`esp32-devkitc-v4`（LX6）、`esp32-s3-devkitc`（LX7）。
   - 兼容旧版别名（如 `"8051"` → `at89c51`、`"8052"` / `"stc89c52"` → `stc89c52rc`、`"stc15"` → `stc15f2k60s2`、`"bluepill"` → `stm32f103c8t6`、`"stm32f4"` → `stm32f407zet6`、`"mcs51"` → `generic-8052`）。
-- **架构无关抽象（`crates/pulse-core/src/machine.rs` 与 `crates/pulse51-core/src/machine.rs`）**：
+- **架构无关抽象（`crates/pulse-core/src/machine.rs` 与 `crates/pulse-sim/src/machine.rs`）**：
   - `McuCore`（32 位地址与寄存器抽象）与 `SimSession`（同时适配同步 Rust 内核与异步 QEMU 会话）收口了复位、统一 `FirmwareImage`（`.ihx`/`.elf`/`.bin`/`esp-flash`）加载、周期执行、源码单步、断点/观察点、引脚与键盘输入、UART 注入、内存/MMIO 读写、调用栈与局部变量读取、反汇编及 Wire v1/v2 帧打包。
-  - `Simulator` 门面持有 `Box<dyn McuCore + Send>` 及 `DebugMap`，使 `pulse51-wasm`、`pulse51-cli` 与 `apps/desktop/src-tauri` 彻底与具体 CPU 结构体解耦，并支持 `select_mcu(model_id)` 保留当前固件或总线器件热切换型号。
+  - `Simulator` 门面持有 `Box<dyn McuCore + Send>` 及 `DebugMap`，使 `pulse-wasm`、`pulse-cli` 与 `apps/desktop/src-tauri` 彻底与具体 CPU 结构体解耦，并支持 `select_mcu(model_id)` 保留当前固件或总线器件热切换型号。
 - **扩展新 MCU 指南**：
   - **新增同族衍生芯片**：仅需在对应内核的 `profiles.rs` 追加静态 `McuProfile` 并汇总进 `MCU_PROFILES`，无需改动 WASM / Tauri / 前端逻辑即可自动出现在界面选择弹窗与 CLI。
-  - **新增全新架构**：在 `McuArch` 增加枚举分支，为新核结构体实现 `McuCore` trait 并在 `pulse51-core` 注册实例化即可。
+  - **新增全新架构**：在 `McuArch` 增加枚举分支，为新核结构体实现 `McuCore` trait 并在 `pulse-sim` 注册实例化即可。
 
 ### 2.1.1 `Mcu` (`crates/pulse-mcs51/src/cpu.rs`)
 
@@ -216,9 +216,9 @@ pulse-core (零第三方依赖: McuCore / SimSession / Wire v2 / EventScheduler 
   ├── pulse-riscv (ESP32-C3 RV32IMC + 最小 HAL 外设，零外部依赖)
   ├── pulse-debug (ELF32 + DWARF v2–v5 .debug_line/.debug_info/.debug_abbrev + .symtab，零外部依赖)
   ├── pulse-qemu-bridge (桌面端 Espressif QEMU QMP/GDB/UART/OpenETH+SLiRP 桥接与下载托管)
-  └── pulse51-core (多架构门面与 20 款 MCU_PROFILES 注册表，零外部依赖)
-        ├── pulse51-wasm (wasm-bindgen 0.2)
-        ├── pulse51-cli (差分测试 / 多架构无头运行 / 反汇编 / mcus 查询)
+  └── pulse-sim (多架构门面与 20 款 MCU_PROFILES 注册表，零外部依赖)
+        ├── pulse-wasm (wasm-bindgen 0.2)
+        ├── pulse-cli (差分测试 / 多架构无头运行 / 反汇编 / mcus 查询)
         └── apps/desktop/src-tauri (tauri, notify, serde, pulse-qemu-bridge, gdb_server, toolchain)
               └── apps/web (Vite, Preact, TypeScript, Three.js 3D 视图, Vitest)
 ```
@@ -232,6 +232,6 @@ pulse-core (零第三方依赖: McuCore / SimSession / Wire v2 / EventScheduler 
   - ARM Cortex-M0/M3/M4F（Thumb-1/2、NVIC/`BASEPRI`/`WFI`、FPv4-SP 单精度 FPU + `FPCCR.LSPACT` 惰性压栈与 `FPDSCR`、SysTick、GPIOA–I/USART/TIM/I2C1/SPI1/ADC1/DMA1/IWDG）
   - RISC-V RV32IMC（ESP32-C3 ALU/M/C/CSR/SYSTIMER/TIMG0/GPIO/UART0/USB-JTAG/I2C0/SPI2/LEDC/ADC/WFI）
   - `pulse-debug` ELF/DWARF（`.debug_line` / `.debug_info` / 调用栈与局部变量）、`pulse-qemu-bridge`（SHA-256、Flash 合成、Mock QMP/GDB RSP、按架构探测与下载清单、虚拟 Wi-Fi 控制通道）
-  - 多架构集成校验：`crates/pulse51-core/tests/example_firmwares.rs` & `mcu_profiles.rs`、`crates/pulse51-cli/tests/cli_multi_arch.rs`
-- **差分测试**：`pulse51-cli diff` 与 `s51`/`ucsim_51` 逐指令比对寄存器与周期
+  - 多架构集成校验：`crates/pulse-sim/tests/example_firmwares.rs` & `mcu_profiles.rs`、`crates/pulse-cli/tests/cli_multi_arch.rs`
+- **差分测试**：`pulse-cli diff` 与 `s51`/`ucsim_51` 逐指令比对寄存器与周期
 - **低噪声脚本回归**：`./scripts/verify.sh` / `./scripts/test.sh all` / `./scripts/check.sh`（覆盖 `cargo fmt`/`clippy`/`test`、Web `tsc --noEmit` 与 Vitest，以及 Vite/Tauri 生产构建）

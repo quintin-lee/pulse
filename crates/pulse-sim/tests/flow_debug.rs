@@ -1,10 +1,10 @@
 //! Control-flow (LCALL/RET/AJMP/ACALL), jump-with-CC (CJNE/CC),
 //! and DebugMap source-step tests.
 
-use pulse51_core::cpu::Mcu;
-use pulse51_core::debug_map::{DebugMap, SourceStepMode};
-use pulse51_core::events::EventKind;
-use pulse51_core::memory::{PSW, SP};
+use pulse_sim::cpu::Mcu;
+use pulse_sim::debug_map::{DebugMap, SourceStepMode};
+use pulse_sim::events::EventKind;
+use pulse_sim::memory::{PSW, SP};
 
 // ── LCALL + RET round-trip ───────────────────────────────────────────────
 
@@ -318,10 +318,7 @@ fn step_source_into_advances_one_source_line() {
     mcu.pc = 0x0000;
 
     let status = mcu.step_source(&map, SourceStepMode::Into, 100);
-    assert!(matches!(
-        status,
-        pulse51_core::cpu::RunStatus::BudgetReached
-    ));
+    assert!(matches!(status, pulse_sim::cpu::RunStatus::BudgetReached));
     // PC should have advanced past line 1's region
     assert!(
         mcu.pc >= 0x0001,
@@ -342,7 +339,7 @@ fn step_source_breakpoint_pushes_event() {
     mcu.set_breakpoint(0x0002, true);
 
     let status = mcu.step_source(&map, SourceStepMode::Into, 100);
-    assert_eq!(status, pulse51_core::cpu::RunStatus::BreakpointHit(0x0002));
+    assert_eq!(status, pulse_sim::cpu::RunStatus::BreakpointHit(0x0002));
     assert!(
         mcu.events
             .as_slice()

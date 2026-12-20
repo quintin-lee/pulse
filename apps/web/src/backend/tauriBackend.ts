@@ -57,7 +57,7 @@ export class TauriSimulatorBackend implements SimulatorBackend {
   public onError?: (msg: string) => void;
 
   constructor() {
-    listen<{ path: string; bytes: number }>("pulse51://hex-reloaded", (ev) => {
+    listen<{ path: string; bytes: number }>("pulse://hex-reloaded", (ev) => {
       this.prevTotalCycles = 0n;
       this.onHexReloaded?.(ev.payload);
       // 热重载后拉取最新复位快照刷新 UI（无论此前是否运行）
@@ -392,7 +392,7 @@ export class TauriSimulatorBackend implements SimulatorBackend {
     arch?: string,
   ): Promise<QemuRuntimeStatus> {
     const unlisten = onProgress
-      ? await listen<QemuDownloadProgress>("pulse51://qemu-download-progress", (ev) => {
+      ? await listen<QemuDownloadProgress>("pulse://qemu-download-progress", (ev) => {
           onProgress(ev.payload);
         })
       : undefined;

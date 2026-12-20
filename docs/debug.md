@@ -1,6 +1,6 @@
-# Pulse51 反汇编与 C 源码级调试
+# Pulse 反汇编与 C 源码级调试
 
-本文档描述 Pulse51 的多架构反汇编器、`DebugMap` 调试信息映射、基于 SDCC `.cdb` 与 ELF32/DWARF 的 C 源码级单步（步入 / 步过 / 跳出）、调用栈与局部变量解析、本地 GDB RSP Server 以及 32 位 SVD 外设寄存器视图。
+本文档描述 Pulse 的多架构反汇编器、`DebugMap` 调试信息映射、基于 SDCC `.cdb` 与 ELF32/DWARF 的 C 源码级单步（步入 / 步过 / 跳出）、调用栈与局部变量解析、本地 GDB RSP Server 以及 32 位 SVD 外设寄存器视图。
 
 ## 1. 反汇编器 (`crates/pulse-mcs51/src/disasm.rs` 等)
 
@@ -77,7 +77,7 @@
 
 ### 2.1 概述
 
-Pulse51 解析 SDCC `--debug` 生成的 `.cdb` 文件，在 PC（机器码地址）与 C 源码行号之间建立双向映射，支持源码级断点与单步调试。
+Pulse 解析 SDCC `--debug` 生成的 `.cdb` 文件，在 PC（机器码地址）与 C 源码行号之间建立双向映射，支持源码级断点与单步调试。
 
 ### 2.2 数据结构
 
@@ -158,7 +158,7 @@ RET / RETI 使 SP 减 2，LCALL 使 SP 增 2，据此可可靠区分“步入/�
 ### 4.1 加载 SDCC .cdb 并查询 PC 对应源码行
 
 ```rust
-use pulse51_core::debug_map::DebugMap;
+use pulse_sim::debug_map::DebugMap;
 
 let cdb = std::fs::read_to_string("firmware.cdb")?;
 let dbg = DebugMap::parse_cdb(&cdb);
@@ -179,7 +179,7 @@ if let Some(addr) = dbg.addr_for_line("main.c", 18) {
 ### 4.3 源码级单步（步入）
 
 ```rust
-use pulse51_core::debug_map::{DebugMap, SourceStepMode};
+use pulse_sim::debug_map::{DebugMap, SourceStepMode};
 
 let status = mcu.step_source(&dbg, SourceStepMode::Into, 1000);
 match status {
@@ -213,7 +213,7 @@ cd tests/firmware && sdcc -mmcs51 --debug --model-small -o /tmp/bd/ blink_debug.
 
 对于 ARM Cortex-M (STM32)、RISC-V RV32IMC (ESP32-C3) 与 Xtensa (ESP32)，Pulse 通过零外部依赖的 `pulse-debug` crate 解析标准 ELF32：
 
-- **`elf.rs`**：解析小端序 `ELF32` 文件头、`PT_LOAD` 程序头表、`.shstrtab` / `.symtab` / `.strtab` 节表，校对 `e_machine`（`40=EM_ARM`, `243=EM_RISCV`, `94=EM_XTENSA`）防止误加载跨架构固件；保留 `.symtab` `STT_FUNC` 函数符号名到 `DebugMap`（`FuncSymbol` / `lookup_func` / `func_at_start`），供 `pulse51-cli disasm` 自动插入 `<func>:` 函数头标签与 `; file:line` 源码注释；并按架构准确识别全局符号所在区域（如 RISC-V ESP32-C3 的 DRAM/IRAM 归类为 `sram`、DROM/IROM 归类为 `flash`、`0x6000_0000+` 归类为 `mmio`），供前端 Watch 面板通过统一物理总线（`space=2`）无副作用读取 32 位全局变量。
+- **`elf.rs`**：解析小端序 `ELF32` 文件头、`PT_LOAD` 程序头表、`.shstrtab` / `.symtab` / `.strtab` 节表，校对 `e_machine`（`40=EM_ARM`, `243=EM_RISCV`, `94=EM_XTENSA`）防止误加载跨架构固件；保留 `.symtab` `STT_FUNC` 函数符号名到 `DebugMap`（`FuncSymbol` / `lookup_func` / `func_at_start`），供 `pulse-cli disasm` 自动插入 `<func>:` 函数头标签与 `; file:line` 源码注释；并按架构准确识别全局符号所在区域（如 RISC-V ESP32-C3 的 DRAM/IRAM 归类为 `sram`、DROM/IROM 归类为 `flash`、`0x6000_0000+` 归类为 `mmio`），供前端 Watch 面板通过统一物理总线（`space=2`）无副作用读取 32 位全局变量。
 - **`dwarf.rs`**：手写边界安全的 DWARF v2–v5 `.debug_line` 状态机解码器（含 ULEB128/SLEB128、extended/standard/special opcode），并结合 `.debug_line_str` (`DW_FORM_line_strp`)、`.debug_str` (`DW_FORM_strp`) 与 `DW_FORM_data16`（MD5 校验和跳过）完整解析现代 GCC/Rust 编译器输出的 DWARF v5 目录/文件名表，自动填充共享 `DebugMap` 以支持 32 位源码行断点与“步入/步过/跳出”。
 
 ---
@@ -229,12 +229,12 @@ cd tests/firmware && sdcc -mmcs51 --debug --model-small -o /tmp/bd/ blink_debug.
 
 ```json
 {
-  "name": "Attach Pulse51 GDB",
+  "name": "Attach Pulse GDB",
   "type": "cortex-debug",
   "request": "attach",
   "servertype": "external",
   "gdbTarget": "127.0.0.1:3333",
-  "executable": "${workspaceFolder}/.pulse51-build/main.elf"
+  "executable": "${workspaceFolder}/.pulse-build/main.elf"
 }
 ```
 
@@ -259,4 +259,4 @@ cd tests/firmware && sdcc -mmcs51 --debug --model-small -o /tmp/bd/ blink_debug.
 - **8051**：从当前 `SP` 向下扫描 IRAM 中的 2 字节返回地址（`PCH` 在高地址、`PCL` 在低地址），并以已知函数符号范围校验合法性；寄存器局部变量仅对顶帧（`#0`）读取当前工作寄存器组（`PSW.RS1:RS0`），避免深层帧显示被覆盖的值。
 - **ARM Cortex-M**：顶帧来自 `PC/SP`，次帧来自 `LR`（屏蔽 `EXC_RETURN`），更深帧向上扫描对齐 SRAM 字并验证 Thumb 返回地址（`word & 1 == 1` 且落入已知函数区间）。
 - **RISC-V RV32IMC**：顶帧来自 `PC/SP`，次帧来自 `ra (x1)`，更深帧沿 `s0/fp (x8)` 帧指针链回溯（`[fp-4]=ra`、`[fp-8]=prev_fp`，严格递增防环）。
-- **前后端接口**：`SimSession::get_call_stack_tsv` / `get_frame_locals_tsv` 同步暴露于 `pulse51-wasm`、`sim.worker.ts` 及桌面端 `sim_get_call_stack` / `sim_get_frame_locals`；暂停态下 `SourceDebugPanel` 支持点击栈帧跳转源码/反汇编并刷新对应帧局部变量。
+- **前后端接口**：`SimSession::get_call_stack_tsv` / `get_frame_locals_tsv` 同步暴露于 `pulse-wasm`、`sim.worker.ts` 及桌面端 `sim_get_call_stack` / `sim_get_frame_locals`；暂停态下 `SourceDebugPanel` 支持点击栈帧跳转源码/反汇编并刷新对应帧局部变量。

@@ -1,7 +1,7 @@
 {
-  "productName": "Pulse51",
+  "productName": "Pulse",
   "version": "0.1.0",
-  "identifier": "com.pulse51.desktop",
+  "identifier": "com.pulse.desktop",
   "build": {
     "beforeDevCommand": "pnpm dev",
     "beforeBuildCommand": "pnpm build",
@@ -11,7 +11,7 @@
   "app": {
     "windows": [
       {
-        "title": "Pulse51 多架构 MCU 仿真器",
+        "title": "Pulse 多架构 MCU 仿真器",
         "width": 1280,
         "height": 840,
         "minWidth": 960,
@@ -29,7 +29,7 @@
     "targets": "all",
     "category": "DeveloperTool",
     "shortDescription": "Multi-architecture MCU simulator (8051, STM32, ESP32)",
-    "longDescription": "Pulse51 is a cycle-accurate multi-architecture MCU simulator with virtual peripherals, source-level debugging, built-in C compilation, and GDB RSP server support.",
+    "longDescription": "Pulse is a cycle-accurate multi-architecture MCU simulator with virtual peripherals, source-level debugging, built-in C compilation, and GDB RSP server support.",
     "icon": [
       "icons/32x32.png",
       "icons/64x64.png",

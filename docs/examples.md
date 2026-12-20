@@ -1,6 +1,6 @@
-# Pulse51 示例代码
+# Pulse 示例代码
 
-本目录包含 Pulse51 的示例代码，用于演示核心库的基本用法和调试能力。
+本目录包含 Pulse 的示例代码，用于演示核心库的基本用法和调试能力。
 
 ## `examples/test_debug.rs` — 调试版测试
 
@@ -46,7 +46,7 @@ cargo run --example test_debug
 
 无需 sdcc 的手工汇编固件（生成脚本 `examples/firmware/gen_marquee_uart.py`），用于快速体验 Web / 桌面端：
 
-1. Timer1 Mode2、TH1=0xFD（11.0592MHz 下 9600bps），用 `MOVC A,@A+DPTR` 查表从串口发送 `Hello, Pulse51!\r\n`。
+1. Timer1 Mode2、TH1=0xFD（11.0592MHz 下 9600bps），用 `MOVC A,@A+DPTR` 查表从串口发送 `Hello, Pulse!\r\n`。
 2. P1 流水灯（`RL A`，低电平点亮），每步约 100k 机器周期（≈108ms）。
 3. `JNB P3.2` 读引脚：按住 P3.2（外部拉低）时流水灯暂停。
 
@@ -73,7 +73,7 @@ Web 与桌面应用工具栏的“选择示例固件 (23)”分组下拉菜单�
 
 ### STM32 / ESP32-C3 32 位可执行示例（4 个，纯 Rust 浏览器直跑）
 
-由 `python3 examples/firmware/gen_multi_arch_examples.py` 生成 `.bin` 与 `.bin.hex`（配套 C 参考源码位于 `apps/web/src/examples/src/`），不依赖外部交叉编译器即可直接运行，并有集成测试 `crates/pulse51-core/tests/example_firmwares.rs` 端到端校验：
+由 `python3 examples/firmware/gen_multi_arch_examples.py` 生成 `.bin` 与 `.bin.hex`（配套 C 参考源码位于 `apps/web/src/examples/src/`），不依赖外部交叉编译器即可直接运行，并有集成测试 `crates/pulse-sim/tests/example_firmwares.rs` 端到端校验：
 
 | 示例 | 目标架构 | 推荐板卡 | 展示能力 |
 |------|---------|---------|---------|
@@ -85,9 +85,9 @@ Web 与桌面应用工具栏的“选择示例固件 (23)”分组下拉菜单�
 ## 多架构内核与桌面 QEMU Wi-Fi 示例
 
 - **`examples/stm32f407/`**（详见 [README.md](../examples/stm32f407/README.md)）：独立可编译的 `arm-none-eabi-gcc` STM32F407ZET6 裸机工程（含 `stm32f407zet6.ld`、`main.c`、`Makefile`、`README.md`），演示 `.ccmram` 段、`CPUID`、FPv4-SP FPU、`USART1`、`I2C1` SSD1306、`ADC1 -> TIM2` PWM 与 `GPIOF` 低电平流水灯。
-- **`crates/pulse51-core/examples/multi_arch_demo.rs`**：无头运行 STM32F030 / STM32F103 / STM32F407 / ESP32-C3 示例固件并解析 Wire v2 帧，运行方式：
+- **`crates/pulse-sim/examples/multi_arch_demo.rs`**：无头运行 STM32F030 / STM32F103 / STM32F407 / ESP32-C3 示例固件并解析 Wire v2 帧，运行方式：
   ```bash
-  cargo run -p pulse51-core --example multi_arch_demo
+  cargo run -p pulse-sim --example multi_arch_demo
   ```
 - **`examples/esp32/wifi_http_demo/`**（详见 [README.md](../examples/esp32/wifi_http_demo/README.md) 与 [pulse_wifi_shim/README.md](../examples/esp32/pulse_wifi_shim/README.md)）：完整 ESP-IDF 虚拟 Wi-Fi HTTP Server 示例项目（集成 `examples/esp32/pulse_wifi_shim` + `OpenETH` + `hostfwd 127.0.0.1:8080 -> 80`），配合预设板卡 **`esp32-devkitc`** 或 **`esp32-s3-iot`** 在桌面端运行。
 
@@ -95,7 +95,7 @@ Web 与桌面应用工具栏的“选择示例固件 (23)”分组下拉菜单�
 
 新增示例时，请将其放在 `examples/` 目录下，并：
 
-1. 使用 `pulse51_core::{Mcu, RunStatus, ...}` 导入核心类型
+1. 使用 `pulse_sim::{Mcu, RunStatus, ...}` 导入核心类型
 2. 优先使用 `run_cycles(budget)` 进行帧批处理执行
 3. 在 `examples/test_debug.rs` 风格下打印关键状态便于调试
 4. 如涉及反汇编器、`DebugMap` 或 `.cdb`，请同步更新 `docs/debug.md`

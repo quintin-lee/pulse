@@ -3,7 +3,7 @@ import { ArchId, type CpuSnapshot, type McuProfileInfo, type SimulatorBackend } 
 import DarkSelect from "./DarkSelect";
 
 /**
- * SFR 偏移 = 地址 - 0x80（见 crates/pulse51-core/src/memory.rs）
+ * SFR 偏移 = 地址 - 0x80（见 crates/pulse-mcs51/src/memory.rs）
  * SCON 0x98 → idx 0x18, TH1 0x8D → idx 0x0D, PCON 0x87 → idx 0x07,
  * TMOD 0x89 → idx 0x09, TL1 0x8B → idx 0x0B
  */

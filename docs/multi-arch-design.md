@@ -112,7 +112,7 @@ graph TB
 
 ### 2.1 设计概述
 
-为避免多架构代码膨胀破坏 [pulse51-core](../crates/pulse51-core) 的零外部依赖与 WASM 体积优势，Workspace **MUST** 按“协议抽象层 + 独立架构内核 + 可选调试/桥接层”拆分。所有后端交互收敛到升级后的 32 位 `McuCore` trait 与统一 `SimSession` 门面，确保现有 8051 测试套件与 UI 零回归。
+为避免多架构代码膨胀破坏 [pulse-sim](../crates/pulse-sim) 的零外部依赖与 WASM 体积优势，Workspace **MUST** 按“协议抽象层 + 独立架构内核 + 可选调试/桥接层”拆分。所有后端交互收敛到升级后的 32 位 `McuCore` trait 与统一 `SimSession` 门面，确保现有 8051 测试套件与 UI 零回归。
 
 ### 2.2 Crate 依赖拓扑图
 
@@ -145,7 +145,7 @@ graph LR
     end
 
     subgraph engine_layer["fa:fa-bolt 仿真引擎实现层"]
-        pulse_mcs51["fa:fa-bolt pulse-mcs51 (原 pulse51-core 内核)"]
+        pulse_mcs51["fa:fa-bolt pulse-mcs51 (原 pulse-sim 内核)"]
         pulse_arm_cm["fa:fa-bolt pulse-arm-cm (Cortex-M0/M3/M4F + STM32)"]
         pulse_riscv["fa:fa-bolt pulse-riscv (RV32IMC + ESP32-C3)"]
         pulse_debug["fa:fa-code-branch pulse-debug (ELF / DWARF / CDB)"]
@@ -153,8 +153,8 @@ graph LR
     end
 
     subgraph app_layer["fa:fa-desktop 宿主集成层"]
-        pulse_wasm["fa:fa-globe pulse51-wasm"]
-        pulse_cli["fa:fa-play-circle pulse51-cli"]
+        pulse_wasm["fa:fa-globe pulse-wasm"]
+        pulse_cli["fa:fa-play-circle pulse-cli"]
         pulse_tauri["fa:fa-desktop apps/desktop/src-tauri"]
     end
 
@@ -183,7 +183,7 @@ graph LR
 
 ### 2.3 核心 Trait 升级要点
 
-- **地址与寄存器统一 32 位**：升级 [machine.rs](../crates/pulse51-core/src/machine.rs) 中的 `McuCore`：
+- **地址与寄存器统一 32 位**：升级 [machine.rs](../crates/pulse-sim/src/machine.rs) 中的 `McuCore`：
   - `pc(&self) -> u32`
   - `set_breakpoint(&mut self, addr: u32, enabled: bool)`（内部由 `[bool; 65536]` 改为 `bp_count: usize` 快路径守卫 + 架构自选位图或 `HashSet<u32>`，无断点时热路径仅 1 次整数判零，开销 < 1ns）
   - `read_memory(&self, space: u8, addr: u32, len: u32) -> Vec<u8>`
@@ -271,7 +271,7 @@ graph LR
 
 ### 4.1 设计概述
 
-自研引擎延续 Pulse51 的**零外部依赖、单态化查表分派、`next_event_cycle` 惰性外设同步**三大核心基因，覆盖浏览器 WASM 与桌面原生两端的快速仿真。覆盖 **STM32F030 / F103C8T6 / F407ZET6（Cortex-M0/M3/M4F）** 与 **ESP32-C3（RISC-V RV32IMC）**，两者的内存总线与定时事件调度器复用自 `pulse-core`。
+自研引擎延续 Pulse 的**零外部依赖、单态化查表分派、`next_event_cycle` 惰性外设同步**三大核心基因，覆盖浏览器 WASM 与桌面原生两端的快速仿真。覆盖 **STM32F030 / F103C8T6 / F407ZET6（Cortex-M0/M3/M4F）** 与 **ESP32-C3（RISC-V RV32IMC）**，两者的内存总线与定时事件调度器复用自 `pulse-core`。
 
 ### 4.2 自研 32-bit 核内部架构图
 
@@ -653,7 +653,7 @@ sequenceDiagram
 
 | 阶段 | 目标与核心交付物 | 涉及主要路径 | 量化验收标准 |
 | :--- | :--- | :--- | :--- |
-| **Milestone 0：架构无关化**（1–2 周） | Workspace 拆分；`McuCore` 升格 `u32`；Wire v2 编解码（兼容 v1）；Board Schema v2 与通用 `PinId`；`SimSession` 抽象 | [machine.rs](../crates/pulse51-core/src/machine.rs)、[protocol.ts](../apps/web/src/backend/protocol.ts)、[schema.ts](../apps/web/src/board/schema.ts) | 现有 127+ 个 8051 单测与 SDCC 差分测试 100% 通过；WASM 体积增长 ≤ 15KB；60Hz 帧率无退化 |
+| **Milestone 0：架构无关化**（1–2 周） | Workspace 拆分；`McuCore` 升格 `u32`；Wire v2 编解码（兼容 v1）；Board Schema v2 与通用 `PinId`；`SimSession` 抽象 | [machine.rs](../crates/pulse-sim/src/machine.rs)、[protocol.ts](../apps/web/src/backend/protocol.ts)、[schema.ts](../apps/web/src/board/schema.ts) | 现有 127+ 个 8051 单测与 SDCC 差分测试 100% 通过；WASM 体积增长 ≤ 15KB；60Hz 帧率无退化 |
 | **Milestone 1：STM32 落地**（3–4 周） | `pulse-arm-cm`（先 Cortex-M0 `STM32F030`，再扩展 Cortex-M3 `STM32F103C8T6`）；ELF + DWARF 源码单步；Blue Pill 预设开发板 | `crates/pulse-arm-cm/`、`crates/pulse-debug/`、`apps/web/src/board/` | 跑通 STM32Cube HAL & Rust `stm32f1xx-hal` 的 LED 闪烁 + USART 终端 + TIM 中断固件；`pulse-cli diff` 对照 `qemu-system-arm` 关键测试集 0 差异 |
 | **Milestone 2：桌面端 QEMU + 经典 ESP32 + Wi-Fi**（3–4 周） | `pulse-qemu-bridge`（QMP + GDB + UART + Level-1 GPIO + Flash 合成器）；OpenETH + SLiRP + `pulse_wifi_shim`；前端 `WifiNetworkPanel` 与端口转发 | `crates/pulse-qemu-bridge/`、[lib.rs](../apps/desktop/src-tauri/src/lib.rs)、`apps/web/src/components/` | 桌面端 3 秒内启动 ESP32 DevKitC 固件；完整跑通 ESP-IDF HTTP Server（宿主机 `localhost:8080` 可访问）与 MQTT Client 示例；支持断点、寄存器查看与串口双向收发 |
 | **Milestone 3：ESP32-C3 自研核 & 高级外设**（3–4 周） | `pulse-riscv`（RV32IMC + ESP32-C3 最小外设集，支持浏览器直跑）；QEMU Level-2 高精度 GPIO 补丁；前端 I2C OLED / WS2812 / ADC 电位器 | `crates/pulse-riscv/`、`apps/web/src/devices/` | 浏览器 WASM 直跑 `esp-hal` / Arduino ESP32-C3 固件（≥ 20 MIPS）；SSD1306 OLED 与逻辑分析仪在 STM32 / ESP32-C3 上正常显示波形与图像 |
@@ -667,6 +667,6 @@ sequenceDiagram
 1. **Milestone 实施顺序 — 选项 A（已采纳）**：`Milestone 0 → Milestone 1 (STM32) → Milestone 2 (桌面 QEMU ESP32+Wi-Fi) → Milestone 3 (ESP32-C3 RV32IMC + 高级外设)`。
 2. **STM32 首发型号策略 — 选项 A（已采纳）**：先实现 `STM32F030`（Cortex-M0）跑通全链路闭环，再扩展 Thumb-2 至 `STM32F103C8T6`（Blue Pill）。
 3. **当前已实现模块**：
-   - **零外部依赖核心工作区**：`crates/pulse-core`（含 32 位 I2C 从机总线、共享 `DebugMap` 与 `Wire v2`）、`crates/pulse-mcs51`（14 款型号：STC89/90/12/15/8 + AT89 + generic-8052）、`crates/pulse-debug`（ELF32 + DWARF v2–v5 `.debug_line`/`.debug_info`/`.debug_abbrev` 与 32 位符号空间识别）、`crates/pulse-arm-cm`（`STM32F030`/`F103`/`F407ZET6`，含 FPv4-SP 单精度 FPU + `FPCCR.LSPACT` 惰性压栈、`BASEPRI`、`GPIOA–I`、`EXTI`、`ADC1`、`SPI1`、`DMA1`、`IWDG`、`I2C1`）、`crates/pulse-riscv`（`ESP32-C3` RV32IMC + INTC/SYSTIMER/TIMG0/SPI2/I2C0/LEDC/ADC/USB-JTAG）、`crates/pulse51-core`（20 款 MCU 注册表）；
+   - **零外部依赖核心工作区**：`crates/pulse-core`（含 32 位 I2C 从机总线、共享 `DebugMap` 与 `Wire v2`）、`crates/pulse-mcs51`（14 款型号：STC89/90/12/15/8 + AT89 + generic-8052）、`crates/pulse-debug`（ELF32 + DWARF v2–v5 `.debug_line`/`.debug_info`/`.debug_abbrev` 与 32 位符号空间识别）、`crates/pulse-arm-cm`（`STM32F030`/`F103`/`F407ZET6`，含 FPv4-SP 单精度 FPU + `FPCCR.LSPACT` 惰性压栈、`BASEPRI`、`GPIOA–I`、`EXTI`、`ADC1`、`SPI1`、`DMA1`、`IWDG`、`I2C1`）、`crates/pulse-riscv`（`ESP32-C3` RV32IMC + INTC/SYSTIMER/TIMG0/SPI2/I2C0/LEDC/ADC/USB-JTAG）、`crates/pulse-sim`（20 款 MCU 注册表）；
    - **桌面端多架构工具链与调试/QEMU 桥接**：`crates/pulse-qemu-bridge` + `apps/desktop/src-tauri`（含 `toolchain.rs` 支持 `sdcc`/`arm-none-eabi-gcc`（含 F4 硬浮点）/`riscv32-gcc` 一键编译、`gdb_server.rs` 支持 Z2–Z4 观察点、按架构 QEMU 状态探测与 SHA-256 应用内下载、Tauri bundle 安装包配置）+ `examples/esp32/pulse_wifi_shim` + `examples/stm32f407/`；
    - **前端 2D/3D 调试工作台与虚拟外设**：`Wire v2` 解码、架构感知寄存器/反汇编/内存/SVD 面板、多架构 Call Stack 与局部变量视图、按需懒加载 Three.js 3D 视图（20 类外设）、`WifiNetworkPanel`、`oled-ssd1306`/`ws2812-strip`/`adc-pot`、`McuPickerModal`（桌面按架构引导下载 QEMU）、14 套预设板卡（含 `stm32f030-lab`/`stm32f103-bluepill`/`stm32f103-oled-lab`/`stm32f407zet6-lab`/`stm32f407zet6-oled-lab`/`esp32-devkitc`/`esp32-s3-iot`/`esp32-c3-supermini`）与 23 个按需懒加载示例固件（含 `uCos/8051` 与 `stm32f407-explorer-demo`）。
