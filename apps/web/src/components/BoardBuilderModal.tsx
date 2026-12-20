@@ -1,10 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
+import {
+  autoArrangeDevices,
+  computeConflictIndices,
+  parsePinList,
+} from "../board/editorUtils";
 import { BOARD_PRESETS } from "../board/presets";
 import {
-  namedDevicePins,
-  parsePin,
   validateBoardConfig,
+  type BoardBusConfig,
   type BoardConfig,
+  type BoardNetworkConfig,
   type DeviceConfig,
   type PinName,
   type PortName,
@@ -229,100 +234,6 @@ function summarizeDevicePins(dev: DeviceConfig): string {
   }
 }
 
-/** 轻量计算画布内存在引脚/端口共享冲突或重复 ID 的外设下标集合 */
-function computeConflictIndices(devices: DeviceConfig[]): Set<number> {
-  const conflicted = new Set<number>();
-  const pinUsers = new Map<string, number[]>();
-  const idUsers = new Map<string, number[]>();
-
-  const track = (key: string, idx: number) => {
-    const arr = pinUsers.get(key) ?? [];
-    arr.push(idx);
-    pinUsers.set(key, arr);
-  };
-
-  devices.forEach((dev, idx) => {
-    const ids = idUsers.get(dev.id) ?? [];
-    ids.push(idx);
-    idUsers.set(dev.id, ids);
-
-    if (dev.type === "led-array" || dev.type === "matrix-keypad") {
-      track(`port:${dev.pins.port}`, idx);
-    } else if (dev.type === "seven-seg-4") {
-      track(`port:${dev.pins.segments}`, idx);
-      const pm = /^(P[0-3])\./.exec(dev.pins.digits);
-      if (pm) track(`port:${pm[1]}`, idx);
-    } else if (dev.type === "lcd1602") {
-      track(`port:${dev.pins.data}`, idx);
-      track(`pin:${dev.pins.rs}`, idx);
-      track(`pin:${dev.pins.rw}`, idx);
-      track(`pin:${dev.pins.e}`, idx);
-    } else if (dev.type === "led-matrix-8x8") {
-      track(`port:${dev.pins.rows}`, idx);
-      track(`port:${dev.pins.cols}`, idx);
-    } else if (dev.type === "push-buttons") {
-      for (const p of dev.pins.buttons) track(`pin:${p}`, idx);
-    } else if (dev.type === "dip-switch") {
-      for (const p of dev.pins.switches) track(`pin:${p}`, idx);
-    } else {
-      for (const [, p] of namedDevicePins(dev)) track(`pin:${p}`, idx);
-    }
-  });
-
-  for (const users of pinUsers.values()) {
-    if (users.length > 1) users.forEach((i) => conflicted.add(i));
-  }
-  for (const users of idUsers.values()) {
-    if (users.length > 1) users.forEach((i) => conflicted.add(i));
-  }
-  return conflicted;
-}
-
-function parsePinList(raw: string): { valid: PinName[]; invalid: string[] } {
-  const valid: PinName[] = [];
-  const invalid: string[] = [];
-  for (const token of raw.split(/[,，\s]+/)) {
-    const t = token.trim();
-    if (!t) continue;
-    try {
-      const parsed = parsePin(t);
-      valid.push(parsed.canonical as PinName);
-    } catch {
-      invalid.push(t);
-    }
-  }
-  return { valid, invalid };
-}
-
-function autoArrangeDevices(cfg: BoardConfig): BoardConfig {
-  const pad = 16;
-  const gap = 16;
-  const maxW = Math.max(320, cfg.canvas.width);
-  let cursorX = pad;
-  let cursorY = pad;
-  let rowH = 0;
-
-  const arranged = cfg.devices.map((dev) => {
-    const { w, h } = getDeviceSize(dev);
-    if (cursorX > pad && cursorX + w + pad > maxW) {
-      cursorX = pad;
-      cursorY += rowH + gap;
-      rowH = 0;
-    }
-    const next = { ...dev, x: cursorX, y: cursorY };
-    cursorX += w + gap;
-    rowH = Math.max(rowH, h);
-    return next;
-  });
-
-  const neededH = Math.max(cfg.canvas.height, cursorY + rowH + pad);
-  return {
-    ...cfg,
-    canvas: { ...cfg.canvas, height: Math.min(1200, Math.ceil(neededH / 16) * 16) },
-    devices: arranged,
-  };
-}
-
 function createDefaultDevice(
   type: DeviceConfig["type"],
   existing: DeviceConfig[],
@@ -536,6 +447,7 @@ export default function BoardBuilderModal({
   const [selectedIdx, setSelectedIdx] = useState<number>(0);
   const [viewMode, setViewMode] = useState<"visual" | "json">("visual");
   const [leftTab, setLeftTab] = useState<"palette" | "layers">("palette");
+  const [rightTab, setRightTab] = useState<"device" | "system">("device");
   const [paletteQuery, setPaletteQuery] = useState("");
   const [paletteCategory, setPaletteCategory] = useState<PaletteCategory>("all");
   const [snapGrid, setSnapGrid] = useState(true);
@@ -673,6 +585,8 @@ export default function BoardBuilderModal({
     } else if (currentSelDev.type === "dip-switch") {
       setPinListDraft(currentSelDev.pins.switches.join(", "));
       setLabelListDraft("");
+    } else if (currentSelDev.type === "matrix-keypad") {
+      setLabelListDraft((currentSelDev.props?.labels ?? []).join(", "));
     } else {
       setLabelListDraft("");
     }
@@ -1388,7 +1302,7 @@ export default function BoardBuilderModal({
                   type="button"
                   className="btn btn-ghost btn-sm"
                   disabled={draft.devices.length === 0}
-                  onClick={() => commitDraft(autoArrangeDevices)}
+                  onClick={() => commitDraft((cfg) => autoArrangeDevices(cfg, getDeviceSize))}
                 >
                   自动排列
                 </button>
@@ -1508,22 +1422,61 @@ export default function BoardBuilderModal({
               </div>
             </div>
 
-            {/* 右侧：属性检查器 */}
+            {/* 右侧：属性检查器 / 总线与网络 */}
             <div
               style={{
-                width: 288,
+                width: 296,
                 borderLeft: "1px solid var(--border-subtle)",
-                padding: 12,
-                overflowY: "auto",
                 display: "flex",
                 flexDirection: "column",
-                gap: 10,
                 background: "var(--bg-panel)",
+                minHeight: 0,
               }}
             >
-              <div style={{ fontSize: 12, fontWeight: 600, color: "var(--cyan)" }}>
-                外设属性与引脚映射
+              <div style={{ display: "flex", borderBottom: "1px solid var(--border-subtle)" }}>
+                {(["device", "system"] as const).map((tab) => {
+                  const active = rightTab === tab;
+                  return (
+                    <button
+                      key={tab}
+                      type="button"
+                      onClick={() => setRightTab(tab)}
+                      style={{
+                        flex: 1,
+                        padding: "8px 6px",
+                        border: "none",
+                        borderBottom: `2px solid ${active ? "var(--cyan)" : "transparent"}`,
+                        background: active ? "var(--bg-panel)" : "transparent",
+                        color: active ? "var(--text-primary)" : "var(--text-muted)",
+                        fontSize: 11,
+                        fontWeight: active ? 600 : 400,
+                        cursor: "pointer",
+                      }}
+                    >
+                      {tab === "device" ? "外设属性" : "总线与网络"}
+                    </button>
+                  );
+                })}
               </div>
+
+              {rightTab === "system" ? (
+                <BoardSystemEditor
+                  draft={draft}
+                  pinsList={availablePins}
+                  onChange={(updater) => commitDraft(updater)}
+                />
+              ) : (
+              <div
+                style={{
+                  flex: 1,
+                  minHeight: 0,
+                  padding: 12,
+                  overflowY: "auto",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 10,
+                }}
+              >
 
               {!selectedDev ? (
                 <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
@@ -1802,7 +1755,50 @@ export default function BoardBuilderModal({
                           style={inputStyle("100%")}
                         />
                       </FieldRow>
+                      <div style={{ gridColumn: "1 / -1" }}>
+                        <FieldRow label="采样窗口周期数 (windowCycles)">
+                          <input
+                            type="number"
+                            min={1000}
+                            max={10_000_000}
+                            step={1000}
+                            value={selectedDev.props?.windowCycles ?? 20000}
+                            onInput={(e) => {
+                              const windowCycles = Math.max(1000, Number(e.currentTarget.value) || 20000);
+                              updateDevice(selectedIdx, (d) =>
+                                d.type === "logic-analyzer"
+                                  ? { ...d, props: { ...d.props, windowCycles } }
+                                  : d,
+                              );
+                            }}
+                            style={inputStyle("100%")}
+                          />
+                        </FieldRow>
+                      </div>
                     </div>
+                  )}
+
+                  {selectedDev.type === "matrix-keypad" && (
+                    <FieldRow label="自定义按键标签 (16项，逗号分隔)">
+                      <input
+                        value={labelListDraft}
+                        placeholder="如 1,2,3,A,4,5,6,B,7,8,9,C,*,0,#,D"
+                        onInput={(e) => {
+                          const raw = e.currentTarget.value;
+                          setLabelListDraft(raw);
+                          const labels = raw
+                            .split(",")
+                            .map((s) => s.trim())
+                            .filter(Boolean);
+                          updateDevice(selectedIdx, (d) =>
+                            d.type === "matrix-keypad"
+                              ? { ...d, props: { ...d.props, labels: labels.length ? labels : undefined } }
+                              : d,
+                          );
+                        }}
+                        style={inputStyle("100%")}
+                      />
+                    </FieldRow>
                   )}
 
                   {selectedDev.type === "buzzer" && (
@@ -1932,29 +1928,62 @@ export default function BoardBuilderModal({
                   )}
 
                   {selectedDev.type === "dip-switch" && (
-                    <FieldRow label="拨码引脚列表 (支持 8051/STM32/ESP32)">
-                      <input
-                        value={pinListDraft}
-                        placeholder="如 P2.0, P2.1 或 PA0, PA1 或 GPIO4"
-                        onInput={(e) => {
-                          const raw = e.currentTarget.value;
-                          setPinListDraft(raw);
-                          const { valid, invalid } = parsePinList(raw);
-                          setPinListInvalid(invalid);
-                          if (valid.length > 0 && invalid.length === 0) {
-                            updateDevice(selectedIdx, (d) =>
-                              d.type === "dip-switch" ? { ...d, pins: { switches: valid } } : d,
+                    <>
+                      <FieldRow label="拨码引脚列表 (支持 8051/STM32/ESP32)">
+                        <input
+                          value={pinListDraft}
+                          placeholder="如 P2.0, P2.1 或 PA0, PA1 或 GPIO4"
+                          onInput={(e) => {
+                            const raw = e.currentTarget.value;
+                            setPinListDraft(raw);
+                            const { valid, invalid } = parsePinList(raw);
+                            setPinListInvalid(invalid);
+                            if (valid.length > 0 && invalid.length === 0) {
+                              updateDevice(selectedIdx, (d) =>
+                                d.type === "dip-switch" ? { ...d, pins: { switches: valid } } : d,
+                              );
+                            }
+                          }}
+                          style={inputStyle("100%")}
+                        />
+                        {pinListInvalid.length > 0 && (
+                          <span style={{ fontSize: 10, color: "#fca5a5" }}>
+                            无效引脚：{pinListInvalid.join(", ")}
+                          </span>
+                        )}
+                      </FieldRow>
+                      <FieldRow label="初始拨码状态 (勾选为高电平 1)">
+                        <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                          {selectedDev.pins.switches.map((sw, i) => {
+                            const checked = (selectedDev.props?.initialState?.[i] ?? 0) !== 0;
+                            return (
+                              <label
+                                key={`${sw}-${i}`}
+                                style={{ display: "flex", alignItems: "center", gap: 3, fontSize: 10, fontFamily: "var(--font-mono)" }}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={(e) => {
+                                    const on = e.currentTarget.checked ? 1 : 0;
+                                    updateDevice(selectedIdx, (d) => {
+                                      if (d.type !== "dip-switch") return d;
+                                      const next = Array.from(
+                                        { length: d.pins.switches.length },
+                                        (_, idx) => d.props?.initialState?.[idx] ?? 0,
+                                      );
+                                      next[i] = on;
+                                      return { ...d, props: { ...d.props, initialState: next } };
+                                    });
+                                  }}
+                                />
+                                <span>{i + 1}</span>
+                              </label>
                             );
-                          }
-                        }}
-                        style={inputStyle("100%")}
-                      />
-                      {pinListInvalid.length > 0 && (
-                        <span style={{ fontSize: 10, color: "#fca5a5" }}>
-                          无效引脚：{pinListInvalid.join(", ")}
-                        </span>
-                      )}
-                    </FieldRow>
+                          })}
+                        </div>
+                      </FieldRow>
+                    </>
                   )}
 
                   {GENERIC_FORMS[selectedDev.type] && (
@@ -1968,6 +1997,28 @@ export default function BoardBuilderModal({
                   )}
 
                   <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6, marginTop: 4 }}>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => {
+                        const { w } = getDeviceSize(selectedDev);
+                        const nx = Math.max(0, Math.round((draft.canvas.width - w) / 2));
+                        updateDevice(selectedIdx, (d) => ({ ...d, x: nx }));
+                      }}
+                    >
+                      水平居中
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => {
+                        const { h } = getDeviceSize(selectedDev);
+                        const ny = Math.max(0, Math.round((draft.canvas.height - h) / 2));
+                        updateDevice(selectedIdx, (d) => ({ ...d, y: ny }));
+                      }}
+                    >
+                      垂直居中
+                    </button>
                     <button
                       type="button"
                       className="btn btn-ghost btn-sm"
@@ -2000,6 +2051,8 @@ export default function BoardBuilderModal({
                     </button>
                   </div>
                 </>
+              )}
+              </div>
               )}
             </div>
           </div>
@@ -2138,6 +2191,235 @@ function GenericDeviceFields({
         </label>
       ))}
     </>
+  );
+}
+
+function BoardSystemEditor({
+  draft,
+  pinsList,
+  onChange,
+}: {
+  draft: BoardConfig;
+  pinsList: readonly PinName[];
+  onChange: (updater: (prev: BoardConfig) => BoardConfig) => void;
+}) {
+  const buses = draft.buses ?? [];
+  const net = draft.network ?? {};
+  const forwards = net.portForwards ?? [];
+  const pinOpts = [{ value: "", label: "（未指定）" }, ...pinsList.map((p) => ({ value: p, label: p }))];
+
+  const updateBuses = (nextBuses: BoardBusConfig[]) => {
+    onChange((prev) => ({
+      ...prev,
+      version: nextBuses.length > 0 || prev.network ? "2.0" : prev.version,
+      buses: nextBuses.length > 0 ? nextBuses : undefined,
+    }));
+  };
+
+  const updateNet = (patch: Partial<BoardNetworkConfig>) => {
+    onChange((prev) => {
+      const merged: BoardNetworkConfig = { ...(prev.network ?? {}), ...patch };
+      const empty =
+        !merged.defaultSsid &&
+        !merged.defaultPassword &&
+        merged.allowInternet === undefined &&
+        (!merged.portForwards || merged.portForwards.length === 0);
+      return {
+        ...prev,
+        version: empty && !(prev.buses && prev.buses.length > 0) ? prev.version : "2.0",
+        network: empty ? undefined : merged,
+      };
+    });
+  };
+
+  const busPinFields = (kind: BoardBusConfig["kind"]): Array<keyof BoardBusConfig> => {
+    if (kind === "i2c") return ["scl", "sda"];
+    if (kind === "spi") return ["sck", "mosi", "miso", "cs"];
+    return ["tx", "rx"];
+  };
+
+  return (
+    <div style={{ flex: 1, minHeight: 0, padding: 12, overflowY: "auto", display: "flex", flexDirection: "column", gap: 12 }}>
+      {/* 总线配置 */}
+      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+          <span style={{ fontSize: 12, fontWeight: 600, color: "var(--cyan)" }}>总线定义 (I2C/SPI/UART)</span>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => updateBuses([...buses, { id: `i2c${buses.length}`, kind: "i2c" }])}
+          >
+            + 添加
+          </button>
+        </div>
+        {buses.length === 0 ? (
+          <div style={{ fontSize: 11, color: "var(--text-muted)" }}>未配置板级总线（可选，配置后自动升级为 v2.0）</div>
+        ) : (
+          buses.map((bus, i) => (
+            <div
+              key={i}
+              style={{
+                padding: 8,
+                borderRadius: 6,
+                border: "1px solid var(--border-subtle)",
+                background: "var(--bg-inset)",
+                display: "flex",
+                flexDirection: "column",
+                gap: 6,
+              }}
+            >
+              <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                <input
+                  value={bus.id}
+                  onInput={(e) => {
+                    const next = [...buses];
+                    next[i] = { ...bus, id: e.currentTarget.value };
+                    updateBuses(next);
+                  }}
+                  style={inputStyle("100%")}
+                />
+                <div style={{ width: 82, flexShrink: 0 }}>
+                  <DarkSelect
+                    width="100%"
+                    value={bus.kind}
+                    onChange={(kind) => {
+                      const next = [...buses];
+                      next[i] = { id: bus.id, kind: kind as BoardBusConfig["kind"] };
+                      updateBuses(next);
+                    }}
+                    options={[
+                      { value: "i2c", label: "I2C" },
+                      { value: "spi", label: "SPI" },
+                      { value: "uart", label: "UART" },
+                    ]}
+                  />
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-danger btn-sm"
+                  onClick={() => updateBuses(buses.filter((_, idx) => idx !== i))}
+                >
+                  删
+                </button>
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
+                {busPinFields(bus.kind).map((field) => (
+                  <FieldRow key={field} label={field.toUpperCase()}>
+                    <DarkSelect
+                      width="100%"
+                      value={(bus[field] as string | undefined) ?? ""}
+                      onChange={(v) => {
+                        const next = [...buses];
+                        next[i] = { ...bus, [field]: v ? (v as PinName) : undefined };
+                        updateBuses(next);
+                      }}
+                      options={pinOpts}
+                    />
+                  </FieldRow>
+                ))}
+              </div>
+            </div>
+          ))
+        )}
+      </div>
+
+      {/* 网络配置 */}
+      <div style={{ borderTop: "1px solid var(--border-subtle)", paddingTop: 10, display: "flex", flexDirection: "column", gap: 8 }}>
+        <span style={{ fontSize: 12, fontWeight: 600, color: "var(--cyan)" }}>默认网络 / Wi-Fi (QEMU)</span>
+        <FieldRow label="默认 SSID">
+          <input
+            value={net.defaultSsid ?? ""}
+            placeholder="如 PulseAP"
+            onInput={(e) => updateNet({ defaultSsid: e.currentTarget.value || undefined })}
+            style={inputStyle("100%")}
+          />
+        </FieldRow>
+        <FieldRow label="默认密码 (仅写入板卡配置)">
+          <input
+            value={net.defaultPassword ?? ""}
+            placeholder="留空为开放网络"
+            onInput={(e) => updateNet({ defaultPassword: e.currentTarget.value || undefined })}
+            style={inputStyle("100%")}
+          />
+        </FieldRow>
+        <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12 }}>
+          <input
+            type="checkbox"
+            checked={net.allowInternet ?? false}
+            onChange={(e) => updateNet({ allowInternet: e.currentTarget.checked })}
+          />
+          <span>默认允许外网访问</span>
+        </label>
+
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: 4 }}>
+          <span style={{ fontSize: 11, color: "var(--text-secondary)" }}>端口转发规则</span>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() =>
+              updateNet({
+                portForwards: [...forwards, { protocol: "tcp", hostPort: 8080, guestPort: 80 }],
+              })
+            }
+          >
+            + 添加
+          </button>
+        </div>
+        {forwards.map((pf, i) => (
+          <div key={i} style={{ display: "flex", alignItems: "center", gap: 4 }}>
+            <div style={{ width: 64 }}>
+              <DarkSelect
+                width="100%"
+                value={pf.protocol}
+                onChange={(protocol) => {
+                  const next = [...forwards];
+                  next[i] = { ...pf, protocol: protocol as "tcp" | "udp" };
+                  updateNet({ portForwards: next });
+                }}
+                options={[
+                  { value: "tcp", label: "TCP" },
+                  { value: "udp", label: "UDP" },
+                ]}
+              />
+            </div>
+            <input
+              type="number"
+              min={1}
+              max={65535}
+              value={pf.hostPort}
+              onInput={(e) => {
+                const next = [...forwards];
+                next[i] = { ...pf, hostPort: Math.max(1, Math.min(65535, Number(e.currentTarget.value) || 8080)) };
+                updateNet({ portForwards: next });
+              }}
+              style={inputStyle(62)}
+              title="宿主机端口"
+            />
+            <span style={{ fontSize: 10, color: "var(--text-muted)" }}>→</span>
+            <input
+              type="number"
+              min={1}
+              max={65535}
+              value={pf.guestPort}
+              onInput={(e) => {
+                const next = [...forwards];
+                next[i] = { ...pf, guestPort: Math.max(1, Math.min(65535, Number(e.currentTarget.value) || 80)) };
+                updateNet({ portForwards: next });
+              }}
+              style={inputStyle(62)}
+              title="板卡端口"
+            />
+            <button
+              type="button"
+              className="btn btn-danger btn-sm"
+              onClick={() => updateNet({ portForwards: forwards.filter((_, idx) => idx !== i) })}
+            >
+              删
+            </button>
+          </div>
+        ))}
+      </div>
+    </div>
   );
 }
 
