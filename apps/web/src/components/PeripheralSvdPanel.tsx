@@ -3,7 +3,8 @@ import type { CpuSnapshot, McuProfileInfo, SimulatorBackend } from "../backend/i
 import {
   decodeBitField,
   formatFieldValue,
-  getPeripheralGroupsForProfile,
+  loadPeripheralGroupsForProfile,
+  type SvdPeripheralGroup,
 } from "../backend/svdCatalog";
 
 interface Props {
@@ -23,12 +24,22 @@ export default function PeripheralSvdPanel({
   mcuProfile,
   onSnapshotRefresh,
 }: Props) {
-  const groups = useMemo(() => getPeripheralGroupsForProfile(mcuProfile), [mcuProfile]);
+  const [groups, setGroups] = useState<readonly SvdPeripheralGroup[]>([]);
   const [selectedId, setSelectedId] = useState<string>("");
   const [regValues, setRegValues] = useState<Record<number, number>>({});
   const [loading, setLoading] = useState(false);
   const [editingAddr, setEditingAddr] = useState<number | null>(null);
   const [editText, setEditText] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+    void loadPeripheralGroupsForProfile(mcuProfile).then((next) => {
+      if (!cancelled) setGroups(next);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [mcuProfile]);
 
   const activeGroup = useMemo(
     () => groups.find((g) => g.id === selectedId) ?? groups[0] ?? null,

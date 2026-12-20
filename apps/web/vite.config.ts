@@ -1,9 +1,10 @@
 import { defineConfig } from "vite";
 import preact from "@preact/preset-vite";
 import { resolve } from "node:path";
+import { binaryAssetPlugin } from "./vite-binary-plugin";
 
 export default defineConfig({
-  plugins: [preact()],
+  plugins: [preact(), binaryAssetPlugin()],
   root: __dirname,
   build: {
     outDir: resolve(__dirname, "dist"),
@@ -21,5 +22,8 @@ export default defineConfig({
   },
   server: {
     port: 5173,
+    fs: {
+      allow: [resolve(__dirname, "../..")],
+    },
   },
 });

@@ -1,11 +1,12 @@
 import { defineConfig } from "vite";
 import preact from "@preact/preset-vite";
 import { resolve } from "node:path";
+import { binaryAssetPlugin } from "../web/vite-binary-plugin";
 
 // 桌面端与 Web 端共用同一套前端源码（apps/web），运行时自动选择 Tauri 后端。
 // 桌面端不加载 WASM 后端：将 wasm-pack 产物别名到占位模块，构建无需先编译 WASM。
 export default defineConfig({
-  plugins: [preact()],
+  plugins: [preact(), binaryAssetPlugin()],
   root: resolve(__dirname, "../web"),
   publicDir: false,
   resolve: {
@@ -24,5 +25,8 @@ export default defineConfig({
   server: {
     port: 5173,
     strictPort: true,
+    fs: {
+      allow: [resolve(__dirname, "../..")],
+    },
   },
 });

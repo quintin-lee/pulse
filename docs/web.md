@@ -15,15 +15,16 @@ apps/web/
     ├── styles.css        # CSS 变量设计令牌与可拖拽工作台分栏样式
     ├── App.tsx           # 工作台主壳：TopToolbar / 可拖拽分栏 / StatusBar / 模态弹窗
     ├── examples/
-    │   ├── firmware.ts   # 内置示例固件注册表（Vite glob 按需懒加载 .ihx / .bin.hex / .c / .cdb）
+    │   ├── firmware.ts   # 内置示例固件注册表（Vite glob 懒加载 .ihx/.cdb/.c 与 ?uint8array 直读 examples/firmware/*.bin）
     │   ├── src/          # 示例 C 源文件（sdcc --debug 编译）
-    │   └── bin/          # 编译产物 .ihx + .cdb（由 C 源重新生成）
+    │   └── bin/          # 8051 编译产物 .ihx + .cdb（32 位 .bin 单源存放于仓库根 examples/firmware/）
     ├── backend/
     │   ├── index.ts      # 后端工厂 (Wasm vs Tauri 自动选择) + SimulatorBackend 统一接口
     │   ├── mcu.ts        # McuProfileInfo / McuFeatures / 内存格式工具
     │   ├── sfrBits.ts    # 核心与扩展 SFR 位域定义与人类可读解码器
-    │   ├── svdCatalog.ts # STM32F0/F1/F4 与 ESP32-C3 外设寄存器位域 SVD 目录
-    │   ├── protocol.ts   # Wire v1 / v2 二进制协议 TS 类型 + 解码器
+    │   ├── svdCatalog.ts # 32 位 SVD 目录异步懒加载入口（按芯片家族动态 import svd/*.ts）
+    │   ├── svd/          # 按家族拆分的 SVD 数据模块（types / stm32Shared / stm32f0 / stm32f1 / stm32f4 / esp32c3）
+    │   ├── protocol.ts   # Wire v2 ("P2") 二进制协议 TS 类型 + 解码器
     │   ├── wasmBackend.ts # WASM 后端实现 (Web Worker)
     │   ├── tauriBackend.ts # Tauri 后端实现 (桌面共用代码)
     │   └── sim.worker.ts  # Web Worker：承载 WasmSimulator，处理帧循环与 fetchFrame 请求

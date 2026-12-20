@@ -1,46 +1,6 @@
 # Pulse 示例代码
 
-本目录包含 Pulse 的示例代码，用于演示核心库的基本用法和调试能力。
-
-## `examples/test_debug.rs` — 调试版测试
-
-展示如何直接操作 `Mcu` 结构体、手动写入 ROM 机器码、使用 `run_cycles` 执行指令，并观察定时器中断与端口输出。
-
-### 示例程序
-
-主程序（从 `0x0000` 开始）：
-
-| 地址 | 机器码 | 汇编 | 说明 |
-|------|--------|------|------|
-| 0x0000 | `75 89 01` | `MOV TMOD, #01H` | 定时器 0 工作在 Mode 1（16 位） |
-| 0x0003 | `75 8C FF` | `MOV TH0, #0FFH` | 定时器 0 高 8 位预置值 |
-| 0x0006 | `75 8A FA` | `MOV TL0, #0FAH` | 定时器 0 低 8 位预置值 |
-| 0x0009 | `75 A8 02` | `MOV IE, #02H` | 允许定时器 0 中断 (ET0) |
-| 0x000C | `75 88 10` | `MOV TCON, #10H` | 启动定时器 0 (TR0=1) |
-| 0x000F | `80 FE` | `SJMP -2` | 原地死循环 `while(1)` |
-
-中断服务程序（ISR，向量地址 `0x000B`）：
-
-| 地址 | 机器码 | 汇编 | 说明 |
-|------|--------|------|------|
-| 0x000B | `75 90 AA` | `MOV P1, #0AAH` | 向 P1 输出 0xAA |
-| 0x000E | `32` | `RETI` | 从中断返回 |
-
-### 运行方式
-
-```bash
-cargo run --example test_debug
-```
-
-### 预期输出
-
-程序会打印每一步的 PC、累计周期、下一个事件周期、P1 锁存器值、TCON 状态等，展示定时器溢出触发中断、CPU 跳转到 ISR 执行 `MOV P1, #0AAH` 并通过 `RETI` 返回主循环的完整过程。
-
-### 关键观察点
-
-1. `next_event_cycle` 的变化 — 定时器溢出后重新计算下一次唤醒点
-2. `irq_active_mask` — 中断响应时被置位，`RETI` 后被清除
-3. `P1.latch` 在 ISR 中变为 `0xAA`，验证中断服务程序正确执行
+本目录包含 Pulse 的示例固件、生成脚本和多架构示例工程。
 
 ## `examples/firmware/marquee_uart.hex` — 可直接加载的示例固件
 
@@ -73,7 +33,7 @@ Web 与桌面应用工具栏的“选择示例固件 (23)”分组下拉菜单�
 
 ### STM32 / ESP32-C3 32 位可执行示例（4 个，纯 Rust 浏览器直跑）
 
-由 `python3 examples/firmware/gen_multi_arch_examples.py` 生成 `.bin` 与 `.bin.hex`（配套 C 参考源码位于 `apps/web/src/examples/src/`），不依赖外部交叉编译器即可直接运行，并有集成测试 `crates/pulse-sim/tests/example_firmwares.rs` 端到端校验：
+由 `python3 examples/firmware/gen_multi_arch_examples.py` 生成单一真源 `.bin`（Web/桌面端通过 Vite `?uint8array` 插件直接导入 `examples/firmware/*.bin`，配套 C 参考源码位于 `apps/web/src/examples/src/`），不依赖外部交叉编译器即可直接运行，并有集成测试 `crates/pulse-sim/tests/example_firmwares.rs` 端到端校验：
 
 | 示例 | 目标架构 | 推荐板卡 | 展示能力 |
 |------|---------|---------|---------|
@@ -97,5 +57,5 @@ Web 与桌面应用工具栏的“选择示例固件 (23)”分组下拉菜单�
 
 1. 使用 `pulse_sim::{Mcu, RunStatus, ...}` 导入核心类型
 2. 优先使用 `run_cycles(budget)` 进行帧批处理执行
-3. 在 `examples/test_debug.rs` 风格下打印关键状态便于调试
+3. 参照 `crates/pulse-sim/examples/multi_arch_demo.rs` 输出关键状态便于调试
 4. 如涉及反汇编器、`DebugMap` 或 `.cdb`，请同步更新 `docs/debug.md`

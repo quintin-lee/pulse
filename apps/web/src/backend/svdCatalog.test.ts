@@ -3,7 +3,7 @@ import type { McuProfileInfo } from "./mcu";
 import {
   decodeBitField,
   formatFieldValue,
-  getPeripheralGroupsForProfile,
+  loadPeripheralGroupsForProfile,
 } from "./svdCatalog";
 
 function stubProfile(arch: McuProfileInfo["arch"], family: string): McuProfileInfo {
@@ -54,8 +54,8 @@ describe("svdCatalog", () => {
     expect(formatFieldValue(0x2a, 16)).toBe("0x002A");
   });
 
-  it("validates register alignment and field bounds across STM32F0, STM32F1, STM32F4, and ESP32-C3", () => {
-    expect(getPeripheralGroupsForProfile(stubProfile("mcs51", "8052"))).toEqual([]);
+  it("validates register alignment and field bounds across STM32F0, STM32F1, STM32F4, and ESP32-C3", async () => {
+    expect(await loadPeripheralGroupsForProfile(stubProfile("mcs51", "8052"))).toEqual([]);
 
     for (const prof of [
       stubProfile("arm-cm", "STM32F0"),
@@ -63,7 +63,7 @@ describe("svdCatalog", () => {
       stubProfile("arm-cm", "STM32F4"),
       stubProfile("riscv32", "ESP32-C3"),
     ]) {
-      const groups = getPeripheralGroupsForProfile(prof);
+      const groups = await loadPeripheralGroupsForProfile(prof);
       expect(groups.length).toBeGreaterThanOrEqual(5);
       if (prof.arch === "arm-cm" && prof.family === "STM32F4") {
         expect(groups.some((g) => g.id === "rcc_f4" && g.baseAddr === 0x4002_3800)).toBe(true);

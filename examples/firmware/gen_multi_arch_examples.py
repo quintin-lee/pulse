@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate verified multi-arch 32-bit example binaries (.bin and .bin.hex).
+"""Generate verified multi-arch 32-bit example binaries (.bin).
 
 Covers:
   1. STM32F030 (ARMv6-M Cortex-M0): USART1 banner + GPIOA PA0..PA7 LED marquee
@@ -11,7 +11,6 @@ import os
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 OUT_BIN_DIR = os.path.join(ROOT, "examples", "firmware")
-OUT_WEB_BIN_DIR = os.path.join(ROOT, "apps", "web", "src", "examples", "bin")
 
 FONT_5X7 = {
     " ": [0x00, 0x00, 0x00, 0x00, 0x00],
@@ -64,18 +63,10 @@ def make_oled_banner_pages(text: str) -> list[int]:
 
 def write_outputs(stem: str, data: bytes) -> None:
     os.makedirs(OUT_BIN_DIR, exist_ok=True)
-    os.makedirs(OUT_WEB_BIN_DIR, exist_ok=True)
     bin_path = os.path.join(OUT_BIN_DIR, f"{stem}.bin")
     with open(bin_path, "wb") as f:
         f.write(data)
-    hex_path = os.path.join(OUT_WEB_BIN_DIR, f"{stem}.bin.hex")
-    lines = []
-    for off in range(0, len(data), 16):
-        chunk = data[off : off + 16]
-        lines.append(" ".join(f"{b:02X}" for b in chunk))
-    with open(hex_path, "w", encoding="utf-8") as f:
-        f.write("\n".join(lines) + "\n")
-    print(f"wrote {bin_path} ({len(data)} bytes) and {hex_path}")
+    print(f"wrote {bin_path} ({len(data)} bytes)")
 
 
 class ThumbAsm:

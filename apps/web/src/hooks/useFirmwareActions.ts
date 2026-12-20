@@ -8,7 +8,7 @@ import { validateBoardConfig, type BoardConfig } from "../board/schema";
 import { parseSdccDiagnostics, type SdccDiagnostic } from "../components/cSyntax";
 import { activeToolchainLabel } from "../components/TopToolbar";
 import type { LogicCaptureBuffer } from "../devices/logicCapture";
-import { decodeExampleBinHex, EXAMPLE_FIRMWARE, loadExamplePayload } from "../examples/firmware";
+import { EXAMPLE_FIRMWARE, loadExamplePayload } from "../examples/firmware";
 import type { CompileLogState, SourceFileItem } from "./useDebuggerState";
 import type { ToastKind } from "./useToast";
 import type { RightTab } from "./useWorkbenchLayout";
@@ -558,12 +558,11 @@ export function useFirmwareActions({
       try {
         setRunning(false);
         const payload = await loadExamplePayload(ex);
-        if (ex.format === "bin" && payload.binHex) {
-          const bytes = decodeExampleBinHex(payload.binHex);
+        if (ex.format === "bin" && payload.binData) {
           await sim.loadFirmware({
             kind: "bytes",
             format: "bin",
-            data: bytes,
+            data: payload.binData,
             baseAddr: ex.baseAddr ?? 0,
           });
         } else {
