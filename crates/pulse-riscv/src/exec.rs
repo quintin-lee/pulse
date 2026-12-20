@@ -32,11 +32,11 @@ fn enter_sync_trap(mcu: &mut Esp32C3Mcu, cause: u32, tval: u32, pc: u32) {
 
 pub fn step_instruction(mcu: &mut Esp32C3Mcu, frame_end: u64) -> u8 {
     let pc = mcu.regs.pc;
-    let lo = mcu.bus_read16(pc);
+    let lo = mcu.fetch_u16(pc);
     if (lo & 3) != 3 {
         return exec_rvc(mcu, lo, pc);
     }
-    let hi = mcu.bus_read16(pc.wrapping_add(2));
+    let hi = mcu.fetch_u16(pc.wrapping_add(2));
     let ins = (lo as u32) | ((hi as u32) << 16);
     exec_rv32(mcu, ins, pc, frame_end)
 }
@@ -220,7 +220,8 @@ fn exec_rvc(mcu: &mut Esp32C3Mcu, ins: u16, pc: u32) -> u8 {
                 }
                 (1, 0, 0) => {
                     // C.EBREAK
-                    mcu.halted = true;
+                    mcu.bkpt_hit_pending = true;
+                    mcu.regs.pc = next_pc;
                 }
                 (1, _, 0) if rd != 0 => {
                     // C.JALR
@@ -438,7 +439,11 @@ fn exec_rv32(mcu: &mut Esp32C3Mcu, ins: u32, pc: u32, frame_end: u64) -> u8 {
             if funct3 == 0 {
                 match ins >> 20 {
                     0x000 => enter_sync_trap(mcu, 11, 0, pc), // ECALL
-                    0x001 => mcu.halted = true,               // EBREAK
+                    0x001 => {
+                        // EBREAK
+                        mcu.bkpt_hit_pending = true;
+                        mcu.regs.pc = next_pc;
+                    }
                     0x302 => {
                         // MRET
                         let mpie = (mcu.regs.mstatus >> 7) & 1;

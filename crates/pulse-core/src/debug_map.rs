@@ -474,9 +474,14 @@ impl DebugMap {
         self.line_to_addr.get(&(file.to_string(), line)).copied()
     }
 
-    /// 是否未加载任何源码行映射
+    /// 是否存在任何源码行号映射（用于源码单步判定）
+    pub fn has_line_info(&self) -> bool {
+        !self.addr_lines.is_empty()
+    }
+
+    /// 是否完全未加载任何调试信息（行号映射、函数符号、全局变量均为空）
     pub fn is_empty(&self) -> bool {
-        self.addr_lines.is_empty()
+        self.addr_lines.is_empty() && self.funcs.is_empty() && self.globals.is_empty()
     }
 
     /// 出现在行号映射中的全部源文件（按名称排序、去重）
@@ -630,5 +635,23 @@ L:Ldemo.page_test$tmp$1_0$40:100
         assert_eq!(page_locals[0].location, LocalVarLocation::Xram(0x100));
 
         assert!(m.locals_for_func("lcd_cmd").is_empty());
+    }
+
+    #[test]
+    fn distinguishes_line_info_from_symbol_only_debug_map() {
+        let mut m = DebugMap::default();
+        assert!(m.is_empty());
+        assert!(!m.has_line_info());
+        m.add_func_symbol("foo", 0x0800_0100, 0x0800_0120);
+        assert!(!m.is_empty());
+        assert!(!m.has_line_info());
+        m.addr_lines.push((
+            0x0800_0100,
+            SourceLoc {
+                file: "main.c".into(),
+                line: 1,
+            },
+        ));
+        assert!(m.has_line_info());
     }
 }

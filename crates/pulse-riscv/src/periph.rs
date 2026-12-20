@@ -97,6 +97,7 @@ pub struct Esp32C3Peripherals {
     pub spi2_rx_fifo: VecDeque<u8>,
 
     pub events: Vec<EventV2>,
+    pub events_dropped: u32,
     pub scheduler: EventScheduler,
 }
 
@@ -186,6 +187,7 @@ impl Esp32C3Peripherals {
             spi2_rx_fifo: VecDeque::new(),
 
             events: Vec::new(),
+            events_dropped: 0,
             scheduler: EventScheduler::new(),
         }
     }
@@ -193,7 +195,14 @@ impl Esp32C3Peripherals {
     pub fn push_event(&mut self, ev: EventV2) {
         if self.events.len() < MAX_FRAME_EVENTS_V2 {
             self.events.push(ev);
+        } else {
+            self.events_dropped = self.events_dropped.saturating_add(1);
         }
+    }
+
+    pub fn clear_events(&mut self) {
+        self.events.clear();
+        self.events_dropped = 0;
     }
 
     pub fn inject_spi2_rx(&mut self, byte: u8) {

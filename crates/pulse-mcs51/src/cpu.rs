@@ -388,7 +388,7 @@ impl Mcu {
         self.events.clear();
         self.frame_start_cycle = self.total_cycles;
 
-        if dbg.is_empty() {
+        if !dbg.has_line_info() {
             self.step();
             return if self.bp_count > 0 && self.has_breakpoint(self.pc) {
                 RunStatus::BreakpointHit(self.pc as u32)

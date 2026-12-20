@@ -241,7 +241,7 @@ fn return_from_exception(mcu: &mut ArmCmMcu, exc_return: u32) {
 /// 执行单条 Thumb / Thumb-2 指令，返回消耗周期数
 pub fn step_thumb(mcu: &mut ArmCmMcu) -> u8 {
     let pc = mcu.regs.pc();
-    let hw1 = mcu.bus_read16(pc);
+    let hw1 = mcu.fetch_u16(pc);
     let is_32 = (hw1 >> 11) >= 0x1D;
     let ins_len = if is_32 { 4 } else { 2 };
 
@@ -265,7 +265,7 @@ pub fn step_thumb(mcu: &mut ArmCmMcu) -> u8 {
     };
 
     let cycles = if is_32 {
-        let hw2 = mcu.bus_read16(pc.wrapping_add(2));
+        let hw2 = mcu.fetch_u16(pc.wrapping_add(2));
         mcu.regs.set_pc(pc.wrapping_add(4));
         exec_thumb32(mcu, pc, hw1, hw2)
     } else {

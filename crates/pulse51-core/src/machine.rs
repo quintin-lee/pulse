@@ -119,6 +119,7 @@ impl Simulator {
         } else {
             self.last_firmware = None;
             self.rom_bytes = 0;
+            self.clock_hz = None;
             self.clear_debug_map();
         }
         if let Some(hz) = self.clock_hz {
@@ -135,6 +136,7 @@ impl Simulator {
         self.last_firmware = Some(StoredFirmware::from_image(image));
         self.rom_bytes = n;
         self.last_status = 0;
+        self.clear_debug_map();
         if let FirmwareImage::Elf(bytes) = image {
             if let Ok(map) = pulse_debug::parse_elf_debug_map(bytes) {
                 if !map.is_empty() {
@@ -623,5 +625,22 @@ L:Ldemo.worker$tmp$1_0$2:22
         assert!(rv_stack.contains("\tapp_main\t18\t"));
         let rv_locals = rv.get_frame_locals_tsv(0);
         assert!(rv_locals.contains("arg0\tx10\t4\t55AA\t1"));
+    }
+
+    #[test]
+    fn select_mcu_resets_clock_cross_arch_and_load_firmware_clears_debug_map() {
+        let mut sim = Simulator::new();
+        sim.set_clock_hz(11_059_200);
+        sim.debug_map_mut()
+            .add_func_symbol("old_sym", 0x0010, 0x0020);
+        assert!(!sim.debug_map().is_empty());
+
+        // Non-ELF load clears stale debug map
+        sim.load_hex(":00000001FF\n").unwrap();
+        assert!(sim.debug_map().is_empty());
+
+        // Cross-arch switch clears old 8051 clock override
+        sim.select_mcu("stm32f407zet6").unwrap();
+        assert_eq!(sim.clock_hz, None);
     }
 }

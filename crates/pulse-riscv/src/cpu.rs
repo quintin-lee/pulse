@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use pulse_core::arch::{McuArch, McuProfile, PinLevel};
 use pulse_core::debug_map::{DebugMap, LocalVarLocation, SourceStepMode};
-use pulse_core::events::MAX_FRAME_EVENTS_V2;
+use pulse_core::events::{EventKind, EventV2, MAX_FRAME_EVENTS_V2};
 use pulse_core::firmware::{FirmwareError, FirmwareImage};
 use pulse_core::machine::{
     CallFrame, LocalVarValue, McuCore, RunStatus, WatchpointHit, WatchpointKind,
@@ -38,6 +38,7 @@ pub struct Esp32C3Mcu {
     pub clock_hz: u32,
     pub halted: bool,
     pub faulted: Option<u32>,
+    pub bkpt_hit_pending: bool,
 }
 
 impl Default for Esp32C3Mcu {
@@ -69,7 +70,44 @@ impl Esp32C3Mcu {
             clock_hz: profile.default_clock_hz,
             halted: false,
             faulted: None,
+            bkpt_hit_pending: false,
         }
+    }
+
+    /// 无 watchpoint 副作用的指令取指（16-bit 小端）
+    #[inline]
+    pub fn fetch_u16(&self, addr: u32) -> u16 {
+        if let Some(off) = flash_offset(addr) {
+            if off + 1 < self.flash.len() {
+                return u16::from_le_bytes([self.flash[off], self.flash[off + 1]]);
+            }
+        }
+        if let Some(off) = sram_offset(addr) {
+            if off + 1 < self.sram.len() {
+                return u16::from_le_bytes([self.sram[off], self.sram[off + 1]]);
+            }
+        }
+        0
+    }
+
+    /// 无 watchpoint 副作用的指令取指（32-bit 小端）
+    #[inline]
+    pub fn fetch_u32(&self, addr: u32) -> u32 {
+        let lo = self.fetch_u16(addr) as u32;
+        let hi = self.fetch_u16(addr.wrapping_add(2)) as u32;
+        lo | (hi << 16)
+    }
+
+    #[inline(always)]
+    fn push_debug_event(&mut self, kind: EventKind, value: u32) {
+        let off = self.total_cycles.saturating_sub(self.frame_start_cycles) as u32;
+        self.periph.events.push(EventV2 {
+            cycle_offset: off,
+            kind,
+            channel: 0,
+            pin_or_sub: 0,
+            value,
+        });
     }
 
     #[inline(always)]
@@ -324,6 +362,7 @@ impl McuCore for Esp32C3Mcu {
         self.frame_start_cycles = 0;
         self.halted = false;
         self.faulted = None;
+        self.bkpt_hit_pending = false;
         self.watchpoint_hit = None;
     }
 
@@ -376,7 +415,7 @@ impl McuCore for Esp32C3Mcu {
     }
 
     fn begin_step_frame(&mut self) {
-        self.periph.events.clear();
+        self.periph.clear_events();
         self.frame_start_cycles = self.total_cycles;
     }
 
@@ -393,7 +432,7 @@ impl McuCore for Esp32C3Mcu {
     }
 
     fn run_cycles(&mut self, budget: u64) -> RunStatus {
-        self.periph.events.clear();
+        self.periph.clear_events();
         self.frame_start_cycles = self.total_cycles;
         let end = self.total_cycles.saturating_add(budget);
         let mut first = true;
@@ -402,10 +441,13 @@ impl McuCore for Esp32C3Mcu {
                 return RunStatus::Halted;
             }
             if let Some(pc) = self.faulted {
+                self.push_debug_event(EventKind::Fault, pc);
                 return RunStatus::Fault(pc);
             }
             if !first && self.breakpoints.contains(&self.regs.pc) {
-                return RunStatus::BreakpointHit(self.regs.pc);
+                let pc = self.regs.pc;
+                self.push_debug_event(EventKind::BreakpointHit, pc);
+                return RunStatus::BreakpointHit(pc);
             }
             first = false;
             trigger_irq_if_enabled(self);
@@ -417,24 +459,51 @@ impl McuCore for Esp32C3Mcu {
             self.periph
                 .sync_to_cycle(self.total_cycles, self.frame_start_cycles);
             if self.watchpoint_hit.is_some() {
-                return RunStatus::BreakpointHit(self.regs.pc);
+                let pc = self.regs.pc;
+                self.push_debug_event(EventKind::BreakpointHit, pc);
+                return RunStatus::BreakpointHit(pc);
+            }
+            if self.bkpt_hit_pending {
+                self.bkpt_hit_pending = false;
+                let pc = self.regs.pc;
+                self.push_debug_event(EventKind::BreakpointHit, pc);
+                return RunStatus::BreakpointHit(pc);
             }
             if let Some(pc) = self.faulted {
+                self.push_debug_event(EventKind::Fault, pc);
                 return RunStatus::Fault(pc);
             }
             if self.halted {
-                return RunStatus::BreakpointHit(self.regs.pc);
+                let pc = self.regs.pc;
+                self.push_debug_event(EventKind::BreakpointHit, pc);
+                return RunStatus::BreakpointHit(pc);
             }
         }
         RunStatus::BudgetReached
     }
 
     fn step_source(&mut self, dbg: &DebugMap, mode: SourceStepMode, max_ins: usize) -> RunStatus {
-        self.periph.events.clear();
+        self.periph.clear_events();
         self.frame_start_cycles = self.total_cycles;
-        if dbg.is_empty() {
+        if !dbg.has_line_info() {
             self.step();
-            return RunStatus::BudgetReached;
+            if let Some(pc) = self.faulted {
+                self.push_debug_event(EventKind::Fault, pc);
+                return RunStatus::Fault(pc);
+            }
+            if self.watchpoint_hit.is_some() || self.bkpt_hit_pending {
+                self.bkpt_hit_pending = false;
+                let pc = self.regs.pc;
+                self.push_debug_event(EventKind::BreakpointHit, pc);
+                return RunStatus::BreakpointHit(pc);
+            }
+            return if self.breakpoints.contains(&self.regs.pc) {
+                let pc = self.regs.pc;
+                self.push_debug_event(EventKind::BreakpointHit, pc);
+                RunStatus::BreakpointHit(pc)
+            } else {
+                RunStatus::BudgetReached
+            };
         }
         let start_loc = dbg.lookup_pc(self.regs.pc).cloned();
         let mut depth = 0i32;
@@ -443,23 +512,32 @@ impl McuCore for Esp32C3Mcu {
                 return RunStatus::Halted;
             }
             if i > 0 && self.breakpoints.contains(&self.regs.pc) {
-                return RunStatus::BreakpointHit(self.regs.pc);
+                let pc = self.regs.pc;
+                self.push_debug_event(EventKind::BreakpointHit, pc);
+                return RunStatus::BreakpointHit(pc);
             }
-            let ins16 = self.bus_read16(self.regs.pc);
+            let ins16 = self.fetch_u16(self.regs.pc);
             let is_call = if (ins16 & 3) != 3 {
                 // C.JALR (1001 rs1 00000 10)
                 (ins16 & 0xF07F) == 0x9002 && ((ins16 >> 7) & 0x1F) != 0
             } else {
-                let ins32 = self.bus_read32(self.regs.pc);
+                let ins32 = self.fetch_u32(self.regs.pc);
                 let op = ins32 & 0x7F;
                 let rd = (ins32 >> 7) & 0x1F;
                 (op == 0x6F || op == 0x67) && (rd == 1 || rd == 5)
             };
             let is_ret = ins16 == 0x8082 // C.JR ra
-                || ((ins16 & 3) == 3 && self.bus_read32(self.regs.pc) == 0x0000_8067); // JALR x0, ra, 0
+                || ((ins16 & 3) == 3 && self.fetch_u32(self.regs.pc) == 0x0000_8067); // JALR x0, ra, 0
 
             self.step();
+            if self.watchpoint_hit.is_some() || self.bkpt_hit_pending {
+                self.bkpt_hit_pending = false;
+                let pc = self.regs.pc;
+                self.push_debug_event(EventKind::BreakpointHit, pc);
+                return RunStatus::BreakpointHit(pc);
+            }
             if let Some(pc) = self.faulted {
+                self.push_debug_event(EventKind::Fault, pc);
                 return RunStatus::Fault(pc);
             }
             if is_call {
@@ -509,10 +587,18 @@ impl McuCore for Esp32C3Mcu {
     }
 
     fn set_port_external_in(&mut self, port: u8, value: u8) {
-        let shift = (port as u32) * 8;
-        if shift < 32 {
-            self.periph.gpio_ext_in =
-                (self.periph.gpio_ext_in & !(0xFF << shift)) | ((value as u32) << shift);
+        let base_pin = (port as u16) * 8;
+        for bit in 0..8u16 {
+            let pin_id = base_pin + bit;
+            if (pin_id as usize) >= ESP32C3_PIN_COUNT {
+                break;
+            }
+            let lvl = if ((value >> bit) & 1) != 0 {
+                PinLevel::High
+            } else {
+                PinLevel::Low
+            };
+            self.periph.set_pin_input(pin_id, lvl);
         }
     }
 
@@ -532,7 +618,7 @@ impl McuCore for Esp32C3Mcu {
     }
 
     fn read_memory(&self, space: u8, addr: u32, len: u32) -> Vec<u8> {
-        let n = (len as usize).min(4096);
+        let n = (len as usize).min(65536);
         let mut out = Vec::with_capacity(n);
         if space == 0 {
             let base = if flash_offset(addr).is_some() {
@@ -581,6 +667,13 @@ impl McuCore for Esp32C3Mcu {
                     if let Some(slot) = self.sram.get_mut(off) {
                         *slot = value as u8;
                     }
+                } else if (0x6000_0000..0x6010_0000).contains(&addr) {
+                    let aligned = addr & !3;
+                    let shift = (addr & 3) * 8;
+                    let old = self.periph.peek32(aligned);
+                    let next = (old & !(0xFF << shift)) | (((value as u8) as u32) << shift);
+                    self.periph
+                        .write32(aligned, next, self.total_cycles, self.frame_start_cycles);
                 }
             }
             3 => self.regs.pc = value & !1,
@@ -742,13 +835,15 @@ impl McuCore for Esp32C3Mcu {
     }
 
     fn pack_frame_v2(&mut self, last_status: u8) -> Vec<u8> {
+        self.periph
+            .sync_to_cycle(self.total_cycles, self.frame_start_cycles);
         let mut builder = WireV2Builder::new(
             self.profile.arch,
             self.regs.pc,
             self.total_cycles,
             last_status,
             self.periph.highest_pending_cpu_irq().unwrap_or(0),
-            0,
+            if self.periph.events_dropped > 0 { 1 } else { 0 },
         );
         builder.push_tlv(TlvType::CoreRegsRiscv32, &self.regs.encode_tlv_144());
         let levels = self.periph.gpio_levels_bytes();

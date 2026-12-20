@@ -283,6 +283,12 @@ impl ArmCmMcu {
         (self.peek8(a) as u16) | ((self.peek8(a.wrapping_add(1)) as u16) << 8)
     }
 
+    /// 无 watchpoint 副作用的指令取指（16-bit 小端）
+    #[inline(always)]
+    pub fn fetch_u16(&self, addr: u32) -> u16 {
+        self.peek16(addr)
+    }
+
     pub fn bus_write8(&mut self, addr: u32, val: u8) {
         self.check_watchpoint(addr, 1, true);
         if !self.ccm.is_empty()
@@ -531,8 +537,19 @@ impl McuCore for ArmCmMcu {
                     base_addr
                 };
                 self.flash.fill(0xFF);
-                self.write_loaded_region(base, data)?;
                 self.reset();
+                self.write_loaded_region(base, data)?;
+                if base == self.profile.flash_base {
+                    let fbase = self.profile.flash_base;
+                    let msp = self.bus_read32(fbase) & !0x03;
+                    let reset_pc = self.bus_read32(fbase.wrapping_add(4)) & !1;
+                    self.regs = ArmRegs::new();
+                    self.regs.msp = msp;
+                    self.regs.r[13] = msp;
+                    self.regs.r[14] = 0xFFFF_FFFF;
+                    self.regs.r[15] = reset_pc;
+                    self.regs.xpsr = XPSR_T;
+                }
                 Ok(data.len())
             }
             FirmwareImage::EspFlashImage(_) => {
@@ -641,8 +658,14 @@ impl McuCore for ArmCmMcu {
     fn step_source(&mut self, dbg: &DebugMap, mode: SourceStepMode, max_ins: usize) -> RunStatus {
         self.events.clear();
         self.frame_start_cycle = self.total_cycles;
-        if dbg.is_empty() {
+        if !dbg.has_line_info() {
             self.step();
+            if self.watchpoint_hit.is_some() {
+                let pc = self.regs.pc();
+                self.events
+                    .push(self.cycle_offset(), EventKind::BreakpointHit, 0, 0, pc);
+                return RunStatus::BreakpointHit(pc);
+            }
             if self.bkpt_hit_pending {
                 self.bkpt_hit_pending = false;
                 return RunStatus::BreakpointHit(self.regs.pc());
@@ -664,6 +687,12 @@ impl McuCore for ArmCmMcu {
 
         for _ in 0..max_ins {
             self.step();
+            if self.watchpoint_hit.is_some() {
+                let pc = self.regs.pc();
+                self.events
+                    .push(self.cycle_offset(), EventKind::BreakpointHit, 0, 0, pc);
+                return RunStatus::BreakpointHit(pc);
+            }
             if let Some(addr) = self.faulted {
                 return RunStatus::Fault(addr);
             }
@@ -779,7 +808,7 @@ impl McuCore for ArmCmMcu {
                     }
                 }
                 19 => self.regs.primask = value & 1,
-                20 => self.regs.basepri = value & 0xFF,
+                20 => self.regs.basepri = value & 0xF0,
                 21 => self.regs.faultmask = value & 1,
                 22 => {
                     self.regs.control = value & 0x07;
@@ -942,7 +971,7 @@ impl McuCore for ArmCmMcu {
             self.total_cycles,
             last_status,
             self.regs.current_exception() as u8,
-            0,
+            if self.events.dropped > 0 { 1 } else { 0 },
         );
         builder.push_tlv(TlvType::CoreRegsArmCm, &regs_payload);
         if self.periph.scb.variant == Stm32Variant::F4 {
@@ -963,6 +992,7 @@ impl McuCore for ArmCmMcu {
         if hz > 0 {
             self.clock_hz = hz;
             self.periph.iwdg.set_clock_hz(hz);
+            self.periph.systick.calib = (hz / 100).min(0x00FF_FFFF);
         }
     }
 }

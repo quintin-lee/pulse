@@ -19,6 +19,7 @@ mod tests {
     use pulse_core::events::EventKind;
     use pulse_core::firmware::FirmwareImage;
     use pulse_core::machine::{McuCore, RunStatus};
+    use pulse_core::machine::{WatchpointHit, WatchpointKind};
     use pulse_core::wire::{decode_wire_v2, TlvType};
 
     fn emit16(buf: &mut Vec<u8>, ins: u16) {
@@ -1817,5 +1818,49 @@ mod tests {
         let locals1 = f4.frame_locals(&dbg, 1);
         assert_eq!(locals1.len(), 1);
         assert_eq!(locals1[0].value, Some(0xCAFE_BABE));
+    }
+
+    #[test]
+    fn instruction_fetch_skips_read_watchpoint_and_rawbin_ram_preserved() {
+        let mut bin = vec![0xFFu8; 0x120];
+        bin[0..4].copy_from_slice(&0x2000_2000u32.to_le_bytes()); // MSP
+        bin[4..8].copy_from_slice(&0x0800_0101u32.to_le_bytes()); // Reset_Handler
+        bin[0x100..0x102].copy_from_slice(&0x2001u16.to_le_bytes()); // MOVS R0, #1
+        bin[0x102..0x104].copy_from_slice(&0x4901u16.to_le_bytes()); // LDR R1, [PC, #4] -> 0x0800_0108
+        bin[0x104..0x106].copy_from_slice(&0xE7FEu16.to_le_bytes()); // B .
+        bin[0x108..0x10C].copy_from_slice(&0xDEAD_BEEFu32.to_le_bytes());
+
+        let mut mcu = ArmCmMcu::with_profile(&PROFILE_STM32F103C8T6);
+        mcu.load_firmware(FirmwareImage::RawBin {
+            data: &bin,
+            base_addr: 0x0800_0000,
+        })
+        .unwrap();
+        // Read watchpoint on instruction address 0x0800_0100 must NOT trigger on fetch
+        assert!(mcu.set_watchpoint(0x0800_0100, 2, WatchpointKind::Read, true));
+        mcu.step();
+        assert_eq!(mcu.regs.reg(0), 1);
+        assert!(mcu.take_watchpoint_hit().is_none());
+
+        // Read watchpoint on literal pool 0x0800_0108 MUST trigger on LDR
+        assert!(mcu.set_watchpoint(0x0800_0108, 4, WatchpointKind::Read, true));
+        mcu.step();
+        assert_eq!(mcu.regs.reg(1), 0xDEAD_BEEF);
+        assert!(matches!(
+            mcu.take_watchpoint_hit(),
+            Some(WatchpointHit {
+                addr: 0x0800_0108,
+                ..
+            })
+        ));
+
+        // RawBin targeting SRAM must NOT be cleared by reset()
+        let payload = [0x11u8, 0x22, 0x33, 0x44];
+        mcu.load_firmware(FirmwareImage::RawBin {
+            data: &payload,
+            base_addr: 0x2000_0100,
+        })
+        .unwrap();
+        assert_eq!(mcu.read_memory(2, 0x2000_0100, 4), payload);
     }
 }

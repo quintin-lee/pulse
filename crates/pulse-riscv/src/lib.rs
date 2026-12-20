@@ -14,6 +14,7 @@ mod tests {
     use pulse_core::arch::{McuArch, PinLevel};
     use pulse_core::events::EventKind;
     use pulse_core::firmware::FirmwareImage;
+    use pulse_core::machine::WatchpointKind;
     use pulse_core::machine::{McuCore, RunStatus};
     use pulse_core::wire::{decode_wire_v2, TlvType};
 
@@ -382,5 +383,42 @@ mod tests {
         mcu.bus_write32(0x6001_3004, 1 << 5);
         assert_eq!(mcu.bus_read32(0x6001_301C), 0x19);
         assert_eq!(mcu.bus_read32(0x6001_301C), 0x80);
+    }
+
+    #[test]
+    fn fetch_skips_watchpoint_ebreak_resumes_and_debug_writes_mmio() {
+        let mut code = Vec::new();
+        // C.LI a0, 1 (0x4505) ; C.EBREAK (0x9002) ; C.LI a0, 2 (0x4509) ; C.EBREAK (0x9002)
+        emit16(&mut code, 0x4505);
+        emit16(&mut code, 0x9002);
+        emit16(&mut code, 0x4509);
+        emit16(&mut code, 0x9002);
+
+        let mut mcu = Esp32C3Mcu::new();
+        mcu.load_firmware(FirmwareImage::RawBin {
+            data: &code,
+            base_addr: 0x4200_0000,
+        })
+        .unwrap();
+        assert!(mcu.set_watchpoint(0x4200_0000, 2, WatchpointKind::Read, true));
+
+        let st1 = mcu.run_cycles(20);
+        assert!(matches!(st1, RunStatus::BreakpointHit(_)));
+        assert!(mcu.take_watchpoint_hit().is_none());
+        assert_eq!(mcu.regs.reg(10), 1);
+        assert!(mcu
+            .periph
+            .events
+            .iter()
+            .any(|e| e.kind == EventKind::BreakpointHit));
+
+        // Continuing past EBREAK must execute subsequent instruction
+        let st2 = mcu.run_cycles(20);
+        assert!(matches!(st2, RunStatus::BreakpointHit(_)));
+        assert_eq!(mcu.regs.reg(10), 2);
+
+        // Debug write to GPIO_ENABLE (0x6000_4020) via space=2 MMIO
+        mcu.write_register_or_mem(2, 0x6000_4020, 0x04);
+        assert_eq!(mcu.bus_read32(0x6000_4020) & 0x04, 0x04);
     }
 }
