@@ -18,6 +18,7 @@ import type { RgbLedDevice } from "../devices/rgbLed";
 import type { RotaryEncoderDevice } from "../devices/rotaryEncoder";
 import type { SevenSeg4Device } from "../devices/sevenSeg4";
 import type { Shift595Device } from "../devices/shift595";
+import type { TftLcdDevice } from "../devices/tftLcd";
 import type { StepperDevice } from "../devices/stepper";
 import type { Ws2812StripDevice } from "../devices/ws2812Strip";
 import { SharedMaterials } from "./materials";
@@ -44,6 +45,7 @@ import {
   buildOledSsd13063D,
   buildRgbLed3D,
   buildShift5953D,
+  buildTftLcd3D,
   buildWs2812Strip3D,
 } from "./widgetsDisplay";
 import {
@@ -80,6 +82,7 @@ const WIDGET_3D_FACTORIES: Partial<Record<LoadedDeviceEntry["config"]["type"], W
   at24c02: (c, d, ctx) => buildAt24c023D(c as Extract<typeof c, { type: "at24c02" }>, d as At24c02Device, ctx),
   ds1302: (c, d, ctx) => buildDs13023D(c as Extract<typeof c, { type: "ds1302" }>, d as Ds1302Device, ctx),
   "oled-ssd1306": (c, d, ctx) => buildOledSsd13063D(c as Extract<typeof c, { type: "oled-ssd1306" }>, d as OledSsd1306Device, ctx),
+  "tft-lcd": (c, d, ctx) => buildTftLcd3D(c as Extract<typeof c, { type: "tft-lcd" }>, d as TftLcdDevice, ctx),
   "ws2812-strip": (c, d, ctx) => buildWs2812Strip3D(c as Extract<typeof c, { type: "ws2812-strip" }>, d as Ws2812StripDevice, ctx),
   "adc-pot": (c, d, ctx) => buildAdcPot3D(c as Extract<typeof c, { type: "adc-pot" }>, d as AdcPotDevice, ctx),
 };

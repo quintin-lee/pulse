@@ -4,6 +4,7 @@ import { LED_MATRIX_SIZE, type LedMatrixDevice } from "../devices/ledMatrix";
 import type { OledSsd1306Device } from "../devices/oledSsd1306";
 import { RGB_LED_SIZE, type RgbLedDevice } from "../devices/rgbLed";
 import { SHIFT_595_SIZE, type Shift595Device } from "../devices/shift595";
+import { TFT_PRESETS, type TftLcdDevice } from "../devices/tftLcd";
 import type { Ws2812StripDevice } from "../devices/ws2812Strip";
 import { createDipChip } from "./materials";
 import { makeEmissiveScreenPlane, makePcbBase } from "./primitives";
@@ -478,6 +479,96 @@ export function buildWs2812Strip3D(
         const m = ledMats[i];
         m.color.setRGB(r / 255, g / 255, b / 255);
         m.emissive.setRGB(r / 255, g / 255, b / 255);
+      }
+    },
+    dispose() {
+      for (const d of disposables) d.dispose();
+    },
+  };
+}
+
+/** 20. MIPI-DCS 彩色 TFT LCD（ST7789 / ILI9341 / ST7735 / GC9A01 圆形，动态 CanvasTexture） */
+export function buildTftLcd3D(
+  cfg: Extract<DeviceConfig, { type: "tft-lcd" }>,
+  dev: TftLcdDevice,
+  ctx: WidgetContext,
+): Device3DWidget {
+  const group = new THREE.Group();
+  const disposables: Array<{ dispose(): void }> = [];
+  const { cx, cz, ww, wd } = boardRectToWorld(ctx.boardW, ctx.boardH, cfg.x, cfg.y, dev.cardW, dev.cardH);
+  group.position.set(cx, 0, cz);
+
+  const pcbMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.62, metalness: 0.14 });
+  disposables.push(pcbMat);
+  group.add(makePcbBase(ww, wd, 0.048, pcbMat, disposables));
+
+  // 顶部 SPI 排针
+  const pinGeo = new THREE.CylinderGeometry(0.014, 0.014, 0.08, 8);
+  disposables.push(pinGeo);
+  const pinCount = 6;
+  for (let i = 0; i < pinCount; i++) {
+    const pin = new THREE.Mesh(pinGeo, ctx.mats.gold);
+    const px = -ww * 0.34 + (i / (pinCount - 1)) * (ww * 0.68);
+    pin.position.set(px, 0.08, -wd * 0.43);
+    group.add(pin);
+  }
+
+  // 屏框与屏幕贴图
+  const sw = ww * 0.86;
+  const sd = wd * 0.78;
+  const bezelGeo = dev.round
+    ? new THREE.CylinderGeometry(Math.min(sw, sd) * 0.54, Math.min(sw, sd) * 0.54, 0.025, 36)
+    : new THREE.BoxGeometry(sw * 1.06, 0.025, sd * 1.06);
+  const bezel = new THREE.Mesh(bezelGeo, ctx.mats.bezelDark);
+  bezel.position.set(0, 0.058, wd * 0.05);
+  bezel.castShadow = true;
+  group.add(bezel);
+  disposables.push(bezelGeo);
+
+  const scr = createCanvasScreen(THREE, dev.pixelWidth, dev.pixelHeight);
+  const scrGeo = dev.round
+    ? new THREE.CircleGeometry(Math.min(sw, sd) * 0.5, 36)
+    : new THREE.PlaneGeometry(sw, sd);
+  const scrMat = new THREE.MeshStandardMaterial({
+    map: scr.texture,
+    emissive: new THREE.Color(0xffffff),
+    emissiveMap: scr.texture,
+    emissiveIntensity: 0.9,
+  });
+  const scrMesh = new THREE.Mesh(scrGeo, scrMat);
+  scrMesh.rotation.x = -Math.PI / 2;
+  scrMesh.position.set(0, 0.072, wd * 0.05);
+  group.add(scrMesh);
+  disposables.push(scr, scrGeo, scrMat);
+
+  const preset = TFT_PRESETS[dev.controller];
+  const drawPlaceholder = () => {
+    const c = scr.ctx;
+    c.fillStyle = "#0a0e14";
+    c.fillRect(0, 0, dev.pixelWidth, dev.pixelHeight);
+    c.fillStyle = "#64748b";
+    c.font = `600 ${Math.max(12, Math.round(dev.pixelWidth / 12))}px ui-monospace, monospace`;
+    c.textAlign = "center";
+    c.textBaseline = "middle";
+    c.fillText(`${preset.label} ${dev.pixelWidth}×${dev.pixelHeight}`, dev.pixelWidth / 2, dev.pixelHeight / 2);
+    scr.texture.needsUpdate = true;
+  };
+  drawPlaceholder();
+
+  let hadFrame = false;
+  return {
+    group,
+    interactables: [],
+    sync() {
+      const src = dev.getCanvas();
+      if (src && dev.hasRenderedFrame()) {
+        scr.ctx.clearRect(0, 0, dev.pixelWidth, dev.pixelHeight);
+        scr.ctx.drawImage(src, 0, 0, dev.pixelWidth, dev.pixelHeight);
+        scr.texture.needsUpdate = true;
+        hadFrame = true;
+      } else if (hadFrame) {
+        hadFrame = false;
+        drawPlaceholder();
       }
     },
     dispose() {
