@@ -106,16 +106,26 @@ impl WasmSimulator {
         self.sim.run_frame(budget)
     }
 
-    /// 导出 404 字节紧凑状态快照（小端序）
+    /// 导出状态快照（Wire v1 返回 404B，Wire v2 返回完整帧）
     pub fn take_snapshot(&mut self) -> Vec<u8> {
         let frame = self.sim.take_frame();
+        if frame.len() >= 32 && frame[0] == b'P' && frame[1] == b'2' && frame[2] == 2 {
+            return frame;
+        }
         let n = frame.len().min(404);
         frame[..n].to_vec()
     }
 
-    /// 导出本帧所有事件（每条 8 字节，小端序）
+    /// 导出本帧所有事件（Wire v1 每条 8B，Wire v2 按 header events_offset 切片，每条 12B）
     pub fn take_events(&mut self) -> Vec<u8> {
         let frame = self.sim.take_frame();
+        if frame.len() >= 32 && frame[0] == b'P' && frame[1] == b'2' && frame[2] == 2 {
+            let off = u32::from_le_bytes([frame[20], frame[21], frame[22], frame[23]]) as usize;
+            if off >= frame.len() {
+                return Vec::new();
+            }
+            return frame[off..].to_vec();
+        }
         if frame.len() <= 404 {
             Vec::new()
         } else {

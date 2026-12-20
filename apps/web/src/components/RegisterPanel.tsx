@@ -662,6 +662,7 @@ export default function RegisterPanel({
           snapshot={snapshot}
           running={running}
           mcuProfile={mcuProfile}
+          onSnapshotRefresh={onSnapshotRefresh}
         />
         {editModal}
 

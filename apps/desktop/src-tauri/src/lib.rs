@@ -962,7 +962,7 @@ fn sim_write_register_or_mem(space: u8, addr: u32, value: u32, state: State<'_, 
 #[tauri::command]
 fn sim_fetch_snapshot(state: State<'_, SimState>) -> Response {
     let mut guard = state.inner.lock().unwrap();
-    Response::new(guard.sim.take_frame())
+    Response::new(guard.sim.peek_frame())
 }
 
 /// 暂停异步仿真会话（如 QEMU），返回暂停后最新寄存器与 GPIO 快照

@@ -11,15 +11,24 @@ interface Props {
   snapshot: CpuSnapshot | null;
   running: boolean;
   mcuProfile?: McuProfileInfo | null;
+  onSnapshotRefresh?: (snap: CpuSnapshot) => void;
 }
 
 const hex8 = (v: number) => `0x${(v >>> 0).toString(16).toUpperCase().padStart(8, "0")}`;
 
-export default function PeripheralSvdPanel({ backend, snapshot, running, mcuProfile }: Props) {
+export default function PeripheralSvdPanel({
+  backend,
+  snapshot,
+  running,
+  mcuProfile,
+  onSnapshotRefresh,
+}: Props) {
   const groups = useMemo(() => getPeripheralGroupsForProfile(mcuProfile), [mcuProfile]);
   const [selectedId, setSelectedId] = useState<string>("");
   const [regValues, setRegValues] = useState<Record<number, number>>({});
   const [loading, setLoading] = useState(false);
+  const [editingAddr, setEditingAddr] = useState<number | null>(null);
+  const [editText, setEditText] = useState("");
 
   const activeGroup = useMemo(
     () => groups.find((g) => g.id === selectedId) ?? groups[0] ?? null,
@@ -54,6 +63,32 @@ export default function PeripheralSvdPanel({ backend, snapshot, running, mcuProf
       setLoading(false);
     }
   }, [activeGroup, backend]);
+
+  const writeReg32 = useCallback(
+    async (addr: number, value: number) => {
+      const v = value >>> 0;
+      for (let i = 0; i < 4; i++) {
+        backend.writeRegisterOrMem(2, addr + i, (v >>> (i * 8)) & 0xff);
+      }
+      await refreshGroup();
+      try {
+        const snap = await backend.fetchSnapshot();
+        onSnapshotRefresh?.(snap);
+      } catch {
+        // ignore snapshot refresh error
+      }
+    },
+    [backend, refreshGroup, onSnapshotRefresh],
+  );
+
+  const commitEdit = useCallback(() => {
+    if (editingAddr === null) return;
+    const addr = editingAddr;
+    setEditingAddr(null);
+    const cleaned = editText.trim().replace(/^0[xX]/, "");
+    if (!/^[0-9a-fA-F]{1,8}$/.test(cleaned)) return;
+    void writeReg32(addr, parseInt(cleaned, 16) >>> 0);
+  }, [editingAddr, editText, writeReg32]);
 
   const totalCycles = snapshot ? Number(snapshot.totalCycles) : 0;
 
@@ -154,7 +189,44 @@ export default function PeripheralSvdPanel({ backend, snapshot, running, mcuProf
                   <strong style={{ color: "#e2e8f0" }}>{reg.name}</strong>
                   <span style={{ color: "#475569", marginLeft: 6 }}>@{hex8(reg.addr)}</span>
                 </span>
-                <span style={{ color: "#38bdf8", fontWeight: 600 }}>{hex8(val)}</span>
+                {editingAddr === reg.addr ? (
+                  <input
+                    autoFocus
+                    value={editText}
+                    onInput={(e) => setEditText(e.currentTarget.value)}
+                    onBlur={commitEdit}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") commitEdit();
+                      else if (e.key === "Escape") setEditingAddr(null);
+                    }}
+                    style={{
+                      width: 86,
+                      padding: "0 4px",
+                      fontSize: 11,
+                      fontFamily: "inherit",
+                      background: "#0f172a",
+                      color: "#38bdf8",
+                      border: "1px solid #38bdf8",
+                      borderRadius: 3,
+                    }}
+                  />
+                ) : (
+                  <span
+                    onDblClick={() => {
+                      if (running) return;
+                      setEditingAddr(reg.addr);
+                      setEditText((val >>> 0).toString(16).toUpperCase().padStart(8, "0"));
+                    }}
+                    title={running ? undefined : "暂停态双击编辑 32 位寄存器值 (HEX)"}
+                    style={{
+                      color: "#38bdf8",
+                      fontWeight: 600,
+                      cursor: running ? "default" : "pointer",
+                    }}
+                  >
+                    {hex8(val)}
+                  </span>
+                )}
               </div>
               <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
                 {reg.fields.map((f) => {
@@ -162,10 +234,16 @@ export default function PeripheralSvdPanel({ backend, snapshot, running, mcuProf
                   const nonZero = fv !== 0;
                   const bitRange =
                     f.width === 1 ? `[${f.lsb}]` : `[${f.lsb + f.width - 1}:${f.lsb}]`;
+                  const toggleable = f.width === 1 && !running;
                   return (
                     <span
                       key={`${reg.addr}-${f.name}-${f.lsb}`}
-                      title={`${f.name} ${bitRange}: ${f.desc}`}
+                      title={`${f.name} ${bitRange}: ${f.desc}${toggleable ? "（点击翻转）" : ""}`}
+                      onClick={
+                        toggleable
+                          ? () => void writeReg32(reg.addr, (val ^ (1 << f.lsb)) >>> 0)
+                          : undefined
+                      }
                       style={{
                         padding: "1px 5px",
                         borderRadius: 3,
@@ -173,6 +251,8 @@ export default function PeripheralSvdPanel({ backend, snapshot, running, mcuProf
                         background: nonZero ? "rgba(34,197,94,0.16)" : "#111827",
                         border: `1px solid ${nonZero ? "rgba(34,197,94,0.45)" : "#1e293b"}`,
                         color: nonZero ? "#4ade80" : "#64748b",
+                        cursor: toggleable ? "pointer" : "default",
+                        userSelect: "none",
                       }}
                     >
                       {f.name}={formatFieldValue(fv, f.width)}

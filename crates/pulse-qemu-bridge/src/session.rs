@@ -458,6 +458,45 @@ impl QemuSession {
         }
     }
 
+    fn build_frame_v2(&mut self, drain_events: bool) -> Vec<u8> {
+        let mut builder = WireV2Builder::new(
+            self.profile.arch,
+            self.current_pc(),
+            self.total_cycles,
+            self.last_status,
+            0,
+            0,
+        );
+        if self.profile.arch == McuArch::Riscv32 {
+            builder.push_tlv(TlvType::CoreRegsRiscv32, &self.last_rv_regs.encode_tlv());
+        } else {
+            builder.push_tlv(TlvType::CoreRegsXtensa, &self.last_regs.encode_tlv());
+        }
+        let bank_bytes = (self.profile.pin_count as usize).div_ceil(8).min(8);
+        builder.push_gpio_snapshot(
+            self.profile.pin_count,
+            &self.gpio_levels[..bank_bytes],
+            &self.gpio_dirs[..bank_bytes],
+        );
+        {
+            let wifi = self.wifi.lock().unwrap();
+            builder.push_net_status(
+                wifi.connected && wifi.link_up,
+                wifi.link_up,
+                wifi.guest_ip,
+                wifi.rx_packets,
+                wifi.tx_packets,
+            );
+        }
+        if drain_events {
+            let mut evs = self.events.lock().unwrap();
+            for ev in evs.drain(..) {
+                builder.push_event(ev);
+            }
+        }
+        builder.finish()
+    }
+
     fn poll_child_exit(&mut self) -> Option<u8> {
         let proc = self.process.as_mut()?;
         if let Ok(Some(status)) = proc.child.try_wait() {
@@ -630,42 +669,11 @@ impl SimSession for QemuSession {
     }
 
     fn take_frame_v2(&mut self) -> Vec<u8> {
-        let mut builder = WireV2Builder::new(
-            self.profile.arch,
-            self.current_pc(),
-            self.total_cycles,
-            self.last_status,
-            0,
-            0,
-        );
-        if self.profile.arch == McuArch::Riscv32 {
-            builder.push_tlv(TlvType::CoreRegsRiscv32, &self.last_rv_regs.encode_tlv());
-        } else {
-            builder.push_tlv(TlvType::CoreRegsXtensa, &self.last_regs.encode_tlv());
-        }
-        let bank_bytes = (self.profile.pin_count as usize).div_ceil(8).min(8);
-        builder.push_gpio_snapshot(
-            self.profile.pin_count,
-            &self.gpio_levels[..bank_bytes],
-            &self.gpio_dirs[..bank_bytes],
-        );
-        {
-            let wifi = self.wifi.lock().unwrap();
-            builder.push_net_status(
-                wifi.connected && wifi.link_up,
-                wifi.link_up,
-                wifi.guest_ip,
-                wifi.rx_packets,
-                wifi.tx_packets,
-            );
-        }
-        {
-            let mut evs = self.events.lock().unwrap();
-            for ev in evs.drain(..) {
-                builder.push_event(ev);
-            }
-        }
-        builder.finish()
+        self.build_frame_v2(true)
+    }
+
+    fn peek_frame(&mut self) -> Vec<u8> {
+        self.build_frame_v2(false)
     }
 
     fn read_memory(&self, _space: u8, addr: u32, len: u32) -> Vec<u8> {

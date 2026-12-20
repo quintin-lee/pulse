@@ -167,6 +167,10 @@ pub trait SimSession: Send {
     fn step_source(&mut self, mode: SourceStepMode, max_ins: usize) -> u8;
     fn take_frame(&mut self) -> Vec<u8>;
     fn take_frame_v2(&mut self) -> Vec<u8>;
+    /// 无副作用读取当前帧快照（不排空异步会话的待消费事件）
+    fn peek_frame(&mut self) -> Vec<u8> {
+        self.take_frame()
+    }
     fn read_memory(&self, space: u8, addr: u32, len: u32) -> Vec<u8>;
     fn write_register_or_mem(&mut self, space: u8, addr: u32, value: u32);
     fn disassemble(&self, start_pc: u32, count: usize) -> String;
