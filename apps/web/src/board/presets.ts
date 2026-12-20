@@ -5,12 +5,11 @@ export const BOARD_PRESETS: Record<string, BoardConfig> = {
   "minimal-led": {
     version: "1.0",
     id: "minimal-led",
-    name: "极简流水灯 + 波形板",
+    name: "极简流水灯板",
     mcu: { model: "at89c51", clockHz: 11_059_200, clockMode: "12T" },
-    canvas: { width: 560, height: 290 },
+    canvas: { width: 560, height: 108 },
     devices: [
       { id: "led", type: "led-array", x: 16, y: 16, pins: { port: "P1" } },
-      { id: "la", type: "logic-analyzer", x: 16, y: 88, pins: { port: "P1" }, props: { width: 528, height: 184 } },
     ],
   },
   "classic-stc89c52": classicStc89c52 as BoardConfig,

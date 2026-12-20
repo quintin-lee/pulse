@@ -46,8 +46,11 @@ function defaultSummarizePins(dev: DeviceConfig): string {
     .join(" ");
 }
 
-/** 20 类虚拟外设的单一事实来源注册表（驱动 Builder、PinMap、2D/3D 兜底渲染） */
-export const DEVICE_REGISTRY: { [K in DeviceConfig["type"]]: DeviceDescriptor<Extract<DeviceConfig, { type: K }>> } = {
+/** 活跃板载虚拟外设类型（不含已退役的板载 logic-analyzer，其功能由底部 LogicAnalyzerDrawer 承担） */
+export type ActiveDeviceType = Exclude<DeviceConfig["type"], "logic-analyzer">;
+
+/** 19 类虚拟外设的单一事实来源注册表（驱动 Builder、PinMap、2D/3D 兜底渲染） */
+export const DEVICE_REGISTRY: { [K in ActiveDeviceType]: DeviceDescriptor<Extract<DeviceConfig, { type: K }>> } = {
   "led-array": {
     type: "led-array",
     label: "LED 阵列",
@@ -440,33 +443,30 @@ export const DEVICE_REGISTRY: { [K in DeviceConfig["type"]]: DeviceDescriptor<Ex
       };
     },
   },
-  "logic-analyzer": {
-    type: "logic-analyzer",
-    label: "逻辑分析仪",
-    builderLabel: "板载逻辑分析仪",
-    shortTag: "LA",
-    category: "debug",
-    color: "#64748b",
-    defaultSize: { w: 260, h: 120 },
-    measureSize: (dev) => ({
-      w: dev.props?.width ?? 260,
-      h: dev.props?.height ?? 120,
-    }),
-    summarizePins: (dev) => dev.pins.port,
-    createDefault: (id, x, y, mcu) => ({
-      id,
-      type: "logic-analyzer",
-      x,
-      y,
-      pins: { port: makePinHelper(mcu).port("P1") },
-      props: { width: 420, height: 160 },
-    }),
+};
+
+const LEGACY_LA_DESCRIPTOR: DeviceDescriptor = {
+  type: "logic-analyzer",
+  label: "逻辑分析仪 (已迁移)",
+  builderLabel: "逻辑分析仪 (已迁移至底部抽屉)",
+  shortTag: "LA",
+  category: "debug",
+  color: "#64748b",
+  defaultSize: { w: 260, h: 120 },
+  measureSize: (dev) =>
+    dev.type === "logic-analyzer"
+      ? { w: dev.props?.width ?? 260, h: dev.props?.height ?? 120 }
+      : { w: 260, h: 120 },
+  summarizePins: (dev) => (dev.type === "logic-analyzer" ? `${dev.pins.port} (抽屉)` : ""),
+  createDefault: () => {
+    throw new Error("板载 logic-analyzer 已退役，请使用底部逻辑分析仪抽屉");
   },
 };
 
 export const DEVICE_PALETTE_LIST = Object.values(DEVICE_REGISTRY) as readonly DeviceDescriptor[];
 
 export function getDeviceDescriptor(type: DeviceConfig["type"]): DeviceDescriptor {
+  if (type === "logic-analyzer") return LEGACY_LA_DESCRIPTOR;
   return DEVICE_REGISTRY[type] as unknown as DeviceDescriptor;
 }
 

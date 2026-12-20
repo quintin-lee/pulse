@@ -1,4 +1,4 @@
-import { DEVICE_REGISTRY } from "./deviceRegistry";
+import { getDeviceDescriptor } from "./deviceRegistry";
 import {
   namedDevicePins,
   parsePin,
@@ -61,7 +61,8 @@ export function extractBoardPinMap(config: BoardConfig | null): BoardPinMap {
   };
 
   for (const dev of config.devices) {
-    const desc = DEVICE_REGISTRY[dev.type];
+    if (dev.type === "logic-analyzer") continue;
+    const desc = getDeviceDescriptor(dev.type);
     const style = desc
       ? { label: desc.label, tag: desc.shortTag, color: desc.color }
       : { label: dev.type, tag: "DEV", color: "#94a3b8" };
@@ -162,13 +163,6 @@ export function extractBoardPinMap(config: BoardConfig | null): BoardPinMap {
             style.color,
             devPins,
           );
-          break;
-        }
-        case "logic-analyzer": {
-          parsePort(dev.pins.port);
-          for (let b = 0; b < 8; b++) {
-            attach(formatPortBit(dev.pins.port, b), dev, `CH${b}`, style.tag, style.color, devPins);
-          }
           break;
         }
         case "led-matrix-8x8": {

@@ -4,7 +4,6 @@ import type { BuzzerDevice } from "../devices/buzzer";
 import type { DipSwitchDevice } from "../devices/dipSwitch";
 import type { Lcd1602Device } from "../devices/lcd1602";
 import type { LedArrayDevice } from "../devices/ledArray";
-import type { LogicAnalyzerDevice } from "../devices/logicAnalyzer";
 import type { MatrixKeypadDevice } from "../devices/matrixKeypad";
 import type { PushButtonsDevice } from "../devices/pushButtons";
 import type { SevenSeg4Device } from "../devices/sevenSeg4";
@@ -663,81 +662,6 @@ export function buildBuzzer3D(
         ringMat.opacity = (1 - pulse) * 0.75;
       } else {
         ringMat.opacity = 0;
-      }
-    },
-    dispose() {
-      for (const d of disposables) d.dispose();
-    },
-  };
-}
-
-/** 8. 板载逻辑分析仪（桌面示波仪造型 + 实时贴图 + UV 点击与滚轮缩放） */
-export function buildLogicAnalyzer3D(
-  _cfg: Extract<DeviceConfig, { type: "logic-analyzer" }>,
-  dev: LogicAnalyzerDevice,
-  ctx: WidgetContext,
-): Device3DWidget {
-  const group = new THREE.Group();
-  const disposables: Array<{ dispose(): void }> = [];
-  const bounds = dev.getBounds();
-  const { cx, cz, ww, wd } = boardRectToWorld(
-    ctx.boardW,
-    ctx.boardH,
-    bounds.x,
-    bounds.y,
-    bounds.width,
-    bounds.height,
-  );
-  group.position.set(cx, 0, cz);
-
-  const housingH = 0.14;
-  group.add(makeBaseBoard(ww, wd, housingH, ctx.mats.bezelDark, disposables));
-
-  // 金属装饰侧条
-  const trimGeo = new THREE.BoxGeometry(ww + 0.02, 0.04, 0.04);
-  const trim = new THREE.Mesh(trimGeo, ctx.mats.brushedAlu);
-  trim.position.set(0, 0.04, wd * 0.5);
-  group.add(trim);
-  disposables.push(trimGeo);
-
-  const screen = createCanvasScreen(THREE, bounds.width, bounds.height, false);
-  const scrGeo = new THREE.PlaneGeometry(ww - 0.12, wd - 0.12);
-  const scrMat = new THREE.MeshStandardMaterial({
-    map: screen.texture,
-    emissive: new THREE.Color(0xffffff),
-    emissiveMap: screen.texture,
-    emissiveIntensity: 0.38,
-    roughness: 0.25,
-  });
-  const scrMesh = new THREE.Mesh(scrGeo, scrMat);
-  scrMesh.rotation.x = -Math.PI / 2;
-  scrMesh.position.y = housingH + 0.002;
-  group.add(scrMesh);
-  disposables.push(screen, scrGeo, scrMat);
-
-  let lastDraw = -1;
-  return {
-    group,
-    interactables: [
-      {
-        object: scrMesh,
-        onDown: (uv) => {
-          if (!uv) return;
-          const px = bounds.x + uv.x * bounds.width;
-          const py = bounds.y + (1 - uv.y) * bounds.height;
-          if (dev.handlePointerDown(px, py)) lastDraw = -1;
-        },
-        onWheel: (deltaY) => {
-          dev.zoom(deltaY > 0 ? 1.25 : 0.8);
-          lastDraw = -1;
-        },
-      },
-    ],
-    sync(nowSec: number) {
-      if (lastDraw < 0 || nowSec - lastDraw >= 0.032) {
-        lastDraw = nowSec;
-        dev.renderToOffscreen(screen.ctx);
-        screen.update();
       }
     },
     dispose() {

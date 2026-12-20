@@ -89,6 +89,7 @@ export type DeviceConfig =
       props?: { labels?: string[] };
     }
   | {
+      /** @deprecated 已收敛到底部 LogicAnalyzerDrawer；仅保留类型以兼容旧版 board.json 导入 */
       id: string;
       type: "logic-analyzer";
       x: number;

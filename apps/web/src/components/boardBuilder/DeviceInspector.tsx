@@ -120,17 +120,14 @@ export default function DeviceInspector({
 
                   {/* 类型专属引脚属性 */}
                   {(selectedDev.type === "led-array" ||
-                    selectedDev.type === "matrix-keypad" ||
-                    selectedDev.type === "logic-analyzer") && (
+                    selectedDev.type === "matrix-keypad") && (
                     <FieldRow label="绑定端口">
                       <DarkSelect
                         width="100%"
                         value={selectedDev.pins.port}
                         onChange={(port) =>
                           updateDevice(selectedIdx, (d) =>
-                            d.type === "led-array" ||
-                            d.type === "matrix-keypad" ||
-                            d.type === "logic-analyzer"
+                            d.type === "led-array" || d.type === "matrix-keypad"
                               ? { ...d, pins: { ...d.pins, port: port as PortName } }
                               : d,
                           )
@@ -305,67 +302,6 @@ export default function DeviceInspector({
                         <span>启用自定义字库 (CGRAM)</span>
                       </label>
                     </>
-                  )}
-
-                  {selectedDev.type === "logic-analyzer" && (
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
-                      <FieldRow label="宽度 (px)">
-                        <input
-                          type="number"
-                          min={180}
-                          max={1200}
-                          step={10}
-                          value={selectedDev.props?.width ?? 420}
-                          onInput={(e) => {
-                            const width = Math.max(180, Number(e.currentTarget.value) || 420);
-                            updateDevice(selectedIdx, (d) =>
-                              d.type === "logic-analyzer"
-                                ? { ...d, props: { ...d.props, width } }
-                                : d,
-                            );
-                          }}
-                          style={inputStyle("100%")}
-                        />
-                      </FieldRow>
-                      <FieldRow label="高度 (px)">
-                        <input
-                          type="number"
-                          min={100}
-                          max={600}
-                          step={10}
-                          value={selectedDev.props?.height ?? 160}
-                          onInput={(e) => {
-                            const height = Math.max(100, Number(e.currentTarget.value) || 160);
-                            updateDevice(selectedIdx, (d) =>
-                              d.type === "logic-analyzer"
-                                ? { ...d, props: { ...d.props, height } }
-                                : d,
-                            );
-                          }}
-                          style={inputStyle("100%")}
-                        />
-                      </FieldRow>
-                      <div style={{ gridColumn: "1 / -1" }}>
-                        <FieldRow label="采样窗口周期数 (windowCycles)">
-                          <input
-                            type="number"
-                            min={1000}
-                            max={10_000_000}
-                            step={1000}
-                            value={selectedDev.props?.windowCycles ?? 20000}
-                            onInput={(e) => {
-                              const windowCycles = Math.max(1000, Number(e.currentTarget.value) || 20000);
-                              updateDevice(selectedIdx, (d) =>
-                                d.type === "logic-analyzer"
-                                  ? { ...d, props: { ...d.props, windowCycles } }
-                                  : d,
-                              );
-                            }}
-                            style={inputStyle("100%")}
-                          />
-                        </FieldRow>
-                      </div>
-                    </div>
                   )}
 
                   {selectedDev.type === "matrix-keypad" && (

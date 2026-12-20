@@ -11,7 +11,6 @@ import type { DipSwitchDevice } from "../devices/dipSwitch";
 import type { Lcd1602Device } from "../devices/lcd1602";
 import type { LedArrayDevice } from "../devices/ledArray";
 import type { LedMatrixDevice } from "../devices/ledMatrix";
-import type { LogicAnalyzerDevice } from "../devices/logicAnalyzer";
 import type { MatrixKeypadDevice } from "../devices/matrixKeypad";
 import type { OledSsd1306Device } from "../devices/oledSsd1306";
 import type { PushButtonsDevice } from "../devices/pushButtons";
@@ -23,7 +22,7 @@ import type { StepperDevice } from "../devices/stepper";
 import type { Ws2812StripDevice } from "../devices/ws2812Strip";
 import { SharedMaterials } from "./materials";
 import { buildPcbAndMcu } from "./pcbBuilder";
-import { DEVICE_REGISTRY, getDeviceSize } from "../board/deviceRegistry";
+import { getDeviceDescriptor, getDeviceSize } from "../board/deviceRegistry";
 import {
   boardDimensions,
   boardRectToWorld,
@@ -36,7 +35,6 @@ import {
   buildDipSwitch3D,
   buildLcd16023D,
   buildLedArray3D,
-  buildLogicAnalyzer3D,
   buildMatrixKeypad3D,
   buildPushButtons3D,
   buildSevenSeg43D,
@@ -72,7 +70,6 @@ const WIDGET_3D_FACTORIES: Partial<Record<LoadedDeviceEntry["config"]["type"], W
   "push-buttons": (c, d, ctx) => buildPushButtons3D(c as Extract<typeof c, { type: "push-buttons" }>, d as PushButtonsDevice, ctx),
   "dip-switch": (c, d, ctx) => buildDipSwitch3D(c as Extract<typeof c, { type: "dip-switch" }>, d as DipSwitchDevice, ctx),
   buzzer: (c, d, ctx) => buildBuzzer3D(c as Extract<typeof c, { type: "buzzer" }>, d as BuzzerDevice, ctx),
-  "logic-analyzer": (c, d, ctx) => buildLogicAnalyzer3D(c as Extract<typeof c, { type: "logic-analyzer" }>, d as LogicAnalyzerDevice, ctx),
   "led-matrix-8x8": (c, d, ctx) => buildLedMatrix3D(c as Extract<typeof c, { type: "led-matrix-8x8" }>, d as LedMatrixDevice, ctx),
   "shift-595": (c, d, ctx) => buildShift5953D(c as Extract<typeof c, { type: "shift-595" }>, d as Shift595Device, ctx),
   stepper: (c, d, ctx) => buildStepper3D(c as Extract<typeof c, { type: "stepper" }>, d as StepperDevice, ctx),
@@ -89,7 +86,7 @@ const WIDGET_3D_FACTORIES: Partial<Record<LoadedDeviceEntry["config"]["type"], W
 
 /** 通用 3D 占位封装：未来新增 2D 外设无需强制编写 Three.js 专属模型 */
 function buildGenericModule3D(config: LoadedDeviceEntry["config"], ctx: WidgetContext): Device3DWidget {
-  const desc = DEVICE_REGISTRY[config.type];
+  const desc = getDeviceDescriptor(config.type);
   const { w, h } = getDeviceSize(config);
   const { cx, cz, ww, wd } = boardRectToWorld(ctx.boardW, ctx.boardH, config.x, config.y, w, h);
   const wh = 0.22;

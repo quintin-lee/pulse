@@ -51,7 +51,7 @@ apps/web/
     │   ├── types.ts        # 2D 逻辑坐标→3D 世界坐标映射、Interactable3D / Device3DWidget 接口
     │   ├── materials.ts    # 共享 PBR 材质库、发光精灵贴图、程序化 DIP IC 构建器
     │   ├── pcbBuilder.ts   # 绿油阻焊 PCB + FR-4 芯层 + 铜柱 + 按架构 DIP-40 / LQFP / ESP32 模组封装 / 晶振 / USB-C
-    │   ├── widgetsBasic.ts # LED 阵列 / 数码管 / LCD1602 / 矩阵键盘 / 按键 / 拨码 / 蜂鸣器 / 逻辑分析仪 3D 模型
+    │   ├── widgetsBasic.ts # LED 阵列 / 数码管 / LCD1602 / 矩阵键盘 / 按键 / 拨码 / 蜂鸣器 3D 模型
     │   ├── widgetsExtended.ts # 8×8 点阵 / 74HC595 / 步进电机 / RGB / 直流电机 / 编码器 / DS18B20 / AT24C02 / DS1302 / OLED / WS2812 / ADC 电位器 3D 模型
     │   └── Board3DScene.ts # WebGLRenderer / RoomEnvironment / OrbitControls / Raycaster 交互与销毁管理
     ├── devices/
@@ -59,7 +59,7 @@ apps/web/
     │   ├── boardRenderer.ts # 画布底板与设备容器
     │   ├── matrixKeypad.ts  # 4×4 矩阵键盘虚拟外设
     │   ├── logicCapture.ts  # P0–P3 多通道边沿环形采样与单次触发引擎
-    │   ├── logicAnalyzer.ts # 8 通道画布内置逻辑分析仪
+    │   ├── logicCapture.ts # 全架构多通道逻辑分析仪边沿捕获缓存
     │   ├── ledArray.ts      # LED 阵列
     │   ├── sevenSeg4.ts     # 4 位七段数码管
     │   ├── lcd1602.ts       # LCD1602 字符液晶（4-bit 模式、CGRAM、读忙状态）
@@ -198,12 +198,9 @@ export interface VirtualDevice {
 - 双向扫描支持：行扫描（行拉低 → 列被拉低）和列扫描/线翻转（列拉低 → 行被拉低）。
 - 无按键时 `keypad_mask == 0`，`read_pin()` 直接返回 `latch & external_in`，热路径零开销。
 
-### 4.2 8 通道逻辑分析仪 (`logicAnalyzer.ts`)
+### 4.2 逻辑分析仪（已收敛至底部抽屉）
 
-- 记录 `PinChange` 事件的边沿，按 `cycleOffset` 排序放入滚动时间窗口。
-- 默认窗口 `windowCycles = 10,000` 个机器周期。
-- 支持滚轮缩放时间轴（放大/缩小）。
-- 控制条 UI：端口切换按钮（`P0`–`P3` 循环切换监测端口）、通道触发选择（`P?.0..7`）、触发边沿（上升/下降沿）、单次触发 Arm / 冻结 / 恢复、时间窗口缩放按钮、鼠标悬停十字光标显示 `cycles` 与等效毫秒（靠近视口边缘自动翻转防裁切）。
+原画布内置 8 通道 `logicAnalyzer.ts` 已退役，波形采集、触发与游标测量统一由底部 [LogicAnalyzerDrawer.tsx](../apps/web/src/components/LogicAnalyzerDrawer.tsx) 与 [logicCapture.ts](../apps/web/src/devices/logicCapture.ts) 承担（支持全架构跨端口选通道、A/B 游标与单次边沿触发）。旧版 `board.json` 中的 `logic-analyzer` 节点仍通过校验并被静默跳过。
 
 ### 4.3 LCD1602 字符液晶 (`lcd1602.ts`)
 
@@ -284,8 +281,8 @@ export interface VirtualDevice {
 - **2D / 3D 一键切换与共享状态**：舞台右下角悬浮控制栏支持在 `2D`（默认，适配 / 1:1 缩放）与 `3D`（`斜视` / `俯视` 视角预设）之间切换并持久化到 `localStorage`（`pulse.layout.viewMode`）。切入 3D 时设置 `BoardRenderer.skip2dPaint = true` 跳过主 2D 画布绘制，3D Widget 直接从各 `VirtualDevice` 实例的 `getSnapshot()` / `renderScreenTo()` 读取实时状态并在 60fps WebGL 循环中同步发光、指针旋转、叶片动画及 LCD/分析仪实时纹理。
 - **立体建模与直接交互**：
   - **底板与主控区**：`pcbBuilder.ts` 为每块板卡生成带铜箔走线与板卡名称丝印的绿油阻焊 PCB、FR-4 边层、四角黄铜铜柱与 M3 螺丝，并在后方独立条带预留 **DIP-40 8051 MCU 芯片**（激光丝印型号名）、HC-49S 晶振、USB-C 接口与电源指示灯。
-  - **全部 20 种外设**：涵盖 3D 穹顶 LED 与辉光、立体七段码、LCD1602 实时背光屏与电位器、可按压的 4×4 键帽/微动开关/红壳拨码滑块、发声波纹蜂鸣器、8×8 1088AS 点阵、DIP-16 74HC595、28BYJ-48 步进电机及 3D 指针臂、10mm 磨砂混色 RGB LED、三叶直流风扇、EC11 滚花旋转编码器、TO-92 封装 DS18B20、DIP-8 AT24C02、带 CR2032 纽扣电池座的 DS1302、桌面示波仪造型的逻辑分析仪，以及 `oled-ssd1306`（SSD1306 OLED 屏）、`ws2812-strip`（RGB 灯带）与 `adc-pot`（可旋转电位器）。
-  - **3D 交互**：通过 `Raycaster` 实现左键直接点击 3D 按键/拨码/矩阵键盘/蜂鸣器/编码器旋钮/总线器件控制按钮及逻辑分析仪屏幕（按下器件时自动锁定 `OrbitControls` 避免误转视角）；在编码器、DS18B20 或逻辑分析仪上滚动滚轮会在 capture 阶段拦截事件，直接调节数值或缩放波形而不缩放相机。
+  - **全部 19 种板载外设**：涵盖 3D 穹顶 LED 与辉光、立体七段码、LCD1602 实时背光屏与电位器、可按压的 4×4 键帽/微动开关/红壳拨码滑块、发声波纹蜂鸣器、8×8 1088AS 点阵、DIP-16 74HC595、28BYJ-48 步进电机及 3D 指针臂、10mm 磨砂混色 RGB LED、三叶直流风扇、EC11 滚花旋转编码器、TO-92 封装 DS18B20、DIP-8 AT24C02、带 CR2032 纽扣电池座的 DS1302，以及 `oled-ssd1306`（SSD1306 OLED 屏）、`ws2812-strip`（RGB 灯带）与 `adc-pot`（可旋转电位器）。
+  - **3D 交互**：通过 `Raycaster` 实现左键直接点击 3D 按键/拨码/矩阵键盘/蜂鸣器/编码器旋钮/总线器件控制按钮（按下器件时自动锁定 `OrbitControls` 避免误转视角）；在编码器或 DS18B20 上滚动滚轮会在 capture 阶段拦截事件，直接调节数值而不缩放相机。
 
 ## 5. 工作台布局与主应用 (`App.tsx`)
 
@@ -308,7 +305,7 @@ export interface VirtualDevice {
 ### 5.4 可视化板卡编辑器 (`components/BoardBuilderModal.tsx`)
 
 点击顶栏 **编辑板卡** 打开可视化板卡编排弹窗：
-- **拖拽编排**：左侧面板支持添加全部 **20 类**虚拟外设（LED、数码管、LCD1602、矩阵键盘、按键组、拨码开关、蜂鸣器、板载逻辑分析仪、8×8 点阵、74HC595、步进电机、RGB LED、直流电机、旋转编码器、DS18B20、AT24C02、DS1302、SSD1306 OLED、WS2812 灯带、ADC 电位器），中心网格预览区拖拽调整坐标（8px 网格对齐，支持跨画布拖拽不丢失焦点）。
+- **拖拽编排**：左侧面板支持添加全部 **19 类**虚拟外设（LED、数码管、LCD1602、矩阵键盘、按键组、拨码开关、蜂鸣器、8×8 点阵、74HC595、步进电机、RGB LED、直流电机、旋转编码器、DS18B20、AT24C02、DS1302、SSD1306 OLED、WS2812 灯带、ADC 电位器），中心网格预览区拖拽调整坐标（8px 网格对齐，支持跨画布拖拽不丢失焦点）。
 - **引脚映射、属性与校验**：右侧属性检查器随选中 MCU 型号动态切换可选端口/引脚列表（8051 `P0..P3` / `P0.0..P3.7`、STM32 `PA..PI` / `PA0..PI15`、ESP32 `GPIO0..GPIO48`），添加外设时自动匹配对应架构默认引脚，支持一键 **复制外设** 与删除；底部实时调用 `validateBoardConfig()` 提示共享引脚警告或配置/JSON 解析错误。
 - **双视图与导入导出**：支持可视化模式与 JSON 源码模式互切、本地 `.json` 导入导出以及一键应用到当前工作台。
 

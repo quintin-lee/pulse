@@ -12,7 +12,6 @@ import { DipSwitchDevice } from "../devices/dipSwitch";
 import { Lcd1602Device } from "../devices/lcd1602";
 import { LedArrayDevice } from "../devices/ledArray";
 import { LedMatrixDevice } from "../devices/ledMatrix";
-import { LogicAnalyzerDevice } from "../devices/logicAnalyzer";
 import { MatrixKeypadDevice } from "../devices/matrixKeypad";
 import { PushButtonsDevice } from "../devices/pushButtons";
 import { RgbLedDevice } from "../devices/rgbLed";
@@ -110,7 +109,6 @@ export function loadBoardFromConfig(
   const clockAware: ClockAware[] = [];
   const pausables: Pausable[] = [];
   const disposables: Disposable[] = [];
-  const analyzers: LogicAnalyzerDevice[] = [];
   const keypads: MatrixKeypadDevice[] = [];
   const pushButtons: PushButtonsDevice[] = [];
   const dipSwitches: DipSwitchDevice[] = [];
@@ -215,23 +213,9 @@ export function loadBoardFromConfig(
         break;
       }
 
-      case "logic-analyzer": {
-        const la = new LogicAnalyzerDevice({
-          id: dev.id,
-          port: parsePort(dev.pins.port),
-          portLabel: dev.pins.port,
-          x: dev.x,
-          y: dev.y,
-          width: dev.props?.width,
-          height: dev.props?.height,
-          windowCycles: dev.props?.windowCycles,
-          clockHz: config.mcu.clockHz,
-          cyclesPerMachine,
-        });
-        analyzers.push(la);
-        register(dev, la);
+      case "logic-analyzer":
+        // 已退役：波形采集与触发由底部 LogicAnalyzerDrawer 统一承担，保留 case 兼容旧 board.json
         break;
-      }
 
       case "push-buttons": {
         const pb = new PushButtonsDevice({
@@ -431,9 +415,6 @@ export function loadBoardFromConfig(
   const onPointerDown = (e: PointerEvent) => {
     const { px, py } = toCanvasCoords(e);
     let dirty = false;
-    for (const la of analyzers) {
-      if (la.handlePointerDown(px, py)) { dirty = true; break; }
-    }
     for (const kp of keypads) {
       if (kp.onPointerDown(px, py)) { dirty = true; break; }
     }
@@ -471,22 +452,13 @@ export function loadBoardFromConfig(
     if (dirty) renderer.renderOnly();
   };
   const onPointerMove = (e: PointerEvent) => {
-    if (analyzers.length === 0 && adcPots.length === 0) return;
-    const { px, py } = toCanvasCoords(e);
+    if (adcPots.length === 0) return;
+    const { px } = toCanvasCoords(e);
     let dirty = false;
-    for (const la of analyzers) {
-      la.setHover(px, py);
-      dirty = true;
-    }
     for (const pot of adcPots) {
       if (pot.onPointerMove(px)) dirty = true;
     }
     if (dirty) renderer.renderOnly();
-  };
-  const onPointerLeave = () => {
-    if (analyzers.length === 0) return;
-    for (const la of analyzers) la.setHover(-1, -1);
-    renderer.renderOnly();
   };
   const onPointerUp = () => {
     let dirty = false;
@@ -526,11 +498,6 @@ export function loadBoardFromConfig(
         return;
       }
     }
-    if (analyzers.length === 0) return;
-    e.preventDefault();
-    const factor = e.deltaY > 0 ? 1.25 : 0.8;
-    for (const la of analyzers) la.zoom(factor);
-    renderer.renderOnly();
   };
 
   /** 轮询核心内总线器件状态（暂停态也刷新，便于查看 EEPROM / RTC 内容） */
@@ -593,7 +560,6 @@ export function loadBoardFromConfig(
 
   canvas.addEventListener("pointerdown", onPointerDown);
   canvas.addEventListener("pointermove", onPointerMove);
-  canvas.addEventListener("pointerleave", onPointerLeave);
   window.addEventListener("pointerup", onPointerUp);
   canvas.addEventListener("wheel", onWheel, { passive: false });
 
@@ -620,7 +586,6 @@ export function loadBoardFromConfig(
       if (busTimer !== null) window.clearInterval(busTimer);
       canvas.removeEventListener("pointerdown", onPointerDown);
       canvas.removeEventListener("pointermove", onPointerMove);
-      canvas.removeEventListener("pointerleave", onPointerLeave);
       window.removeEventListener("pointerup", onPointerUp);
       canvas.removeEventListener("wheel", onWheel);
       for (const d of disposables) d.dispose();
