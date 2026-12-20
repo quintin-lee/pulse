@@ -21,7 +21,7 @@ fn fmt_dir_for_profile(addr: u8, profile: &McuProfile) -> String {
 
 /// 根据 MCU 型号将常见位地址转为可读符号（如 P1.0、TR0、EA、CY）
 fn fmt_bit_for_profile(bit: u8, profile: &McuProfile) -> String {
-    if !profile.features.has_timer2 && matches!(bit, 0xAD | 0xBD | 0xC8..=0xCF) {
+    if !profile.features.mcs51_or_default().has_timer2 && matches!(bit, 0xAD | 0xBD | 0xC8..=0xCF) {
         return format!("{bit:02X}H");
     }
     match bit {

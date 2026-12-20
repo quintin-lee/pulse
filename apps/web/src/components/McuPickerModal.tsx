@@ -347,10 +347,35 @@ export default function McuPickerModal({
                             <FeatureTag label={p.arch.toUpperCase()} accent />
                             {p.runtimeEngine === "qemu" && <FeatureTag label="仅桌面 QEMU" />}
                             {p.supportsWifi && <FeatureTag label="Wi-Fi" accent />}
-                            {p.features.hasTimer2 && <FeatureTag label="Timer2" />}
-                            {p.features.hasDualDptr && <FeatureTag label="Dual DPTR" />}
-                            {p.features.has1tTimers && <FeatureTag label="1T Timers" accent />}
-                            {p.features.hasWdt && <FeatureTag label="WDT" />}
+                            {p.features.arch === "mcs51" && (
+                              <>
+                                {p.features.hasTimer2 && <FeatureTag label="Timer2" />}
+                                {p.features.hasDualDptr && <FeatureTag label="Dual DPTR" />}
+                                {p.features.has1tTimers && <FeatureTag label="1T Timers" accent />}
+                                {p.features.hasWdt && <FeatureTag label="WDT" />}
+                              </>
+                            )}
+                            {p.features.arch === "arm-cm" && (
+                              <>
+                                {p.features.hasFpu && <FeatureTag label="FPv4-SP FPU" accent />}
+                                {p.features.hasCcmRam && <FeatureTag label="CCM RAM" />}
+                                {p.features.hasDma && <FeatureTag label="DMA" />}
+                              </>
+                            )}
+                            {p.features.arch === "riscv32" && (
+                              <>
+                                {p.features.hasUsbJtag && <FeatureTag label="USB-JTAG" />}
+                                {p.features.hasLedc && <FeatureTag label="LEDC PWM" />}
+                                {p.features.hasSarAdc && <FeatureTag label="SAR ADC" />}
+                              </>
+                            )}
+                            {p.features.arch === "xtensa" && (
+                              <>
+                                {p.features.dualCore && <FeatureTag label="Dual Core" />}
+                                {p.features.hasOpeneth && <FeatureTag label="OpenETH" />}
+                                {p.features.hasPsram && <FeatureTag label="PSRAM" />}
+                              </>
+                            )}
                           </div>
                         </button>
                       );
@@ -403,22 +428,46 @@ export default function McuPickerModal({
                   </div>
                 )}
 
-                {/* Features (8051/STC family) */}
-                {preview.arch === "mcs51" && (
-                  <div>
-                    <div style={{ fontSize: 11, color: "var(--text-muted)", marginBottom: 6, textTransform: "uppercase", letterSpacing: 0.8 }}>
-                      硬件外设与指令扩展特性
-                    </div>
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6, fontSize: 12 }}>
-                      <FeatureRow label="Timer 2 (16位自动重载/捕获)" enabled={preview.features.hasTimer2} />
-                      <FeatureRow label="上 128B 间接寻址 IRAM (80–FF)" enabled={preview.features.hasUpperIram} />
-                      <FeatureRow label="双数据指针 (DPTR0/DPTR1)" enabled={preview.features.hasDualDptr} />
-                      <FeatureRow label="AUX 辅助寄存器 (0x8E)" enabled={preview.features.hasAuxr} />
-                      <FeatureRow label="1T/12T 定时器与 UART 分频开关" enabled={preview.features.has1tTimers} />
-                      <FeatureRow label="片内硬件看门狗 (WDT_CONTR)" enabled={preview.features.hasWdt} />
-                    </div>
+                {/* Arch-specific Hardware Features */}
+                <div>
+                  <div style={{ fontSize: 11, color: "var(--text-muted)", marginBottom: 6, textTransform: "uppercase", letterSpacing: 0.8 }}>
+                    硬件外设与指令扩展特性
                   </div>
-                )}
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6, fontSize: 12 }}>
+                    {preview.features.arch === "mcs51" && (
+                      <>
+                        <FeatureRow label="Timer 2 (16位自动重载/捕获)" enabled={preview.features.hasTimer2} />
+                        <FeatureRow label="上 128B 间接寻址 IRAM (80–FF)" enabled={preview.features.hasUpperIram} />
+                        <FeatureRow label="双数据指针 (DPTR0/DPTR1)" enabled={preview.features.hasDualDptr} />
+                        <FeatureRow label="AUX 辅助寄存器 (0x8E)" enabled={preview.features.hasAuxr} />
+                        <FeatureRow label="1T/12T 定时器与 UART 分频开关" enabled={preview.features.has1tTimers} />
+                        <FeatureRow label="片内硬件看门狗 (WDT_CONTR)" enabled={preview.features.hasWdt} />
+                      </>
+                    )}
+                    {preview.features.arch === "arm-cm" && (
+                      <>
+                        <FeatureRow label="FPv4-SP 单精度 FPU" enabled={preview.features.hasFpu} />
+                        <FeatureRow label="DMA 控制器" enabled={preview.features.hasDma} />
+                        <FeatureRow label="CCM 紧耦合 RAM" enabled={preview.features.hasCcmRam} />
+                        <FeatureRow label="独立看门狗 (IWDG)" enabled={preview.features.hasIwdg} />
+                      </>
+                    )}
+                    {preview.features.arch === "riscv32" && (
+                      <>
+                        <FeatureRow label="USB-Serial/JTAG 控制台" enabled={preview.features.hasUsbJtag} />
+                        <FeatureRow label="LEDC PWM 控制器" enabled={preview.features.hasLedc} />
+                        <FeatureRow label="SAR ADC 模拟输入" enabled={preview.features.hasSarAdc} />
+                      </>
+                    )}
+                    {preview.features.arch === "xtensa" && (
+                      <>
+                        <FeatureRow label="双核 Xtensa 处理" enabled={preview.features.dualCore} />
+                        <FeatureRow label="OpenETH 虚拟以太网" enabled={preview.features.hasOpeneth} />
+                        <FeatureRow label="PSRAM 扩展内存" enabled={preview.features.hasPsram} />
+                      </>
+                    )}
+                  </div>
+                </div>
 
                 {/* QEMU Runtime Prompt */}
                 {isPreviewQemu && desktopMode && qemuStatus && (

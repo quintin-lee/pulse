@@ -25,12 +25,12 @@ Pulse 是一个用 Rust 编写的 **核心零外部依赖**、**WASM/`no_std` �
 
 Pulse 通过三层解耦支持多 MCU 变体与多指令集架构扩展：
 
-- **声明式型号注册表（`crates/pulse-sim/src/mcu_profile.rs` 汇总各内核静态表）**：静态注册表 `MCU_PROFILES` 作为前后端唯一事实来源（Single Source of Truth），描述芯片的架构（`McuArch`）、运行引擎（`RuntimeEngine`：`RustNative` / `Qemu`）、时钟分频（`ClockMode`：`12T`/`6T`/`1T`）、存储基址与容量（`flash_base` / `ram_base` / `rom_size` / `iram_size` / `xram_size` / `has_external_bus`）、硬件特性开关（`McuFeatures`）与扩展 SFR 表（`extra_sfrs`），并提供零外部依赖的 `to_json()` / `profiles_json()`。
+- **声明式型号注册表（`crates/pulse-sim/src/mcu_profile.rs` 汇总各内核静态表）**：静态注册表 `MCU_PROFILES` 作为前后端唯一事实来源（Single Source of Truth），描述芯片的架构（`McuArch`）、运行引擎（`RuntimeEngine`：`RustNative` / `Qemu`）、时钟分频（`ClockMode`：`12T`/`6T`/`1T`）、存储基址与容量（`flash_base` / `ram_base` / `rom_size` / `iram_size` / `xram_size` / `has_external_bus`）、按架构特化的硬件特性枚举（`ArchFeatures`：`Mcs51`/`ArmCm`/`Riscv32`/`Xtensa`）与扩展 SFR 表（`extra_sfrs`），并提供零外部依赖的 `to_json()` / `profiles_json()`。
   - 目前共内置 **20 款**型号：
     - **MCS-51（14 款，`pulse-mcs51`）**：`stc89c51rc`、`stc89c52rc`（12T，默认）、`stc89c52rc-6t`（6T）、`stc89c516rdp`、`stc90c516rdp`、`at89c51`、`at89c52`、`stc12c2052ad`（1T）、`stc12c5a60s2`（1T）、`stc15f2k60s2`（1T）、`stc8a8k64d4`（1T）、`stc8g1k08`（1T）、`stc8h8k64u`（1T）、`generic-8052`。
     - **ARM Cortex-M（3 款，`pulse-arm-cm`）**：`stm32f030`（Cortex-M0，48MHz）、`stm32f103c8t6`（Cortex-M3，72MHz）、`stm32f407zet6`（Cortex-M4F，168MHz，512KB Flash，128KB SRAM + 64KB CCM RAM）。
     - **RISC-V（1 款，`pulse-riscv`）**：`esp32-c3`（RV32IMC，160MHz）。
-    - **Xtensa QEMU（2 款，`pulse-sim` + `pulse-qemu-bridge`）**：`esp32-devkitc-v4`（LX6）、`esp32-s3-devkitc`（LX7）。
+    - **Xtensa QEMU（2 款，`pulse-sim/src/xtensa_profiles.rs` + `pulse-qemu-bridge`）**：`esp32-devkitc-v4`（LX6）、`esp32-s3-devkitc`（LX7）。
   - 兼容旧版别名（如 `"8051"` → `at89c51`、`"8052"` / `"stc89c52"` → `stc89c52rc`、`"stc15"` → `stc15f2k60s2`、`"bluepill"` → `stm32f103c8t6`、`"stm32f4"` → `stm32f407zet6`、`"mcs51"` → `generic-8052`）。
 - **架构无关抽象（`crates/pulse-core/src/machine.rs` 与 `crates/pulse-sim/src/machine.rs`）**：
   - `McuCore`（32 位地址与寄存器抽象）与 `SimSession`（同时适配同步 Rust 内核与异步 QEMU 会话）收口了复位、统一 `FirmwareImage`（`.ihx`/`.elf`/`.bin`/`esp-flash`）加载、周期执行、源码单步、断点/观察点、引脚与键盘输入、UART 注入、内存/MMIO 读写、调用栈与局部变量读取、反汇编及 Wire v2 帧打包。

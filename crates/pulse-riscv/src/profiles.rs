@@ -1,4 +1,6 @@
-use pulse_core::arch::{ClockMode, McuArch, McuFeatures, McuProfile, RuntimeEngine};
+use pulse_core::arch::{
+    ArchFeatures, ClockMode, McuArch, McuProfile, Riscv32Features, RuntimeEngine,
+};
 
 pub static PROFILE_ESP32_C3: McuProfile = McuProfile {
     id: "esp32-c3",
@@ -20,14 +22,11 @@ pub static PROFILE_ESP32_C3: McuProfile = McuProfile {
     pin_count: 22,
     irq_count: 31,
     supports_wifi: false,
-    features: McuFeatures {
-        has_timer2: true,
-        has_upper_iram: false,
-        has_auxr: false,
-        has_1t_timers: true,
-        has_wdt: true,
-        has_dual_dptr: false,
-    },
+    features: ArchFeatures::Riscv32(Riscv32Features {
+        has_usb_jtag: true,
+        has_ledc: true,
+        has_sar_adc: true,
+    }),
     extra_sfrs: &[],
 };
 

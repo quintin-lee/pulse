@@ -957,7 +957,7 @@ fn spawn_wifi_uart1_pump(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pulse_core::arch::{ClockMode, McuFeatures, RuntimeEngine};
+    use pulse_core::arch::{ArchFeatures, ClockMode, RuntimeEngine, XtensaFeatures};
 
     static TEST_ESP_PROFILE: McuProfile = McuProfile {
         id: "esp32-test",
@@ -979,14 +979,11 @@ mod tests {
         pin_count: 34,
         irq_count: 32,
         supports_wifi: true,
-        features: McuFeatures {
-            has_timer2: false,
-            has_upper_iram: false,
-            has_auxr: false,
-            has_1t_timers: true,
-            has_wdt: false,
-            has_dual_dptr: false,
-        },
+        features: ArchFeatures::Xtensa(XtensaFeatures {
+            dual_core: true,
+            has_openeth: true,
+            has_psram: false,
+        }),
         extra_sfrs: &[],
     };
 

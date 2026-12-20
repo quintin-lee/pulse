@@ -1,72 +1,11 @@
+pub use crate::xtensa_profiles::{PROFILE_ESP32_DEVKITC, PROFILE_ESP32_S3};
 pub use pulse_arm_cm::profiles::{
     find_arm_cm_profile, ARM_CM_PROFILES, PROFILE_STM32F030, PROFILE_STM32F103C8T6,
     PROFILE_STM32F407ZET6,
 };
 pub use pulse_core::arch::{
-    ClockMode, McuArch, McuFeatures, McuProfile, PinLevel, RuntimeEngine, SfrDesc, BASE_8051_SFRS,
-};
-
-pub static PROFILE_ESP32_DEVKITC: McuProfile = McuProfile {
-    id: "esp32-devkitc-v4",
-    name: "ESP32 DevKitC v4 (Xtensa LX6)",
-    vendor: "Espressif",
-    arch: McuArch::Xtensa,
-    runtime_engine: RuntimeEngine::Qemu,
-    family: "ESP32",
-    description: "Xtensa LX6 双核 240MHz, 4MB SPI Flash, 520KB SRAM, 40 GPIO, OpenETH + Virtual Wi-Fi (仅桌面 QEMU)",
-    default_clock_hz: 240_000_000,
-    clock_mode: ClockMode::T1,
-    flash_base: 0x3F40_0000,
-    ram_base: 0x3FFB_0000,
-    rom_size: 4 * 1024 * 1024,
-    iram_size: 520 * 1024,
-    xram_size: 0,
-    has_external_bus: false,
-    port_count: 5,
-    pin_count: 40,
-    irq_count: 32,
-    supports_wifi: true,
-    features: McuFeatures {
-        has_timer2: true,
-        has_upper_iram: false,
-        has_auxr: false,
-        has_1t_timers: true,
-        has_wdt: true,
-        has_dual_dptr: false,
-    },
-    extra_sfrs: &[],
-};
-
-pub static PROFILE_ESP32_S3: McuProfile = McuProfile {
-    id: "esp32-s3-devkitc",
-    name: "ESP32-S3 DevKitC (Xtensa LX7)",
-    vendor: "Espressif",
-    arch: McuArch::Xtensa,
-    runtime_engine: RuntimeEngine::Qemu,
-    family: "ESP32-S3",
-    description:
-        "Xtensa LX7 双核 240MHz, 8MB SPI Flash, 512KB SRAM, 49 GPIO, Virtual Wi-Fi (仅桌面 QEMU)",
-    default_clock_hz: 240_000_000,
-    clock_mode: ClockMode::T1,
-    flash_base: 0x3C00_0000,
-    ram_base: 0x3FC8_8000,
-    rom_size: 8 * 1024 * 1024,
-    iram_size: 512 * 1024,
-    xram_size: 0,
-    has_external_bus: false,
-    port_count: 7,
-    pin_count: 49,
-    irq_count: 32,
-    supports_wifi: true,
-    features: McuFeatures {
-        has_timer2: true,
-        has_upper_iram: false,
-        has_auxr: false,
-        has_1t_timers: true,
-        has_wdt: true,
-        has_dual_dptr: false,
-    },
-    extra_sfrs: &[],
+    ArchFeatures, ArmCmFeatures, ClockMode, Mcs51Features, McuArch, McuProfile, PinLevel,
+    Riscv32Features, RuntimeEngine, SfrDesc, XtensaFeatures, BASE_8051_SFRS,
 };
 pub use pulse_mcs51::profiles::{
     find_mcs51_profile, MCS51_PROFILES, PROFILE_AT89C51, PROFILE_AT89C52, PROFILE_GENERIC_8052,

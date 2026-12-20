@@ -4,13 +4,13 @@
 //! - **AT24C02**（7-bit 地址 `0x50`）：256B 非易失 EEPROM，支持 8 字节页回卷写与跨 MCU 复位持久化；
 //! - **LM75**（7-bit 地址 `0x48`）：9-bit 左对齐二补码温度传感器（默认 +25.0°C，支持正负温度及配置/阈值寄存器）。
 
+use crate::at24c02::At24c02Core;
+
 /// AT24C02 256B I2C EEPROM（7-bit 地址默认 0x50）
 #[derive(Debug, Clone)]
 pub struct At24c02Slave {
     pub addr7: u8,
-    pub mem: [u8; 256],
-    pub cursor: u8,
-    expect_mem_addr: bool,
+    pub core: At24c02Core,
 }
 
 impl Default for At24c02Slave {
@@ -23,36 +23,25 @@ impl At24c02Slave {
     pub fn new(addr7: u8) -> Self {
         Self {
             addr7,
-            mem: [0xFF; 256],
-            cursor: 0,
-            expect_mem_addr: false,
+            core: At24c02Core::new(),
         }
     }
 
     /// 复位协议握手状态（保留 EEPROM 存储内容以模拟掉电不丢失）
     pub fn reset_protocol(&mut self) {
-        self.expect_mem_addr = false;
+        self.core.reset_protocol();
     }
 
     pub fn begin_write(&mut self) {
-        self.expect_mem_addr = true;
+        self.core.begin_write();
     }
 
     pub fn write_byte(&mut self, byte: u8) {
-        if self.expect_mem_addr {
-            self.cursor = byte;
-            self.expect_mem_addr = false;
-        } else {
-            self.mem[self.cursor as usize] = byte;
-            // AT24C02 8 字节页内回卷
-            self.cursor = (self.cursor & 0xF8) | ((self.cursor.wrapping_add(1)) & 0x07);
-        }
+        self.core.write_byte(byte);
     }
 
     pub fn read_byte(&mut self) -> u8 {
-        let v = self.mem[self.cursor as usize];
-        self.cursor = self.cursor.wrapping_add(1);
-        v
+        self.core.read_byte()
     }
 }
 
@@ -194,13 +183,13 @@ impl I2cSlaveBus {
     pub fn set_device_param(&mut self, key: &str, value: f64) {
         match key {
             "temp_mc" => self.temp_sensor.temp_mc = value.round() as i32,
-            "clear" if value > 0.0 => self.eeprom.mem.fill(0xFF),
+            "clear" if value > 0.0 => self.eeprom.core.clear(),
             _ => {}
         }
     }
 
     pub fn state_summary(&self) -> String {
-        let non_ff = self.eeprom.mem.iter().filter(|&&b| b != 0xFF).count();
+        let non_ff = self.eeprom.core.mem.iter().filter(|&&b| b != 0xFF).count();
         format!(
             "temp_mc={};eeprom_non_ff={non_ff};at24_addr=0x{:02X};lm75_addr=0x{:02X}",
             self.temp_sensor.temp_mc, self.eeprom.addr7, self.temp_sensor.addr7
@@ -221,9 +210,9 @@ mod tests {
         bus.write_byte(0x50, 0xAA);
         bus.write_byte(0x50, 0xBB);
         bus.write_byte(0x50, 0xCC);
-        assert_eq!(bus.eeprom.mem[0x06], 0xAA);
-        assert_eq!(bus.eeprom.mem[0x07], 0xBB);
-        assert_eq!(bus.eeprom.mem[0x00], 0xCC);
+        assert_eq!(bus.eeprom.core.mem[0x06], 0xAA);
+        assert_eq!(bus.eeprom.core.mem[0x07], 0xBB);
+        assert_eq!(bus.eeprom.core.mem[0x00], 0xCC);
 
         // Protocol reset preserves EEPROM bytes
         bus.reset_protocol();

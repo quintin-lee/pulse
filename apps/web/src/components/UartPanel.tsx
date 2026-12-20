@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { ArchId, type CpuSnapshot, type McuProfileInfo, type SimEngineBackend } from "../backend/index";
+import { mcs51Features } from "../backend/mcu";
 import DarkSelect from "./DarkSelect";
 
 /**
@@ -50,8 +51,9 @@ function inferBaudRate(
   const t1Mode = (snapshot.sfr[IDX_TMOD] >> 4) & 3;
   const t2con = snapshot.sfr[IDX_T2CON];
   const auxr = snapshot.sfr[IDX_AUXR];
-  const hasTimer2 = mcuProfile?.features.hasTimer2 ?? true;
-  const has1tTimers = mcuProfile?.features.has1tTimers ?? false;
+  const f51 = mcs51Features(mcuProfile);
+  const hasTimer2 = f51?.hasTimer2 ?? true;
+  const has1tTimers = f51?.has1tTimers ?? false;
 
   switch (mode) {
     case 2: {

@@ -1,4 +1,4 @@
-import type { McuProfileInfo } from "./mcu";
+import { mcs51Features, type McuProfileInfo } from "./mcu";
 
 export interface SfrBitDesc {
   bit: number;
@@ -41,11 +41,12 @@ export function getSfrBitSchema(
   sfrName: string,
   profile?: McuProfileInfo | null,
 ): SfrBitSchema | null {
-  const hasTimer2 = profile?.features.hasTimer2 ?? true;
-  const hasAuxr = profile?.features.hasAuxr ?? true;
-  const has1tTimers = profile?.features.has1tTimers ?? false;
-  const hasDualDptr = profile?.features.hasDualDptr ?? true;
-  const hasWdt = profile?.features.hasWdt ?? true;
+  const f51 = mcs51Features(profile);
+  const hasTimer2 = f51?.hasTimer2 ?? true;
+  const hasAuxr = f51?.hasAuxr ?? true;
+  const has1tTimers = f51?.has1tTimers ?? false;
+  const hasDualDptr = f51?.hasDualDptr ?? true;
+  const hasWdt = f51?.hasWdt ?? true;
 
   switch (sfrName) {
     case "PSW":

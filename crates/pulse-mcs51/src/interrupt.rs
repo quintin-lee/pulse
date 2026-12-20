@@ -58,7 +58,10 @@ impl Mcu {
             2 => (tcon & TCON_IE1) != 0,
             3 => (tcon & TCON_TF1) != 0,
             4 => (scon & SCON_RI_TI) != 0,
-            5 => self.profile.features.has_timer2 && (t2con & (T2CON_TF2 | T2CON_EXF2)) != 0, // Timer 2：TF2（溢出）或 EXF2（捕获）
+            5 => {
+                self.profile.features.mcs51_or_default().has_timer2
+                    && (t2con & (T2CON_TF2 | T2CON_EXF2)) != 0
+            } // Timer 2：TF2（溢出）或 EXF2（捕获）
             _ => false,
         }
     }
@@ -150,7 +153,7 @@ impl Mcu {
         };
 
         let ip = self.sfr[(IP - 0x80) as usize];
-        let iph = if self.profile.features.has_auxr {
+        let iph = if self.profile.features.mcs51_or_default().has_auxr {
             self.sfr[(IPH - 0x80) as usize]
         } else {
             0

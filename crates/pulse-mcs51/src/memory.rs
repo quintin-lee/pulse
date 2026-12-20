@@ -146,7 +146,7 @@ impl Mcu {
                 self.sfr[(addr - 0x80) as usize]
             }
             T2CON | TL2 | TH2 | RCAP2L | RCAP2H => {
-                if !self.profile.features.has_timer2 {
+                if !self.profile.features.mcs51_or_default().has_timer2 {
                     return 0xFF;
                 }
                 self.sync_timers();
@@ -165,7 +165,11 @@ impl Mcu {
             P2 => self.ports[2].read_pin(),
             P3 => self.ports[3].read_pin(),
             SBUF => self.uart.rx_buf,
-            T2CON | RCAP2L | RCAP2H | TL2 | TH2 if !self.profile.features.has_timer2 => 0xFF,
+            T2CON | RCAP2L | RCAP2H | TL2 | TH2
+                if !self.profile.features.mcs51_or_default().has_timer2 =>
+            {
+                0xFF
+            }
             _ => self.sfr[(addr - 0x80) as usize],
         }
     }
@@ -179,7 +183,11 @@ impl Mcu {
             P1 => self.ports[1].latch,
             P2 => self.ports[2].latch,
             P3 => self.ports[3].latch,
-            T2CON | RCAP2L | RCAP2H | TL2 | TH2 if !self.profile.features.has_timer2 => 0xFF,
+            T2CON | RCAP2L | RCAP2H | TL2 | TH2
+                if !self.profile.features.mcs51_or_default().has_timer2 =>
+            {
+                0xFF
+            }
             _ => self.sfr[(addr - 0x80) as usize],
         }
     }
@@ -194,7 +202,7 @@ impl Mcu {
                 self.sfr[(addr - 0x80) as usize]
             }
             T2CON | TL2 | TH2 | RCAP2L | RCAP2H => {
-                if !self.profile.features.has_timer2 {
+                if !self.profile.features.mcs51_or_default().has_timer2 {
                     return 0xFF;
                 }
                 self.sync_timers();
@@ -278,7 +286,7 @@ impl Mcu {
             }
             IPH => {
                 self.sfr[(IPH - 0x80) as usize] = val;
-                if self.profile.features.has_auxr {
+                if self.profile.features.mcs51_or_default().has_auxr {
                     self.irq_delay = true;
                     self.sync_timers();
                     self.recalc_next_event_cycle();
@@ -310,7 +318,7 @@ impl Mcu {
                 self.recalc_next_event_cycle();
             }
             T2CON | TL2 | TH2 | RCAP2L | RCAP2H => {
-                if !self.profile.features.has_timer2 {
+                if !self.profile.features.mcs51_or_default().has_timer2 {
                     return;
                 }
                 self.sync_timers();
@@ -318,7 +326,7 @@ impl Mcu {
                 self.recalc_next_event_cycle();
             }
             AUXR => {
-                if self.profile.features.has_auxr {
+                if self.profile.features.mcs51_or_default().has_auxr {
                     self.sync_timers();
                     self.sfr[(AUXR - 0x80) as usize] = val;
                     self.recalc_next_event_cycle();
@@ -329,7 +337,9 @@ impl Mcu {
             AUXR1 => {
                 let old = self.sfr[(AUXR1 - 0x80) as usize];
                 self.sfr[(AUXR1 - 0x80) as usize] = val;
-                if self.profile.features.has_dual_dptr && ((old ^ val) & 0x01) != 0 {
+                if self.profile.features.mcs51_or_default().has_dual_dptr
+                    && ((old ^ val) & 0x01) != 0
+                {
                     let cur_dpl = self.sfr[(DPL - 0x80) as usize];
                     let cur_dph = self.sfr[(DPH - 0x80) as usize];
                     self.sfr[(DPL - 0x80) as usize] = self.dptr_alt.0;
@@ -388,7 +398,7 @@ impl Mcu {
     /// 间接寻址（@R0/@R1 与堆栈）：若型号无高 128B IRAM（如 AT89C51），0x80..=0xFF 读返回 0xFF、写忽略
     #[inline(always)]
     pub fn read_indirect(&self, addr: u8) -> u8 {
-        if addr >= 0x80 && !self.profile.features.has_upper_iram {
+        if addr >= 0x80 && !self.profile.features.mcs51_or_default().has_upper_iram {
             return 0xFF;
         }
         self.iram[addr as usize]
@@ -396,7 +406,7 @@ impl Mcu {
 
     #[inline(always)]
     pub fn write_indirect(&mut self, addr: u8, val: u8) {
-        if addr >= 0x80 && !self.profile.features.has_upper_iram {
+        if addr >= 0x80 && !self.profile.features.mcs51_or_default().has_upper_iram {
             return;
         }
         self.iram[addr as usize] = val;

@@ -479,8 +479,7 @@ pub struct At24c02 {
     pub scl: PinRef,
     pub sda: PinRef,
     pub addr: u8,
-    pub mem: [u8; 256],
-    pub ptr: u8,
+    pub core: crate::at24c02::At24c02Core,
     prev: u8,
     state: I2cState,
     bit: u8,
@@ -498,8 +497,7 @@ impl At24c02 {
             scl,
             sda,
             addr: addr & 0x07,
-            mem: [0xFF; 256],
-            ptr: 0,
+            core: crate::at24c02::At24c02Core::new(),
             prev: 0b11,
             state: I2cState::Idle,
             bit: 0,
@@ -513,6 +511,7 @@ impl At24c02 {
     }
 
     fn reset_protocol(&mut self) {
+        self.core.reset_protocol();
         self.prev = 0b11;
         self.state = I2cState::Idle;
         self.sda_low = false;
@@ -521,8 +520,7 @@ impl At24c02 {
     }
 
     fn load_tx(&mut self) {
-        self.tx_byte = self.mem[self.ptr as usize];
-        self.ptr = self.ptr.wrapping_add(1);
+        self.tx_byte = self.core.read_byte();
         self.bit = 0;
         self.sda_low = self.tx_byte & 0x80 == 0;
     }
@@ -605,14 +603,12 @@ impl At24c02 {
                             }
                         }
                         I2cState::RxWord => {
-                            self.ptr = byte;
+                            self.core.set_cursor(byte);
                             self.state = I2cState::RxData;
                             true
                         }
                         _ => {
-                            self.mem[self.ptr as usize] = byte;
-                            // 页写：低 3 位在 8 字节页内回绕
-                            self.ptr = (self.ptr & 0xF8) | (self.ptr.wrapping_add(1) & 0x07);
+                            self.core.write_data_byte(byte);
                             true
                         }
                     };
@@ -651,13 +647,16 @@ impl At24c02 {
 
     fn set_param(&mut self, key: &str, _value: f64) {
         if key == "clear" {
-            self.mem.fill(0xFF);
+            self.core.clear();
         }
     }
 
     fn state_str(&self) -> String {
-        let mut s = format!("type=at24c02;addr={};ptr={};mem=", self.addr, self.ptr);
-        push_hex(&mut s, &self.mem);
+        let mut s = format!(
+            "type=at24c02;addr={};ptr={};mem=",
+            self.addr, self.core.cursor
+        );
+        self.core.push_mem_hex(&mut s);
         s
     }
 }

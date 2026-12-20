@@ -7,13 +7,46 @@ export interface McuSfrDef {
   editable: boolean;
 }
 
-export interface McuFeatures {
+export interface Mcs51Features {
+  arch: "mcs51";
   hasTimer2: boolean;
   hasUpperIram: boolean;
   hasAuxr: boolean;
   has1tTimers: boolean;
   hasWdt: boolean;
   hasDualDptr: boolean;
+}
+
+export interface ArmCmFeatures {
+  arch: "arm-cm";
+  hasFpu: boolean;
+  hasDma: boolean;
+  hasCcmRam: boolean;
+  hasIwdg: boolean;
+}
+
+export interface Riscv32Features {
+  arch: "riscv32";
+  hasUsbJtag: boolean;
+  hasLedc: boolean;
+  hasSarAdc: boolean;
+}
+
+export interface XtensaFeatures {
+  arch: "xtensa";
+  dualCore: boolean;
+  hasOpeneth: boolean;
+  hasPsram: boolean;
+}
+
+export type McuFeatures =
+  | Mcs51Features
+  | ArmCmFeatures
+  | Riscv32Features
+  | XtensaFeatures;
+
+export function mcs51Features(profile?: McuProfileInfo | null): Mcs51Features | null {
+  return profile?.features.arch === "mcs51" ? profile.features : null;
 }
 
 export interface McuProfileInfo {

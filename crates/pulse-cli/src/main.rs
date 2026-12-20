@@ -646,7 +646,7 @@ fn cmd_run(args: &[String]) {
         mcu.sfr[(IP - 0x80) as usize],
         mcu.sfr[(PCON - 0x80) as usize]
     );
-    if mcu.profile.features.has_auxr {
+    if mcu.profile.features.mcs51_or_default().has_auxr {
         outln!("IPH={:02X}", mcu.sfr[(IPH - 0x80) as usize]);
     }
     if let Some(wdt_addr) = mcu.wdt_sfr_addr() {

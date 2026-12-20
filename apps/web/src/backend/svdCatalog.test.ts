@@ -28,14 +28,20 @@ function stubProfile(arch: McuProfileInfo["arch"], family: string): McuProfileIn
     pinCount: 48,
     irqCount: 32,
     supportsWifi: false,
-    features: {
-      hasTimer2: true,
-      hasUpperIram: false,
-      hasAuxr: false,
-      has1tTimers: true,
-      hasWdt: false,
-      hasDualDptr: false,
-    },
+    features:
+      arch === "arm-cm"
+        ? { arch: "arm-cm", hasFpu: family === "STM32F4", hasDma: true, hasCcmRam: family === "STM32F4", hasIwdg: true }
+        : arch === "riscv32"
+          ? { arch: "riscv32", hasUsbJtag: true, hasLedc: true, hasSarAdc: true }
+          : {
+              arch: "mcs51",
+              hasTimer2: true,
+              hasUpperIram: true,
+              hasAuxr: false,
+              has1tTimers: false,
+              hasWdt: false,
+              hasDualDptr: false,
+            },
     sfrs: [],
   };
 }

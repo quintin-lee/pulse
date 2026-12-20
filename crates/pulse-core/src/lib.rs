@@ -1,4 +1,5 @@
 pub mod arch;
+pub mod at24c02;
 pub mod bus;
 pub mod debug_map;
 pub mod events;
@@ -9,8 +10,10 @@ pub mod scheduler;
 pub mod wire;
 
 pub use arch::{
-    ClockMode, McuArch, McuFeatures, McuProfile, PinLevel, RuntimeEngine, SfrDesc, BASE_8051_SFRS,
+    ArchFeatures, ArmCmFeatures, ClockMode, Mcs51Features, McuArch, McuProfile, PinLevel,
+    Riscv32Features, RuntimeEngine, SfrDesc, XtensaFeatures, BASE_8051_SFRS,
 };
+pub use at24c02::At24c02Core;
 pub use debug_map::{DebugMap, FuncSymbol, GlobalVar, MemSpace, SourceLoc, SourceStepMode};
 pub use events::{EventKind, EventV2, EventV2Buffer};
 pub use firmware::{

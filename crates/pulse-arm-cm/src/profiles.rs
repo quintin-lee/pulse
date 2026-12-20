@@ -1,4 +1,6 @@
-use pulse_core::arch::{ClockMode, McuArch, McuFeatures, McuProfile, RuntimeEngine};
+use pulse_core::arch::{
+    ArchFeatures, ArmCmFeatures, ClockMode, McuArch, McuProfile, RuntimeEngine,
+};
 
 pub static PROFILE_STM32F030: McuProfile = McuProfile {
     id: "stm32f030",
@@ -20,14 +22,12 @@ pub static PROFILE_STM32F030: McuProfile = McuProfile {
     pin_count: 48,
     irq_count: 32,
     supports_wifi: false,
-    features: McuFeatures {
-        has_timer2: true,
-        has_upper_iram: false,
-        has_auxr: false,
-        has_1t_timers: true,
-        has_wdt: false,
-        has_dual_dptr: false,
-    },
+    features: ArchFeatures::ArmCm(ArmCmFeatures {
+        has_fpu: false,
+        has_dma: true,
+        has_ccm_ram: false,
+        has_iwdg: true,
+    }),
     extra_sfrs: &[],
 };
 
@@ -51,14 +51,12 @@ pub static PROFILE_STM32F103C8T6: McuProfile = McuProfile {
     pin_count: 48,
     irq_count: 60,
     supports_wifi: false,
-    features: McuFeatures {
-        has_timer2: true,
-        has_upper_iram: false,
-        has_auxr: false,
-        has_1t_timers: true,
-        has_wdt: false,
-        has_dual_dptr: false,
-    },
+    features: ArchFeatures::ArmCm(ArmCmFeatures {
+        has_fpu: false,
+        has_dma: true,
+        has_ccm_ram: false,
+        has_iwdg: true,
+    }),
     extra_sfrs: &[],
 };
 
@@ -82,14 +80,12 @@ pub static PROFILE_STM32F407ZET6: McuProfile = McuProfile {
     pin_count: 144,
     irq_count: 82,
     supports_wifi: false,
-    features: McuFeatures {
-        has_timer2: true,
-        has_upper_iram: false,
-        has_auxr: false,
-        has_1t_timers: true,
-        has_wdt: false,
-        has_dual_dptr: false,
-    },
+    features: ArchFeatures::ArmCm(ArmCmFeatures {
+        has_fpu: true,
+        has_dma: true,
+        has_ccm_ram: true,
+        has_iwdg: true,
+    }),
     extra_sfrs: &[],
 };
 

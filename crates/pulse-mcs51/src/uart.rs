@@ -106,7 +106,7 @@ impl Mcu {
         let scon = self.sfr[(SCON - 0x80) as usize];
         let mode = scon >> 6;
         let smod = (self.sfr[(PCON - 0x80) as usize] & PCON_SMOD) != 0;
-        if self.profile.features.has_1t_timers {
+        if self.profile.features.mcs51_or_default().has_1t_timers {
             let auxr = self.sfr[(AUXR - 0x80) as usize];
             return match mode {
                 0 => Some(if (auxr & 0x20) != 0 { 16 } else { 96 }),
@@ -293,7 +293,7 @@ impl Mcu {
             let first_ovf = 65536 - cur;
             let period = 65536 - rcap2;
             let t2_ticks = first_ovf + ((ovf_rem - 1) as u64) * period;
-            if self.profile.features.has_1t_timers {
+            if self.profile.features.mcs51_or_default().has_1t_timers {
                 return Some((t2_ticks * 2).saturating_sub(self.t2_sub as u64).max(1));
             }
             // Timer 2 波特率模式每 12T 机器周期走 6 ticks，向上取整为机器周期

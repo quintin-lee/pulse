@@ -265,9 +265,9 @@ impl Mcu {
     /// 当前型号看门狗控制寄存器 SFR 地址（无 WDT 返回 None）
     #[inline(always)]
     pub fn wdt_sfr_addr(&self) -> Option<u8> {
-        if !self.profile.features.has_wdt {
+        if !self.profile.features.mcs51_or_default().has_wdt {
             None
-        } else if self.profile.features.has_1t_timers {
+        } else if self.profile.features.mcs51_or_default().has_1t_timers {
             Some(WDT_CONTR_STC12)
         } else {
             Some(WDT_CONTR_STC89)
@@ -563,7 +563,7 @@ impl Mcu {
 
     /// 8052 Timer 2 外部引脚检测：P1.0 (T2) 下降沿计数与 P1.1 (T2EX) 下降沿捕获/重载。
     pub fn update_timer2_ext_pins(&mut self) {
-        if !self.profile.features.has_timer2 {
+        if !self.profile.features.mcs51_or_default().has_timer2 {
             return;
         }
         let p1 = self.ports[1].read_pin();

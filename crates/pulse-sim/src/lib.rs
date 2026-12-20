@@ -1,5 +1,6 @@
 pub mod machine;
 pub mod mcu_profile;
+pub mod xtensa_profiles;
 
 pub use pulse_core::bus;
 pub use pulse_core::debug_map;
@@ -18,6 +19,7 @@ pub use machine::{
     create_mcu_core, McuCore, RunStatus, SimSession, Simulator, WatchpointHit, WatchpointKind,
 };
 pub use mcu_profile::{
-    find_mcu_profile, profiles_json, ClockMode, McuArch, McuFeatures, McuProfile, PinLevel,
-    RuntimeEngine, SfrDesc, MCU_PROFILES,
+    find_mcu_profile, profiles_json, ArchFeatures, ArmCmFeatures, ClockMode, Mcs51Features,
+    McuArch, McuProfile, PinLevel, Riscv32Features, RuntimeEngine, SfrDesc, XtensaFeatures,
+    MCU_PROFILES,
 };

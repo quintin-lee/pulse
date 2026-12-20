@@ -60,7 +60,7 @@ impl Mcu {
     /// Timer 2（8052）是否由内部机器时钟驱动计数（TR2=1 且 T2C=0）
     #[inline(always)]
     pub(crate) fn is_timer2_running(&self) -> bool {
-        if !self.profile.features.has_timer2 {
+        if !self.profile.features.mcs51_or_default().has_timer2 {
             return false;
         }
         let t2con = self.sfr[(T2CON - 0x80) as usize];
@@ -74,7 +74,7 @@ impl Mcu {
     /// Timer 2 当前是否作为 UART 波特率发生器（TCLK=1 或 RCLK=1）
     #[inline(always)]
     pub fn is_timer2_baud_gen(&self) -> bool {
-        if !self.profile.features.has_timer2 {
+        if !self.profile.features.mcs51_or_default().has_timer2 {
             return false;
         }
         let t2con = self.sfr[(T2CON - 0x80) as usize];
@@ -83,18 +83,22 @@ impl Mcu {
 
     #[inline(always)]
     pub fn is_timer2_tx_baud(&self) -> bool {
-        self.profile.features.has_timer2 && (self.sfr[(T2CON - 0x80) as usize] & T2CON_TCLK) != 0
+        self.profile.features.mcs51_or_default().has_timer2
+            && (self.sfr[(T2CON - 0x80) as usize] & T2CON_TCLK) != 0
     }
 
     #[inline(always)]
     pub fn is_timer2_rx_baud(&self) -> bool {
-        self.profile.features.has_timer2 && (self.sfr[(T2CON - 0x80) as usize] & T2CON_RCLK) != 0
+        self.profile.features.mcs51_or_default().has_timer2
+            && (self.sfr[(T2CON - 0x80) as usize] & T2CON_RCLK) != 0
     }
 
     /// STC12 等 1T MCU 的定时器 0 时钟分频：AUXR.7 (T0x12)=0 时按传统 12T 计，=1 时 1T 计
     #[inline(always)]
     pub(crate) fn timer0_divider(&self) -> u64 {
-        if self.profile.features.has_1t_timers && (self.sfr[(AUXR - 0x80) as usize] & 0x80) == 0 {
+        if self.profile.features.mcs51_or_default().has_1t_timers
+            && (self.sfr[(AUXR - 0x80) as usize] & 0x80) == 0
+        {
             12
         } else {
             1
@@ -104,7 +108,9 @@ impl Mcu {
     /// STC12 等 1T MCU 的定时器 1 时钟分频：AUXR.6 (T1x12)=0 时按传统 12T 计，=1 时 1T 计
     #[inline(always)]
     pub(crate) fn timer1_divider(&self) -> u64 {
-        if self.profile.features.has_1t_timers && (self.sfr[(AUXR - 0x80) as usize] & 0x40) == 0 {
+        if self.profile.features.mcs51_or_default().has_1t_timers
+            && (self.sfr[(AUXR - 0x80) as usize] & 0x40) == 0
+        {
             12
         } else {
             1
@@ -307,7 +313,7 @@ impl Mcu {
         if self.is_timer2_baud_gen() {
             // 8052 波特率发生器模式（RCLK=1 或 TCLK=1）：忽略 CP/RL2，
             // 按 fosc/2 计数（12T 每机器周期计 6 次；1T 每 2 机器周期计 1 次），溢出自动重载 RCAP2 且不置位 TF2
-            let ticks = if self.profile.features.has_1t_timers {
+            let ticks = if self.profile.features.mcs51_or_default().has_1t_timers {
                 let sum = delta + self.t2_sub as u64;
                 self.t2_sub = (sum % 2) as u8;
                 sum / 2
@@ -330,7 +336,7 @@ impl Mcu {
                 th2 = ((rem >> 8) & 0xFF) as u8;
             }
         } else {
-            let ticks = if self.profile.features.has_1t_timers {
+            let ticks = if self.profile.features.mcs51_or_default().has_1t_timers {
                 let sum = delta + self.t2_sub as u64;
                 self.t2_sub = (sum % 12) as u8;
                 sum / 12
@@ -407,7 +413,10 @@ impl Mcu {
         }
         // Timer 2 仅在开启中断（ET2=IE bit 5=0x20）且非波特率发生器时按每次溢出唤醒；
         // 作为波特率发生器（TCLK|RCLK=1）时不置 TF2，由 cycles_until_uart_event 接管！
-        if self.profile.features.has_timer2 && (ie & 0x20) != 0 && !self.is_timer2_baud_gen() {
+        if self.profile.features.mcs51_or_default().has_timer2
+            && (ie & 0x20) != 0
+            && !self.is_timer2_baud_gen()
+        {
             if let Some(rem) = self.cycles_until_overflow(2) {
                 min_rem = min_rem.min(rem);
             }
@@ -475,7 +484,7 @@ impl Mcu {
                 }
             }
             _ => {
-                if !self.profile.features.has_timer2 {
+                if !self.profile.features.mcs51_or_default().has_timer2 {
                     return None;
                 }
                 // Timer 2：首次溢出周期 = 65536 - (TH2:TL2)
@@ -483,7 +492,7 @@ impl Mcu {
                 let th2 = self.sfr[(TH2 - 0x80) as usize];
                 let cur = ((th2 as u64) << 8) | (tl2 as u64);
                 let ticks = 65536 - cur;
-                if self.profile.features.has_1t_timers {
+                if self.profile.features.mcs51_or_default().has_1t_timers {
                     Some((ticks * 12).saturating_sub(self.t2_sub as u64).max(1))
                 } else {
                     Some(ticks)

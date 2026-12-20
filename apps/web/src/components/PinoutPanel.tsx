@@ -1,6 +1,6 @@
 import { useMemo, useState } from "preact/hooks";
 import type { CpuSnapshot, McuProfileInfo, SimulatorBackend } from "../backend/index";
-import { formatMemorySize } from "../backend/mcu";
+import { formatMemorySize, mcs51Features } from "../backend/mcu";
 import { extractBoardPinMap, type PinAttachment } from "../board/pinMap";
 import type { BoardConfig } from "../board/schema";
 import { IconChip } from "./Icons";
@@ -21,7 +21,7 @@ function buildDip40Layout(profile: McuProfileInfo | null): {
   left: DipPinDef[];
   right: DipPinDef[];
 } {
-  const hasTimer2 = profile?.features.hasTimer2 ?? true;
+  const hasTimer2 = mcs51Features(profile)?.hasTimer2 ?? true;
   const isStc12 = profile?.id === "stc12c5a60s2";
 
   const p1Alts = (b: number): string | undefined => {

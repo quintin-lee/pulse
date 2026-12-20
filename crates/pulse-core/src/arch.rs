@@ -104,15 +104,76 @@ pub struct SfrDesc {
     pub editable: bool,
 }
 
-/// 芯片硬件特性开关（决定外设与指令/内存行为）
+/// MCS-51 硬件特性开关（决定外设与指令/内存行为）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct McuFeatures {
+pub struct Mcs51Features {
     pub has_timer2: bool,
     pub has_upper_iram: bool,
     pub has_auxr: bool,
     pub has_1t_timers: bool,
     pub has_wdt: bool,
     pub has_dual_dptr: bool,
+}
+
+impl Mcs51Features {
+    pub const NONE: Self = Self {
+        has_timer2: false,
+        has_upper_iram: false,
+        has_auxr: false,
+        has_1t_timers: false,
+        has_wdt: false,
+        has_dual_dptr: false,
+    };
+}
+
+/// ARM Cortex-M 硬件特性开关
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArmCmFeatures {
+    pub has_fpu: bool,
+    pub has_dma: bool,
+    pub has_ccm_ram: bool,
+    pub has_iwdg: bool,
+}
+
+/// RISC-V RV32IMC (ESP32-C3) 硬件特性开关
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Riscv32Features {
+    pub has_usb_jtag: bool,
+    pub has_ledc: bool,
+    pub has_sar_adc: bool,
+}
+
+/// Xtensa (ESP32 / ESP32-S3 QEMU) 硬件特性开关
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct XtensaFeatures {
+    pub dual_core: bool,
+    pub has_openeth: bool,
+    pub has_psram: bool,
+}
+
+/// 按架构特化的硬件特性集合（避免 32 位架构填充无意义的 8051 占位标志）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArchFeatures {
+    Mcs51(Mcs51Features),
+    ArmCm(ArmCmFeatures),
+    Riscv32(Riscv32Features),
+    Xtensa(XtensaFeatures),
+}
+
+impl ArchFeatures {
+    pub const fn mcs51(&self) -> Option<Mcs51Features> {
+        match self {
+            ArchFeatures::Mcs51(f) => Some(*f),
+            _ => None,
+        }
+    }
+
+    pub const fn mcs51_or_default(&self) -> Mcs51Features {
+        match self {
+            ArchFeatures::Mcs51(f) => *f,
+            _ => Mcs51Features::NONE,
+        }
+    }
 }
 
 /// MCU 型号配置档案（单一事实来源）
@@ -137,7 +198,7 @@ pub struct McuProfile {
     pub pin_count: u16,
     pub irq_count: u8,
     pub supports_wifi: bool,
-    pub features: McuFeatures,
+    pub features: ArchFeatures,
     pub extra_sfrs: &'static [SfrDesc],
 }
 
@@ -364,16 +425,41 @@ impl McuProfile {
         let _ = write!(out, ",\"pinCount\":{}", self.pin_count);
         let _ = write!(out, ",\"irqCount\":{}", self.irq_count);
         let _ = write!(out, ",\"supportsWifi\":{}", self.supports_wifi);
-        let _ = write!(
-            out,
-            ",\"features\":{{\"hasTimer2\":{},\"hasUpperIram\":{},\"hasAuxr\":{},\"has1tTimers\":{},\"hasWdt\":{},\"hasDualDptr\":{}}}",
-            self.features.has_timer2,
-            self.features.has_upper_iram,
-            self.features.has_auxr,
-            self.features.has_1t_timers,
-            self.features.has_wdt,
-            self.features.has_dual_dptr
-        );
+        match self.features {
+            ArchFeatures::Mcs51(f) => {
+                let _ = write!(
+                    out,
+                    ",\"features\":{{\"arch\":\"mcs51\",\"hasTimer2\":{},\"hasUpperIram\":{},\"hasAuxr\":{},\"has1tTimers\":{},\"hasWdt\":{},\"hasDualDptr\":{}}}",
+                    f.has_timer2,
+                    f.has_upper_iram,
+                    f.has_auxr,
+                    f.has_1t_timers,
+                    f.has_wdt,
+                    f.has_dual_dptr
+                );
+            }
+            ArchFeatures::ArmCm(f) => {
+                let _ = write!(
+                    out,
+                    ",\"features\":{{\"arch\":\"arm-cm\",\"hasFpu\":{},\"hasDma\":{},\"hasCcmRam\":{},\"hasIwdg\":{}}}",
+                    f.has_fpu, f.has_dma, f.has_ccm_ram, f.has_iwdg
+                );
+            }
+            ArchFeatures::Riscv32(f) => {
+                let _ = write!(
+                    out,
+                    ",\"features\":{{\"arch\":\"riscv32\",\"hasUsbJtag\":{},\"hasLedc\":{},\"hasSarAdc\":{}}}",
+                    f.has_usb_jtag, f.has_ledc, f.has_sar_adc
+                );
+            }
+            ArchFeatures::Xtensa(f) => {
+                let _ = write!(
+                    out,
+                    ",\"features\":{{\"arch\":\"xtensa\",\"dualCore\":{},\"hasOpeneth\":{},\"hasPsram\":{}}}",
+                    f.dual_core, f.has_openeth, f.has_psram
+                );
+            }
+        }
         out.push_str(",\"sfrs\":[");
         let base: &[SfrDesc] = if self.arch == McuArch::Mcs51 {
             BASE_8051_SFRS

@@ -1,4 +1,6 @@
-use pulse_core::arch::{ClockMode, McuArch, McuFeatures, McuProfile, RuntimeEngine, SfrDesc};
+use pulse_core::arch::{
+    ArchFeatures, ClockMode, Mcs51Features, McuArch, McuProfile, RuntimeEngine, SfrDesc,
+};
 
 /// 标准 8052 Timer 2 SFR
 pub static TIMER2_SFRS: &[SfrDesc] = &[
@@ -348,14 +350,14 @@ pub static PROFILE_STC89C52RC: McuProfile = McuProfile {
     pin_count: 32,
     irq_count: 6,
     supports_wifi: false,
-    features: McuFeatures {
+    features: ArchFeatures::Mcs51(Mcs51Features {
         has_timer2: true,
         has_upper_iram: true,
         has_auxr: true,
         has_1t_timers: false,
         has_wdt: true,
         has_dual_dptr: true,
-    },
+    }),
     extra_sfrs: STC89_EXTRA_SFRS,
 };
 
@@ -379,14 +381,14 @@ pub static PROFILE_STC89C52RC_6T: McuProfile = McuProfile {
     pin_count: 32,
     irq_count: 6,
     supports_wifi: false,
-    features: McuFeatures {
+    features: ArchFeatures::Mcs51(Mcs51Features {
         has_timer2: true,
         has_upper_iram: true,
         has_auxr: true,
         has_1t_timers: false,
         has_wdt: true,
         has_dual_dptr: true,
-    },
+    }),
     extra_sfrs: STC89_EXTRA_SFRS,
 };
 
@@ -410,14 +412,14 @@ pub static PROFILE_AT89C51: McuProfile = McuProfile {
     pin_count: 32,
     irq_count: 5,
     supports_wifi: false,
-    features: McuFeatures {
+    features: ArchFeatures::Mcs51(Mcs51Features {
         has_timer2: false,
         has_upper_iram: false,
         has_auxr: false,
         has_1t_timers: false,
         has_wdt: false,
         has_dual_dptr: false,
-    },
+    }),
     extra_sfrs: &[],
 };
 
@@ -441,14 +443,14 @@ pub static PROFILE_AT89C52: McuProfile = McuProfile {
     pin_count: 32,
     irq_count: 6,
     supports_wifi: false,
-    features: McuFeatures {
+    features: ArchFeatures::Mcs51(Mcs51Features {
         has_timer2: true,
         has_upper_iram: true,
         has_auxr: false,
         has_1t_timers: false,
         has_wdt: false,
         has_dual_dptr: false,
-    },
+    }),
     extra_sfrs: TIMER2_SFRS,
 };
 
@@ -472,14 +474,14 @@ pub static PROFILE_STC12C5A60S2: McuProfile = McuProfile {
     pin_count: 32,
     irq_count: 6,
     supports_wifi: false,
-    features: McuFeatures {
+    features: ArchFeatures::Mcs51(Mcs51Features {
         has_timer2: true,
         has_upper_iram: true,
         has_auxr: true,
         has_1t_timers: true,
         has_wdt: true,
         has_dual_dptr: true,
-    },
+    }),
     extra_sfrs: STC12_EXTRA_SFRS,
 };
 
@@ -503,14 +505,14 @@ pub static PROFILE_GENERIC_8052: McuProfile = McuProfile {
     pin_count: 32,
     irq_count: 6,
     supports_wifi: false,
-    features: McuFeatures {
+    features: ArchFeatures::Mcs51(Mcs51Features {
         has_timer2: true,
         has_upper_iram: true,
         has_auxr: false,
         has_1t_timers: false,
         has_wdt: false,
         has_dual_dptr: false,
-    },
+    }),
     extra_sfrs: TIMER2_SFRS,
 };
 
@@ -534,14 +536,14 @@ pub static PROFILE_STC89C51RC: McuProfile = McuProfile {
     pin_count: 32,
     irq_count: 6,
     supports_wifi: false,
-    features: McuFeatures {
+    features: ArchFeatures::Mcs51(Mcs51Features {
         has_timer2: true,
         has_upper_iram: true,
         has_auxr: true,
         has_1t_timers: false,
         has_wdt: true,
         has_dual_dptr: true,
-    },
+    }),
     extra_sfrs: STC89_EXTRA_SFRS,
 };
 
@@ -566,14 +568,14 @@ pub static PROFILE_STC89C516RDP: McuProfile = McuProfile {
     pin_count: 32,
     irq_count: 6,
     supports_wifi: false,
-    features: McuFeatures {
+    features: ArchFeatures::Mcs51(Mcs51Features {
         has_timer2: true,
         has_upper_iram: true,
         has_auxr: true,
         has_1t_timers: false,
         has_wdt: true,
         has_dual_dptr: true,
-    },
+    }),
     extra_sfrs: STC89_EXTRA_SFRS,
 };
 
@@ -597,14 +599,14 @@ pub static PROFILE_STC90C516RDP: McuProfile = McuProfile {
     pin_count: 32,
     irq_count: 6,
     supports_wifi: false,
-    features: McuFeatures {
+    features: ArchFeatures::Mcs51(Mcs51Features {
         has_timer2: true,
         has_upper_iram: true,
         has_auxr: true,
         has_1t_timers: false,
         has_wdt: true,
         has_dual_dptr: true,
-    },
+    }),
     extra_sfrs: STC89_EXTRA_SFRS,
 };
 
@@ -628,14 +630,14 @@ pub static PROFILE_STC12C2052AD: McuProfile = McuProfile {
     pin_count: 32,
     irq_count: 5,
     supports_wifi: false,
-    features: McuFeatures {
+    features: ArchFeatures::Mcs51(Mcs51Features {
         has_timer2: false,
         has_upper_iram: true,
         has_auxr: true,
         has_1t_timers: true,
         has_wdt: true,
         has_dual_dptr: false,
-    },
+    }),
     extra_sfrs: STC12_NO_T2_EXTRA_SFRS,
 };
 
@@ -659,14 +661,14 @@ pub static PROFILE_STC15F2K60S2: McuProfile = McuProfile {
     pin_count: 32,
     irq_count: 6,
     supports_wifi: false,
-    features: McuFeatures {
+    features: ArchFeatures::Mcs51(Mcs51Features {
         has_timer2: true,
         has_upper_iram: true,
         has_auxr: true,
         has_1t_timers: true,
         has_wdt: true,
         has_dual_dptr: true,
-    },
+    }),
     extra_sfrs: STC12_EXTRA_SFRS,
 };
 
@@ -690,14 +692,14 @@ pub static PROFILE_STC8A8K64D4: McuProfile = McuProfile {
     pin_count: 32,
     irq_count: 6,
     supports_wifi: false,
-    features: McuFeatures {
+    features: ArchFeatures::Mcs51(Mcs51Features {
         has_timer2: true,
         has_upper_iram: true,
         has_auxr: true,
         has_1t_timers: true,
         has_wdt: true,
         has_dual_dptr: true,
-    },
+    }),
     extra_sfrs: STC12_EXTRA_SFRS,
 };
 
@@ -721,14 +723,14 @@ pub static PROFILE_STC8G1K08: McuProfile = McuProfile {
     pin_count: 32,
     irq_count: 6,
     supports_wifi: false,
-    features: McuFeatures {
+    features: ArchFeatures::Mcs51(Mcs51Features {
         has_timer2: true,
         has_upper_iram: true,
         has_auxr: true,
         has_1t_timers: true,
         has_wdt: true,
         has_dual_dptr: true,
-    },
+    }),
     extra_sfrs: STC12_EXTRA_SFRS,
 };
 
@@ -752,14 +754,14 @@ pub static PROFILE_STC8H8K64U: McuProfile = McuProfile {
     pin_count: 32,
     irq_count: 6,
     supports_wifi: false,
-    features: McuFeatures {
+    features: ArchFeatures::Mcs51(Mcs51Features {
         has_timer2: true,
         has_upper_iram: true,
         has_auxr: true,
         has_1t_timers: true,
         has_wdt: true,
         has_dual_dptr: true,
-    },
+    }),
     extra_sfrs: STC12_EXTRA_SFRS,
 };
 

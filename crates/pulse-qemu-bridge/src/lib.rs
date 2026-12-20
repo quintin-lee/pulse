@@ -242,7 +242,9 @@ mod tests {
 
     #[test]
     fn qemu_session_wire_v2_frame_without_binary_is_safe() {
-        use pulse_core::arch::{ClockMode, McuFeatures, McuProfile, RuntimeEngine};
+        use pulse_core::arch::{
+            ArchFeatures, ClockMode, McuProfile, RuntimeEngine, XtensaFeatures,
+        };
         static TEST_ESP32: McuProfile = McuProfile {
             id: "esp32-devkitc-v4",
             name: "ESP32 Test",
@@ -263,14 +265,11 @@ mod tests {
             pin_count: 40,
             irq_count: 32,
             supports_wifi: true,
-            features: McuFeatures {
-                has_timer2: true,
-                has_upper_iram: false,
-                has_auxr: false,
-                has_1t_timers: true,
-                has_wdt: true,
-                has_dual_dptr: false,
-            },
+            features: ArchFeatures::Xtensa(XtensaFeatures {
+                dual_core: true,
+                has_openeth: true,
+                has_psram: false,
+            }),
             extra_sfrs: &[],
         };
         let mut session = QemuSession::new(&TEST_ESP32, None, None);
@@ -291,7 +290,9 @@ mod tests {
 
     #[test]
     fn riscv32_manifest_and_esp_machine_selection() {
-        use pulse_core::arch::{ClockMode, McuFeatures, McuProfile, RuntimeEngine};
+        use pulse_core::arch::{
+            ArchFeatures, ClockMode, McuProfile, RuntimeEngine, XtensaFeatures,
+        };
         let rv_manifest = QemuRuntimeManager::recommended_manifest_for_arch(McuArch::Riscv32);
         let xt_manifest = QemuRuntimeManager::recommended_manifest_for_arch(McuArch::Xtensa);
         assert!(rv_manifest
@@ -306,14 +307,11 @@ mod tests {
             assert!(xt_manifest.filename.starts_with("qemu-xtensa-softmmu-"));
         }
 
-        const BASE_FEATURES: McuFeatures = McuFeatures {
-            has_timer2: false,
-            has_upper_iram: false,
-            has_auxr: false,
-            has_1t_timers: true,
-            has_wdt: true,
-            has_dual_dptr: false,
-        };
+        const BASE_FEATURES: ArchFeatures = ArchFeatures::Xtensa(XtensaFeatures {
+            dual_core: true,
+            has_openeth: true,
+            has_psram: false,
+        });
         let mk = |id: &'static str, arch: McuArch| McuProfile {
             id,
             name: id,
@@ -433,7 +431,9 @@ mod tests {
 
     #[test]
     fn live_esp32c3_qemu_session_boots_and_shuts_down() {
-        use pulse_core::arch::{ClockMode, McuFeatures, McuProfile, RuntimeEngine};
+        use pulse_core::arch::{
+            ArchFeatures, ClockMode, McuProfile, RuntimeEngine, XtensaFeatures,
+        };
         use pulse_core::firmware::FirmwareImage;
         // 仅在宿主安装支持 esp32c3 的 Espressif qemu-system-riscv32 时运行端到端验证
         let mgr = QemuRuntimeManager::new(None);
@@ -461,14 +461,11 @@ mod tests {
             pin_count: 22,
             irq_count: 32,
             supports_wifi: true,
-            features: McuFeatures {
-                has_timer2: false,
-                has_upper_iram: false,
-                has_auxr: false,
-                has_1t_timers: true,
-                has_wdt: true,
-                has_dual_dptr: false,
-            },
+            features: ArchFeatures::Xtensa(XtensaFeatures {
+                dual_core: true,
+                has_openeth: true,
+                has_psram: false,
+            }),
             extra_sfrs: &[],
         };
 
@@ -498,7 +495,9 @@ mod tests {
 
     #[test]
     fn live_esp32_and_esp32s3_qemu_sessions_boot_and_shutdown() {
-        use pulse_core::arch::{ClockMode, McuFeatures, McuProfile, RuntimeEngine};
+        use pulse_core::arch::{
+            ArchFeatures, ClockMode, McuProfile, RuntimeEngine, XtensaFeatures,
+        };
         use pulse_core::firmware::FirmwareImage;
         // 仅在宿主安装支持 esp32 的 Espressif qemu-system-xtensa 时运行端到端验证
         let mgr = QemuRuntimeManager::new(None);
@@ -526,14 +525,11 @@ mod tests {
             pin_count: 34,
             irq_count: 32,
             supports_wifi: true,
-            features: McuFeatures {
-                has_timer2: false,
-                has_upper_iram: false,
-                has_auxr: false,
-                has_1t_timers: true,
-                has_wdt: true,
-                has_dual_dptr: false,
-            },
+            features: ArchFeatures::Xtensa(XtensaFeatures {
+                dual_core: true,
+                has_openeth: true,
+                has_psram: false,
+            }),
             extra_sfrs: &[],
         };
         static TEST_ESP32_S3: McuProfile = McuProfile {
@@ -556,14 +552,11 @@ mod tests {
             pin_count: 45,
             irq_count: 32,
             supports_wifi: true,
-            features: McuFeatures {
-                has_timer2: false,
-                has_upper_iram: false,
-                has_auxr: false,
-                has_1t_timers: true,
-                has_wdt: true,
-                has_dual_dptr: false,
-            },
+            features: ArchFeatures::Xtensa(XtensaFeatures {
+                dual_core: true,
+                has_openeth: true,
+                has_psram: false,
+            }),
             extra_sfrs: &[],
         };
 
