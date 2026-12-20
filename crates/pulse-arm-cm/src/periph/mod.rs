@@ -15,6 +15,7 @@ pub use timer::BasicTimer;
 pub use usart::Usart;
 
 use pulse_core::arch::PinLevel;
+use pulse_core::display::SpiTftBinding;
 use pulse_core::events::EventV2Buffer;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +44,7 @@ pub struct Stm32Peripherals {
     pub spi1: Spi,
     pub iwdg: Iwdg,
     pub dma1: Dma1,
+    pub tft: Option<SpiTftBinding>,
 }
 
 pub type Stm32F0Peripherals = Stm32Peripherals;
@@ -80,6 +82,7 @@ impl Stm32Peripherals {
             spi1: Spi::new(0, spi1_irq),
             iwdg: Iwdg::new(clock_hz),
             dma1: Dma1::new(variant),
+            tft: None,
         }
     }
 
@@ -105,6 +108,9 @@ impl Stm32Peripherals {
         self.spi1.reset();
         self.iwdg.reset(clock_hz);
         self.dma1.reset();
+        if let Some(tft) = &mut self.tft {
+            tft.display.reset();
+        }
     }
 
     pub fn set_pin_input(
@@ -375,13 +381,14 @@ impl Stm32Peripherals {
                 0x4001_2000..=0x4001_20FF => {
                     self.adc1.write32(addr - 0x4001_2000, val, &mut self.nvic)
                 }
-                0x4001_3000..=0x4001_30FF => self.spi1.write32(
-                    addr - 0x4001_3000,
-                    val,
-                    &mut self.nvic,
-                    events,
-                    cycle_offset,
-                ),
+                0x4001_3000..=0x4001_30FF => {
+                    let off = addr - 0x4001_3000;
+                    self.spi1
+                        .write32(off, val, &mut self.nvic, events, cycle_offset);
+                    if off == 0x0C {
+                        self.forward_spi1_to_tft(val);
+                    }
+                }
                 0x4001_3800..=0x4001_381C => {
                     self.afio_regs[((addr - 0x4001_3800) >> 2) as usize] = val;
                 }
@@ -438,13 +445,14 @@ impl Stm32Peripherals {
                     .write32(addr - 0x4000_5400, val, events, cycle_offset)
             }
             0x4001_2400..=0x4001_24FF => self.adc1.write32(addr - 0x4001_2400, val, &mut self.nvic),
-            0x4001_3000..=0x4001_30FF => self.spi1.write32(
-                addr - 0x4001_3000,
-                val,
-                &mut self.nvic,
-                events,
-                cycle_offset,
-            ),
+            0x4001_3000..=0x4001_30FF => {
+                let off = addr - 0x4001_3000;
+                self.spi1
+                    .write32(off, val, &mut self.nvic, events, cycle_offset);
+                if off == 0x0C {
+                    self.forward_spi1_to_tft(val);
+                }
+            }
             0x4001_0000..=0x4001_001C => {
                 self.afio_regs[((addr - 0x4001_0000) >> 2) as usize] = val;
             }
@@ -470,6 +478,31 @@ impl Stm32Peripherals {
                 self.gpio[2].write32(addr - 0x4001_1000, val, events, cycle_offset)
             }
             _ => {}
+        }
+    }
+
+    fn read_flat_pin(gpio: &[GpioBank], pin: u8) -> bool {
+        let bank = (pin / 16) as usize;
+        let bit = pin % 16;
+        gpio.get(bank)
+            .map(|g| (g.odr & (1 << bit)) != 0)
+            .unwrap_or(false)
+    }
+
+    fn forward_spi1_to_tft(&mut self, val: u32) {
+        let Some(tft) = &mut self.tft else {
+            return;
+        };
+        if tft.spi_channel != 0 && tft.spi_channel != 1 {
+            return;
+        }
+        let gpio = &self.gpio;
+        let dff_16bit = (self.spi1.cr1 & (1 << 11)) != 0;
+        if dff_16bit {
+            tft.on_spi_tx_byte(((val >> 8) & 0xFF) as u8, |p| Self::read_flat_pin(gpio, p));
+            tft.on_spi_tx_byte((val & 0xFF) as u8, |p| Self::read_flat_pin(gpio, p));
+        } else {
+            tft.on_spi_tx_byte((val & 0xFF) as u8, |p| Self::read_flat_pin(gpio, p));
         }
     }
 }

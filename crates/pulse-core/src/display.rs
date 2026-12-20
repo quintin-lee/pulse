@@ -97,6 +97,68 @@ impl TftConfig {
     }
 }
 
+/// 将 MIPI-DCS TFT 显示屏绑定到指定 SPI 通道与控制引脚（CS/DC/RST/BL）。
+///
+/// 引脚编号为架构扁平编号：
+/// - STM32: `port_index * 16 + bit`（`PA0 = 0`, `PB0 = 16`, ...）
+/// - ESP32-C3: `GPIO0 = 0` .. `GPIO21 = 21`
+#[derive(Clone, Debug)]
+pub struct SpiTftBinding {
+    pub spi_channel: u8,
+    pub cs_pin: Option<u8>,
+    pub dc_pin: u8,
+    pub rst_pin: Option<u8>,
+    pub bl_pin: Option<u8>,
+    pub display: MipiDcsDisplay,
+}
+
+impl SpiTftBinding {
+    pub fn new(
+        spi_channel: u8,
+        cs_pin: Option<u8>,
+        dc_pin: u8,
+        rst_pin: Option<u8>,
+        bl_pin: Option<u8>,
+        config: TftConfig,
+    ) -> Self {
+        Self {
+            spi_channel,
+            cs_pin,
+            dc_pin,
+            rst_pin,
+            bl_pin,
+            display: MipiDcsDisplay::new(config),
+        }
+    }
+
+    /// 同步 RST/BL 控制引脚电平（可在 GPIO 更新后或 SPI 传输前调用）。
+    pub fn sync_control_pins(&mut self, mut read_pin: impl FnMut(u8) -> bool) {
+        if let Some(rst) = self.rst_pin {
+            self.display.set_reset_pin(read_pin(rst));
+        }
+        if let Some(bl) = self.bl_pin {
+            self.display.set_backlight(read_pin(bl));
+        }
+    }
+
+    /// 在 SPI 写出一个字节时调用；仅当片选有效（未接 CS 或 CS 为低）时喂给控制器。
+    pub fn on_spi_tx_byte(&mut self, byte: u8, mut read_pin: impl FnMut(u8) -> bool) {
+        if let Some(rst) = self.rst_pin {
+            self.display.set_reset_pin(read_pin(rst));
+        }
+        if let Some(bl) = self.bl_pin {
+            self.display.set_backlight(read_pin(bl));
+        }
+        if let Some(cs) = self.cs_pin {
+            if read_pin(cs) {
+                return;
+            }
+        }
+        let dc_is_data = read_pin(self.dc_pin);
+        self.display.write_spi_byte(dc_is_data, byte);
+    }
+}
+
 /// 屏幕脏矩形区域（物理面板坐标）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TftDirtyRect {

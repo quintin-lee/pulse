@@ -354,6 +354,31 @@ impl Simulator {
     pub fn bus_device_state(&mut self, index: usize) -> String {
         self.core.bus_device_state(index)
     }
+
+    /// 绑定 SPI 彩色 TFT 显示屏（ST7789 / ILI9341 / ST7735 / GC9A01）
+    pub fn attach_tft(&mut self, binding: pulse_core::display::SpiTftBinding) {
+        self.core.attach_tft(binding);
+    }
+
+    /// 解绑当前 TFT 显示屏
+    pub fn detach_tft(&mut self) {
+        self.core.detach_tft();
+    }
+
+    /// 返回当前 TFT 几何信息 `(width, height, round)`
+    pub fn tft_info(&self) -> Option<(u16, u16, bool)> {
+        self.core.tft_info()
+    }
+
+    /// 取出并清除当前 TFT 脏矩形 RGBA8888 像素数据
+    pub fn take_tft_dirty_rgba(&mut self) -> Option<(pulse_core::display::TftDirtyRect, Vec<u8>)> {
+        self.core.take_tft_dirty_rgba()
+    }
+
+    /// 渲染当前 TFT 全屏 RGBA8888 像素数据
+    pub fn tft_render_rgba(&self) -> Option<Vec<u8>> {
+        self.core.tft_render_rgba()
+    }
 }
 
 impl SimSession for Simulator {
@@ -503,6 +528,26 @@ impl SimSession for Simulator {
 
     fn bus_device_state(&mut self, index: usize) -> String {
         Simulator::bus_device_state(self, index)
+    }
+
+    fn attach_tft(&mut self, binding: pulse_core::display::SpiTftBinding) {
+        Simulator::attach_tft(self, binding);
+    }
+
+    fn detach_tft(&mut self) {
+        Simulator::detach_tft(self);
+    }
+
+    fn tft_info(&self) -> Option<(u16, u16, bool)> {
+        Simulator::tft_info(self)
+    }
+
+    fn take_tft_dirty_rgba(&mut self) -> Option<(pulse_core::display::TftDirtyRect, Vec<u8>)> {
+        Simulator::take_tft_dirty_rgba(self)
+    }
+
+    fn tft_render_rgba(&self) -> Option<Vec<u8>> {
+        Simulator::tft_render_rgba(self)
     }
 }
 

@@ -866,4 +866,30 @@ impl McuCore for Esp32C3Mcu {
     fn bus_device_state(&mut self, _index: usize) -> String {
         self.periph.i2c0_bus.state_summary()
     }
+
+    fn attach_tft(&mut self, binding: pulse_core::display::SpiTftBinding) {
+        self.periph.tft = Some(binding);
+    }
+
+    fn detach_tft(&mut self) {
+        self.periph.tft = None;
+    }
+
+    fn tft_info(&self) -> Option<(u16, u16, bool)> {
+        self.periph.tft.as_ref().map(|t| {
+            (
+                t.display.width(),
+                t.display.height(),
+                t.display.config().round,
+            )
+        })
+    }
+
+    fn take_tft_dirty_rgba(&mut self) -> Option<(pulse_core::display::TftDirtyRect, Vec<u8>)> {
+        self.periph.tft.as_mut()?.display.take_dirty_rgba()
+    }
+
+    fn tft_render_rgba(&self) -> Option<Vec<u8>> {
+        Some(self.periph.tft.as_ref()?.display.render_rgba())
+    }
 }

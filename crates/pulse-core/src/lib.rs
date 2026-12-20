@@ -17,7 +17,7 @@ pub use arch::{
 };
 pub use at24c02::At24c02Core;
 pub use debug_map::{DebugMap, FuncSymbol, GlobalVar, MemSpace, SourceLoc, SourceStepMode};
-pub use display::{MipiDcsDisplay, TftConfig, TftController, TftDirtyRect};
+pub use display::{MipiDcsDisplay, SpiTftBinding, TftConfig, TftController, TftDirtyRect};
 pub use events::{EventKind, EventV2, EventV2Buffer};
 pub use firmware::{
     load_intel_hex, load_intel_hex_into_region, FirmwareError, FirmwareImage, HexError,

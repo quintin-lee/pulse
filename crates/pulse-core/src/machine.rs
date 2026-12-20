@@ -1,6 +1,7 @@
 use crate::arch::{McuProfile, PinLevel};
 use crate::bus::BusSystem;
 use crate::debug_map::{DebugMap, SourceLoc, SourceStepMode};
+use crate::display::{SpiTftBinding, TftDirtyRect};
 use crate::firmware::{FirmwareError, FirmwareImage, HexError};
 
 /// 运行结果状态
@@ -147,6 +148,18 @@ pub trait McuCore: Send {
         None
     }
     fn install_bus(&mut self, _bus: Option<Box<BusSystem>>) {}
+
+    fn attach_tft(&mut self, _binding: SpiTftBinding) {}
+    fn detach_tft(&mut self) {}
+    fn tft_info(&self) -> Option<(u16, u16, bool)> {
+        None
+    }
+    fn take_tft_dirty_rgba(&mut self) -> Option<(TftDirtyRect, Vec<u8>)> {
+        None
+    }
+    fn tft_render_rgba(&self) -> Option<Vec<u8>> {
+        None
+    }
 }
 
 /// 统一仿真会话门面（同时抽象同步纯 Rust `Simulator` 与桌面端异步 `QemuSession`）
@@ -221,4 +234,25 @@ pub trait SimSession: Send {
 
     /// 暂停异步会话（如 QEMU），原生同步会话默认为空操作
     fn pause(&mut self) {}
+
+    /// 绑定 SPI 彩色 TFT 显示屏（ST7789/ILI9341/ST7735/GC9A01）
+    fn attach_tft(&mut self, _binding: SpiTftBinding) {}
+
+    /// 解绑当前 TFT 显示屏
+    fn detach_tft(&mut self) {}
+
+    /// 返回当前 TFT 几何信息 `(width, height, round)`
+    fn tft_info(&self) -> Option<(u16, u16, bool)> {
+        None
+    }
+
+    /// 取出并清除当前 TFT 脏矩形 RGBA8888 像素数据
+    fn take_tft_dirty_rgba(&mut self) -> Option<(TftDirtyRect, Vec<u8>)> {
+        None
+    }
+
+    /// 渲染当前 TFT 全屏 RGBA8888 像素数据
+    fn tft_render_rgba(&self) -> Option<Vec<u8>> {
+        None
+    }
 }

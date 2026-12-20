@@ -1850,3 +1850,60 @@ fn instruction_fetch_skips_read_watchpoint_and_rawbin_ram_preserved() {
     mcu.set_bus_device_param(0, "temp_mc", 30_500.0);
     assert!(mcu.bus_device_state(0).contains("temp_mc=30500"));
 }
+
+#[test]
+fn stm32_spi1_drives_st7789_tft_display() {
+    use pulse_core::display::{SpiTftBinding, TftController, TftDirtyRect};
+
+    let mut mcu = ArmCmMcu::with_profile(&PROFILE_STM32F103C8T6);
+    let mut cfg = TftController::St7789.default_config();
+    cfg.width = 16;
+    cfg.height = 16;
+    cfg.invert_default = false;
+    // CS = PA4 (4), DC = PA3 (3), RST = None, BL = None
+    mcu.attach_tft(SpiTftBinding::new(1, Some(4), 3, None, None, cfg));
+
+    let gpioa_odr = 0x4001_080C;
+    let spi1_dr = 0x4001_300C;
+
+    let send = |m: &mut ArmCmMcu, is_data: bool, byte: u8| {
+        let odr = if is_data { 1 << 3 } else { 0 }; // CS(PA4)=0, DC(PA3)=is_data
+        m.write_register_or_mem(2, gpioa_odr, odr);
+        m.write_register_or_mem(2, spi1_dr, byte as u32);
+    };
+
+    send(&mut mcu, false, 0x11); // SLPOUT
+    send(&mut mcu, false, 0x29); // DISPON
+    let _ = mcu.take_tft_dirty_rgba();
+
+    send(&mut mcu, false, 0x2A); // CASET
+    for b in [0, 1, 0, 2] {
+        send(&mut mcu, true, b);
+    }
+    send(&mut mcu, false, 0x2B); // RASET
+    for b in [0, 2, 0, 3] {
+        send(&mut mcu, true, b);
+    }
+    send(&mut mcu, false, 0x2C); // RAMWR
+    for _ in 0..4 {
+        send(&mut mcu, true, 0x07); // 绿色 RGB565 (0x07E0)
+        send(&mut mcu, true, 0xE0);
+    }
+
+    // CS 拉高后应忽略字节
+    mcu.write_register_or_mem(2, gpioa_odr, (1 << 4) | (1 << 3));
+    mcu.write_register_or_mem(2, spi1_dr, 0xFF);
+
+    let (rect, rgba) = mcu.take_tft_dirty_rgba().expect("expected tft dirty rect");
+    assert_eq!(
+        rect,
+        TftDirtyRect {
+            x: 1,
+            y: 2,
+            width: 2,
+            height: 2,
+        }
+    );
+    assert_eq!(&rgba[0..4], &[0, 255, 0, 255]);
+    assert_eq!(mcu.tft_info(), Some((16, 16, false)));
+}

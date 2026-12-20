@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 
 use pulse_core::arch::PinLevel;
+use pulse_core::display::SpiTftBinding;
 use pulse_core::events::{EventKind, EventV2, MAX_FRAME_EVENTS_V2};
 use pulse_core::i2c_bus::I2cSlaveBus;
 use pulse_core::scheduler::EventScheduler;
@@ -95,6 +96,7 @@ pub struct Esp32C3Peripherals {
     pub spi2_int_raw: u32,
     pub spi2_w: [u32; 16],
     pub spi2_rx_fifo: VecDeque<u8>,
+    pub tft: Option<SpiTftBinding>,
 
     pub events: Vec<EventV2>,
     pub events_dropped: u32,
@@ -185,6 +187,7 @@ impl Esp32C3Peripherals {
             spi2_int_raw: 0,
             spi2_w: [0; 16],
             spi2_rx_fifo: VecDeque::new(),
+            tft: None,
 
             events: Vec::new(),
             events_dropped: 0,
@@ -884,6 +887,7 @@ impl Esp32C3Peripherals {
         let do_miso = (self.spi2_user & (1 << 28)) != 0;
 
         if do_mosi {
+            let gpio_out = self.gpio_out;
             for i in 0..byte_len {
                 let word = self.spi2_w[i / 4];
                 let tx_byte = (word >> ((i % 4) * 8)) & 0xFF;
@@ -894,6 +898,9 @@ impl Esp32C3Peripherals {
                     pin_or_sub: 0,
                     value: tx_byte,
                 });
+                if let Some(tft) = &mut self.tft {
+                    tft.on_spi_tx_byte(tx_byte as u8, |p| (gpio_out & (1u32 << p)) != 0);
+                }
             }
         }
         if do_miso {

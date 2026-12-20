@@ -424,4 +424,57 @@ mod tests {
         mcu.set_bus_device_param(0, "temp_mc", -12_000.0);
         assert!(mcu.bus_device_state(0).contains("temp_mc=-12000"));
     }
+
+    #[test]
+    fn esp32c3_spi2_drives_gc9a01_tft_display() {
+        use pulse_core::display::{SpiTftBinding, TftController, TftDirtyRect};
+
+        let mut mcu = Esp32C3Mcu::new();
+        let mut cfg = TftController::Gc9a01.default_config();
+        cfg.width = 16;
+        cfg.height = 16;
+        cfg.invert_default = false;
+        cfg.bgr_default = false;
+        // CS = GPIO7, DC = GPIO2
+        mcu.attach_tft(SpiTftBinding::new(2, Some(7), 2, None, None, cfg));
+
+        let send_bytes = |m: &mut Esp32C3Mcu, is_data: bool, bytes: &[u8]| {
+            // GPIO_ENABLE
+            m.bus_write32(0x6000_4020, (1 << 7) | (1 << 2));
+            // GPIO_OUT: CS(7)=0, DC(2)=is_data
+            m.bus_write32(0x6000_4004, if is_data { 1 << 2 } else { 0 });
+            // SPI2 W0..
+            let mut w0 = 0u32;
+            for (i, &b) in bytes.iter().take(4).enumerate() {
+                w0 |= (b as u32) << (i * 8);
+            }
+            m.bus_write32(0x6002_4098, w0);
+            m.bus_write32(0x6002_401C, (bytes.len() * 8 - 1) as u32); // MS_DLEN
+            m.bus_write32(0x6002_4000, 1 << 24); // SPI_USR trigger
+        };
+
+        send_bytes(&mut mcu, false, &[0x11]); // SLPOUT
+        send_bytes(&mut mcu, false, &[0x29]); // DISPON
+        let _ = mcu.take_tft_dirty_rgba();
+
+        send_bytes(&mut mcu, false, &[0x2A]);
+        send_bytes(&mut mcu, true, &[0, 7, 0, 8]);
+        send_bytes(&mut mcu, false, &[0x2B]);
+        send_bytes(&mut mcu, true, &[0, 7, 0, 8]);
+        send_bytes(&mut mcu, false, &[0x2C]);
+        send_bytes(&mut mcu, true, &[0x00, 0x1F, 0x00, 0x1F]); // 2px 纯蓝
+
+        let (rect, rgba) = mcu.take_tft_dirty_rgba().expect("expected tft dirty rect");
+        assert_eq!(
+            rect,
+            TftDirtyRect {
+                x: 7,
+                y: 7,
+                width: 2,
+                height: 1,
+            }
+        );
+        assert_eq!(&rgba[0..4], &[0, 0, 255, 255]);
+        assert_eq!(mcu.tft_info(), Some((16, 16, true)));
+    }
 }
