@@ -1,7 +1,9 @@
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, SystemTime};
 
 use pulse_core::arch::McuArch;
 use serde::{Deserialize, Serialize};
@@ -53,6 +55,59 @@ pub struct QemuRuntimeManager {
     custom_riscv: Option<PathBuf>,
 }
 
+pub(crate) fn required_machine_for_arch(arch: McuArch) -> Option<&'static str> {
+    match arch {
+        McuArch::Xtensa => Some("esp32"),
+        McuArch::Riscv32 => Some("esp32c3"),
+        _ => None,
+    }
+}
+
+pub(crate) fn output_supports_machine(stdout: &str, machine: &str) -> bool {
+    stdout
+        .lines()
+        .any(|line| line.split_whitespace().next() == Some(machine))
+}
+
+fn probe_supports_machine(path: &Path, machine: &'static str) -> bool {
+    type CacheKey = (PathBuf, &'static str);
+    type CacheVal = (u64, Option<SystemTime>, bool);
+    static CACHE: OnceLock<Mutex<HashMap<CacheKey, CacheVal>>> = OnceLock::new();
+
+    let meta = match std::fs::metadata(path) {
+        Ok(m) => m,
+        Err(_) => return false,
+    };
+    let len = meta.len();
+    let modified = meta.modified().ok();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = (path.to_path_buf(), machine);
+
+    if let Ok(guard) = cache.lock() {
+        if let Some(&(c_len, c_mod, supported)) = guard.get(&key) {
+            if c_len == len && c_mod == modified {
+                return supported;
+            }
+        }
+    }
+
+    let supported = Command::new(path)
+        .args(["-machine", "help"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map(|out| {
+            out.status.success()
+                && output_supports_machine(&String::from_utf8_lossy(&out.stdout), machine)
+        })
+        .unwrap_or(false);
+
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(key, (len, modified, supported));
+    }
+    supported
+}
+
 impl QemuRuntimeManager {
     pub fn new(app_data_dir: Option<PathBuf>) -> Self {
         Self {
@@ -74,7 +129,20 @@ impl QemuRuntimeManager {
             .and_then(|s| s.to_str())
             .unwrap_or_default()
             .to_ascii_lowercase();
-        if name.contains("riscv") {
+        let arch = if name.contains("riscv") {
+            McuArch::Riscv32
+        } else {
+            McuArch::Xtensa
+        };
+        if let Some(machine) = required_machine_for_arch(arch) {
+            if !probe_supports_machine(&path, machine) {
+                return Err(QemuBridgeError::QemuNotInstalled(format!(
+                    "指定的 QEMU ({}) 不支持 {machine} 机型，请使用 Espressif 定制版 QEMU",
+                    path.display()
+                )));
+            }
+        }
+        if arch == McuArch::Riscv32 {
             self.custom_riscv = Some(path);
         } else {
             self.custom_xtensa = Some(path);
@@ -107,19 +175,21 @@ impl QemuRuntimeManager {
             _ => return None,
         };
 
-        if let Some(p) = custom.filter(|p| p.is_file()) {
+        let machine = required_machine_for_arch(arch)?;
+
+        if let Some(p) = custom.filter(|p| p.is_file() && probe_supports_machine(p, machine)) {
             return Some(p.clone());
         }
         if let Ok(env_path) = std::env::var(env_key) {
             let p = PathBuf::from(env_path);
-            if p.is_file() {
+            if p.is_file() && probe_supports_machine(&p, machine) {
                 return Some(p);
             }
         }
         if let Some(bin_dir) = self.runtime_bin_dir() {
             for name in exe_names {
                 let candidate = bin_dir.join(name);
-                if candidate.is_file() {
+                if candidate.is_file() && probe_supports_machine(&candidate, machine) {
                     return Some(candidate);
                 }
             }
@@ -128,7 +198,7 @@ impl QemuRuntimeManager {
             for dir in std::env::split_paths(&path_var) {
                 for name in exe_names {
                     let candidate = dir.join(name);
-                    if candidate.is_file() {
+                    if candidate.is_file() && probe_supports_machine(&candidate, machine) {
                         return Some(candidate);
                     }
                 }

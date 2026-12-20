@@ -440,15 +440,6 @@ mod tests {
         let Some(bin) = mgr.find_binary(McuArch::Riscv32) else {
             return;
         };
-        let Ok(out) = std::process::Command::new(&bin)
-            .args(["-machine", "help"])
-            .output()
-        else {
-            return;
-        };
-        if !String::from_utf8_lossy(&out.stdout).contains("esp32c3") {
-            return;
-        }
 
         static TEST_ESP32_C3: McuProfile = McuProfile {
             id: "esp32-c3",
@@ -503,5 +494,182 @@ mod tests {
             0x4000_0000
         );
         drop(session);
+    }
+
+    #[test]
+    fn live_esp32_and_esp32s3_qemu_sessions_boot_and_shutdown() {
+        use pulse_core::arch::{ClockMode, McuFeatures, McuProfile, RuntimeEngine};
+        use pulse_core::firmware::FirmwareImage;
+        // 仅在宿主安装支持 esp32 的 Espressif qemu-system-xtensa 时运行端到端验证
+        let mgr = QemuRuntimeManager::new(None);
+        let Some(bin) = mgr.find_binary(McuArch::Xtensa) else {
+            return;
+        };
+
+        static TEST_ESP32: McuProfile = McuProfile {
+            id: "esp32",
+            name: "ESP32 Test",
+            vendor: "Espressif",
+            arch: McuArch::Xtensa,
+            runtime_engine: RuntimeEngine::Qemu,
+            family: "ESP32",
+            description: "Live QEMU test",
+            default_clock_hz: 240_000_000,
+            clock_mode: ClockMode::T1,
+            flash_base: 0x400C_0000,
+            ram_base: 0x3FFB_0000,
+            rom_size: 4 * 1024 * 1024,
+            iram_size: 520 * 1024,
+            xram_size: 0,
+            has_external_bus: false,
+            port_count: 4,
+            pin_count: 34,
+            irq_count: 32,
+            supports_wifi: true,
+            features: McuFeatures {
+                has_timer2: false,
+                has_upper_iram: false,
+                has_auxr: false,
+                has_1t_timers: true,
+                has_wdt: true,
+                has_dual_dptr: false,
+            },
+            extra_sfrs: &[],
+        };
+        static TEST_ESP32_S3: McuProfile = McuProfile {
+            id: "esp32-s3",
+            name: "ESP32-S3 Test",
+            vendor: "Espressif",
+            arch: McuArch::Xtensa,
+            runtime_engine: RuntimeEngine::Qemu,
+            family: "ESP32-S3",
+            description: "Live QEMU test",
+            default_clock_hz: 240_000_000,
+            clock_mode: ClockMode::T1,
+            flash_base: 0x4200_0000,
+            ram_base: 0x3FC8_8000,
+            rom_size: 4 * 1024 * 1024,
+            iram_size: 512 * 1024,
+            xram_size: 0,
+            has_external_bus: false,
+            port_count: 4,
+            pin_count: 45,
+            irq_count: 32,
+            supports_wifi: true,
+            features: McuFeatures {
+                has_timer2: false,
+                has_upper_iram: false,
+                has_auxr: false,
+                has_1t_timers: true,
+                has_wdt: true,
+                has_dual_dptr: false,
+            },
+            extra_sfrs: &[],
+        };
+
+        let flash = vec![0xFFu8; 4 * 1024 * 1024];
+        for profile in [&TEST_ESP32, &TEST_ESP32_S3] {
+            let mut session = QemuSession::new(profile, None, Some(bin.clone()));
+            let loaded = session
+                .load_firmware(FirmwareImage::EspFlashImage(&flash))
+                .unwrap_or_else(|e| panic!("{} QEMU session failed to boot: {e}", profile.id));
+            assert_eq!(loaded, 4 * 1024 * 1024);
+            assert_eq!(session.last_status(), 3); // Halted at -S reset point
+            assert_eq!(session.pc(), 0x4000_0400, "{} reset PC", profile.id);
+            let frame = session.take_frame_v2();
+            let dec = decode_wire_v2(&frame).unwrap();
+            assert_eq!(dec.header.arch_id, McuArch::Xtensa.arch_id());
+            assert_eq!(dec.header.pc, session.pc());
+            assert_eq!(
+                dec.tlvs[0].raw_type,
+                pulse_core::wire::TlvType::CoreRegsXtensa as u8
+            );
+            assert_eq!(dec.tlvs[0].payload.len(), 76);
+            assert_eq!(
+                u32::from_le_bytes(dec.tlvs[0].payload[64..68].try_into().unwrap()),
+                0x4000_0400
+            );
+            assert_eq!(
+                u32::from_le_bytes(dec.tlvs[0].payload[68..72].try_into().unwrap()),
+                0x1F
+            );
+            drop(session);
+        }
+    }
+
+    #[test]
+    fn xtensa_regs_snapshot_parses_espressif_g_packet() {
+        let mut g_bytes = vec![0u8; 157 * 4];
+        g_bytes[0..4].copy_from_slice(&0x4000_0400u32.to_le_bytes()); // pc
+        g_bytes[4..8].copy_from_slice(&0x3FFB_0010u32.to_le_bytes()); // a0
+        g_bytes[8..12].copy_from_slice(&0x3FFB_1234u32.to_le_bytes()); // a1
+        g_bytes[68 * 4..69 * 4].copy_from_slice(&7u32.to_le_bytes()); // sar
+        g_bytes[73 * 4..74 * 4].copy_from_slice(&0x1Fu32.to_le_bytes()); // ps
+
+        let snap = XtensaRegsSnapshot::from_gdb_g_bytes(&g_bytes);
+        assert_eq!(snap.pc, 0x4000_0400);
+        assert_eq!(snap.a[0], 0x3FFB_0010);
+        assert_eq!(snap.a[1], 0x3FFB_1234);
+        assert_eq!(snap.sar, 7);
+        assert_eq!(snap.ps, 0x1F);
+
+        let tlv = snap.encode_tlv();
+        assert_eq!(
+            u32::from_le_bytes(tlv[64..68].try_into().unwrap()),
+            0x4000_0400
+        );
+        assert_eq!(u32::from_le_bytes(tlv[68..72].try_into().unwrap()), 0x1F);
+        assert_eq!(u32::from_le_bytes(tlv[72..76].try_into().unwrap()), 7);
+    }
+
+    #[test]
+    fn qemu_machine_filter_rejects_upstream_without_esp_machines() {
+        let upstream_xtensa = "\
+Supported machines are:
+kc705                kc705 EVB (dc232b)
+virt                 virt machine (dc232b)
+";
+        let esp_xtensa = "\
+Supported machines are:
+esp32                Espressif ESP32 machine
+esp32s3              Espressif ESP32-S3 machine
+";
+        let esp_riscv = "\
+Supported machines are:
+esp32c3              Espressif ESP32-C3 machine
+virt                 RISC-V VirtIO board
+";
+        assert!(!runtime::output_supports_machine(upstream_xtensa, "esp32"));
+        assert!(runtime::output_supports_machine(esp_xtensa, "esp32"));
+        assert!(!runtime::output_supports_machine(esp_riscv, "esp32"));
+        assert!(runtime::output_supports_machine(esp_riscv, "esp32c3"));
+        assert_eq!(
+            runtime::required_machine_for_arch(McuArch::Xtensa),
+            Some("esp32")
+        );
+        assert_eq!(
+            runtime::required_machine_for_arch(McuArch::Riscv32),
+            Some("esp32c3")
+        );
+        assert_eq!(
+            runtime::required_machine_for_arch(McuArch::ArmCortexM),
+            None
+        );
+        // If host has upstream /usr/bin/qemu-system-xtensa without esp32, find_binary must reject it
+        let sys_xtensa = std::path::Path::new("/usr/bin/qemu-system-xtensa");
+        if sys_xtensa.is_file() {
+            let mgr = QemuRuntimeManager::new(None);
+            let found = mgr.find_binary(McuArch::Xtensa);
+            if let Some(p) = found {
+                let out = std::process::Command::new(&p)
+                    .args(["-machine", "help"])
+                    .output()
+                    .unwrap();
+                assert!(runtime::output_supports_machine(
+                    &String::from_utf8_lossy(&out.stdout),
+                    "esp32"
+                ));
+            }
+        }
     }
 }

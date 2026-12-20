@@ -224,12 +224,12 @@ impl QemuSession {
         }
 
         let Some(qemu_bin) = self.runtime.find_binary(self.profile.arch) else {
+            let (exe, machine) = match self.profile.arch {
+                McuArch::Riscv32 => ("qemu-system-riscv32", "esp32c3"),
+                _ => ("qemu-system-xtensa", "esp32"),
+            };
             return Err(QemuBridgeError::QemuNotInstalled(format!(
-                "未检测到 {} (可通过环境变量或设置弹窗指定可执行文件路径)",
-                match self.profile.arch {
-                    McuArch::Riscv32 => "qemu-system-riscv32",
-                    _ => "qemu-system-xtensa",
-                }
+                "未检测到支持 {machine} 的 Espressif 定制版 {exe} (可通过环境变量或设置弹窗指定可执行文件路径)"
             )));
         };
 

@@ -38,7 +38,16 @@ impl XtensaRegsSnapshot {
                 0
             }
         };
-        if word_count >= 19 {
+        if word_count >= 74 {
+            // Espressif QEMU Xtensa GDB `g` layout (esp32: 157 words / 628B, esp32s3: 236 words / 944B):
+            // word[0]=pc, word[1..=64]=ar0..ar63, word[68]=sar, word[73]=ps.
+            snap.pc = read_word(0);
+            for (i, slot) in snap.a.iter_mut().enumerate() {
+                *slot = read_word(1 + i);
+            }
+            snap.sar = read_word(68);
+            snap.ps = read_word(73);
+        } else if word_count >= 19 {
             for (i, slot) in snap.a.iter_mut().enumerate() {
                 *slot = read_word(i);
             }
