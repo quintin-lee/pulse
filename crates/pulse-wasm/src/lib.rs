@@ -34,12 +34,6 @@ impl WasmSimulator {
         self.sim.reset();
     }
 
-    pub fn load_hex(&mut self, hex: &str) -> Result<usize, JsValue> {
-        self.sim
-            .load_hex(hex)
-            .map_err(|e| JsValue::from_str(&format!("Intel HEX 解析错误: {:?}", e)))
-    }
-
     /// 统一多格式固件加载：format = "ihx" | "hex" | "elf" | "bin" | "esp-flash"
     pub fn load_firmware_bytes(
         &mut self,
@@ -47,28 +41,11 @@ impl WasmSimulator {
         data: &[u8],
         base_addr: u32,
     ) -> Result<usize, JsValue> {
-        match format.trim().to_ascii_lowercase().as_str() {
-            "ihx" | "hex" => {
-                let s = std::str::from_utf8(data)
-                    .map_err(|e| JsValue::from_str(&format!("HEX UTF-8 解码失败: {e}")))?;
-                self.sim
-                    .load_firmware(FirmwareImage::IntelHex(s))
-                    .map_err(|e| JsValue::from_str(&format!("{e}")))
-            }
-            "elf" => self
-                .sim
-                .load_firmware(FirmwareImage::Elf(data))
-                .map_err(|e| JsValue::from_str(&format!("{e}"))),
-            "bin" => self
-                .sim
-                .load_firmware(FirmwareImage::RawBin { data, base_addr })
-                .map_err(|e| JsValue::from_str(&format!("{e}"))),
-            "esp-flash" => self
-                .sim
-                .load_firmware(FirmwareImage::EspFlashImage(data))
-                .map_err(|e| JsValue::from_str(&format!("{e}"))),
-            other => Err(JsValue::from_str(&format!("不支持的固件格式: {other}"))),
-        }
+        let image = FirmwareImage::from_bytes(format, data, base_addr)
+            .map_err(|e| JsValue::from_str(&e))?;
+        self.sim
+            .load_firmware(image)
+            .map_err(|e| JsValue::from_str(&format!("{e}")))
     }
 
     pub fn set_breakpoint(&mut self, addr: u32, enabled: bool) {

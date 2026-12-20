@@ -107,6 +107,17 @@ pub(crate) struct HexReloadedPayload {
     bytes: usize,
 }
 
+pub(crate) fn find_companion_c_source(path: &Path) -> Option<PathBuf> {
+    let same_c = path.with_extension("c");
+    if same_c.is_file() {
+        return Some(same_c);
+    }
+    path.parent()
+        .and_then(|p| p.parent())
+        .and_then(|p| path.file_stem().map(|s| p.join(s).with_extension("c")))
+        .filter(|p| p.is_file())
+}
+
 pub(crate) fn load_companion_debug_info(inner: &mut SimInner, hex_path: &Path) {
     let cdb_path = hex_path.with_extension("cdb");
     if cdb_path.is_file() {
@@ -114,16 +125,7 @@ pub(crate) fn load_companion_debug_info(inner: &mut SimInner, hex_path: &Path) {
             inner.sim.load_cdb(&cdb);
         }
     }
-    let same_c = hex_path.with_extension("c");
-    let parent_c = hex_path
-        .parent()
-        .and_then(|p| p.parent())
-        .and_then(|p| hex_path.file_stem().map(|s| p.join(s).with_extension("c")));
-    inner.c_source = if same_c.is_file() {
-        Some(same_c)
-    } else {
-        parent_c.filter(|p| p.is_file())
-    };
+    inner.c_source = find_companion_c_source(hex_path);
 }
 
 pub(crate) fn start_hex_watcher(
@@ -197,21 +199,6 @@ pub(crate) fn load_firmware_by_format(
     data: &[u8],
     base_addr: u32,
 ) -> Result<usize, String> {
-    match format.trim().to_ascii_lowercase().as_str() {
-        "ihx" | "hex" => {
-            let s = std::str::from_utf8(data).map_err(|e| format!("HEX UTF-8 解码失败: {e}"))?;
-            sim.load_firmware(FirmwareImage::IntelHex(s))
-                .map_err(|e| format!("{e}"))
-        }
-        "elf" => sim
-            .load_firmware(FirmwareImage::Elf(data))
-            .map_err(|e| format!("{e}")),
-        "bin" => sim
-            .load_firmware(FirmwareImage::RawBin { data, base_addr })
-            .map_err(|e| format!("{e}")),
-        "esp-flash" => sim
-            .load_firmware(FirmwareImage::EspFlashImage(data))
-            .map_err(|e| format!("{e}")),
-        other => Err(format!("不支持的固件格式: {other}")),
-    }
+    let image = FirmwareImage::from_bytes(format, data, base_addr)?;
+    sim.load_firmware(image).map_err(|e| format!("{e}"))
 }

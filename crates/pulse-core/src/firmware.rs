@@ -18,6 +18,23 @@ pub enum FirmwareImage<'a> {
     EspFlashImage(&'a [u8]),
 }
 
+impl<'a> FirmwareImage<'a> {
+    /// 按格式名统一构造固件载荷，避免 WASM / 桌面端重复分发与 UTF-8 校验
+    pub fn from_bytes(format: &str, data: &'a [u8], base_addr: u32) -> Result<Self, String> {
+        match format.trim().to_ascii_lowercase().as_str() {
+            "ihx" | "hex" => {
+                let s =
+                    core::str::from_utf8(data).map_err(|e| format!("HEX UTF-8 解码失败: {e}"))?;
+                Ok(FirmwareImage::IntelHex(s))
+            }
+            "elf" => Ok(FirmwareImage::Elf(data)),
+            "bin" => Ok(FirmwareImage::RawBin { data, base_addr }),
+            "esp-flash" => Ok(FirmwareImage::EspFlashImage(data)),
+            other => Err(format!("不支持的固件格式: {other}")),
+        }
+    }
+}
+
 /// 固件解析与加载错误
 #[derive(Debug, PartialEq, Eq)]
 pub enum FirmwareError {
@@ -273,5 +290,38 @@ mod tests {
         assert_eq!(n, 2);
         assert_eq!(rom[0xFFFE], 0x42);
         assert_eq!(rom[0xFFFF], 0x43);
+    }
+
+    #[test]
+    fn firmware_image_from_bytes_dispatches_all_formats() {
+        assert!(matches!(
+            FirmwareImage::from_bytes("ihx", b":00000001FF", 0),
+            Ok(FirmwareImage::IntelHex(":00000001FF"))
+        ));
+        assert!(matches!(
+            FirmwareImage::from_bytes("  HEX ", b":00000001FF", 0),
+            Ok(FirmwareImage::IntelHex(":00000001FF"))
+        ));
+        assert!(matches!(
+            FirmwareImage::from_bytes("elf", b"\x7fELF", 0),
+            Ok(FirmwareImage::Elf(b"\x7fELF"))
+        ));
+        assert!(matches!(
+            FirmwareImage::from_bytes("bin", &[1, 2, 3], 0x0800_0000),
+            Ok(FirmwareImage::RawBin {
+                data: &[1, 2, 3],
+                base_addr: 0x0800_0000
+            })
+        ));
+        assert!(matches!(
+            FirmwareImage::from_bytes("esp-flash", &[0xE9, 0x01], 0),
+            Ok(FirmwareImage::EspFlashImage(&[0xE9, 0x01]))
+        ));
+        assert!(FirmwareImage::from_bytes("hex", &[0xFF, 0xFE], 0)
+            .unwrap_err()
+            .contains("UTF-8"));
+        assert!(FirmwareImage::from_bytes("uf2", &[], 0)
+            .unwrap_err()
+            .contains("uf2"));
     }
 }

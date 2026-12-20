@@ -8,8 +8,8 @@ use tauri::{AppHandle, Emitter, State};
 
 use crate::gdb_server::stop_gdb_server;
 use crate::state::{
-    load_companion_debug_info, load_firmware_by_format, start_hex_watcher, switch_session_mcu,
-    ActiveSession, SessionMetaPayload, SimState,
+    find_companion_c_source, load_companion_debug_info, load_firmware_by_format, start_hex_watcher,
+    switch_session_mcu, ActiveSession, SessionMetaPayload, SimState,
 };
 
 #[tauri::command]
@@ -86,16 +86,7 @@ pub async fn sim_load_firmware(
             load_companion_debug_info(&mut guard, &target);
         } else if format.eq_ignore_ascii_case("elf") {
             guard.source_root = target.parent().map(|d| d.to_path_buf());
-            let same_c = target.with_extension("c");
-            let parent_c = target
-                .parent()
-                .and_then(|p| p.parent())
-                .and_then(|p| target.file_stem().map(|s| p.join(s).with_extension("c")));
-            guard.c_source = if same_c.is_file() {
-                Some(same_c)
-            } else {
-                parent_c.filter(|p| p.is_file())
-            };
+            guard.c_source = find_companion_c_source(&target);
         }
         let prof = guard.sim.profile();
         let debug_format = if guard.sim.debug_map().is_empty() {
@@ -127,12 +118,6 @@ pub async fn sim_load_firmware(
 
     let _ = app.emit("pulse://session-meta", meta);
     Ok(Response::new(frame))
-}
-
-/// 最近一次加载写入 ROM 的字节数
-#[tauri::command]
-pub fn sim_rom_bytes(state: State<'_, SimState>) -> usize {
-    state.inner.lock().unwrap().sim.rom_bytes()
 }
 
 /// 列出全部内置 MCU 型号配置档案（JSON 数组）

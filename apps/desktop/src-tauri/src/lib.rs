@@ -18,7 +18,6 @@ pub fn run() {
             commands::sim::sim_load_firmware_bytes,
             commands::sim::sim_load_firmware,
             commands::toolchain::sim_pick_file,
-            commands::sim::sim_rom_bytes,
             commands::sim::sim_list_mcu_profiles,
             commands::sim::sim_get_mcu_profile,
             commands::sim::sim_set_mcu_model,
