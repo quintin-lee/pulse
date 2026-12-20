@@ -4,8 +4,30 @@ mod trace;
 use std::cmp;
 use std::env;
 use std::fs;
+use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
+
+fn write_stdout_line(args: std::fmt::Arguments<'_>) {
+    let stdout = io::stdout();
+    let mut lock = stdout.lock();
+    if let Err(err) = writeln!(lock, "{args}") {
+        if err.kind() == ErrorKind::BrokenPipe {
+            process::exit(0);
+        }
+        eprintln!("Failed writing to stdout: {err}");
+        process::exit(1);
+    }
+}
+
+macro_rules! outln {
+    () => {
+        write_stdout_line(format_args!(""))
+    };
+    ($($arg:tt)*) => {
+        write_stdout_line(format_args!($($arg)*))
+    };
+}
 
 use pulse51_core::disasm::{disasm_at_for_profile, disasm_window_for_profile};
 use pulse51_core::mcu_profile::PROFILE_GENERIC_8052;
@@ -37,11 +59,11 @@ fn main() {
             cmd_mcus(&args[2..]);
         }
         _ => {
-            println!("Usage:");
-            println!("  pulse51-cli diff <firmware.c|firmware.ihx> [max_steps]");
-            println!("  pulse51-cli run <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--max-cycles N] [--uart-rx \"...\"] [--base-addr HEX]");
-            println!("  pulse51-cli disasm <fw.ihx|fw.elf|fw.bin> [start_hex] [count] [--mcu ID] [--base-addr HEX]");
-            println!("  pulse51-cli mcus [ID] [--arch ARCH] [--engine ENGINE] [--json]");
+            outln!("Usage:");
+            outln!("  pulse51-cli diff <firmware.c|firmware.ihx> [max_steps]");
+            outln!("  pulse51-cli run <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--max-cycles N] [--uart-rx \"...\"] [--base-addr HEX]");
+            outln!("  pulse51-cli disasm <fw.ihx|fw.elf|fw.bin> [start_hex] [count] [--mcu ID] [--base-addr HEX]");
+            outln!("  pulse51-cli mcus [ID] [--arch ARCH] [--engine ENGINE] [--json]");
         }
     }
 }
@@ -105,33 +127,34 @@ fn pad_chars(s: &str, width: usize) -> String {
 }
 
 fn print_mcu_detail(p: &McuProfile) {
-    println!("ID:             {}", p.id);
-    println!("Name:           {}", p.name);
-    println!("Vendor:         {}", p.vendor);
-    println!("Family:         {}", p.family);
-    println!("Architecture:   {}", p.arch.as_str());
-    println!("Runtime Engine: {}", p.runtime_engine.as_str());
-    println!("Description:    {}", p.description);
-    println!(
+    outln!("ID:             {}", p.id);
+    outln!("Name:           {}", p.name);
+    outln!("Vendor:         {}", p.vendor);
+    outln!("Family:         {}", p.family);
+    outln!("Architecture:   {}", p.arch.as_str());
+    outln!("Runtime Engine: {}", p.runtime_engine.as_str());
+    outln!("Description:    {}", p.description);
+    outln!(
         "Clock:          {} Hz ({})",
         p.default_clock_hz,
         p.clock_mode.as_str()
     );
-    println!("Flash Base:     0x{:08X}", p.flash_base);
-    println!("RAM Base:       0x{:08X}", p.ram_base);
-    println!("ROM / Flash:    {} bytes", p.rom_size);
-    println!("IRAM / SRAM:    {} bytes", p.iram_size);
-    println!("XRAM:           {} bytes", p.xram_size);
-    println!(
+    outln!("Flash Base:     0x{:08X}", p.flash_base);
+    outln!("RAM Base:       0x{:08X}", p.ram_base);
+    outln!("ROM / Flash:    {} bytes", p.rom_size);
+    outln!("IRAM / SRAM:    {} bytes", p.iram_size);
+    outln!("XRAM:           {} bytes", p.xram_size);
+    outln!(
         "External Bus:   {}",
         if p.has_external_bus { "yes" } else { "no" }
     );
-    println!(
+    outln!(
         "Ports / Pins:   {} ports / {} pins",
-        p.port_count, p.pin_count
+        p.port_count,
+        p.pin_count
     );
-    println!("IRQ Count:      {}", p.irq_count);
-    println!(
+    outln!("IRQ Count:      {}", p.irq_count);
+    outln!(
         "Wi-Fi Support:  {}",
         if p.supports_wifi { "yes" } else { "no" }
     );
@@ -167,7 +190,7 @@ fn cmd_mcus(args: &[String]) {
                 i += 1;
             }
             "--help" | "-h" => {
-                println!("Usage: pulse51-cli mcus [ID] [--arch ARCH] [--engine ENGINE] [--json]");
+                outln!("Usage: pulse51-cli mcus [ID] [--arch ARCH] [--engine ENGINE] [--json]");
                 return;
             }
             arg if arg.starts_with('-') => {
@@ -192,7 +215,7 @@ fn cmd_mcus(args: &[String]) {
             process::exit(1);
         };
         if as_json {
-            println!("{}", format_mcu_json(p));
+            outln!("{}", format_mcu_json(p));
         } else {
             print_mcu_detail(p);
         }
@@ -215,12 +238,12 @@ fn cmd_mcus(args: &[String]) {
 
     if as_json {
         let items: Vec<String> = matched.iter().map(|p| format_mcu_json(p)).collect();
-        println!("[{}]", items.join(","));
+        outln!("[{}]", items.join(","));
         return;
     }
 
     if matched.is_empty() {
-        println!("No matching MCU profiles.");
+        outln!("No matching MCU profiles.");
         return;
     }
 
@@ -265,10 +288,10 @@ fn cmd_mcus(args: &[String]) {
     }
 
     let header_line: Vec<String> = (0..11).map(|c| pad_chars(headers[c], widths[c])).collect();
-    println!("{}", header_line.join("  "));
+    outln!("{}", header_line.join("  "));
     for row in &rows {
         let line: Vec<String> = (0..11).map(|c| pad_chars(&row[c], widths[c])).collect();
-        println!("{}", line.join("  "));
+        outln!("{}", line.join("  "));
     }
 }
 
@@ -409,7 +432,7 @@ fn cmd_diff(firmware: &str, max_steps: usize) -> ! {
 
     match trace::diff_traces(&mcu.rom, &ours, &ref_s51, true) {
         Ok(checked) => {
-            println!(
+            outln!(
                 "PASS: {} 条指令寄存器与周期完全一致 ({})",
                 checked,
                 ihx_path.display()
@@ -594,21 +617,21 @@ fn cmd_run(args: &[String]) {
     let elapsed = start.elapsed();
 
     if !tx_bytes.is_empty() {
-        println!("UART TX ({} bytes):", tx_bytes.len());
-        println!("{}", String::from_utf8_lossy(&tx_bytes));
+        outln!("UART TX ({} bytes):", tx_bytes.len());
+        outln!("{}", String::from_utf8_lossy(&tx_bytes));
     } else {
-        println!("UART TX: (no data)");
+        outln!("UART TX: (no data)");
     }
 
     // Final registers
-    println!();
-    println!("=== Final State ===");
+    outln!();
+    outln!("=== Final State ===");
     let psw = mcu.sfr[(PSW - 0x80) as usize];
     let cy = (psw & 0x80) != 0;
     let ac = (psw & 0x40) != 0;
     let ov = (psw & 0x04) != 0;
     let par = (psw & 0x01) != 0;
-    println!(
+    outln!(
         "PC={:04X}  CY={} AC={} OV={} P={}  A={:02X}  B={:02X}",
         mcu.pc,
         cy as u8,
@@ -620,43 +643,43 @@ fn cmd_run(args: &[String]) {
     );
     let dptr =
         ((mcu.sfr[(DPH - 0x80) as usize] as u16) << 8) | (mcu.sfr[(DPL - 0x80) as usize] as u16);
-    println!(
+    outln!(
         "SP={:02X}  DPL={:02X}  DPH={:02X}  DPTR={:04X}",
         mcu.sfr[(SP - 0x80) as usize],
         mcu.sfr[(DPL - 0x80) as usize],
         mcu.sfr[(DPH - 0x80) as usize],
         dptr
     );
-    println!(
+    outln!(
         "IE={:02X}  IP={:02X}  PCON={:02X}",
         mcu.sfr[(IE - 0x80) as usize],
         mcu.sfr[(IP - 0x80) as usize],
         mcu.sfr[(PCON - 0x80) as usize]
     );
     if mcu.profile.features.has_auxr {
-        println!("IPH={:02X}", mcu.sfr[(IPH - 0x80) as usize]);
+        outln!("IPH={:02X}", mcu.sfr[(IPH - 0x80) as usize]);
     }
     if let Some(wdt_addr) = mcu.wdt_sfr_addr() {
-        println!(
+        outln!(
             "WDT_CONTR={:02X} (@ {wdt_addr:#04X})",
             mcu.sfr[(wdt_addr - 0x80) as usize]
         );
     }
 
     // Port levels
-    println!();
-    println!("=== Port Levels ===");
+    outln!();
+    outln!("=== Port Levels ===");
     for p in 0..4u8 {
         let pin = mcu.ports[p as usize].read_pin();
         let latch = mcu.ports[p as usize].latch;
-        println!(
+        outln!(
             "P{p}={pin:02X}  latch={latch:02X}  (SFR @ {:#04X})",
             0x80 + p * 0x10
         );
     }
 
-    println!();
-    println!(
+    outln!();
+    outln!(
         "MCU: {} ({}, {}) · Loaded {loaded} bytes, executed {} cycles in {} ms",
         mcu.profile.name,
         mcu.profile.id,
@@ -749,14 +772,14 @@ fn cmd_run_multi_arch(
     let elapsed = start.elapsed();
 
     if !tx_bytes.is_empty() {
-        println!("UART TX ({} bytes):", tx_bytes.len());
-        println!("{}", String::from_utf8_lossy(&tx_bytes));
+        outln!("UART TX ({} bytes):", tx_bytes.len());
+        outln!("{}", String::from_utf8_lossy(&tx_bytes));
     } else {
-        println!("UART TX: (no data)");
+        outln!("UART TX: (no data)");
     }
 
-    println!();
-    println!("=== Final State ===");
+    outln!();
+    outln!("=== Final State ===");
     if let Ok(dec) = decode_wire_v2(&last_frame) {
         let read_u32 = |buf: &[u8], off: usize| -> u32 {
             u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
@@ -772,12 +795,12 @@ fn cmd_run_multi_arch(
                     let msp = read_u32(tlv.payload, 68);
                     let psp = read_u32(tlv.payload, 72);
                     let primask = read_u32(tlv.payload, 76);
-                    println!(
+                    outln!(
                         "PC={pc:08X}  SP={sp:08X}  LR={lr:08X}  xPSR={xpsr:08X}  MSP={msp:08X}  PSP={psp:08X}  PRIMASK={primask}"
                     );
                     for row in 0..3 {
                         let base = row * 4;
-                        println!(
+                        outln!(
                             "R{:<2}={:08X}  R{:<2}={:08X}  R{:<2}={:08X}  R{:<2}={:08X}",
                             base,
                             read_u32(tlv.payload, base * 4),
@@ -789,24 +812,24 @@ fn cmd_run_multi_arch(
                             read_u32(tlv.payload, (base + 3) * 4),
                         );
                     }
-                    println!("R12={:08X}", read_u32(tlv.payload, 12 * 4));
+                    outln!("R12={:08X}", read_u32(tlv.payload, 12 * 4));
                 }
                 Some(TlvType::CoreRegsRiscv32) if tlv.payload.len() >= 144 => {
                     let pc = read_u32(tlv.payload, 128);
                     let mstatus = read_u32(tlv.payload, 132);
                     let mcause = read_u32(tlv.payload, 136);
                     let mepc = read_u32(tlv.payload, 140);
-                    println!(
+                    outln!(
                         "PC={pc:08X}  mstatus={mstatus:08X}  mcause={mcause:08X}  mepc={mepc:08X}"
                     );
-                    println!(
+                    outln!(
                         "ra={:08X}  sp={:08X}  gp={:08X}  tp={:08X}",
                         read_u32(tlv.payload, 4),
                         read_u32(tlv.payload, 8),
                         read_u32(tlv.payload, 12),
                         read_u32(tlv.payload, 16)
                     );
-                    println!(
+                    outln!(
                         "a0={:08X}  a1={:08X}  a2={:08X}  a3={:08X}  a4={:08X}  a5={:08X}  a6={:08X}  a7={:08X}",
                         read_u32(tlv.payload, 10 * 4),
                         read_u32(tlv.payload, 11 * 4),
@@ -829,29 +852,30 @@ fn cmd_run_multi_arch(
             let pin_count = u16::from_le_bytes([gp[0], gp[1]]) as usize;
             let bank_bytes = pin_count.div_ceil(8);
             if gp.len() >= 4 + bank_bytes * 2 {
-                println!();
-                println!("=== GPIO Levels ({pin_count} pins) ===");
+                outln!();
+                outln!("=== GPIO Levels ({pin_count} pins) ===");
                 let levels = &gp[4..4 + bank_bytes];
                 let dirs = &gp[4 + bank_bytes..4 + bank_bytes * 2];
                 for bank in 0..bank_bytes {
-                    println!(
+                    outln!(
                         "BANK{bank}: levels=0x{:02X}  dirs=0x{:02X}",
-                        levels[bank], dirs[bank]
+                        levels[bank],
+                        dirs[bank]
                     );
                 }
             }
         }
     } else {
-        println!("PC={:08X}", sim.pc());
+        outln!("PC={:08X}", sim.pc());
     }
 
     if pin_changes > 0 || i2c_events > 0 || pwm_events > 0 {
-        println!();
-        println!("Events: PinChange={pin_changes}, I2cTx={i2c_events}, PwmDuty={pwm_events}");
+        outln!();
+        outln!("Events: PinChange={pin_changes}, I2cTx={i2c_events}, PwmDuty={pwm_events}");
     }
 
-    println!();
-    println!(
+    outln!();
+    outln!(
         "MCU: {} ({}, {}) · Loaded {loaded} bytes, executed {} cycles in {} ms",
         profile.name,
         profile.id,
@@ -947,18 +971,21 @@ fn cmd_disasm(args: &[String]) {
         }
         let start_pc = if start_specified { start } else { sim.pc() };
         let tsv = sim.disassemble(start_pc, count);
-        println!(
+        outln!(
             "Profile: {} ({}, {})",
             profile.name,
             profile.id,
             profile.arch.as_str()
         );
-        println!(
+        outln!(
             "{:<10}  {:<12}  {:<12}  {:<22}  TARGET",
-            "ADDR", "BYTES", "MNEMONIC", "OPERANDS"
+            "ADDR",
+            "BYTES",
+            "MNEMONIC",
+            "OPERANDS"
         );
         for out_line in format_disasm_tsv_lines(&tsv, sim.debug_map()) {
-            println!("{out_line}");
+            outln!("{out_line}");
         }
         return;
     }
@@ -986,10 +1013,13 @@ fn cmd_disasm(args: &[String]) {
         }
     }
 
-    println!("Profile: {} ({})", profile.name, profile.id);
-    println!(
+    outln!("Profile: {} ({})", profile.name, profile.id);
+    outln!(
         "{:<6}  {:<12}  {:<10}  {:<16}  TARGET",
-        "ADDR", "BYTES", "MNEMONIC", "OPERANDS"
+        "ADDR",
+        "BYTES",
+        "MNEMONIC",
+        "OPERANDS"
     );
     for line in disasm_window_for_profile(&rom, start, count, profile) {
         let mut hex_bytes = String::with_capacity(8);
@@ -1000,17 +1030,22 @@ fn cmd_disasm(args: &[String]) {
             hex_bytes.push_str(&format!("{:02X}", byte));
         }
         let tgt = line.target.map(|t| format!("{t:04X}")).unwrap_or_default();
-        println!(
+        outln!(
             "{:04X}    {:<12}  {:<10}  {:<16}  {}",
-            line.addr, hex_bytes, line.mnemonic, line.operands, tgt
+            line.addr,
+            hex_bytes,
+            line.mnemonic,
+            line.operands,
+            tgt
         );
     }
 
     let detail = disasm_at_for_profile(&rom, start, profile);
-    println!();
-    println!(
+    outln!();
+    outln!(
         "Instruction at {start:04X}: {} {}",
-        detail.mnemonic, detail.operands
+        detail.mnemonic,
+        detail.operands
     );
 }
 

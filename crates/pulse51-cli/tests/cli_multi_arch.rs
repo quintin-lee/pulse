@@ -203,3 +203,35 @@ fn rejects_qemu_profile_with_clear_message() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("QEMU"), "stderr:\n{stderr}");
 }
+
+#[test]
+fn exits_cleanly_on_broken_pipe() {
+    use std::io::Read;
+    use std::process::Stdio;
+    let fw = repo_root().join("examples/firmware/esp32c3_oled_rgb_adc.bin");
+    let mut child = Command::new(cli_bin())
+        .args([
+            "run",
+            fw.to_str().unwrap(),
+            "--mcu",
+            "esp32-c3",
+            "--max-cycles",
+            "20000",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // 立刻关闭 stdout 读端触发 BrokenPipe
+    drop(child.stdout.take());
+    let mut stderr = String::new();
+    if let Some(mut err) = child.stderr.take() {
+        err.read_to_string(&mut stderr).unwrap();
+    }
+    let status = child.wait().unwrap();
+    assert!(status.success(), "status={status:?}, stderr:\n{stderr}");
+    assert!(
+        !stderr.contains("Broken pipe") && !stderr.contains("panicked"),
+        "stderr:\n{stderr}"
+    );
+}
