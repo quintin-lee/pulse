@@ -9,14 +9,14 @@ use pulse_qemu_bridge::{
 use pulse_sim::McuArch;
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::state::{ActiveSession, SimState};
+use crate::state::{lock_unpoisoned, ActiveSession, SimState};
 
 #[tauri::command]
 pub fn sim_wifi_control(
     req: WifiControlRequest,
     state: State<'_, SimState>,
 ) -> Result<WifiControlResponse, String> {
-    let mut guard = state.inner.lock().unwrap();
+    let mut guard = lock_unpoisoned(&state.inner);
     match &mut guard.sim {
         ActiveSession::Qemu(q) => q.wifi_control(&req).map_err(|e| e.to_string()),
         ActiveSession::Native(_) => {
@@ -29,7 +29,7 @@ pub fn sim_wifi_control(
 #[tauri::command]
 pub fn sim_qemu_status(app: AppHandle, state: State<'_, SimState>) -> QemuRuntimeStatus {
     let app_data_dir = app.path().app_data_dir().ok();
-    let mut guard = state.inner.lock().unwrap();
+    let mut guard = lock_unpoisoned(&state.inner);
     if guard.qemu_app_data_dir.is_none() {
         guard.qemu_app_data_dir = app_data_dir.clone();
     }
@@ -79,7 +79,7 @@ pub async fn sim_qemu_download(
         format!("获取应用数据目录失败: {e}")
     })?;
     {
-        let mut guard = state.inner.lock().unwrap();
+        let mut guard = lock_unpoisoned(&state.inner);
         guard.qemu_app_data_dir = Some(app_data_dir.clone());
     }
 
@@ -119,7 +119,7 @@ pub fn sim_set_qemu_path(
 ) -> Result<QemuRuntimeStatus, String> {
     let app_data_dir = app.path().app_data_dir().ok();
     let p = PathBuf::from(&path);
-    let mut guard = state.inner.lock().unwrap();
+    let mut guard = lock_unpoisoned(&state.inner);
     if guard.qemu_app_data_dir.is_none() {
         guard.qemu_app_data_dir = app_data_dir;
     }

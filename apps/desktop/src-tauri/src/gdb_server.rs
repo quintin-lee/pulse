@@ -10,7 +10,10 @@ use pulse_sim::wire_v2::{decode_wire_v2, TlvType};
 use pulse_sim::{McuArch, RuntimeEngine, WatchpointKind};
 use serde::Serialize;
 
+use crate::state::lock_unpoisoned;
 use crate::SimInner;
+
+const MAX_RSP_PAYLOAD: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -53,7 +56,7 @@ pub fn stop_gdb_server(slot: &mut Option<GdbServerHandle>) {
 
 pub fn start_gdb_server(inner: Arc<Mutex<SimInner>>, port: u16) -> Result<GdbServerHandle, String> {
     let arch = {
-        let guard = inner.lock().unwrap();
+        let guard = lock_unpoisoned(&inner);
         let prof = guard.sim.profile();
         if prof.runtime_engine == RuntimeEngine::Qemu {
             return Err(format!(
@@ -120,12 +123,13 @@ fn serve_client(mut stream: TcpStream, inner: &Arc<Mutex<SimInner>>, stop_flag: 
     let _ = stream.set_nodelay(true);
     let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
     let mut no_ack = false;
+    let mut pushback: Option<u8> = None;
 
     while !stop_flag.load(Ordering::Relaxed) {
-        match read_rsp_packet(&mut stream, stop_flag) {
+        match read_rsp_packet(&mut stream, stop_flag, &mut pushback) {
             PacketRead::Closed => break,
             PacketRead::CtrlC => {
-                let _ = send_rsp_packet(&mut stream, "S02", no_ack);
+                let _ = send_rsp_packet(&mut stream, "S02", no_ack, &mut pushback);
             }
             PacketRead::BadChecksum => {
                 if !no_ack {
@@ -137,24 +141,28 @@ fn serve_client(mut stream: TcpStream, inner: &Arc<Mutex<SimInner>>, stop_flag: 
                     let _ = stream.write_all(b"+");
                 }
                 if cmd == "QStartNoAckMode" {
-                    let _ = send_rsp_packet(&mut stream, "OK", no_ack);
+                    let _ = send_rsp_packet(&mut stream, "OK", no_ack, &mut pushback);
                     no_ack = true;
                     continue;
                 }
                 if cmd == "D" {
-                    let _ = send_rsp_packet(&mut stream, "OK", no_ack);
+                    let _ = send_rsp_packet(&mut stream, "OK", no_ack, &mut pushback);
                     break;
                 }
                 if cmd == "k" {
                     break;
                 }
                 if cmd == "c" || cmd == "vCont;c" || cmd.starts_with("vCont;c:") {
-                    let reply = run_continue(&mut stream, inner, stop_flag);
-                    let _ = send_rsp_packet(&mut stream, &reply, no_ack);
+                    let Some(reply) = run_continue(&mut stream, inner, stop_flag) else {
+                        break;
+                    };
+                    if send_rsp_packet(&mut stream, &reply, no_ack, &mut pushback).is_err() {
+                        break;
+                    }
                     continue;
                 }
                 let reply = handle_command(&cmd, inner);
-                if send_rsp_packet(&mut stream, &reply, no_ack).is_err() {
+                if send_rsp_packet(&mut stream, &reply, no_ack, &mut pushback).is_err() {
                     break;
                 }
             }
@@ -169,7 +177,14 @@ enum PacketRead {
     Closed,
 }
 
-fn read_byte(stream: &mut TcpStream, stop_flag: &Arc<AtomicBool>) -> Option<u8> {
+fn read_byte(
+    stream: &mut TcpStream,
+    stop_flag: &Arc<AtomicBool>,
+    pushback: &mut Option<u8>,
+) -> Option<u8> {
+    if let Some(b) = pushback.take() {
+        return Some(b);
+    }
     let mut b = [0u8; 1];
     while !stop_flag.load(Ordering::Relaxed) {
         match stream.read(&mut b) {
@@ -182,9 +197,13 @@ fn read_byte(stream: &mut TcpStream, stop_flag: &Arc<AtomicBool>) -> Option<u8> 
     None
 }
 
-fn read_rsp_packet(stream: &mut TcpStream, stop_flag: &Arc<AtomicBool>) -> PacketRead {
+fn read_rsp_packet(
+    stream: &mut TcpStream,
+    stop_flag: &Arc<AtomicBool>,
+    pushback: &mut Option<u8>,
+) -> PacketRead {
     loop {
-        let Some(first) = read_byte(stream, stop_flag) else {
+        let Some(first) = read_byte(stream, stop_flag, pushback) else {
             return PacketRead::Closed;
         };
         if first == 0x03 {
@@ -195,37 +214,51 @@ fn read_rsp_packet(stream: &mut TcpStream, stop_flag: &Arc<AtomicBool>) -> Packe
         }
 
         let mut payload = Vec::with_capacity(64);
+        let mut overflow = false;
         loop {
-            let Some(b) = read_byte(stream, stop_flag) else {
+            let Some(b) = read_byte(stream, stop_flag, pushback) else {
                 return PacketRead::Closed;
             };
             if b == b'#' {
                 break;
             }
-            payload.push(b);
+            if payload.len() < MAX_RSP_PAYLOAD {
+                payload.push(b);
+            } else {
+                overflow = true;
+            }
         }
 
-        let Some(c1) = read_byte(stream, stop_flag) else {
+        let Some(c1) = read_byte(stream, stop_flag, pushback) else {
             return PacketRead::Closed;
         };
-        let Some(c2) = read_byte(stream, stop_flag) else {
+        let Some(c2) = read_byte(stream, stop_flag, pushback) else {
             return PacketRead::Closed;
         };
-        if !verify_checksum(&payload, c1, c2) {
+        if overflow || !verify_checksum(&payload, c1, c2) {
             return PacketRead::BadChecksum;
         }
         return PacketRead::Packet(String::from_utf8_lossy(&payload).into_owned());
     }
 }
 
-fn send_rsp_packet(stream: &mut TcpStream, payload: &str, no_ack: bool) -> std::io::Result<()> {
+fn send_rsp_packet(
+    stream: &mut TcpStream,
+    payload: &str,
+    no_ack: bool,
+    pushback: &mut Option<u8>,
+) -> std::io::Result<()> {
     let frame = format_packet(payload);
     stream.write_all(frame.as_bytes())?;
     stream.flush()?;
     if !no_ack {
-        // 轻量等待 '+' ack（若客户端直接发下条命令也兼容）
+        // 等待 '+'/'-' ack；若客户端已粘包发送下一条命令（如 '$' 或 0x03），回退至 pushback 避免吞字节
         let mut ack = [0u8; 1];
-        let _ = stream.read(&mut ack);
+        if let Ok(1) = stream.read(&mut ack) {
+            if ack[0] != b'+' && ack[0] != b'-' {
+                *pushback = Some(ack[0]);
+            }
+        }
     }
     Ok(())
 }
@@ -234,22 +267,26 @@ fn run_continue(
     stream: &mut TcpStream,
     inner: &Arc<Mutex<SimInner>>,
     stop_flag: &Arc<AtomicBool>,
-) -> String {
+) -> Option<String> {
     let _ = stream.set_nonblocking(true);
     let mut ctrl_buf = [0u8; 1];
     let reason = loop {
         if stop_flag.load(Ordering::Relaxed) {
-            break "S02".to_string();
+            break Some("S02".to_string());
         }
         match stream.read(&mut ctrl_buf) {
+            Ok(0) => break None,
             Ok(n) if n > 0 && ctrl_buf[0] == 0x03 => {
-                break "S02".to_string();
+                break Some("S02".to_string());
+            }
+            Err(e) if !matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                break None;
             }
             _ => {}
         }
 
         let (status, wp_hit) = {
-            let mut guard = inner.lock().unwrap();
+            let mut guard = lock_unpoisoned(inner);
             let status = guard.sim.run_frame(50_000);
             let wp_hit = if status == 1 {
                 guard.sim.take_watchpoint_hit()
@@ -266,12 +303,12 @@ fn run_continue(
                         WatchpointKind::Read => "rwatch",
                         WatchpointKind::Access => "awatch",
                     };
-                    break format!("T05{tag}:{:x};", hit.addr);
+                    break Some(format!("T05{tag}:{:x};", hit.addr));
                 }
-                break "S05".to_string();
+                break Some("S05".to_string());
             }
-            3 => break "S05".to_string(),
-            2 => break "S0B".to_string(),
+            3 => break Some("S05".to_string()),
+            2 => break Some("S0B".to_string()),
             _ => thread::sleep(Duration::from_millis(1)),
         }
     };
@@ -340,7 +377,7 @@ fn handle_command(cmd: &str, inner: &Arc<Mutex<SimInner>>) -> String {
         return "OK".into();
     }
     if cmd == "g" {
-        let mut guard = inner.lock().unwrap();
+        let mut guard = lock_unpoisoned(inner);
         let regs = read_reg_bytes(&mut guard);
         return encode_hex(&regs);
     }
@@ -348,7 +385,7 @@ fn handle_command(cmd: &str, inner: &Arc<Mutex<SimInner>>) -> String {
         let Ok(reg_idx) = usize::from_str_radix(rest, 16) else {
             return "E01".into();
         };
-        let mut guard = inner.lock().unwrap();
+        let mut guard = lock_unpoisoned(inner);
         let arch = guard.sim.profile().arch;
         let regs = read_reg_bytes(&mut guard);
         if arch == McuArch::Mcs51 {
@@ -372,7 +409,7 @@ fn handle_command(cmd: &str, inner: &Arc<Mutex<SimInner>>) -> String {
         else {
             return "E01".into();
         };
-        let mut guard = inner.lock().unwrap();
+        let mut guard = lock_unpoisoned(inner);
         let arch = guard.sim.profile().arch;
         if arch == McuArch::Mcs51 {
             if val_bytes.is_empty() {
@@ -444,7 +481,7 @@ fn handle_command(cmd: &str, inner: &Arc<Mutex<SimInner>>) -> String {
             return "E01".into();
         };
         let safe_len = len.min(2048);
-        let guard = inner.lock().unwrap();
+        let guard = lock_unpoisoned(inner);
         let space = if guard.sim.profile().arch == McuArch::Mcs51 {
             0
         } else {
@@ -464,7 +501,7 @@ fn handle_command(cmd: &str, inner: &Arc<Mutex<SimInner>>) -> String {
         else {
             return "E01".into();
         };
-        let mut guard = inner.lock().unwrap();
+        let mut guard = lock_unpoisoned(inner);
         for (i, &b) in bytes.iter().enumerate() {
             guard
                 .sim
@@ -479,7 +516,7 @@ fn handle_command(cmd: &str, inner: &Arc<Mutex<SimInner>>) -> String {
         let Ok(addr) = u32::from_str_radix(addr_hex, 16) else {
             return "E01".into();
         };
-        inner.lock().unwrap().sim.set_breakpoint(addr, true);
+        lock_unpoisoned(inner).sim.set_breakpoint(addr, true);
         return "OK".into();
     }
     if let Some(rest) = cmd.strip_prefix("z0,").or_else(|| cmd.strip_prefix("z1,")) {
@@ -489,7 +526,7 @@ fn handle_command(cmd: &str, inner: &Arc<Mutex<SimInner>>) -> String {
         let Ok(addr) = u32::from_str_radix(addr_hex, 16) else {
             return "E01".into();
         };
-        inner.lock().unwrap().sim.set_breakpoint(addr, false);
+        lock_unpoisoned(inner).sim.set_breakpoint(addr, false);
         return "OK".into();
     }
     if let Some((wp_kind, enabled, rest)) = parse_watchpoint_packet(cmd) {
@@ -510,7 +547,7 @@ fn handle_command(cmd: &str, inner: &Arc<Mutex<SimInner>>) -> String {
         return if ok { "OK".into() } else { String::new() };
     }
     if cmd == "s" || cmd == "vCont;s" || cmd.starts_with("vCont;s:") {
-        let mut guard = inner.lock().unwrap();
+        let mut guard = lock_unpoisoned(inner);
         guard.sim.step();
         let _ = guard.sim.take_watchpoint_hit();
         return "S05".into();
@@ -520,7 +557,7 @@ fn handle_command(cmd: &str, inner: &Arc<Mutex<SimInner>>) -> String {
             return "E01".into();
         };
         let text = String::from_utf8_lossy(&bytes).trim().to_ascii_lowercase();
-        let mut guard = inner.lock().unwrap();
+        let mut guard = lock_unpoisoned(inner);
         let msg = if text == "reset" || text == "monitor reset" {
             guard.sim.reset();
             "Target reset.\n".to_string()
@@ -638,7 +675,7 @@ mod tests {
             "OK"
         );
         assert_eq!(send_and_read_rsp(&mut client, "c"), "S05");
-        let pc_after = inner.lock().unwrap().sim.pc();
+        let pc_after = lock_unpoisoned(inner).sim.pc();
         assert_eq!(pc_after, next_pc);
 
         // Step 1 instruction + monitor reset
@@ -646,7 +683,7 @@ mod tests {
         let rst_hex = send_and_read_rsp(&mut client, &format!("qRcmd,{}", encode_hex(b"reset")));
         let rst_msg = String::from_utf8(decode_hex(&rst_hex).unwrap()).unwrap();
         assert!(rst_msg.contains("Target reset"));
-        assert_eq!(inner.lock().unwrap().sim.pc(), entry_pc);
+        assert_eq!(lock_unpoisoned(inner).sim.pc(), entry_pc);
 
         assert_eq!(send_and_read_rsp(&mut client, "D"), "OK");
         drop(client);

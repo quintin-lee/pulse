@@ -3,7 +3,7 @@ use serde::Serialize;
 use tauri::ipc::Response;
 use tauri::State;
 
-use crate::state::{SimInner, SimState};
+use crate::state::{lock_unpoisoned, SimInner, SimState};
 use crate::toolchain::resolve_safe_source_file;
 
 #[derive(Serialize, Debug)]
@@ -85,13 +85,13 @@ pub fn sim_set_breakpoint(addr: u32, enabled: bool, state: State<'_, SimState>) 
 
 #[tauri::command]
 pub fn sim_disassemble(start_pc: u32, count: usize, state: State<'_, SimState>) -> String {
-    let guard = state.inner.lock().unwrap();
+    let guard = lock_unpoisoned(&state.inner);
     guard.sim.disassemble(start_pc, count)
 }
 
 #[tauri::command]
 pub fn sim_debug_info(state: State<'_, SimState>) -> DebugInfoDto {
-    collect_debug_info(&state.inner.lock().unwrap())
+    collect_debug_info(&lock_unpoisoned(&state.inner))
 }
 
 /// 点击 C 源码行号设置/取消断点，返回实际绑定的指令地址
@@ -102,14 +102,14 @@ pub fn sim_toggle_source_breakpoint(
     enabled: bool,
     state: State<'_, SimState>,
 ) -> Option<u32> {
-    let mut guard = state.inner.lock().unwrap();
+    let mut guard = lock_unpoisoned(&state.inner);
     guard.sim.toggle_source_breakpoint(&file, line, enabled)
 }
 
 /// 查找 PC 对应的 C 源码位置
 #[tauri::command]
 pub fn sim_lookup_pc(pc: u32, state: State<'_, SimState>) -> Option<SourceLocDto> {
-    let guard = state.inner.lock().unwrap();
+    let guard = lock_unpoisoned(&state.inner);
     guard.sim.lookup_pc(pc).map(|l| SourceLocDto {
         file: l.file.clone(),
         line: l.line,
@@ -124,7 +124,7 @@ pub fn sim_step_source(mode: String, state: State<'_, SimState>) -> Response {
         "out" => SourceStepMode::Out,
         _ => SourceStepMode::Into,
     };
-    let mut guard = state.inner.lock().unwrap();
+    let mut guard = lock_unpoisoned(&state.inner);
     // 上限 200 万条指令（≈ 11.0592MHz 下 2~4 秒仿真时间），足以步过常见软件延时函数
     guard.sim.step_source(m, 2_000_000);
     Response::new(guard.sim.take_frame())
@@ -133,27 +133,27 @@ pub fn sim_step_source(mode: String, state: State<'_, SimState>) -> Response {
 /// 读取 ROM(0) / XRAM(1) / Flash / SRAM 指定区域，供内存查看器使用
 #[tauri::command]
 pub fn sim_read_memory(space: u8, addr: u32, len: u32, state: State<'_, SimState>) -> Response {
-    let guard = state.inner.lock().unwrap();
+    let guard = lock_unpoisoned(&state.inner);
     Response::new(guard.sim.read_memory(space, addr, len))
 }
 
 /// 暂停态调试改值：写 IRAM/Regs(0) / SFR(1) / XRAM/RAM(2) / PC(3)
 #[tauri::command]
 pub fn sim_write_register_or_mem(space: u8, addr: u32, value: u32, state: State<'_, SimState>) {
-    let mut guard = state.inner.lock().unwrap();
+    let mut guard = lock_unpoisoned(&state.inner);
     guard.sim.write_register_or_mem(space, addr, value);
 }
 
 /// 获取 .cdb 全局变量表 TSV："name\tspace\taddr\tsize"
 #[tauri::command]
 pub fn sim_get_globals(state: State<'_, SimState>) -> String {
-    state.inner.lock().unwrap().sim.get_globals_tsv()
+    lock_unpoisoned(&state.inner).sim.get_globals_tsv()
 }
 
 /// 获取调用栈 TSV："pc_hex\tsp_hex\tfunc\toffset\tfile\tline"
 #[tauri::command]
 pub fn sim_get_call_stack(state: State<'_, SimState>) -> String {
-    state.inner.lock().unwrap().sim.get_call_stack_tsv()
+    lock_unpoisoned(&state.inner).sim.get_call_stack_tsv()
 }
 
 /// 获取指定调用帧局部变量 TSV："name\tlocation\tsize\tvalue_hex\tis_param"
@@ -170,6 +170,6 @@ pub fn sim_get_frame_locals(frame_idx: usize, state: State<'_, SimState>) -> Str
 /// 加载 .cdb 调试信息（Web 端拖入 .cdb 文件时调用）
 #[tauri::command]
 pub fn sim_load_cdb(cdb: String, state: State<'_, SimState>) {
-    let mut guard = state.inner.lock().unwrap();
+    let mut guard = lock_unpoisoned(&state.inner);
     guard.sim.load_cdb(&cdb);
 }

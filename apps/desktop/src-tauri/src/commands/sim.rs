@@ -8,8 +8,8 @@ use tauri::{AppHandle, Emitter, State};
 
 use crate::gdb_server::stop_gdb_server;
 use crate::state::{
-    find_companion_c_source, load_companion_debug_info, load_firmware_by_format, start_hex_watcher,
-    switch_session_mcu, ActiveSession, SessionMetaPayload, SimState,
+    find_companion_c_source, load_companion_debug_info, load_firmware_by_format, lock_unpoisoned,
+    start_hex_watcher, switch_session_mcu, ActiveSession, SessionMetaPayload, SimState,
 };
 
 #[tauri::command]
@@ -19,8 +19,8 @@ pub fn sim_load_firmware_bytes(
     base_addr: u32,
     state: State<'_, SimState>,
 ) -> Result<Response, String> {
-    *state.watcher.lock().unwrap() = None;
-    let mut guard = state.inner.lock().unwrap();
+    *lock_unpoisoned(&state.watcher) = None;
+    let mut guard = lock_unpoisoned(&state.inner);
     guard.sim.clear_debug_map();
     guard.c_source = None;
     guard.source_root = None;
@@ -41,7 +41,7 @@ pub async fn sim_load_firmware(
     app: AppHandle,
     state: State<'_, SimState>,
 ) -> Result<Response, String> {
-    *state.watcher.lock().unwrap() = None;
+    *lock_unpoisoned(&state.watcher) = None;
     let inner = Arc::clone(&state.inner);
     let is_hex = format.eq_ignore_ascii_case("ihx") || format.eq_ignore_ascii_case("hex");
 
@@ -51,7 +51,7 @@ pub async fn sim_load_firmware(
             .map_err(|e| format!("无法定位固件路径: {e}"))?;
         let bytes = std::fs::read(&target).map_err(|e| format!("读取固件失败: {e}"))?;
 
-        let mut guard = inner.lock().unwrap();
+        let mut guard = lock_unpoisoned(&inner);
         if let Some(id) = model_id.as_deref().filter(|s| !s.trim().is_empty()) {
             switch_session_mcu(&mut guard, id)?;
         }
@@ -113,7 +113,7 @@ pub async fn sim_load_firmware(
 
     if is_hex && auto_reload.unwrap_or(false) {
         let watcher = start_hex_watcher(target, app.clone(), Arc::clone(&state.inner))?;
-        *state.watcher.lock().unwrap() = Some(watcher);
+        *lock_unpoisoned(&state.watcher) = Some(watcher);
     }
 
     let _ = app.emit("pulse://session-meta", meta);
@@ -129,15 +129,15 @@ pub fn sim_list_mcu_profiles() -> String {
 /// 获取当前激活的 MCU 型号配置档案（JSON 对象）
 #[tauri::command]
 pub fn sim_get_mcu_profile(state: State<'_, SimState>) -> String {
-    state.inner.lock().unwrap().sim.profile_json()
+    lock_unpoisoned(&state.inner).sim.profile_json()
 }
 
 /// 切换 MCU 型号（保留已加载固件并复位内核，返回激活档案 JSON）
 #[tauri::command]
 pub fn sim_set_mcu_model(model_id: String, state: State<'_, SimState>) -> Result<String, String> {
-    stop_gdb_server(&mut state.gdb_server.lock().unwrap());
-    *state.watcher.lock().unwrap() = None;
-    let mut guard = state.inner.lock().unwrap();
+    stop_gdb_server(&mut lock_unpoisoned(&state.gdb_server));
+    *lock_unpoisoned(&state.watcher) = None;
+    let mut guard = lock_unpoisoned(&state.inner);
     let profile = switch_session_mcu(&mut guard, &model_id)?;
     guard.c_source = None;
     guard.source_root = None;
@@ -148,13 +148,13 @@ pub fn sim_set_mcu_model(model_id: String, state: State<'_, SimState>) -> Result
 
 #[tauri::command]
 pub fn sim_set_clock_hz(hz: u32, state: State<'_, SimState>) {
-    state.inner.lock().unwrap().sim.set_clock_hz(hz);
+    lock_unpoisoned(&state.inner).sim.set_clock_hz(hz);
 }
 
 /// 替换全部外部总线器件：换行分隔，行序即器件索引；空串 = 卸载
 #[tauri::command]
 pub fn sim_set_bus_devices(spec: String, state: State<'_, SimState>) {
-    state.inner.lock().unwrap().sim.set_bus_devices(&spec);
+    lock_unpoisoned(&state.inner).sim.set_bus_devices(&spec);
 }
 
 /// 设置外部总线器件参数
@@ -171,7 +171,7 @@ pub fn sim_set_bus_device_param(index: usize, key: String, value: f64, state: St
 /// 查询外部总线器件状态串
 #[tauri::command]
 pub fn sim_get_bus_device_state(index: usize, state: State<'_, SimState>) -> String {
-    state.inner.lock().unwrap().sim.bus_device_state(index)
+    lock_unpoisoned(&state.inner).sim.bus_device_state(index)
 }
 
 /// 绑定 SPI 彩色 TFT 显示屏（cs_pin/rst_pin/bl_pin < 0 表示未连接）
@@ -222,13 +222,13 @@ pub fn sim_attach_tft(
 /// 解绑当前 TFT 显示屏
 #[tauri::command]
 pub fn sim_detach_tft(state: State<'_, SimState>) {
-    state.inner.lock().unwrap().sim.detach_tft();
+    lock_unpoisoned(&state.inner).sim.detach_tft();
 }
 
 /// 取出当前 TFT 脏矩形 RGBA 帧：8 字节头 [x, y, w, h] (u16 LE) + RGBA8888；无变化返回空数组
 #[tauri::command]
 pub fn sim_take_tft_dirty_frame(state: State<'_, SimState>) -> Vec<u8> {
-    let Some((rect, rgba)) = state.inner.lock().unwrap().sim.take_tft_dirty_rgba() else {
+    let Some((rect, rgba)) = lock_unpoisoned(&state.inner).sim.take_tft_dirty_rgba() else {
         return Vec::new();
     };
     let mut out = Vec::with_capacity(8 + rgba.len());
@@ -244,40 +244,40 @@ pub fn sim_take_tft_dirty_frame(state: State<'_, SimState>) -> Vec<u8> {
 
 #[tauri::command]
 pub fn sim_run_frame(budget: u64, state: State<'_, SimState>) -> Response {
-    let mut guard = state.inner.lock().unwrap();
+    let mut guard = lock_unpoisoned(&state.inner);
     guard.sim.run_frame(budget);
     Response::new(guard.sim.take_frame())
 }
 
 #[tauri::command]
 pub fn sim_step(state: State<'_, SimState>) -> Response {
-    let mut guard = state.inner.lock().unwrap();
+    let mut guard = lock_unpoisoned(&state.inner);
     guard.sim.step();
     Response::new(guard.sim.take_frame())
 }
 
 #[tauri::command]
 pub fn sim_reset(state: State<'_, SimState>) -> Response {
-    let mut guard = state.inner.lock().unwrap();
+    let mut guard = lock_unpoisoned(&state.inner);
     guard.sim.reset();
     Response::new(guard.sim.take_frame())
 }
 
 #[tauri::command]
 pub fn sim_set_port_in(port: u8, value: u8, state: State<'_, SimState>) {
-    let mut guard = state.inner.lock().unwrap();
+    let mut guard = lock_unpoisoned(&state.inner);
     guard.sim.set_port_external_in(port, value);
 }
 
 #[tauri::command]
 pub fn sim_set_port_keypad_mask(port: u8, mask: u16, state: State<'_, SimState>) {
-    let mut guard = state.inner.lock().unwrap();
+    let mut guard = lock_unpoisoned(&state.inner);
     guard.sim.set_port_keypad_mask(port, mask);
 }
 
 #[tauri::command]
 pub fn sim_set_pin_input(pin_id: u16, level: u8, analog_mv: u16, state: State<'_, SimState>) {
-    let mut guard = state.inner.lock().unwrap();
+    let mut guard = lock_unpoisoned(&state.inner);
     guard
         .sim
         .set_pin_input(pin_id, PinLevel::from_raw(level, analog_mv));
@@ -285,21 +285,21 @@ pub fn sim_set_pin_input(pin_id: u16, level: u8, analog_mv: u16, state: State<'_
 
 #[tauri::command]
 pub fn sim_uart_rx(bytes: Vec<u8>, state: State<'_, SimState>) -> usize {
-    let mut guard = state.inner.lock().unwrap();
+    let mut guard = lock_unpoisoned(&state.inner);
     guard.sim.uart_rx_bytes(&bytes)
 }
 
 /// 按需读取当前完整帧快照（零周期推进，不清除事件状态）
 #[tauri::command]
 pub fn sim_fetch_snapshot(state: State<'_, SimState>) -> Response {
-    let mut guard = state.inner.lock().unwrap();
+    let mut guard = lock_unpoisoned(&state.inner);
     Response::new(guard.sim.peek_frame())
 }
 
 /// 暂停异步仿真会话（如 QEMU），返回暂停后最新寄存器与 GPIO 快照
 #[tauri::command]
 pub fn sim_pause(state: State<'_, SimState>) -> Response {
-    let mut guard = state.inner.lock().unwrap();
+    let mut guard = lock_unpoisoned(&state.inner);
     guard.sim.pause();
     Response::new(guard.sim.take_frame())
 }

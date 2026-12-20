@@ -6,7 +6,7 @@ use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::commands::debug::SourceLocDto;
-use crate::state::SimState;
+use crate::state::{lock_unpoisoned, SimState};
 use crate::toolchain::{
     compile_c_for_profile, detect_toolchains, toolchain_label_for_profile, CompiledArtifact,
     ToolchainInfoDto,
@@ -68,8 +68,8 @@ fn load_compiled_artifact(
     artifact: CompiledArtifact,
     state: &State<'_, SimState>,
 ) -> Result<CompileResult, String> {
-    *state.watcher.lock().unwrap() = None;
-    let mut guard = state.inner.lock().unwrap();
+    *lock_unpoisoned(&state.watcher) = None;
+    let mut guard = lock_unpoisoned(&state.inner);
     let (src, output_path, log, toolchain) = match artifact {
         CompiledArtifact::IntelHex {
             src,
@@ -162,7 +162,7 @@ pub async fn sim_compile_and_load_c(
     c_path: String,
     state: State<'_, SimState>,
 ) -> Result<CompileResult, String> {
-    let profile = state.inner.lock().unwrap().sim.profile();
+    let profile = lock_unpoisoned(&state.inner).sim.profile();
     let label = toolchain_label_for_profile(profile);
     let artifact =
         tauri::async_runtime::spawn_blocking(move || compile_c_for_profile(&c_path, profile))
@@ -179,7 +179,7 @@ pub async fn sim_save_and_compile_c(
     file_path: Option<String>,
     state: State<'_, SimState>,
 ) -> Result<CompileResult, String> {
-    let profile = state.inner.lock().unwrap().sim.profile();
+    let profile = lock_unpoisoned(&state.inner).sim.profile();
     let label = toolchain_label_for_profile(profile);
     let artifact = tauri::async_runtime::spawn_blocking(move || {
         let target = resolve_save_c_target(&file_name, file_path.as_deref())?;

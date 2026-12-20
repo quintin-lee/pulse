@@ -805,4 +805,31 @@ L:Ldemo.worker$tmp$1_0$2:22
             assert_eq!(px(&rgba, 240, 220, 120), [0, 255, 255, 255]);
         }
     }
+
+    #[test]
+    fn attached_tft_survives_reset_across_all_native_mcus() {
+        use pulse_core::display::{SpiTftBinding, TftController};
+
+        for mcu in ["stm32f030", "stm32f103c8t6", "stm32f407zet6", "esp32-c3"] {
+            let mut sim = Simulator::new();
+            sim.select_mcu(mcu).unwrap();
+            sim.attach_tft(SpiTftBinding::new(
+                1,
+                Some(4),
+                3,
+                Some(2),
+                None,
+                TftController::St7789.default_config(),
+            ));
+            assert!(
+                sim.tft_render_rgba().is_some(),
+                "{mcu}: TFT must be attached before reset"
+            );
+            sim.reset();
+            assert!(
+                sim.tft_render_rgba().is_some(),
+                "{mcu}: TFT must remain attached after reset()"
+            );
+        }
+    }
 }

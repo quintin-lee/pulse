@@ -1,7 +1,7 @@
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use notify::{EventKind as NotifyKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -73,6 +73,12 @@ impl SimState {
             qemu_download_cancel: Arc::new(AtomicBool::new(false)),
         }
     }
+}
+
+/// 统一锁获取：即使前序持有线程 panic 导致 Mutex poisoned，也能安全恢复而非级联崩溃
+#[inline]
+pub(crate) fn lock_unpoisoned<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 pub(crate) fn switch_session_mcu(
@@ -161,7 +167,7 @@ pub(crate) fn start_hex_watcher(
             // 轻微等待文件落盘完成
             std::thread::sleep(Duration::from_millis(30));
             if let Ok(content) = std::fs::read_to_string(&target_file) {
-                let mut guard = shared_inner.lock().unwrap();
+                let mut guard = lock_unpoisoned(&shared_inner);
                 if let Ok(bytes) = guard.sim.load_hex(&content) {
                     guard.sim.clear_debug_map();
                     guard.c_source = None;

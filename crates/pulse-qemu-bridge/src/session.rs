@@ -1,9 +1,10 @@
 use std::collections::VecDeque;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -23,6 +24,11 @@ use crate::wifi::{QemuOptions, VirtualWifiController, WifiControlRequest, WifiCo
 
 const BOOT_TIMEOUT_MS: u64 = 3000;
 const STDERR_RING_LIMIT: usize = 4096;
+
+#[inline]
+fn lock_unpoisoned<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 // ESP32 GPIO 外设基址寄存器偏移（用于 Level-1 暂停态/采样同步）
 const ESP32_GPIO_OUT_REG: u32 = 0x3FF4_4004;
@@ -76,6 +82,7 @@ struct QemuProcess {
     qmp: QmpClient,
     gdb: Mutex<GdbRspClient>,
     uart0_tx: Arc<Mutex<Option<TcpStream>>>,
+    stop_flag: Arc<AtomicBool>,
     work_dir: PathBuf,
     running: bool,
     stderr_buf: Arc<Mutex<VecDeque<u8>>>,
@@ -83,14 +90,15 @@ struct QemuProcess {
 
 impl QemuProcess {
     fn shutdown(mut self) {
-        *self.uart0_tx.lock().unwrap() = None;
+        self.stop_flag.store(true, Ordering::Relaxed);
+        *lock_unpoisoned(&self.uart0_tx) = None;
         let _ = self.qmp.quit();
         kill_child_process(&mut self.child);
         let _ = std::fs::remove_dir_all(&self.work_dir);
     }
 
     fn stderr_tail(&self) -> String {
-        let guard = self.stderr_buf.lock().unwrap();
+        let guard = lock_unpoisoned(&self.stderr_buf);
         let bytes: Vec<u8> = guard.iter().copied().collect();
         String::from_utf8_lossy(&bytes).into_owned()
     }
@@ -148,7 +156,7 @@ impl QemuSession {
     }
 
     pub fn set_qemu_options(&mut self, opts: QemuOptions) {
-        let mut wifi = self.wifi.lock().unwrap();
+        let mut wifi = lock_unpoisoned(&self.wifi);
         wifi.active_forwards = opts.port_forwards.clone();
         self.options = opts;
     }
@@ -166,7 +174,7 @@ impl QemuSession {
     }
 
     pub fn guest_ip(&self) -> Option<String> {
-        let wifi = self.wifi.lock().unwrap();
+        let wifi = lock_unpoisoned(&self.wifi);
         if self.options.enable_wifi_shim {
             Some(wifi.guest_ip_string())
         } else {
@@ -178,7 +186,7 @@ impl QemuSession {
         &mut self,
         req: &WifiControlRequest,
     ) -> Result<WifiControlResponse, QemuBridgeError> {
-        let mut wifi = self.wifi.lock().unwrap();
+        let mut wifi = lock_unpoisoned(&self.wifi);
         let qmp = self.process.as_mut().map(|p| &mut p.qmp);
         wifi.apply_control(req, qmp)
     }
@@ -277,7 +285,7 @@ impl QemuSession {
         if !self.options.allow_internet {
             nic_arg.push_str(",restrict=on");
         }
-        let mut wifi = self.wifi.lock().unwrap();
+        let mut wifi = lock_unpoisoned(&self.wifi);
         let mut verified_forwards = Vec::new();
         for rule in &wifi.active_forwards {
             let port = VirtualWifiController::allocate_local_port(rule.host_port)?;
@@ -344,7 +352,7 @@ impl QemuSession {
             Ok(q) => q,
             Err(_) => {
                 let tail = {
-                    let g = stderr_buf.lock().unwrap();
+                    let g = lock_unpoisoned(&stderr_buf);
                     String::from_utf8_lossy(&g.iter().copied().collect::<Vec<_>>()).into_owned()
                 };
                 kill_child_process(&mut child);
@@ -363,7 +371,7 @@ impl QemuSession {
             Ok(g) => g,
             Err(_) => {
                 let tail = {
-                    let g = stderr_buf.lock().unwrap();
+                    let g = lock_unpoisoned(&stderr_buf);
                     String::from_utf8_lossy(&g.iter().copied().collect::<Vec<_>>()).into_owned()
                 };
                 kill_child_process(&mut child);
@@ -376,16 +384,19 @@ impl QemuSession {
         };
 
         let uart0_tx = Arc::new(Mutex::new(None));
+        let stop_flag = Arc::new(AtomicBool::new(false));
         spawn_uart0_pump(
             SocketAddr::from(([127, 0, 0, 1], uart0_port)),
             Arc::clone(&self.events),
             Arc::clone(&uart0_tx),
+            Arc::clone(&stop_flag),
         );
         if self.options.enable_wifi_shim {
             spawn_wifi_uart1_pump(
                 SocketAddr::from(([127, 0, 0, 1], uart1_port)),
                 Arc::clone(&self.wifi),
                 Arc::clone(&self.events),
+                Arc::clone(&stop_flag),
             );
         }
 
@@ -404,6 +415,7 @@ impl QemuSession {
             qmp,
             gdb: Mutex::new(gdb),
             uart0_tx,
+            stop_flag,
             work_dir,
             running: false,
             stderr_buf,
@@ -427,7 +439,7 @@ impl QemuSession {
         let Some(proc) = self.process.as_mut() else {
             return;
         };
-        let mut gdb = proc.gdb.lock().unwrap();
+        let mut gdb = lock_unpoisoned(&proc.gdb);
         sync_regs_from_gdb(
             self.profile.arch,
             &mut gdb,
@@ -479,7 +491,7 @@ impl QemuSession {
             &self.gpio_dirs[..bank_bytes],
         );
         {
-            let wifi = self.wifi.lock().unwrap();
+            let wifi = lock_unpoisoned(&self.wifi);
             builder.push_net_status(
                 wifi.connected && wifi.link_up,
                 wifi.link_up,
@@ -489,7 +501,7 @@ impl QemuSession {
             );
         }
         if drain_events {
-            let mut evs = self.events.lock().unwrap();
+            let mut evs = lock_unpoisoned(&self.events);
             for ev in evs.drain(..) {
                 builder.push_event(ev);
             }
@@ -504,7 +516,7 @@ impl QemuSession {
             let code = status.code();
             self.process.take();
             self.last_status = 4; // QemuDisconnected
-            let mut evs = self.events.lock().unwrap();
+            let mut evs = lock_unpoisoned(&self.events);
             if evs.len() < MAX_FRAME_EVENTS_V2 {
                 evs.push(EventV2 {
                     cycle_offset: 0,
@@ -564,7 +576,7 @@ impl SimSession for QemuSession {
                 let _ = proc.qmp.stop();
                 proc.running = false;
             }
-            let _ = proc.gdb.lock().unwrap().step();
+            let _ = lock_unpoisoned(&proc.gdb).step();
             self.sync_paused_state();
             self.total_cycles = self.total_cycles.saturating_add(1);
             self.last_status = 0;
@@ -598,7 +610,7 @@ impl SimSession for QemuSession {
         if stopped_hit {
             self.sync_paused_state();
             let pc = self.current_pc();
-            let mut evs = self.events.lock().unwrap();
+            let mut evs = lock_unpoisoned(&self.events);
             if evs.len() < MAX_FRAME_EVENTS_V2 {
                 evs.push(EventV2 {
                     cycle_offset: 0,
@@ -685,7 +697,7 @@ impl SimSession for QemuSession {
     fn write_register_or_mem(&mut self, space: u8, addr: u32, value: u32) {
         if let Some(proc) = self.process.as_mut() {
             if space == 2 && !proc.running {
-                let _ = proc.gdb.lock().unwrap().write_memory(addr, &[value as u8]);
+                let _ = lock_unpoisoned(&proc.gdb).write_memory(addr, &[value as u8]);
             }
         }
     }
@@ -748,7 +760,7 @@ impl SimSession for QemuSession {
             self.breakpoints.retain(|&b| b != addr);
         }
         if let Some(proc) = self.process.as_mut() {
-            let _ = proc.gdb.lock().unwrap().set_sw_breakpoint(addr, enabled);
+            let _ = lock_unpoisoned(&proc.gdb).set_sw_breakpoint(addr, enabled);
         }
     }
 
@@ -777,7 +789,7 @@ impl SimSession for QemuSession {
         let Some(proc) = self.process.as_ref() else {
             return 0;
         };
-        let mut guard = proc.uart0_tx.lock().unwrap();
+        let mut guard = lock_unpoisoned(&proc.uart0_tx);
         let Some(stream) = guard.as_mut() else {
             return 0;
         };
@@ -860,7 +872,7 @@ fn pump_stderr(mut stderr: impl Read, ring: Arc<Mutex<VecDeque<u8>>>) {
         if n == 0 {
             break;
         }
-        let mut guard = ring.lock().unwrap();
+        let mut guard = lock_unpoisoned(&ring);
         for &b in &buf[..n] {
             if guard.len() >= STDERR_RING_LIMIT {
                 guard.pop_front();
@@ -874,37 +886,48 @@ fn spawn_uart0_pump(
     addr: SocketAddr,
     events: Arc<Mutex<Vec<EventV2>>>,
     uart0_tx: Arc<Mutex<Option<TcpStream>>>,
+    stop_flag: Arc<AtomicBool>,
 ) {
     thread::spawn(move || {
         let mut stream = loop {
+            if stop_flag.load(Ordering::Relaxed) {
+                return;
+            }
             if let Ok(s) = TcpStream::connect_timeout(&addr, Duration::from_millis(200)) {
                 break s;
             }
             thread::sleep(Duration::from_millis(25));
         };
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
         if let Ok(writer) = stream.try_clone() {
-            *uart0_tx.lock().unwrap() = Some(writer);
+            *lock_unpoisoned(&uart0_tx) = Some(writer);
         }
         let mut buf = [0u8; 256];
-        while let Ok(n) = stream.read(&mut buf) {
-            if n == 0 {
-                break;
-            }
-            let mut evs = events.lock().unwrap();
-            for &byte in &buf[..n] {
-                if evs.len() >= MAX_FRAME_EVENTS_V2 {
-                    break;
+        while !stop_flag.load(Ordering::Relaxed) {
+            match stream.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let mut evs = lock_unpoisoned(&events);
+                    for &byte in &buf[..n] {
+                        if evs.len() >= MAX_FRAME_EVENTS_V2 {
+                            break;
+                        }
+                        evs.push(EventV2 {
+                            cycle_offset: 0,
+                            kind: EventKind::UartTx,
+                            channel: 0,
+                            pin_or_sub: 0,
+                            value: byte as u32,
+                        });
+                    }
                 }
-                evs.push(EventV2 {
-                    cycle_offset: 0,
-                    kind: EventKind::UartTx,
-                    channel: 0,
-                    pin_or_sub: 0,
-                    value: byte as u32,
-                });
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                    continue
+                }
+                Err(_) => break,
             }
         }
-        *uart0_tx.lock().unwrap() = None;
+        *lock_unpoisoned(&uart0_tx) = None;
     });
 }
 
@@ -912,38 +935,49 @@ fn spawn_wifi_uart1_pump(
     addr: SocketAddr,
     wifi: Arc<Mutex<VirtualWifiController>>,
     events: Arc<Mutex<Vec<EventV2>>>,
+    stop_flag: Arc<AtomicBool>,
 ) {
     thread::spawn(move || {
         let stream = loop {
+            if stop_flag.load(Ordering::Relaxed) {
+                return;
+            }
             if let Ok(s) = TcpStream::connect_timeout(&addr, Duration::from_millis(200)) {
                 break s;
             }
             thread::sleep(Duration::from_millis(25));
         };
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
         let Ok(mut writer) = stream.try_clone() else {
             return;
         };
         let mut reader = BufReader::new(stream);
         let mut line = String::new();
-        while let Ok(n) = reader.read_line(&mut line) {
-            if n == 0 {
-                break;
-            }
-            let (replies, maybe_ev) = {
-                let mut guard = wifi.lock().unwrap();
-                guard.handle_shim_line(&line)
-            };
-            if let Some(ev) = maybe_ev {
-                let mut evs = events.lock().unwrap();
-                if evs.len() < MAX_FRAME_EVENTS_V2 {
-                    evs.push(ev);
+        while !stop_flag.load(Ordering::Relaxed) {
+            match reader.read_line(&mut line) {
+                Ok(0) => break,
+                Ok(_) => {
+                    let (replies, maybe_ev) = {
+                        let mut guard = lock_unpoisoned(&wifi);
+                        guard.handle_shim_line(&line)
+                    };
+                    if let Some(ev) = maybe_ev {
+                        let mut evs = lock_unpoisoned(&events);
+                        if evs.len() < MAX_FRAME_EVENTS_V2 {
+                            evs.push(ev);
+                        }
+                    }
+                    for rep in replies {
+                        let _ = writeln!(writer, "{rep}");
+                    }
+                    let _ = writer.flush();
+                    line.clear();
                 }
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                    continue
+                }
+                Err(_) => break,
             }
-            for rep in replies {
-                let _ = writeln!(writer, "{rep}");
-            }
-            let _ = writer.flush();
-            line.clear();
         }
     });
 }
@@ -987,7 +1021,13 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let events = Arc::new(Mutex::new(Vec::new()));
         let uart0_tx = Arc::new(Mutex::new(None));
-        spawn_uart0_pump(addr, Arc::clone(&events), Arc::clone(&uart0_tx));
+        let stop = Arc::new(AtomicBool::new(false));
+        spawn_uart0_pump(
+            addr,
+            Arc::clone(&events),
+            Arc::clone(&uart0_tx),
+            Arc::clone(&stop),
+        );
 
         let (mut peer, _) = listener.accept().unwrap();
         peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();

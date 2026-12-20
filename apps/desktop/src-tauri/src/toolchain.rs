@@ -439,7 +439,8 @@ fn compile_with_arm_gcc(c_path: &str, profile: &McuProfile) -> Result<CompiledAr
     .arg(&startup_path)
     .arg(&src)
     .arg("-o")
-    .arg(&elf_path);
+    .arg(&elf_path)
+    .arg("-lgcc");
 
     let out = run_command_with_timeout(&mut cmd, Duration::from_secs(30), "arm-none-eabi-gcc")?;
     let log = format!(
@@ -494,7 +495,8 @@ fn compile_with_riscv_gcc(c_path: &str, profile: &McuProfile) -> Result<Compiled
     .arg(&startup_path)
     .arg(&src)
     .arg("-o")
-    .arg(&elf_path);
+    .arg(&elf_path)
+    .arg("-lgcc");
 
     let out = run_command_with_timeout(&mut cmd, Duration::from_secs(30), gcc_bin)?;
     let log = format!(
