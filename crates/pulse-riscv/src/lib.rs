@@ -551,4 +551,36 @@ mod tests {
         assert_eq!(&rgba[0..4], &[255, 0, 0, 255]);
         assert_ne!(mcu.bus_read32(0x6003_F000) & (1 << 3), 0); // OUT_EOF
     }
+
+    #[test]
+    fn esp32c3_uart1_and_rmt_ws2812_decode() {
+        let mut mcu = Esp32C3Mcu::new();
+        // UART1 TX
+        mcu.bus_write32(0x6001_0000, b'A' as u32);
+        assert!(mcu
+            .periph
+            .events
+            .iter()
+            .any(|e| e.kind == EventKind::UartTx && e.channel == 1 && e.value == b'A' as u32));
+
+        // RMT Ch0 RAM: 编码 1 字节 0xA5 (1010_0101), bit=1 => d0=80,d1=45; bit=0 => d0=40,d1=85
+        let bits = 0xA5u8;
+        for i in 0..8u32 {
+            let b = (bits >> (7 - i)) & 1;
+            let sym = if b != 0 {
+                (1u32 << 15) | 80 | (45 << 16)
+            } else {
+                (1u32 << 15) | 40 | (85 << 16)
+            };
+            mcu.bus_write32(0x6001_6800 + i * 4, sym);
+        }
+        mcu.bus_write32(0x6001_6800 + 32, 0); // end marker
+        mcu.bus_write32(0x6001_6020, 1); // TX_START
+        assert!(mcu
+            .periph
+            .events
+            .iter()
+            .any(|e| e.kind == EventKind::SpiXfer && e.channel == 3 && e.value == 0xA5));
+        assert_ne!(mcu.bus_read32(0x6001_6038) & 1, 0); // CH0_TX_END
+    }
 }

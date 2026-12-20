@@ -2081,3 +2081,28 @@ fn stm32f407_dma2_drives_fsmc_tft_and_tim4_fires_irq() {
     mcu.periph.sync_all(20);
     assert_ne!(mcu.bus_read32(0x4000_0810) & 1, 0); // SR.UIF
 }
+
+#[test]
+fn stm32_usart3_and_rtc_f1_f4() {
+    // F1 USART3 TX + RTC 秒计数
+    let mut f1 = ArmCmMcu::with_profile(&PROFILE_STM32F103C8T6);
+    f1.bus_write32(0x4000_480C, (1 << 13) | (1 << 3)); // USART3 CR1: UE | TE
+    f1.bus_write32(0x4000_4804, b'Z' as u32); // USART3 DR
+    assert!(f1
+        .events
+        .as_slice()
+        .iter()
+        .any(|e| e.kind == EventKind::UartTx && e.channel == 2 && e.value == b'Z' as u32));
+
+    f1.bus_write32(0x4000_2818, 0x0001); // RTC CNTH
+    f1.bus_write32(0x4000_281C, 0x0020); // RTC CNTL -> 0x10020s
+    f1.total_cycles += 72_000_000 * 3; // +3s
+    let secs = (f1.bus_read32(0x4000_2818) << 16) | f1.bus_read32(0x4000_281C);
+    assert_eq!(secs, 0x0001_0023);
+
+    // F4 RTC BCD TR: 12:34:56 + 5s => 12:35:01
+    let mut f4 = ArmCmMcu::with_profile(&PROFILE_STM32F407ZET6);
+    f4.bus_write32(0x4000_2800, 0x0012_3456);
+    f4.total_cycles += 168_000_000 * 5;
+    assert_eq!(f4.bus_read32(0x4000_2800), 0x0012_3501);
+}

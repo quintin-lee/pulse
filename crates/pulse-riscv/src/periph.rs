@@ -101,6 +101,12 @@ pub struct Esp32C3Peripherals {
     pub gdma_out_peri_sel: u32,
     pub gdma_int_raw: u32,
     gdma_tx_pending: Option<u32>,
+    pub uart1_int_raw: u32,
+    pub uart1_int_ena: u32,
+    pub uart1_rx: VecDeque<u8>,
+    pub rmt_conf0: u32,
+    pub rmt_int_raw: u32,
+    pub rmt_ram: [u32; 48],
     pub tft: Option<SpiTftBinding>,
 
     pub events: Vec<EventV2>,
@@ -197,6 +203,12 @@ impl Esp32C3Peripherals {
             gdma_out_peri_sel: 0,
             gdma_int_raw: 0,
             gdma_tx_pending: None,
+            uart1_int_raw: 0,
+            uart1_int_ena: 0,
+            uart1_rx: VecDeque::new(),
+            rmt_conf0: 0,
+            rmt_int_raw: 0,
+            rmt_ram: [0; 48],
             tft: None,
 
             events: Vec::new(),
@@ -521,6 +533,26 @@ impl Esp32C3Peripherals {
                 0x10 => self.usb_jtag_int_ena,
                 _ => 0,
             },
+            0x6001_0000..=0x6001_0FFF => match addr & 0xFF {
+                0x00 => self.uart1_rx.front().copied().unwrap_or(0) as u32,
+                0x04 => self.uart1_int_raw,
+                0x08 => self.uart1_int_raw & self.uart1_int_ena,
+                0x0C => self.uart1_int_ena,
+                0x1C => (self.uart1_rx.len() as u32) & 0x3FF,
+                _ => 0,
+            },
+            0x6001_6000..=0x6001_6FFF => {
+                let off = addr & 0xFFF;
+                if (0x800..0x8C0).contains(&off) {
+                    self.rmt_ram[((off - 0x800) / 4) as usize]
+                } else {
+                    match off {
+                        0x20 => self.rmt_conf0,
+                        0x38 => self.rmt_int_raw,
+                        _ => 0,
+                    }
+                }
+            }
             0x6003_F000..=0x6003_FFFF => match addr & 0xFFF {
                 0x00 => self.gdma_int_raw,
                 0x60 => self.gdma_out_conf0,
@@ -849,6 +881,36 @@ impl Esp32C3Peripherals {
                 0x14 => self.usb_jtag_int_raw &= !val,
                 _ => {}
             },
+            // UART1
+            0x6001_0000..=0x6001_0FFF => match addr & 0xFF {
+                0x00 => {
+                    self.push_event(EventV2 {
+                        cycle_offset: cyc_off,
+                        kind: EventKind::UartTx,
+                        channel: 1,
+                        pin_or_sub: 0,
+                        value: val & 0xFF,
+                    });
+                    self.uart1_int_raw |= 1 << 14;
+                }
+                0x0C => self.uart1_int_ena = val,
+                0x10 => self.uart1_int_raw &= !val,
+                _ => {}
+            },
+            // RMT (Ch0 TX -> WS2812 脉冲解码)
+            0x6001_6000..=0x6001_6FFF => {
+                let off = addr & 0xFFF;
+                if (0x800..0x8C0).contains(&off) {
+                    self.rmt_ram[((off - 0x800) / 4) as usize] = val;
+                } else if off == 0x20 {
+                    self.rmt_conf0 = val;
+                    if (val & 1) != 0 {
+                        self.decode_rmt_ws2812(cyc_off);
+                    }
+                } else if off == 0x44 {
+                    self.rmt_int_raw &= !val;
+                }
+            }
             // GDMA (Ch0 TX -> GPSPI2)
             0x6003_F000..=0x6003_FFFF => match addr & 0xFFF {
                 0x0C => self.gdma_int_raw &= !val,
@@ -914,6 +976,35 @@ impl Esp32C3Peripherals {
 
     pub fn take_gdma_tx_pending(&mut self) -> Option<u32> {
         self.gdma_tx_pending.take()
+    }
+
+    /// 解析 ESP32-C3 RMT RAM 符号（16-bit duration0 + level0 | 16-bit duration1 + level1），
+    /// 按 WS2812 脉宽（duration0 > duration1 => 1，否则 0）每 8 bit 打包发出 `SpiXfer` (channel 3)
+    fn decode_rmt_ws2812(&mut self, cyc_off: u32) {
+        let mut cur_byte = 0u8;
+        let mut bit_cnt = 0u8;
+        for &sym in &self.rmt_ram.clone() {
+            let d0 = sym & 0x7FFF;
+            let d1 = (sym >> 16) & 0x7FFF;
+            if d0 == 0 && d1 == 0 {
+                break;
+            }
+            let bit = u8::from(d0 > d1);
+            cur_byte = (cur_byte << 1) | bit;
+            bit_cnt += 1;
+            if bit_cnt == 8 {
+                self.push_event(EventV2 {
+                    cycle_offset: cyc_off,
+                    kind: EventKind::SpiXfer,
+                    channel: 3,
+                    pin_or_sub: 0,
+                    value: cur_byte as u32,
+                });
+                cur_byte = 0;
+                bit_cnt = 0;
+            }
+        }
+        self.rmt_int_raw |= 1; // CH0_TX_END
     }
 
     /// GDMA 链表传输完成后将字节流直接推送到 GPSPI2 / 绑定的 TFT
