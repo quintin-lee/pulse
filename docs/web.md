@@ -517,7 +517,7 @@ done
 
 ## 10. 多架构 32 位前端支持
 
-- **Board Schema v2 与通用引脚解析 (`board/schema.ts`)**：兼容 `"1.0"` 与 `"2.0"`，新增 `PA0..PE15`（STM32）与 `GPIO0..GPIO48`（ESP32/ESP32-C3）通用语法及板卡级 `buses` / `network` 配置，内置 `stm32f030-lab`、`stm32f103-bluepill`、`esp32-devkitc` 与 `esp32-c3-supermini` 预设。
+- **Board Schema v2 与通用引脚解析 (`board/schema.ts`)**：兼容 `"1.0"` 与 `"2.0"`，新增 `PA0..PI15`（STM32）与 `GPIO0..GPIO48`（ESP32/ESP32-C3）通用语法及板卡级 `buses` / `network` 配置，内置 `stm32f030-lab`、`stm32f103-bluepill`、`stm32f407zet6-lab`、`esp32-devkitc` 与 `esp32-c3-supermini` 预设。
 - **架构感知调试视图**：`RegisterPanel`、`DisasmPanel`、`MemoryPanel` 根据 `McuProfile.arch` 自动切换 8051、ARM Cortex-M、RISC-V RV32 与 Xtensa 视图及 8 位 32-bit 十六进制地址。
 - **新增 32-bit 虚拟外设**：`oled-ssd1306`（128×64 I2C OLED，消费 `EventKind.I2cTx`）、`ws2812-strip`（RGB 灯带，消费 `PwmDuty` / `SpiXfer`）、`adc-pot`（0–3300 mV 交互式滑块，通过 `PinLevel::Analog` 注入模拟电压）与 `WifiNetworkPanel`（虚拟 AP/断网延迟/本机 `hostfwd` 管理）。
 

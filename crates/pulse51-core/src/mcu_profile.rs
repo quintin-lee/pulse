@@ -1,5 +1,6 @@
 pub use pulse_arm_cm::profiles::{
     find_arm_cm_profile, ARM_CM_PROFILES, PROFILE_STM32F030, PROFILE_STM32F103C8T6,
+    PROFILE_STM32F407ZET6,
 };
 pub use pulse_core::arch::{
     ClockMode, McuArch, McuFeatures, McuProfile, PinLevel, RuntimeEngine, SfrDesc, BASE_8051_SFRS,
@@ -84,6 +85,7 @@ pub static MCU_PROFILES: &[McuProfile] = &[
     PROFILE_GENERIC_8052,
     PROFILE_STM32F030,
     PROFILE_STM32F103C8T6,
+    PROFILE_STM32F407ZET6,
     PROFILE_ESP32_C3,
     PROFILE_ESP32_DEVKITC,
     PROFILE_ESP32_S3,
@@ -108,6 +110,7 @@ pub fn find_mcu_profile(id: &str) -> Option<&'static McuProfile> {
         "mcs51" => Some(&PROFILE_GENERIC_8052),
         "stm32f030c8t6" | "stm32f0" => Some(&PROFILE_STM32F030),
         "stm32f103" | "bluepill" | "stm32f1" => Some(&PROFILE_STM32F103C8T6),
+        "stm32f407" | "stm32f407ze" | "stm32f4" => Some(&PROFILE_STM32F407ZET6),
         "esp32c3" | "esp32-c3-supermini" | "riscv32" => Some(&PROFILE_ESP32_C3),
         "esp32" | "esp32-devkitc" => Some(&PROFILE_ESP32_DEVKITC),
         "esp32s3" | "esp32-s3" => Some(&PROFILE_ESP32_S3),

@@ -8,6 +8,7 @@ pub mod thumb;
 pub use cpu::ArmCmMcu;
 pub use profiles::{
     find_arm_cm_profile, ARM_CM_PROFILES, PROFILE_STM32F030, PROFILE_STM32F103C8T6,
+    PROFILE_STM32F407ZET6,
 };
 
 #[cfg(test)]
@@ -1231,5 +1232,119 @@ mod tests {
             assert_eq!(row.mnemonic, mnem, "hw1={hw1:#06X} hw2={hw2:#06X}");
             assert_eq!(row.operands, ops, "hw1={hw1:#06X} hw2={hw2:#06X}");
         }
+    }
+
+    #[test]
+    fn stm32f407zet6_memory_map_gpio_nvic_and_peripherals() {
+        let profile = find_arm_cm_profile("stm32f407").expect("stm32f407 alias should resolve");
+        assert_eq!(profile.id, "stm32f407zet6");
+        assert_eq!(profile.family, "STM32F4");
+        assert_eq!(profile.rom_size, 512 * 1024);
+        assert_eq!(profile.iram_size, 128 * 1024);
+        assert_eq!(profile.xram_size, 64 * 1024);
+        assert_eq!(profile.port_count, 9);
+        assert_eq!(profile.pin_count, 144);
+        assert_eq!(profile.irq_count, 82);
+
+        let mut mcu = ArmCmMcu::with_profile(profile);
+
+        // Cortex-M4 r0p1 CPUID & CPACR
+        assert_eq!(mcu.bus_read32(0xE000_ED00), 0x410F_C241);
+        mcu.bus_write32(0xE000_ED88, 0x00F0_0000);
+        assert_eq!(mcu.bus_read32(0xE000_ED88), 0x00F0_0000);
+
+        // CCM RAM @ 0x1000_0000..0x1001_0000
+        mcu.bus_write32(0x1000_0000, 0xCAFE_BABE);
+        mcu.bus_write32(0x1000_FFFC, 0x1234_5678);
+        assert_eq!(mcu.bus_read32(0x1000_0000), 0xCAFE_BABE);
+        assert_eq!(mcu.bus_read32(0x1000_FFFC), 0x1234_5678);
+
+        // RCC @ 0x4002_3800 (PLLCFGR reset, PLLI2SRDY, AHB1ENR, APB2ENR)
+        assert_eq!(mcu.bus_read32(0x4002_3804), 0x2400_3010);
+        mcu.bus_write32(0x4002_3800, (1 << 0) | (1 << 16) | (1 << 24) | (1 << 26));
+        let cr = mcu.bus_read32(0x4002_3800);
+        assert_eq!(
+            cr & ((1 << 1) | (1 << 17) | (1 << 25) | (1 << 27)),
+            (1 << 1) | (1 << 17) | (1 << 25) | (1 << 27)
+        );
+        mcu.bus_write32(0x4002_3830, 1 << 5); // GPIOFEN
+        assert_eq!(mcu.bus_read32(0x4002_3830), 1 << 5);
+
+        // AHB1 GPIOA @ 0x4002_0000 (not shadowed by DMA1!), GPIOF @ 0x4002_1400, GPIOI @ 0x4002_2000
+        assert_eq!(mcu.bus_read32(0x4002_0000), 0xA800_0000); // GPIOA MODER reset
+        assert_eq!(mcu.bus_read32(0x4002_0400), 0x0000_0280); // GPIOB MODER reset
+        mcu.bus_write32(0x4002_1400, 1 << (9 * 2)); // PF9 output
+        mcu.bus_write32(0x4002_1418, 1 << 9); // PF9 BSRR set
+        assert_ne!(mcu.bus_read32(0x4002_1410) & (1 << 9), 0);
+        mcu.bus_write32(0x4002_1428, 1 << 9); // F4 has no BRR at 0x28: ignored
+        assert_ne!(mcu.bus_read32(0x4002_1410) & (1 << 9), 0);
+        mcu.bus_write32(0x4002_2000, 1 << (15 * 2)); // PI15 output
+        mcu.bus_write32(0x4002_2018, 1 << 15); // PI15 BSRR set
+
+        // USART1 @ 0x4001_1000 (F1 SR/DR layout)
+        mcu.bus_write32(0x4001_100C, (1 << 13) | (1 << 3)); // UE | TE
+        mcu.bus_write32(0x4001_1004, b'F' as u32);
+        assert!(mcu
+            .events
+            .as_slice()
+            .iter()
+            .any(|e| e.kind == EventKind::UartTx && e.value == b'F' as u32));
+
+        // ADC1 @ 0x4001_2000 (SWSTART = bit 30, channel 0 = PA0)
+        mcu.periph.adc1.set_channel_mv(0, 1650);
+        mcu.bus_write32(0x4001_2034, 0);
+        mcu.bus_write32(0x4001_2008, (1 << 0) | (1 << 30)); // ADON | SWSTART
+        assert_ne!(mcu.bus_read32(0x4001_2000) & (1 << 1), 0); // EOC
+        let sample = mcu.bus_read32(0x4001_204C);
+        assert!(
+            (2040..=2055).contains(&sample),
+            "unexpected ADC sample: {sample}"
+        );
+
+        // SYSCFG @ 0x4001_3800 + EXTI @ 0x4001_3C00
+        mcu.bus_write32(0x4001_3808, 0x0000_0004); // EXTI0 -> PE0 (bank 4)
+        mcu.bus_write32(0x4001_3C00, 1); // IMR0
+        mcu.bus_write32(0x4001_3C08, 1); // RTSR0
+        mcu.set_pin_input(4 * 16, pulse_core::arch::PinLevel::High);
+        assert_ne!(mcu.bus_read32(0x4001_3C14) & 1, 0); // EXTI PR0
+        assert_ne!(mcu.periph.nvic.ispr[0] & (1 << 6), 0); // EXTI0 IRQ 6
+
+        // Wire v2 GPIO snapshot encodes 144 pins (18B levels + 18B dirs)
+        let frame = mcu.pack_frame_v2(0);
+        let dec = decode_wire_v2(&frame).unwrap();
+        let gpio_tlv = dec
+            .tlvs
+            .iter()
+            .find(|t| t.raw_type == TlvType::GpioSnapshot as u8)
+            .unwrap();
+        assert_eq!(
+            u16::from_le_bytes([gpio_tlv.payload[0], gpio_tlv.payload[1]]),
+            144
+        );
+        assert_eq!(
+            u16::from_le_bytes([gpio_tlv.payload[2], gpio_tlv.payload[3]]),
+            18
+        );
+        assert_eq!(gpio_tlv.payload.len(), 4 + 18 + 18);
+
+        // NVIC IRQ 81 (FPU_IRQn, word 2 bit 17) enters exception vector 97 (16 + 81)
+        let mut bin = vec![0xFFu8; 0x300];
+        bin[0..4].copy_from_slice(&0x2002_0000u32.to_le_bytes()); // MSP top of 128KB SRAM
+        bin[4..8].copy_from_slice(&0x0800_0201u32.to_le_bytes()); // Reset -> 0x0800_0200
+        bin[(16 + 81) * 4..(16 + 81) * 4 + 4].copy_from_slice(&0x0800_0241u32.to_le_bytes());
+        bin[0x200..0x202].copy_from_slice(&0xE7FEu16.to_le_bytes()); // B .
+                                                                     // ISR: MOVS R0, #81; B .
+        bin[0x240..0x242].copy_from_slice(&0x2051u16.to_le_bytes());
+        bin[0x242..0x244].copy_from_slice(&0xE7FEu16.to_le_bytes());
+        mcu.load_firmware(FirmwareImage::RawBin {
+            data: &bin,
+            base_addr: 0x0800_0000,
+        })
+        .unwrap();
+        mcu.bus_write32(0xE000_E108, 1 << (81 - 64)); // ISER2
+        mcu.bus_write32(0xE000_E208, 1 << (81 - 64)); // ISPR2
+        assert_eq!(mcu.run_cycles(20), RunStatus::BudgetReached);
+        assert_eq!(mcu.regs.reg(0), 81);
+        assert_eq!(mcu.regs.current_exception(), 16 + 81);
     }
 }

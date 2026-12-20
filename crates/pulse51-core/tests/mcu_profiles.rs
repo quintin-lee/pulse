@@ -22,6 +22,12 @@ fn registry_ids_are_unique_and_aliases_resolve() {
     assert_eq!(find_mcu_profile("8052").unwrap().id, "stc89c52rc");
     assert_eq!(find_mcu_profile("stc89c52").unwrap().id, "stc89c52rc");
     assert_eq!(find_mcu_profile("STC12C5A60S2").unwrap().id, "stc12c5a60s2");
+    assert_eq!(
+        find_mcu_profile("stm32f407zet6").unwrap().id,
+        "stm32f407zet6"
+    );
+    assert_eq!(find_mcu_profile("stm32f407").unwrap().id, "stm32f407zet6");
+    assert_eq!(find_mcu_profile("stm32f4").unwrap().id, "stm32f407zet6");
     assert_eq!(find_mcu_profile("mcs51").unwrap().id, "generic-8052");
     assert!(find_mcu_profile("unknown-mcu").is_none());
 

@@ -33,8 +33,8 @@ pub fn check_and_enter_exception(mcu: &mut ArmCmMcu) -> bool {
         }
     }
 
-    // NVIC 64 外部中断 (exc = 16 + irq)
-    for word in 0..2usize {
+    // NVIC 96 外部中断 (exc = 16 + irq)
+    for word in 0..3usize {
         let pending_enabled = mcu.periph.nvic.ispr[word] & mcu.periph.nvic.iser[word];
         if pending_enabled != 0 {
             for bit in 0..32u8 {
@@ -65,7 +65,7 @@ fn exception_priority(mcu: &ArmCmMcu, exc: u16) -> u8 {
         11 => ((mcu.periph.scb.shpr2 >> 24) & 0xF0) as u8,
         14 => ((mcu.periph.scb.shpr3 >> 16) & 0xF0) as u8,
         15 => ((mcu.periph.scb.shpr3 >> 24) & 0xF0) as u8,
-        16..=79 => mcu.periph.nvic.irq_priority((exc - 16) as u8),
+        16..=111 => mcu.periph.nvic.irq_priority((exc - 16) as u8),
         _ => 255,
     }
 }
@@ -75,7 +75,7 @@ pub fn enter_exception(mcu: &mut ArmCmMcu, exc: u16) {
     match exc {
         14 => mcu.periph.scb.icsr &= !(1 << 28),
         15 => mcu.periph.scb.icsr &= !(1 << 26),
-        16..=79 => {
+        16..=111 => {
             let irq = (exc - 16) as u8;
             mcu.periph.nvic.clear_pend(irq);
             mcu.periph.nvic.set_active(irq, true);
@@ -117,7 +117,7 @@ pub fn enter_exception(mcu: &mut ArmCmMcu, exc: u16) {
 
 fn return_from_exception(mcu: &mut ArmCmMcu, exc_return: u32) {
     let cur_exc = mcu.regs.current_exception();
-    if (16..=79).contains(&cur_exc) {
+    if (16..=111).contains(&cur_exc) {
         mcu.periph.nvic.set_active((cur_exc - 16) as u8, false);
     }
 

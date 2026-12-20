@@ -8,6 +8,7 @@ use pulse_core::i2c_bus::I2cSlaveBus;
 pub enum Stm32Variant {
     F0,
     F1,
+    F4,
 }
 
 /// SysTick (0xE000_E010..=0xE000_E01F)
@@ -101,8 +102,10 @@ impl SysTick {
         }
     }
 
-    pub fn read32(&mut self, off: u32, now: u64) -> u32 {
-        let _ = self.sync(now);
+    pub fn read32(&mut self, off: u32, now: u64, scb: &mut Scb) -> u32 {
+        if self.sync(now) {
+            scb.pend_systick();
+        }
         match off {
             0x00 => {
                 let v = self.csr;
@@ -116,8 +119,10 @@ impl SysTick {
         }
     }
 
-    pub fn write32(&mut self, off: u32, val: u32, now: u64) {
-        let _ = self.sync(now);
+    pub fn write32(&mut self, off: u32, val: u32, now: u64, scb: &mut Scb) {
+        if self.sync(now) {
+            scb.pend_systick();
+        }
         match off {
             0x00 => {
                 let prev_enable = (self.csr & 0x01) != 0;
@@ -137,22 +142,22 @@ impl SysTick {
     }
 }
 
-/// NVIC (最多 64 外部中断，IRQ 0..63 -> Exception 16..79，兼容 STM32F0/STM32F1)
+/// NVIC (最多 96 外部中断，IRQ 0..95 -> Exception 16..111，兼容 STM32F0/F1/F4)
 #[derive(Debug, Clone)]
 pub struct Nvic {
-    pub iser: [u32; 2],
-    pub ispr: [u32; 2],
-    pub iabr: [u32; 2],
-    pub ipr: [u32; 16],
+    pub iser: [u32; 3],
+    pub ispr: [u32; 3],
+    pub iabr: [u32; 3],
+    pub ipr: [u32; 24],
 }
 
 impl Nvic {
     pub fn new() -> Self {
         Self {
-            iser: [0; 2],
-            ispr: [0; 2],
-            iabr: [0; 2],
-            ipr: [0; 16],
+            iser: [0; 3],
+            ispr: [0; 3],
+            iabr: [0; 3],
+            ipr: [0; 24],
         }
     }
 
@@ -162,21 +167,21 @@ impl Nvic {
 
     #[inline(always)]
     pub fn pend(&mut self, irq: u8) {
-        if irq < 64 {
+        if irq < 96 {
             self.ispr[(irq >> 5) as usize] |= 1u32 << (irq & 31);
         }
     }
 
     #[inline(always)]
     pub fn clear_pend(&mut self, irq: u8) {
-        if irq < 64 {
+        if irq < 96 {
             self.ispr[(irq >> 5) as usize] &= !(1u32 << (irq & 31));
         }
     }
 
     #[inline(always)]
     pub fn set_active(&mut self, irq: u8, active: bool) {
-        if irq < 64 {
+        if irq < 96 {
             let word = (irq >> 5) as usize;
             let mask = 1u32 << (irq & 31);
             if active {
@@ -188,6 +193,9 @@ impl Nvic {
     }
 
     pub fn irq_priority(&self, irq: u8) -> u8 {
+        if irq >= 96 {
+            return 255;
+        }
         let reg = self.ipr[(irq >> 2) as usize];
         let shift = (irq & 3) * 8;
         ((reg >> shift) & 0xF0) as u8
@@ -195,23 +203,23 @@ impl Nvic {
 
     pub fn read32(&self, off: u32) -> u32 {
         match off {
-            0x000..=0x004 => self.iser[(off >> 2) as usize],
-            0x080..=0x084 => self.iser[((off - 0x080) >> 2) as usize],
-            0x100..=0x104 => self.ispr[((off - 0x100) >> 2) as usize],
-            0x180..=0x184 => self.ispr[((off - 0x180) >> 2) as usize],
-            0x200..=0x204 => self.iabr[((off - 0x200) >> 2) as usize],
-            0x300..=0x33C => self.ipr[((off - 0x300) >> 2) as usize],
+            0x000..=0x008 => self.iser[(off >> 2) as usize],
+            0x080..=0x088 => self.iser[((off - 0x080) >> 2) as usize],
+            0x100..=0x108 => self.ispr[((off - 0x100) >> 2) as usize],
+            0x180..=0x188 => self.ispr[((off - 0x180) >> 2) as usize],
+            0x200..=0x208 => self.iabr[((off - 0x200) >> 2) as usize],
+            0x300..=0x35C => self.ipr[((off - 0x300) >> 2) as usize],
             _ => 0,
         }
     }
 
     pub fn write32(&mut self, off: u32, val: u32) {
         match off {
-            0x000..=0x004 => self.iser[(off >> 2) as usize] |= val,
-            0x080..=0x084 => self.iser[((off - 0x080) >> 2) as usize] &= !val,
-            0x100..=0x104 => self.ispr[((off - 0x100) >> 2) as usize] |= val,
-            0x180..=0x184 => self.ispr[((off - 0x180) >> 2) as usize] &= !val,
-            0x300..=0x33C => {
+            0x000..=0x008 => self.iser[(off >> 2) as usize] |= val,
+            0x080..=0x088 => self.iser[((off - 0x080) >> 2) as usize] &= !val,
+            0x100..=0x108 => self.ispr[((off - 0x100) >> 2) as usize] |= val,
+            0x180..=0x188 => self.ispr[((off - 0x180) >> 2) as usize] &= !val,
+            0x300..=0x35C => {
                 let idx = ((off - 0x300) >> 2) as usize;
                 self.ipr[idx] = val & 0xF0F0_F0F0;
             }
@@ -226,10 +234,10 @@ impl Default for Nvic {
     }
 }
 
-/// System Control Block (0xE000_ED00)
+/// System Control Block (0xE000_ED00..=0xE000_ED8F)
 #[derive(Debug, Clone)]
 pub struct Scb {
-    pub is_m3: bool,
+    pub variant: Stm32Variant,
     pub cpuid: u32,
     pub icsr: u32,
     pub vtor: u32,
@@ -239,14 +247,20 @@ pub struct Scb {
     pub shpr1: u32,
     pub shpr2: u32,
     pub shpr3: u32,
+    pub cpacr: u32,
     pub sysreset_requested: bool,
 }
 
 impl Scb {
-    pub fn new(flash_base: u32, is_m3: bool) -> Self {
+    pub fn new(flash_base: u32, variant: Stm32Variant) -> Self {
+        let cpuid = match variant {
+            Stm32Variant::F0 => 0x410C_C200, // Cortex-M0 r0p0
+            Stm32Variant::F1 => 0x411F_C231, // Cortex-M3 r1p1
+            Stm32Variant::F4 => 0x410F_C241, // Cortex-M4 r0p1
+        };
         Self {
-            is_m3,
-            cpuid: if is_m3 { 0x411F_C231 } else { 0x410C_C200 },
+            variant,
+            cpuid,
             icsr: 0,
             vtor: flash_base,
             aircr: 0xFA05_0000,
@@ -255,12 +269,13 @@ impl Scb {
             shpr1: 0,
             shpr2: 0,
             shpr3: 0,
+            cpacr: 0,
             sysreset_requested: false,
         }
     }
 
     pub fn reset(&mut self, flash_base: u32) {
-        *self = Self::new(flash_base, self.is_m3);
+        *self = Self::new(flash_base, self.variant);
     }
 
     pub fn pend_systick(&mut self) {
@@ -282,6 +297,7 @@ impl Scb {
             0x18 => self.shpr1,
             0x1C => self.shpr2,
             0x20 => self.shpr3,
+            0x88 => self.cpacr,
             _ => 0,
         }
     }
@@ -315,20 +331,28 @@ impl Scb {
             0x18 => self.shpr1 = val,
             0x1C => self.shpr2 = val & 0xF000_0000,
             0x20 => self.shpr3 = val & 0xF0F0_0000,
+            0x88 => self.cpacr = val & 0x00F0_0000,
             _ => {}
         }
     }
 }
 
-/// STM32F0/F1 RCC (0x4002_1000)：自动置位就绪标志与时钟切换响应位
+/// STM32F0/F1 (0x4002_1000) & STM32F4 (0x4002_3800) RCC：自动置位就绪标志与时钟切换响应位
 #[derive(Debug, Clone)]
 pub struct Rcc {
+    pub variant: Stm32Variant,
     pub cr: u32,
+    pub pllcfgr: u32,
     pub cfgr: u32,
     pub cir: u32,
     pub apb2rstr: u32,
     pub apb1rstr: u32,
+    pub ahb1rstr: u32,
+    pub ahb2rstr: u32,
+    pub ahb3rstr: u32,
     pub ahbenr: u32,
+    pub ahb2enr: u32,
+    pub ahb3enr: u32,
     pub apb2enr: u32,
     pub apb1enr: u32,
     pub bdcr: u32,
@@ -340,14 +364,25 @@ pub struct Rcc {
 }
 
 impl Rcc {
-    pub fn new() -> Self {
+    pub fn new(variant: Stm32Variant) -> Self {
         Self {
+            variant,
             cr: 0x0000_0083, // HSION + HSIRDY
+            pllcfgr: 0x2400_3010,
             cfgr: 0,
             cir: 0,
             apb2rstr: 0,
             apb1rstr: 0,
-            ahbenr: 0x0000_0014,
+            ahb1rstr: 0,
+            ahb2rstr: 0,
+            ahb3rstr: 0,
+            ahbenr: if variant == Stm32Variant::F4 {
+                0x0010_0000 // CCMDATARAMEN
+            } else {
+                0x0000_0014
+            },
+            ahb2enr: 0,
+            ahb3enr: 0,
             apb2enr: 0,
             apb1enr: 0,
             bdcr: 0,
@@ -360,10 +395,31 @@ impl Rcc {
     }
 
     pub fn reset(&mut self) {
-        *self = Self::new();
+        *self = Self::new(self.variant);
     }
 
     pub fn read32(&self, off: u32) -> u32 {
+        if self.variant == Stm32Variant::F4 {
+            return match off {
+                0x00 => self.cr,
+                0x04 => self.pllcfgr,
+                0x08 => self.cfgr,
+                0x0C => self.cir,
+                0x10 => self.ahb1rstr,
+                0x14 => self.ahb2rstr,
+                0x18 => self.ahb3rstr,
+                0x20 => self.apb1rstr,
+                0x24 => self.apb2rstr,
+                0x30 => self.ahbenr,
+                0x34 => self.ahb2enr,
+                0x38 => self.ahb3enr,
+                0x40 => self.apb1enr,
+                0x44 => self.apb2enr,
+                0x70 => self.bdcr,
+                0x74 => self.csr,
+                _ => 0,
+            };
+        }
         match off {
             0x00 => self.cr,
             0x04 => self.cfgr,
@@ -383,27 +439,73 @@ impl Rcc {
         }
     }
 
-    pub fn write32(&mut self, off: u32, val: u32) {
-        match off {
-            0x00 => {
-                let mut cr = (self.cr & 0x0202_0002) | (val & !0x0202_0002);
-                if (val & (1 << 0)) != 0 {
-                    cr |= 1 << 1; // HSIRDY
-                } else {
-                    cr &= !(1 << 1);
-                }
-                if (val & (1 << 16)) != 0 {
-                    cr |= 1 << 17; // HSERDY
-                } else {
-                    cr &= !(1 << 17);
-                }
-                if (val & (1 << 24)) != 0 {
-                    cr |= 1 << 25; // PLLRDY
-                } else {
-                    cr &= !(1 << 25);
-                }
-                self.cr = cr;
+    fn write_cr(&mut self, val: u32, with_plli2s: bool) {
+        let rdy_mask = if with_plli2s {
+            0x0A02_0002
+        } else {
+            0x0202_0002
+        };
+        let mut cr = (self.cr & rdy_mask) | (val & !rdy_mask);
+        for (en, rdy) in [(0, 1), (16, 17), (24, 25)] {
+            if (val & (1 << en)) != 0 {
+                cr |= 1 << rdy;
+            } else {
+                cr &= !(1 << rdy);
             }
+        }
+        if with_plli2s {
+            if (val & (1 << 26)) != 0 {
+                cr |= 1 << 27;
+            } else {
+                cr &= !(1 << 27);
+            }
+        }
+        self.cr = cr;
+    }
+
+    pub fn write32(&mut self, off: u32, val: u32) {
+        if self.variant == Stm32Variant::F4 {
+            match off {
+                0x00 => self.write_cr(val, true),
+                0x04 => self.pllcfgr = val,
+                0x08 => {
+                    let sw = val & 0x03;
+                    self.cfgr = (val & !0x0C) | (sw << 2);
+                }
+                0x0C => self.cir = val,
+                0x10 => self.ahb1rstr = val,
+                0x14 => self.ahb2rstr = val,
+                0x18 => self.ahb3rstr = val,
+                0x20 => self.apb1rstr = val,
+                0x24 => self.apb2rstr = val,
+                0x30 => self.ahbenr = val,
+                0x34 => self.ahb2enr = val,
+                0x38 => self.ahb3enr = val,
+                0x40 => self.apb1enr = val,
+                0x44 => self.apb2enr = val,
+                0x70 => {
+                    let mut b = val;
+                    if (val & 1) != 0 {
+                        b |= 1 << 1;
+                    }
+                    self.bdcr = b;
+                }
+                0x74 => {
+                    let mut c = val & !0xFF00_0000;
+                    if (val & (1 << 24)) == 0 {
+                        c |= self.csr & 0xFE00_0000;
+                    }
+                    if (val & 1) != 0 {
+                        c |= 1 << 1;
+                    }
+                    self.csr = c;
+                }
+                _ => {}
+            }
+            return;
+        }
+        match off {
+            0x00 => self.write_cr(val, false),
             0x04 => {
                 let sw = val & 0x03;
                 self.cfgr = (val & !0x0C) | (sw << 2); // SWS mirrors SW
@@ -448,7 +550,7 @@ impl Rcc {
 
 impl Default for Rcc {
     fn default() -> Self {
-        Self::new()
+        Self::new(Stm32Variant::F0)
     }
 }
 
@@ -477,13 +579,19 @@ pub struct GpioBank {
 
 impl GpioBank {
     pub fn new(bank_idx: u8, variant: Stm32Variant) -> Self {
+        let (moder, pupdr) = match (variant, bank_idx) {
+            (Stm32Variant::F4, 0) => (0xA800_0000, 0x6400_0000),
+            (Stm32Variant::F4, 1) => (0x0000_0280, 0x0000_0100),
+            (Stm32Variant::F0, 0) => (0x2800_0000, 0x2400_0000),
+            _ => (0, 0),
+        };
         Self {
             bank_idx,
             variant,
-            moder: if bank_idx == 0 { 0x2800_0000 } else { 0 },
+            moder,
             otyper: 0,
             ospeedr: 0,
-            pupdr: if bank_idx == 0 { 0x2400_0000 } else { 0 },
+            pupdr,
             afrl: 0,
             afrh: 0,
             crl: 0x4444_4444,
@@ -517,7 +625,7 @@ impl GpioBank {
         let mut mask = 0u16;
         for bit in 0..16 {
             let is_out = match self.variant {
-                Stm32Variant::F0 => {
+                Stm32Variant::F0 | Stm32Variant::F4 => {
                     let mode = (self.moder >> (bit * 2)) & 0x03;
                     mode == 1 || mode == 2
                 }
@@ -539,7 +647,7 @@ impl GpioBank {
             let ext_high = (self.external_val & bit_mask) != 0;
 
             let level = match self.variant {
-                Stm32Variant::F0 => {
+                Stm32Variant::F0 | Stm32Variant::F4 => {
                     let mode = (self.moder >> (bit * 2)) & 0x03;
                     let pupd = (self.pupdr >> (bit * 2)) & 0x03;
                     match mode {
@@ -654,7 +762,7 @@ impl GpioBank {
 
     pub fn read32(&self, off: u32) -> u32 {
         match self.variant {
-            Stm32Variant::F0 => match off {
+            Stm32Variant::F0 | Stm32Variant::F4 => match off {
                 0x00 => self.moder,
                 0x04 => self.otyper,
                 0x08 => self.ospeedr,
@@ -683,7 +791,7 @@ impl GpioBank {
 
     pub fn write32(&mut self, off: u32, val: u32, events: &mut EventV2Buffer, cycle_offset: u32) {
         match self.variant {
-            Stm32Variant::F0 => match off {
+            Stm32Variant::F0 | Stm32Variant::F4 => match off {
                 0x00 => self.moder = val,
                 0x04 => self.otyper = val & 0xFFFF,
                 0x08 => self.ospeedr = val,
@@ -697,7 +805,7 @@ impl GpioBank {
                 0x1C => self.lckr = val,
                 0x20 => self.afrl = val,
                 0x24 => self.afrh = val,
-                0x28 => self.odr &= !(val & 0xFFFF),
+                0x28 if self.variant == Stm32Variant::F0 => self.odr &= !(val & 0xFFFF),
                 _ => {}
             },
             Stm32Variant::F1 => match off {
@@ -806,7 +914,7 @@ impl Usart {
                 0x24 => rx_front,
                 _ => 0,
             },
-            Stm32Variant::F1 => match off {
+            Stm32Variant::F1 | Stm32Variant::F4 => match off {
                 0x00 => self.isr & 0x3FF,
                 0x04 => rx_front,
                 0x08 => self.brr,
@@ -830,7 +938,7 @@ impl Usart {
                 0x24 => self.pop_rx(),
                 _ => 0,
             },
-            Stm32Variant::F1 => match off {
+            Stm32Variant::F1 | Stm32Variant::F4 => match off {
                 0x00 => self.isr & 0x3FF, // SR
                 0x04 => self.pop_rx(),    // DR
                 0x08 => self.brr,
@@ -874,7 +982,7 @@ impl Usart {
                 0x28 => self.push_tx(val, nvic, events, cycle_offset),
                 _ => {}
             },
-            Stm32Variant::F1 => match off {
+            Stm32Variant::F1 | Stm32Variant::F4 => match off {
                 0x00 => {
                     // SR: rc_w0 on TC (bit6) / RXNE (bit5)
                     self.isr = (self.isr & !0x60) | (self.isr & val & 0x60);
@@ -1143,11 +1251,13 @@ impl I2c1 {
                 (1 << 0) | (1 << 1) | (1 << 6) | rxne
             }
             (Stm32Variant::F0, 0x24) => self.rx_fifo.front().copied().unwrap_or(0) as u32,
-            (Stm32Variant::F1, 0x00) => self.cr1,
-            (Stm32Variant::F1, 0x04) => self.cr2,
-            (Stm32Variant::F1, 0x10) => self.rx_fifo.front().copied().unwrap_or(0) as u32,
+            (Stm32Variant::F1 | Stm32Variant::F4, 0x00) => self.cr1,
+            (Stm32Variant::F1 | Stm32Variant::F4, 0x04) => self.cr2,
+            (Stm32Variant::F1 | Stm32Variant::F4, 0x10) => {
+                self.rx_fifo.front().copied().unwrap_or(0) as u32
+            }
             // SB (0) | ADDR (1) | BTF (2) | RXNE (6) | TXE (7)
-            (Stm32Variant::F1, 0x14) => {
+            (Stm32Variant::F1 | Stm32Variant::F4, 0x14) => {
                 let rxne = if !self.rx_fifo.is_empty() || self.read_mode {
                     1 << 6
                 } else {
@@ -1155,14 +1265,14 @@ impl I2c1 {
                 };
                 0x87 | rxne
             }
-            (Stm32Variant::F1, 0x18) => 0x03, // MSL | BUSY
+            (Stm32Variant::F1 | Stm32Variant::F4, 0x18) => 0x03, // MSL | BUSY
             _ => 0,
         }
     }
 
     pub fn read32(&mut self, off: u32) -> u32 {
         match (self.variant, off) {
-            (Stm32Variant::F0, 0x24) | (Stm32Variant::F1, 0x10) => {
+            (Stm32Variant::F0, 0x24) | (Stm32Variant::F1 | Stm32Variant::F4, 0x10) => {
                 if let Some(b) = self.rx_fifo.pop_front() {
                     b as u32
                 } else if self.read_mode {
@@ -1220,7 +1330,7 @@ impl I2c1 {
                     (b as u32) | mark,
                 );
             }
-            (Stm32Variant::F1, 0x00) => {
+            (Stm32Variant::F1 | Stm32Variant::F4, 0x00) => {
                 self.cr1 = val;
                 if (val & (1 << 8)) != 0 {
                     self.last_dr_byte = None;
@@ -1232,8 +1342,8 @@ impl I2c1 {
                     self.read_mode = false;
                 }
             }
-            (Stm32Variant::F1, 0x04) => self.cr2 = val,
-            (Stm32Variant::F1, 0x10) => {
+            (Stm32Variant::F1 | Stm32Variant::F4, 0x04) => self.cr2 = val,
+            (Stm32Variant::F1 | Stm32Variant::F4, 0x10) => {
                 let b = (val & 0xFF) as u8;
                 // F1 在写 DR 地址帧时先捕获 7-bit 目标地址与读写方向，后续字节收发走从机总线并推送 I2cTx
                 if self.last_dr_byte.is_none() && (self.cr1 & (1 << 8)) != 0 {
@@ -1307,7 +1417,7 @@ impl Exti {
 
     fn pend_line_irq(&self, line: u8, nvic: &mut Nvic) {
         match self.variant {
-            Stm32Variant::F1 => match line {
+            Stm32Variant::F1 | Stm32Variant::F4 => match line {
                 0..=4 => nvic.pend(6 + line),
                 5..=9 => nvic.pend(23),
                 10..=15 => nvic.pend(40),
@@ -1446,7 +1556,7 @@ impl Adc1 {
 
     pub fn peek32(&self, off: u32) -> u32 {
         match self.variant {
-            Stm32Variant::F1 => match off {
+            Stm32Variant::F1 | Stm32Variant::F4 => match off {
                 0x00 => self.sr,
                 0x04 => self.cr1,
                 0x08 => self.cr2,
@@ -1473,7 +1583,7 @@ impl Adc1 {
 
     pub fn read32(&mut self, off: u32) -> u32 {
         match self.variant {
-            Stm32Variant::F1 => match off {
+            Stm32Variant::F1 | Stm32Variant::F4 => match off {
                 0x00 => self.sr,
                 0x04 => self.cr1,
                 0x08 => self.cr2,
@@ -1506,21 +1616,31 @@ impl Adc1 {
 
     pub fn write32(&mut self, off: u32, val: u32, nvic: &mut Nvic) {
         match self.variant {
-            Stm32Variant::F1 => match off {
+            Stm32Variant::F1 | Stm32Variant::F4 => match off {
                 0x00 => self.sr &= val,
                 0x04 => self.cr1 = val,
                 0x08 => {
                     let prev_adon = (self.cr2 & 1) != 0;
+                    let swstart_bit = if self.variant == Stm32Variant::F4 {
+                        1 << 30
+                    } else {
+                        1 << 22
+                    };
                     // 立即完成 CAL / RSTCAL 校准，防止 HAL 轮询死等
-                    self.cr2 = val & !((1 << 2) | (1 << 3) | (1 << 22));
+                    self.cr2 = val & !((1 << 2) | (1 << 3) | swstart_bit);
                     let adon = (val & 1) != 0;
-                    let swstart = (val & (1 << 22)) != 0;
-                    if adon && (swstart || prev_adon) {
+                    let swstart = (val & swstart_bit) != 0;
+                    let trigger = if self.variant == Stm32Variant::F4 {
+                        adon && swstart
+                    } else {
+                        adon && (swstart || prev_adon)
+                    };
+                    if trigger {
                         let ch = (self.sqr3 & 0x1F) as usize;
                         self.dr = self.sample_channel(ch);
                         self.sr |= (1 << 1) | (1 << 4); // EOC | STRT
                         if (self.cr1 & (1 << 5)) != 0 {
-                            nvic.pend(18); // ADC1_2
+                            nvic.pend(18); // ADC1_2 / ADC
                         }
                     }
                 }
@@ -1866,7 +1986,7 @@ impl Dma1 {
         self.isr |= 0x07u32 << (ch * 4);
         if (self.channels[ch].ccr & (1 << 1)) != 0 {
             let irq = match self.variant {
-                Stm32Variant::F1 => 11 + ch as u8,
+                Stm32Variant::F1 | Stm32Variant::F4 => 11 + ch as u8,
                 Stm32Variant::F0 => match ch {
                     0 => 9,
                     1 | 2 => 10,
@@ -1878,7 +1998,7 @@ impl Dma1 {
     }
 }
 
-/// STM32F0 / STM32F1 统一外设总成
+/// STM32F0 / STM32F1 / STM32F4 统一外设总成
 #[derive(Debug, Clone)]
 pub struct Stm32Peripherals {
     pub variant: Stm32Variant,
@@ -1889,7 +2009,7 @@ pub struct Stm32Peripherals {
     pub flash_acr: u32,
     pub afio_regs: [u32; 8],
     pub exti: Exti,
-    pub gpio: [GpioBank; 3],
+    pub gpio: Vec<GpioBank>,
     pub usart: [Usart; 2],
     pub tim: [BasicTimer; 2],
     pub i2c1: I2c1,
@@ -1903,32 +2023,30 @@ pub type Stm32F0Peripherals = Stm32Peripherals;
 
 impl Stm32Peripherals {
     pub fn new(clock_hz: u32, flash_base: u32, variant: Stm32Variant) -> Self {
-        let is_f1 = variant == Stm32Variant::F1;
-        let (u1_irq, u2_irq, t2_irq, t3_irq, spi1_irq) = if is_f1 {
+        let is_f1_or_f4 = matches!(variant, Stm32Variant::F1 | Stm32Variant::F4);
+        let (u1_irq, u2_irq, t2_irq, t3_irq, spi1_irq) = if is_f1_or_f4 {
             (37, 38, 28, 29, 35)
         } else {
             (27, 28, 15, 16, 25)
         };
+        let gpio_count = if variant == Stm32Variant::F4 { 9 } else { 3 };
+        let gpio = (0..gpio_count).map(|i| GpioBank::new(i, variant)).collect();
         Self {
             variant,
             systick: SysTick::new(clock_hz),
             nvic: Nvic::new(),
-            scb: Scb::new(flash_base, is_f1),
-            rcc: Rcc::new(),
+            scb: Scb::new(flash_base, variant),
+            rcc: Rcc::new(variant),
             flash_acr: 0,
             afio_regs: [0; 8],
             exti: Exti::new(variant),
-            gpio: [
-                GpioBank::new(0, variant),
-                GpioBank::new(1, variant),
-                GpioBank::new(2, variant),
-            ],
+            gpio,
             usart: [
                 Usart::new(0, u1_irq, variant),
                 Usart::new(1, u2_irq, variant),
             ],
             tim: [
-                BasicTimer::new(2, t2_irq, !is_f1),
+                BasicTimer::new(2, t2_irq, variant != Stm32Variant::F1),
                 BasicTimer::new(3, t3_irq, false),
             ],
             i2c1: I2c1::new(variant),
@@ -2013,10 +2131,39 @@ impl Stm32Peripherals {
 
     /// 无副作用只读访问外设寄存器（供调试器 / SVD 视图 / GDB 内存读取使用）
     pub fn peek32(&self, addr: u32) -> u32 {
+        if self.variant == Stm32Variant::F4 {
+            return match addr {
+                0xE000_E010..=0xE000_E01F => self.systick.peek32(addr - 0xE000_E010),
+                0xE000_E100..=0xE000_E4FF => self.nvic.read32(addr - 0xE000_E100),
+                0xE000_ED00..=0xE000_ED8F => self.scb.read32(addr - 0xE000_ED00),
+                0x4002_0000..=0x4002_23FF => {
+                    let bank = ((addr - 0x4002_0000) / 0x400) as usize;
+                    let off = (addr - 0x4002_0000) % 0x400;
+                    if bank < self.gpio.len() && off <= 0xFF {
+                        self.gpio[bank].read32(off)
+                    } else {
+                        0
+                    }
+                }
+                0x4002_3800..=0x4002_38FF => self.rcc.read32(addr - 0x4002_3800),
+                0x4002_3C00 => self.flash_acr,
+                0x4000_0000..=0x4000_00FF => self.tim[0].peek32(addr - 0x4000_0000),
+                0x4000_0400..=0x4000_04FF => self.tim[1].peek32(addr - 0x4000_0400),
+                0x4000_3000..=0x4000_300F => self.iwdg.peek32(addr - 0x4000_3000),
+                0x4000_4400..=0x4000_44FF => self.usart[1].peek32(addr - 0x4000_4400),
+                0x4000_5400..=0x4000_54FF => self.i2c1.peek32(addr - 0x4000_5400),
+                0x4001_1000..=0x4001_10FF => self.usart[0].peek32(addr - 0x4001_1000),
+                0x4001_2000..=0x4001_20FF => self.adc1.peek32(addr - 0x4001_2000),
+                0x4001_3000..=0x4001_30FF => self.spi1.peek32(addr - 0x4001_3000),
+                0x4001_3800..=0x4001_381C => self.afio_regs[((addr - 0x4001_3800) >> 2) as usize],
+                0x4001_3C00..=0x4001_3C1C => self.exti.read32(addr - 0x4001_3C00),
+                _ => 0,
+            };
+        }
         match addr {
             0xE000_E010..=0xE000_E01F => self.systick.peek32(addr - 0xE000_E010),
             0xE000_E100..=0xE000_E4FF => self.nvic.read32(addr - 0xE000_E100),
-            0xE000_ED00..=0xE000_ED3F => self.scb.read32(addr - 0xE000_ED00),
+            0xE000_ED00..=0xE000_ED8F => self.scb.read32(addr - 0xE000_ED00),
             0x4002_0000..=0x4002_00FF => self.dma1.peek32(addr - 0x4002_0000),
             0x4002_1000..=0x4002_10FF => self.rcc.read32(addr - 0x4002_1000),
             0x4002_2000 => self.flash_acr,
@@ -2053,10 +2200,47 @@ impl Stm32Peripherals {
     }
 
     pub fn read32(&mut self, addr: u32, now: u64) -> u32 {
+        if self.variant == Stm32Variant::F4 {
+            return match addr {
+                0xE000_E010..=0xE000_E01F => {
+                    self.systick.read32(addr - 0xE000_E010, now, &mut self.scb)
+                }
+                0xE000_E100..=0xE000_E4FF => self.nvic.read32(addr - 0xE000_E100),
+                0xE000_ED00..=0xE000_ED8F => self.scb.read32(addr - 0xE000_ED00),
+                0x4002_0000..=0x4002_23FF => {
+                    let bank = ((addr - 0x4002_0000) / 0x400) as usize;
+                    let off = (addr - 0x4002_0000) % 0x400;
+                    if bank < self.gpio.len() && off <= 0xFF {
+                        self.gpio[bank].read32(off)
+                    } else {
+                        0
+                    }
+                }
+                0x4002_3800..=0x4002_38FF => self.rcc.read32(addr - 0x4002_3800),
+                0x4002_3C00 => self.flash_acr,
+                0x4000_0000..=0x4000_00FF => {
+                    self.tim[0].read32(addr - 0x4000_0000, now, &mut self.nvic)
+                }
+                0x4000_0400..=0x4000_04FF => {
+                    self.tim[1].read32(addr - 0x4000_0400, now, &mut self.nvic)
+                }
+                0x4000_3000..=0x4000_300F => self.iwdg.read32(addr - 0x4000_3000),
+                0x4000_4400..=0x4000_44FF => self.usart[1].read32(addr - 0x4000_4400),
+                0x4000_5400..=0x4000_54FF => self.i2c1.read32(addr - 0x4000_5400),
+                0x4001_1000..=0x4001_10FF => self.usart[0].read32(addr - 0x4001_1000),
+                0x4001_2000..=0x4001_20FF => self.adc1.read32(addr - 0x4001_2000),
+                0x4001_3000..=0x4001_30FF => self.spi1.read32(addr - 0x4001_3000),
+                0x4001_3800..=0x4001_381C => self.afio_regs[((addr - 0x4001_3800) >> 2) as usize],
+                0x4001_3C00..=0x4001_3C1C => self.exti.read32(addr - 0x4001_3C00),
+                _ => 0,
+            };
+        }
         match addr {
-            0xE000_E010..=0xE000_E01F => self.systick.read32(addr - 0xE000_E010, now),
+            0xE000_E010..=0xE000_E01F => {
+                self.systick.read32(addr - 0xE000_E010, now, &mut self.scb)
+            }
             0xE000_E100..=0xE000_E4FF => self.nvic.read32(addr - 0xE000_E100),
-            0xE000_ED00..=0xE000_ED3F => self.scb.read32(addr - 0xE000_ED00),
+            0xE000_ED00..=0xE000_ED8F => self.scb.read32(addr - 0xE000_ED00),
             0x4002_0000..=0x4002_00FF => self.dma1.read32(addr - 0x4002_0000),
             0x4002_1000..=0x4002_10FF => self.rcc.read32(addr - 0x4002_1000),
             0x4002_2000 => self.flash_acr,
@@ -2107,10 +2291,85 @@ impl Stm32Peripherals {
         events: &mut EventV2Buffer,
         cycle_offset: u32,
     ) {
+        if self.variant == Stm32Variant::F4 {
+            match addr {
+                0xE000_E010..=0xE000_E01F => {
+                    self.systick
+                        .write32(addr - 0xE000_E010, val, now, &mut self.scb)
+                }
+                0xE000_E100..=0xE000_E4FF => self.nvic.write32(addr - 0xE000_E100, val),
+                0xE000_ED00..=0xE000_ED8F => self.scb.write32(addr - 0xE000_ED00, val),
+                0x4002_0000..=0x4002_23FF => {
+                    let bank = ((addr - 0x4002_0000) / 0x400) as usize;
+                    let off = (addr - 0x4002_0000) % 0x400;
+                    if bank < self.gpio.len() && off <= 0xFF {
+                        self.gpio[bank].write32(off, val, events, cycle_offset);
+                    }
+                }
+                0x4002_3800..=0x4002_38FF => self.rcc.write32(addr - 0x4002_3800, val),
+                0x4002_3C00 => self.flash_acr = val,
+                0x4000_0000..=0x4000_00FF => self.tim[0].write32(
+                    addr - 0x4000_0000,
+                    val,
+                    now,
+                    &mut self.nvic,
+                    events,
+                    cycle_offset,
+                ),
+                0x4000_0400..=0x4000_04FF => self.tim[1].write32(
+                    addr - 0x4000_0400,
+                    val,
+                    now,
+                    &mut self.nvic,
+                    events,
+                    cycle_offset,
+                ),
+                0x4000_3000..=0x4000_300F => self.iwdg.write32(addr - 0x4000_3000, val, now),
+                0x4000_4400..=0x4000_44FF => self.usart[1].write32(
+                    addr - 0x4000_4400,
+                    val,
+                    &mut self.nvic,
+                    events,
+                    cycle_offset,
+                ),
+                0x4000_5400..=0x4000_54FF => {
+                    self.i2c1
+                        .write32(addr - 0x4000_5400, val, events, cycle_offset)
+                }
+                0x4001_1000..=0x4001_10FF => self.usart[0].write32(
+                    addr - 0x4001_1000,
+                    val,
+                    &mut self.nvic,
+                    events,
+                    cycle_offset,
+                ),
+                0x4001_2000..=0x4001_20FF => {
+                    self.adc1.write32(addr - 0x4001_2000, val, &mut self.nvic)
+                }
+                0x4001_3000..=0x4001_30FF => self.spi1.write32(
+                    addr - 0x4001_3000,
+                    val,
+                    &mut self.nvic,
+                    events,
+                    cycle_offset,
+                ),
+                0x4001_3800..=0x4001_381C => {
+                    self.afio_regs[((addr - 0x4001_3800) >> 2) as usize] = val;
+                }
+                0x4001_3C00..=0x4001_3C1C => {
+                    self.exti.write32(addr - 0x4001_3C00, val, &mut self.nvic);
+                }
+                _ => {}
+            }
+            return;
+        }
         match addr {
-            0xE000_E010..=0xE000_E01F => self.systick.write32(addr - 0xE000_E010, val, now),
+            0xE000_E010..=0xE000_E01F => {
+                self.systick
+                    .write32(addr - 0xE000_E010, val, now, &mut self.scb)
+            }
             0xE000_E100..=0xE000_E4FF => self.nvic.write32(addr - 0xE000_E100, val),
-            0xE000_ED00..=0xE000_ED3F => self.scb.write32(addr - 0xE000_ED00, val),
+            0xE000_ED00..=0xE000_ED8F => self.scb.write32(addr - 0xE000_ED00, val),
             0x4002_0000..=0x4002_00FF => self.dma1.write32(addr - 0x4002_0000, val),
             0x4002_1000..=0x4002_10FF => self.rcc.write32(addr - 0x4002_1000, val),
             0x4002_2000 => self.flash_acr = val,

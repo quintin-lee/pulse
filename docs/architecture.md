@@ -199,7 +199,7 @@ budget = dtMs × clockHz / 12   (8051 每条指令最少 12 个时钟周期)
 ```
 pulse-core (零第三方依赖: McuCore / SimSession / Wire v2 / EventScheduler)
   ├── pulse-mcs51 (8051/STC89/AT89/STC12，零外部依赖)
-  ├── pulse-arm-cm (STM32F030 Cortex-M0 & STM32F103C8T6 Cortex-M3，零外部依赖)
+  ├── pulse-arm-cm (STM32F030 Cortex-M0、STM32F103C8T6 Cortex-M3 & STM32F407ZET6 Cortex-M4，零外部依赖)
   ├── pulse-riscv (ESP32-C3 RV32IMC + 最小 HAL 外设，零外部依赖)
   ├── pulse-debug (ELF32 + DWARF .debug_line + .symtab，零外部依赖)
   ├── pulse-qemu-bridge (桌面端 Espressif QEMU QMP/GDB/UART/OpenETH+SLiRP 桥接)

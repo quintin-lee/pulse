@@ -1,5 +1,5 @@
 export type Mcs51PortName = "P0" | "P1" | "P2" | "P3";
-export type Stm32PortName = "PA" | "PB" | "PC" | "PD" | "PE";
+export type Stm32PortName = "PA" | "PB" | "PC" | "PD" | "PE" | "PF" | "PG" | "PH" | "PI";
 export type PortName = Mcs51PortName | Stm32PortName;
 
 export type Mcs51PinName = `${Mcs51PortName}.${0 | 1 | 2 | 3 | 4 | 5 | 6 | 7}`;
@@ -261,9 +261,9 @@ export function namedDevicePins(dev: DeviceConfig): Array<[string, PinName]> {
 export function parsePort(name: string): number {
   const m51 = /^P([0-3])$/.exec(name);
   if (m51) return Number(m51[1]);
-  const mArm = /^P([A-E])$/.exec(name);
+  const mArm = /^P([A-I])$/.exec(name);
   if (mArm) return mArm[1].charCodeAt(0) - 65;
-  throw new Error(`无效端口名: ${name}（应为 P0..P3 或 PA..PE）`);
+  throw new Error(`无效端口名: ${name}（应为 P0..P3 或 PA..PI）`);
 }
 
 export function parsePin(name: string): ParsedPin {
@@ -280,7 +280,7 @@ export function parsePin(name: string): ParsedPin {
       canonical: `P${port}.${bit}`,
     };
   }
-  const mStm = /^P([A-E])(1[0-5]|[0-9])$/.exec(name);
+  const mStm = /^P([A-I])(1[0-5]|[0-9])$/.exec(name);
   if (mStm) {
     const bank = mStm[1].charCodeAt(0) - 65;
     const bit = Number(mStm[2]);
@@ -306,7 +306,7 @@ export function parsePin(name: string): ParsedPin {
       canonical: `GPIO${gpio}`,
     };
   }
-  throw new Error(`无效引脚名: ${name}（支持 P0.0..P3.7、PA0..PE15、GPIO0..GPIO48）`);
+  throw new Error(`无效引脚名: ${name}（支持 P0.0..P3.7、PA0..PI15、GPIO0..GPIO48）`);
 }
 
 export const parseUniversalPin = parsePin;

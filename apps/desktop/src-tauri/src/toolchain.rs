@@ -384,10 +384,10 @@ fn compile_with_arm_gcc(c_path: &str, profile: &McuProfile) -> Result<CompiledAr
     std::fs::write(&startup_path, generate_arm_startup_c())
         .map_err(|e| format!("写入启动文件失败: {e}"))?;
 
-    let mcpu = if profile.family == "STM32F1" {
-        "cortex-m3"
-    } else {
-        "cortex-m0"
+    let mcpu = match profile.family {
+        "STM32F4" => "cortex-m4",
+        "STM32F1" => "cortex-m3",
+        _ => "cortex-m0",
     };
 
     let mut cmd = std::process::Command::new("arm-none-eabi-gcc");

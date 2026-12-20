@@ -54,17 +54,25 @@ describe("svdCatalog", () => {
     expect(formatFieldValue(0x2a, 16)).toBe("0x002A");
   });
 
-  it("validates register alignment and field bounds across STM32F0, STM32F1, and ESP32-C3", () => {
+  it("validates register alignment and field bounds across STM32F0, STM32F1, STM32F4, and ESP32-C3", () => {
     expect(getPeripheralGroupsForProfile(stubProfile("mcs51", "8052"))).toEqual([]);
 
     for (const prof of [
       stubProfile("arm-cm", "STM32F0"),
       stubProfile("arm-cm", "STM32F1"),
+      stubProfile("arm-cm", "STM32F4"),
       stubProfile("riscv32", "ESP32-C3"),
     ]) {
       const groups = getPeripheralGroupsForProfile(prof);
       expect(groups.length).toBeGreaterThanOrEqual(5);
-      if (prof.arch === "arm-cm") {
+      if (prof.arch === "arm-cm" && prof.family === "STM32F4") {
+        expect(groups.some((g) => g.id === "rcc_f4" && g.baseAddr === 0x4002_3800)).toBe(true);
+        expect(groups.some((g) => g.id === "syscfg_f4" && g.baseAddr === 0x4001_3800)).toBe(true);
+        expect(groups.some((g) => g.id === "exti_f4" && g.baseAddr === 0x4001_3c00)).toBe(true);
+        expect(groups.some((g) => g.id === "usart1_f4" && g.baseAddr === 0x4001_1000)).toBe(true);
+        expect(groups.some((g) => g.id === "adc1_f4" && g.baseAddr === 0x4001_2000)).toBe(true);
+        expect(groups.some((g) => g.id === "dma1")).toBe(false);
+      } else if (prof.arch === "arm-cm") {
         expect(groups.some((g) => g.id === "dma1")).toBe(true);
         expect(groups.some((g) => g.id === "iwdg")).toBe(true);
       } else if (prof.arch === "riscv32") {

@@ -232,7 +232,7 @@ cd tests/firmware && sdcc -mmcs51 --debug --model-small -o /tmp/bd/ blink_debug.
 
 ### 7.2 32 位外设寄存器语义视图 (SVD)
 
-`apps/web/src/backend/svdCatalog.ts` 与 `PeripheralSvdPanel.tsx` 为 STM32F0 / STM32F1 与 ESP32-C3 提供按位域拆解的外设寄存器面板：
+`apps/web/src/backend/svdCatalog.ts` 与 `PeripheralSvdPanel.tsx` 为 STM32F0 / STM32F1 / STM32F4 与 ESP32-C3 提供按位域拆解的外设寄存器面板：
 
 - 通过 `readMemory(space=2, addr, 4)` 无副作用读取内核 `peek32()` 镜像（不会清除 `ADC1.SR.EOC`、`SPI1.SR.RXNE`、`SysTick.CSR.COUNTFLAG` 或弹出 UART/I2C RX FIFO）。
 - 仅在暂停态、切换外设分组或手动点击“刷新”时拉取寄存器，保持 60Hz 运行态零额外 IPC 压力。

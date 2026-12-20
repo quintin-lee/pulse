@@ -17,11 +17,14 @@ use crate::profiles::PROFILE_STM32F030;
 use crate::regs::{ArmRegs, XPSR_T};
 use crate::thumb::{check_and_enter_exception, step_thumb};
 
+const CCM_BASE: u32 = 0x1000_0000;
+
 pub struct ArmCmMcu {
     pub profile: &'static McuProfile,
     pub regs: ArmRegs,
     pub flash: Vec<u8>,
     pub sram: Vec<u8>,
+    pub ccm: Vec<u8>,
     pub periph: Stm32Peripherals,
     pub total_cycles: u64,
     pub frame_start_cycle: u64,
@@ -43,16 +46,22 @@ impl ArmCmMcu {
     }
 
     pub fn with_profile(profile: &'static McuProfile) -> Self {
-        let variant = if profile.family == "STM32F1" {
-            Stm32Variant::F1
+        let variant = match profile.family {
+            "STM32F4" => Stm32Variant::F4,
+            "STM32F1" => Stm32Variant::F1,
+            _ => Stm32Variant::F0,
+        };
+        let ccm_size = if variant == Stm32Variant::F4 {
+            profile.xram_size
         } else {
-            Stm32Variant::F0
+            0
         };
         let mut mcu = Self {
             profile,
             regs: ArmRegs::new(),
             flash: vec![0xFF; profile.rom_size],
             sram: vec![0; profile.iram_size],
+            ccm: vec![0; ccm_size],
             periph: Stm32Peripherals::new(profile.default_clock_hz, profile.flash_base, variant),
             total_cycles: 0,
             frame_start_cycle: 0,
@@ -78,6 +87,7 @@ impl ArmCmMcu {
 
     pub fn reset(&mut self) {
         self.sram.fill(0);
+        self.ccm.fill(0);
         self.periph.reset(self.clock_hz, self.profile.flash_base);
         self.total_cycles = 0;
         self.frame_start_cycle = 0;
@@ -137,6 +147,12 @@ impl ArmCmMcu {
         if addr < (self.flash.len() as u32) {
             return self.flash[addr as usize];
         }
+        if !self.ccm.is_empty()
+            && addr >= CCM_BASE
+            && addr < CCM_BASE.saturating_add(self.ccm.len() as u32)
+        {
+            return self.ccm[(addr - CCM_BASE) as usize];
+        }
         let r_start = self.profile.ram_base;
         let r_end = r_start.saturating_add(self.sram.len() as u32);
         if addr >= r_start && addr < r_end {
@@ -179,6 +195,18 @@ impl ArmCmMcu {
                 self.flash[i + 3],
             ]);
         }
+        if !self.ccm.is_empty()
+            && aligned >= CCM_BASE
+            && aligned.saturating_add(3) < CCM_BASE.saturating_add(self.ccm.len() as u32)
+        {
+            let i = (aligned - CCM_BASE) as usize;
+            return u32::from_le_bytes([
+                self.ccm[i],
+                self.ccm[i + 1],
+                self.ccm[i + 2],
+                self.ccm[i + 3],
+            ]);
+        }
         let r_start = self.profile.ram_base;
         let r_end = r_start.saturating_add(self.sram.len() as u32);
         if aligned >= r_start && aligned.saturating_add(3) < r_end {
@@ -206,6 +234,12 @@ impl ArmCmMcu {
         if addr < self.flash.len() as u32 {
             return self.flash[addr as usize];
         }
+        if !self.ccm.is_empty()
+            && addr >= CCM_BASE
+            && addr < CCM_BASE.saturating_add(self.ccm.len() as u32)
+        {
+            return self.ccm[(addr - CCM_BASE) as usize];
+        }
         let r_start = self.profile.ram_base;
         let r_end = r_start.saturating_add(self.sram.len() as u32);
         if addr >= r_start && addr < r_end {
@@ -225,6 +259,13 @@ impl ArmCmMcu {
 
     pub fn bus_write8(&mut self, addr: u32, val: u8) {
         self.check_watchpoint(addr, 1, true);
+        if !self.ccm.is_empty()
+            && addr >= CCM_BASE
+            && addr < CCM_BASE.saturating_add(self.ccm.len() as u32)
+        {
+            self.ccm[(addr - CCM_BASE) as usize] = val;
+            return;
+        }
         let r_start = self.profile.ram_base;
         let r_end = r_start.saturating_add(self.sram.len() as u32);
         if addr >= r_start && addr < r_end {
@@ -246,6 +287,16 @@ impl ArmCmMcu {
     pub fn bus_write16(&mut self, addr: u32, val: u16) {
         let a = addr & !1;
         self.check_watchpoint(a, 2, true);
+        if !self.ccm.is_empty()
+            && a >= CCM_BASE
+            && a.saturating_add(1) < CCM_BASE.saturating_add(self.ccm.len() as u32)
+        {
+            let i = (a - CCM_BASE) as usize;
+            let b = val.to_le_bytes();
+            self.ccm[i] = b[0];
+            self.ccm[i + 1] = b[1];
+            return;
+        }
         let r_start = self.profile.ram_base;
         let r_end = r_start.saturating_add(self.sram.len() as u32);
         if a >= r_start && a.saturating_add(1) < r_end {
@@ -270,6 +321,14 @@ impl ArmCmMcu {
     pub fn bus_write32(&mut self, addr: u32, val: u32) {
         let aligned = addr & !3;
         self.check_watchpoint(aligned, 4, true);
+        if !self.ccm.is_empty()
+            && aligned >= CCM_BASE
+            && aligned.saturating_add(3) < CCM_BASE.saturating_add(self.ccm.len() as u32)
+        {
+            let i = (aligned - CCM_BASE) as usize;
+            self.ccm[i..i + 4].copy_from_slice(&val.to_le_bytes());
+            return;
+        }
         let r_start = self.profile.ram_base;
         let r_end = r_start.saturating_add(self.sram.len() as u32);
         if aligned >= r_start && aligned.saturating_add(3) < r_end {
@@ -365,6 +424,14 @@ impl ArmCmMcu {
         if base >= f_start && end <= f_end {
             let off = (base - f_start) as usize;
             self.flash[off..off + data.len()].copy_from_slice(data);
+            return Ok(());
+        }
+        if !self.ccm.is_empty()
+            && base >= CCM_BASE
+            && end <= CCM_BASE.saturating_add(self.ccm.len() as u32)
+        {
+            let off = (base - CCM_BASE) as usize;
+            self.ccm[off..off + data.len()].copy_from_slice(data);
             return Ok(());
         }
         let r_start = self.profile.ram_base;
@@ -835,9 +902,9 @@ impl McuCore for ArmCmMcu {
         regs_payload.extend_from_slice(&self.regs.psp.to_le_bytes());
         regs_payload.extend_from_slice(&self.regs.primask.to_le_bytes());
 
-        // 48 pins = 3 banks × 16-bit = 6 bytes levels + 6 bytes dirs
-        let mut levels = Vec::with_capacity(6);
-        let mut dirs = Vec::with_capacity(6);
+        // 3 banks (48 pins) for F0/F1; 9 banks (144 pins) for F4
+        let mut levels = Vec::with_capacity(self.periph.gpio.len() * 2);
+        let mut dirs = Vec::with_capacity(self.periph.gpio.len() * 2);
         for bank in &self.periph.gpio {
             levels.extend_from_slice(&bank.compute_pins().to_le_bytes());
             dirs.extend_from_slice(&bank.dir_mask().to_le_bytes());

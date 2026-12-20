@@ -75,7 +75,7 @@ cargo run -p pulse51-cli -- run <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--max-cy
 | 参数 | 说明 | 默认值 |
 |------|------|--------|
 | `fw.c\|fw.ihx\|fw.elf\|fw.bin` | C 源码（仅 MCS-51 自动调用 `sdcc` 编译）或编译后的 `.ihx`/`.elf`/`.bin` 固件 | 必填 |
-| `--mcu ID` | 指定 MCU 型号（如 `stc89c52rc`、`stm32f030`、`stm32f103c8t6`、`esp32-c3`，见 `mcus`） | `generic-8052` |
+| `--mcu ID` | 指定 MCU 型号（如 `stc89c52rc`、`stm32f030`、`stm32f103c8t6`、`stm32f407zet6`、`esp32-c3`，见 `mcus`） | `generic-8052` |
 | `--max-cycles N` | 最大机器周期数（分批执行，批大小 100 000） | `10000000` |
 | `--uart-rx "..."` | 注入 UART 接收字节（字符串逐字节写入 RX 缓冲） | 无 |
 | `--base-addr HEX` | `.bin` 原始二进制固件加载基地址（十六进制，可选 `0x` 前缀） | 型号默认 `flash_base` |

@@ -46,7 +46,17 @@ describe("board schema & pin parser", () => {
     expect(parsePort("P3")).toBe(3);
     expect(parsePort("PA")).toBe(0);
     expect(parsePort("PE")).toBe(4);
-    expect(() => parsePort("PF")).toThrow();
+    expect(parsePort("PF")).toBe(5);
+    expect(parsePort("PI")).toBe(8);
+    expect(() => parsePort("PJ")).toThrow();
+    expect(parsePin("PI15")).toEqual({
+      arch: "arm-cm",
+      bank: 8,
+      port: 8,
+      bit: 15,
+      pinId: 143,
+      canonical: "PI15",
+    });
 
     expect(parsePinRange("P2.0..3")).toEqual({ port: 2, startBit: 0 });
     expect(parsePinRange("P2.4..7")).toEqual({ port: 2, startBit: 4 });
