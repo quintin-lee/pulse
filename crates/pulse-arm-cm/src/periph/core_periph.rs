@@ -1,0 +1,369 @@
+use super::Stm32Variant;
+
+/// SysTick (0xE000_E010..=0xE000_E01F)
+#[derive(Debug, Clone)]
+pub struct SysTick {
+    pub csr: u32, // bit0=ENABLE, bit1=TICKINT, bit2=CLKSOURCE, bit16=COUNTFLAG
+    pub rvr: u32, // 24-bit reload
+    pub cvr: u32, // 24-bit current value
+    pub calib: u32,
+    pub last_sync: u64,
+}
+
+impl SysTick {
+    pub fn new(clock_hz: u32) -> Self {
+        Self {
+            csr: 0x0000_0004, // CLKSOURCE = CPU clock
+            rvr: 0,
+            cvr: 0,
+            calib: (clock_hz / 100).min(0x00FF_FFFF),
+            last_sync: 0,
+        }
+    }
+
+    pub fn reset(&mut self, clock_hz: u32) {
+        *self = Self::new(clock_hz);
+    }
+
+    #[inline(always)]
+    fn div(&self) -> u64 {
+        if (self.csr & 0x04) != 0 {
+            1
+        } else {
+            8
+        }
+    }
+
+    /// 惰性同步计数器到 `now`，返回是否需要触发 SysTick 异常 (exc=15)
+    pub fn sync(&mut self, now: u64) -> bool {
+        let elapsed_cycles = now.saturating_sub(self.last_sync);
+        self.last_sync = now;
+        if (self.csr & 0x01) == 0 || self.rvr == 0 {
+            return false;
+        }
+        let ticks = elapsed_cycles / self.div();
+        self.last_sync -= elapsed_cycles % self.div();
+        if ticks == 0 {
+            return false;
+        }
+        let period = (self.rvr & 0x00FF_FFFF) as u64 + 1;
+        let cur = if self.cvr == 0 {
+            period
+        } else {
+            self.cvr as u64
+        };
+        if ticks >= cur {
+            let rem = (ticks - cur) % period;
+            let new_cvr = if rem == 0 {
+                period - 1
+            } else {
+                period - 1 - rem
+            };
+            self.cvr = (new_cvr & 0x00FF_FFFF) as u32;
+            self.csr |= 1 << 16; // COUNTFLAG
+            (self.csr & 0x02) != 0
+        } else {
+            self.cvr = (cur - ticks) as u32;
+            false
+        }
+    }
+
+    pub fn next_deadline(&self, now: u64) -> u64 {
+        if (self.csr & 0x01) == 0 || self.rvr == 0 {
+            return u64::MAX;
+        }
+        let period = (self.rvr & 0x00FF_FFFF) as u64 + 1;
+        let cur = if self.cvr == 0 {
+            period
+        } else {
+            self.cvr as u64
+        };
+        now.saturating_add(cur.saturating_mul(self.div()))
+    }
+
+    pub fn peek32(&self, off: u32) -> u32 {
+        match off {
+            0x00 => self.csr,
+            0x04 => self.rvr,
+            0x08 => self.cvr,
+            0x0C => self.calib,
+            _ => 0,
+        }
+    }
+
+    pub fn read32(&mut self, off: u32, now: u64, scb: &mut Scb) -> u32 {
+        if self.sync(now) {
+            scb.pend_systick();
+        }
+        match off {
+            0x00 => {
+                let v = self.csr;
+                self.csr &= !(1 << 16);
+                v
+            }
+            0x04 => self.rvr,
+            0x08 => self.cvr,
+            0x0C => self.calib,
+            _ => 0,
+        }
+    }
+
+    pub fn write32(&mut self, off: u32, val: u32, now: u64, scb: &mut Scb) {
+        if self.sync(now) {
+            scb.pend_systick();
+        }
+        match off {
+            0x00 => {
+                let prev_enable = (self.csr & 0x01) != 0;
+                self.csr = (self.csr & (1 << 16)) | (val & 0x07);
+                if !prev_enable && (val & 0x01) != 0 {
+                    self.last_sync = now;
+                }
+            }
+            0x04 => self.rvr = val & 0x00FF_FFFF,
+            0x08 => {
+                self.cvr = 0;
+                self.csr &= !(1 << 16);
+                self.last_sync = now;
+            }
+            _ => {}
+        }
+    }
+}
+
+/// NVIC (最多 96 外部中断，IRQ 0..95 -> Exception 16..111，兼容 STM32F0/F1/F4)
+#[derive(Debug, Clone)]
+pub struct Nvic {
+    pub iser: [u32; 3],
+    pub ispr: [u32; 3],
+    pub iabr: [u32; 3],
+    pub ipr: [u32; 24],
+}
+
+impl Nvic {
+    pub fn new() -> Self {
+        Self {
+            iser: [0; 3],
+            ispr: [0; 3],
+            iabr: [0; 3],
+            ipr: [0; 24],
+        }
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::new();
+    }
+
+    #[inline(always)]
+    pub fn pend(&mut self, irq: u8) {
+        if irq < 96 {
+            self.ispr[(irq >> 5) as usize] |= 1u32 << (irq & 31);
+        }
+    }
+
+    #[inline(always)]
+    pub fn clear_pend(&mut self, irq: u8) {
+        if irq < 96 {
+            self.ispr[(irq >> 5) as usize] &= !(1u32 << (irq & 31));
+        }
+    }
+
+    #[inline(always)]
+    pub fn set_active(&mut self, irq: u8, active: bool) {
+        if irq < 96 {
+            let word = (irq >> 5) as usize;
+            let mask = 1u32 << (irq & 31);
+            if active {
+                self.iabr[word] |= mask;
+            } else {
+                self.iabr[word] &= !mask;
+            }
+        }
+    }
+
+    pub fn irq_priority(&self, irq: u8) -> u8 {
+        if irq >= 96 {
+            return 255;
+        }
+        let reg = self.ipr[(irq >> 2) as usize];
+        let shift = (irq & 3) * 8;
+        ((reg >> shift) & 0xF0) as u8
+    }
+
+    pub fn read32(&self, off: u32) -> u32 {
+        match off {
+            0x000..=0x008 => self.iser[(off >> 2) as usize],
+            0x080..=0x088 => self.iser[((off - 0x080) >> 2) as usize],
+            0x100..=0x108 => self.ispr[((off - 0x100) >> 2) as usize],
+            0x180..=0x188 => self.ispr[((off - 0x180) >> 2) as usize],
+            0x200..=0x208 => self.iabr[((off - 0x200) >> 2) as usize],
+            0x300..=0x35C => self.ipr[((off - 0x300) >> 2) as usize],
+            _ => 0,
+        }
+    }
+
+    pub fn write32(&mut self, off: u32, val: u32) {
+        match off {
+            0x000..=0x008 => self.iser[(off >> 2) as usize] |= val,
+            0x080..=0x088 => self.iser[((off - 0x080) >> 2) as usize] &= !val,
+            0x100..=0x108 => self.ispr[((off - 0x100) >> 2) as usize] |= val,
+            0x180..=0x188 => self.ispr[((off - 0x180) >> 2) as usize] &= !val,
+            0x300..=0x35C => {
+                let idx = ((off - 0x300) >> 2) as usize;
+                self.ipr[idx] = val & 0xF0F0_F0F0;
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Default for Nvic {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// System Control Block (0xE000_ED00..=0xE000_ED8F)
+#[derive(Debug, Clone)]
+pub struct Scb {
+    pub variant: Stm32Variant,
+    pub cpuid: u32,
+    pub icsr: u32,
+    pub vtor: u32,
+    pub aircr: u32,
+    pub scr: u32,
+    pub ccr: u32,
+    pub shpr1: u32,
+    pub shpr2: u32,
+    pub shpr3: u32,
+    pub cpacr: u32,
+    pub fpccr: u32,
+    pub fpcar: u32,
+    pub fpdscr: u32,
+    pub sysreset_requested: bool,
+}
+
+impl Scb {
+    pub fn new(flash_base: u32, variant: Stm32Variant) -> Self {
+        let cpuid = match variant {
+            Stm32Variant::F0 => 0x410C_C200, // Cortex-M0 r0p0
+            Stm32Variant::F1 => 0x411F_C231, // Cortex-M3 r1p1
+            Stm32Variant::F4 => 0x410F_C241, // Cortex-M4 r0p1
+        };
+        let fpccr = if variant == Stm32Variant::F4 {
+            0xC000_0000 // ASPEN | LSPEN
+        } else {
+            0
+        };
+        Self {
+            variant,
+            cpuid,
+            icsr: 0,
+            vtor: flash_base,
+            aircr: 0xFA05_0000,
+            scr: 0,
+            ccr: 0x0000_0204,
+            shpr1: 0,
+            shpr2: 0,
+            shpr3: 0,
+            cpacr: 0,
+            fpccr,
+            fpcar: 0,
+            fpdscr: 0,
+            sysreset_requested: false,
+        }
+    }
+
+    #[inline(always)]
+    pub fn fpu_enabled(&self) -> bool {
+        self.variant == Stm32Variant::F4 && ((self.cpacr >> 20) & 0x0F) == 0x0F
+    }
+
+    pub fn read_fpu_sysreg(&self, off: u32) -> u32 {
+        if self.variant != Stm32Variant::F4 {
+            return 0;
+        }
+        match off {
+            0x04 => self.fpccr,
+            0x08 => self.fpcar,
+            0x0C => self.fpdscr,
+            0x10 => 0x1011_0021, // MVFR0: FPv4-SP single-precision + sqrt + divide
+            0x14 => 0x1100_0011, // MVFR1: FtZ, DNaN, FP fused MAC, HPFP
+            _ => 0,
+        }
+    }
+
+    pub fn write_fpu_sysreg(&mut self, off: u32, val: u32) {
+        if self.variant != Stm32Variant::F4 {
+            return;
+        }
+        match off {
+            0x04 => self.fpccr = val & 0xC000_01FF,
+            0x08 => self.fpcar = val & !0x07,
+            0x0C => self.fpdscr = val & 0x07C0_0000,
+            _ => {}
+        }
+    }
+
+    pub fn reset(&mut self, flash_base: u32) {
+        *self = Self::new(flash_base, self.variant);
+    }
+
+    pub fn pend_systick(&mut self) {
+        self.icsr |= 1 << 26;
+    }
+
+    pub fn pend_pendsv(&mut self) {
+        self.icsr |= 1 << 28;
+    }
+
+    pub fn read32(&self, off: u32) -> u32 {
+        match off {
+            0x00 => self.cpuid,
+            0x04 => self.icsr,
+            0x08 => self.vtor,
+            0x0C => 0xFA05_0000 | (self.aircr & 0xFFFF),
+            0x10 => self.scr,
+            0x14 => self.ccr,
+            0x18 => self.shpr1,
+            0x1C => self.shpr2,
+            0x20 => self.shpr3,
+            0x88 => self.cpacr,
+            _ => 0,
+        }
+    }
+
+    pub fn write32(&mut self, off: u32, val: u32) {
+        match off {
+            0x04 => {
+                if (val & (1 << 28)) != 0 {
+                    self.icsr |= 1 << 28;
+                }
+                if (val & (1 << 27)) != 0 {
+                    self.icsr &= !(1 << 28);
+                }
+                if (val & (1 << 26)) != 0 {
+                    self.icsr |= 1 << 26;
+                }
+                if (val & (1 << 25)) != 0 {
+                    self.icsr &= !(1 << 26);
+                }
+            }
+            0x08 => self.vtor = val & !0x7F,
+            0x0C => {
+                if (val >> 16) == 0x05FA {
+                    if (val & 0x04) != 0 {
+                        self.sysreset_requested = true;
+                    }
+                    self.aircr = val;
+                }
+            }
+            0x10 => self.scr = val & 0x1E,
+            0x18 => self.shpr1 = val,
+            0x1C => self.shpr2 = val & 0xF000_0000,
+            0x20 => self.shpr3 = val & 0xF0F0_0000,
+            0x88 => self.cpacr = val & 0x00F0_0000,
+            _ => {}
+        }
+    }
+}
