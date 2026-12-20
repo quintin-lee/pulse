@@ -173,7 +173,7 @@ fn stc12c5a60s2_timer_12t_compat_and_1t_mode_and_uart() {
         .events
         .as_slice()
         .iter()
-        .any(|e| e.kind == EventKind::UartTx && e.value == b'K'));
+        .any(|e| e.kind == EventKind::UartTx && e.value == b'K' as u32));
 
     // 4. STC12 反汇编识别 WDT_CONTR(0xC1)
     let mut rom = [0u8; 65536];
@@ -239,7 +239,7 @@ fn sim_session_trait_v2_raw_bin_and_pin_input() {
     session.run_frame(8);
     assert_eq!(session.pc(), 0x0002);
 
-    let v2 = session.take_frame_v2();
+    let v2 = session.take_frame();
     let dec = decode_wire_v2(&v2).expect("Wire v2 解码应成功");
     assert_eq!(dec.header.pc, 0x0002);
     assert_eq!(dec.header.arch_id, 1);

@@ -262,10 +262,6 @@ impl McuCore for Mcu {
         wire::pack_frame_v2(self, last_status)
     }
 
-    fn pack_frame(&mut self, last_status: u8) -> Vec<u8> {
-        wire::pack_frame(self, last_status)
-    }
-
     fn set_clock_hz(&mut self, hz: u32) {
         Mcu::set_clock_hz(self, hz);
     }
@@ -318,7 +314,7 @@ mod tests {
         let events = mcu.events.as_slice();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].kind, EventKind::PinChange);
-        assert_eq!(events[0].port, 1);
+        assert_eq!(events[0].channel, 1);
         assert_eq!(events[0].value, 0x35);
     }
 
@@ -417,7 +413,7 @@ mod tests {
         let events = mcu.events.as_slice();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].kind, crate::events::EventKind::UartTx);
-        assert_eq!(events[0].value, b'A');
+        assert_eq!(events[0].value, b'A' as u32);
     }
 
     /// 验证操作码分派表对全部有效 8051 编码均绑定至真实处理函数（而非 `op_unimplemented`）。
@@ -1046,8 +1042,8 @@ mod tests {
             mcu.run_cycles(10_000);
             for ev in mcu.events.as_slice() {
                 match ev.kind {
-                    EventKind::UartTx => uart.push(ev.value),
-                    EventKind::PinChange if ev.port == 1 => p1.push(ev.value),
+                    EventKind::UartTx => uart.push(ev.value as u8),
+                    EventKind::PinChange if ev.channel == 1 => p1.push(ev.value as u8),
                     _ => {}
                 }
             }

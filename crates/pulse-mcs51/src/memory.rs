@@ -234,8 +234,13 @@ impl Mcu {
                 let new_pin = self.ports[idx].read_pin();
                 if old_pin != new_pin {
                     let offset = (self.total_cycles - self.frame_start_cycle) as u32;
-                    self.events
-                        .push(offset, EventKind::PinChange, idx as u8, new_pin);
+                    self.events.push(
+                        offset,
+                        EventKind::PinChange,
+                        idx as u8,
+                        idx as u16,
+                        new_pin as u32,
+                    );
                     if idx == 1 {
                         self.update_timer2_ext_pins();
                         self.recalc_next_event_cycle();

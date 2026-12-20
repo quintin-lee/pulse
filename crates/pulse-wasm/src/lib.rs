@@ -106,41 +106,9 @@ impl WasmSimulator {
         self.sim.run_frame(budget)
     }
 
-    /// 导出状态快照（Wire v1 返回 404B，Wire v2 返回完整帧）
-    pub fn take_snapshot(&mut self) -> Vec<u8> {
-        let frame = self.sim.take_frame();
-        if frame.len() >= 32 && frame[0] == b'P' && frame[1] == b'2' && frame[2] == 2 {
-            return frame;
-        }
-        let n = frame.len().min(404);
-        frame[..n].to_vec()
-    }
-
-    /// 导出本帧所有事件（Wire v1 每条 8B，Wire v2 按 header events_offset 切片，每条 12B）
-    pub fn take_events(&mut self) -> Vec<u8> {
-        let frame = self.sim.take_frame();
-        if frame.len() >= 32 && frame[0] == b'P' && frame[1] == b'2' && frame[2] == 2 {
-            let off = u32::from_le_bytes([frame[20], frame[21], frame[22], frame[23]]) as usize;
-            if off >= frame.len() {
-                return Vec::new();
-            }
-            return frame[off..].to_vec();
-        }
-        if frame.len() <= 404 {
-            Vec::new()
-        } else {
-            frame[404..].to_vec()
-        }
-    }
-
-    /// 统一帧传输：一次调用返回 [快照 | 事件]，与 Tauri 协议完全一致
+    /// 统一 Wire v2 帧传输：一次调用返回 [32B 公共头 | TLV | 12B EventV2]
     pub fn take_frame(&mut self) -> Vec<u8> {
         self.sim.take_frame()
-    }
-
-    /// 导出 Wire v2 二进制帧（32B 公共头 + TLV + 12B EventV2）
-    pub fn take_frame_v2(&mut self) -> Vec<u8> {
-        self.sim.take_frame_v2()
     }
 
     /// 暂停态调试改值：写 IRAM / SFR / XRAM / PC 指定地址。

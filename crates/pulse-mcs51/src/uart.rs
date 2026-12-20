@@ -193,7 +193,8 @@ impl Mcu {
             let byte = self.uart.tx_shift;
             self.sfr[scon_idx] |= SCON_TI;
             let offset = (self.total_cycles - self.frame_start_cycle) as u32;
-            self.events.push(offset, EventKind::UartTx, 0, byte);
+            self.events
+                .push(offset, EventKind::UartTx, 0, 0, byte as u32);
         }
 
         // 完成 RX（仅固定模式：rx_ovf_rem==0 表示非 Timer 驱动，rx_fixed_rem==0 表示周期已到）
@@ -231,7 +232,7 @@ impl Mcu {
                 self.sfr[(SCON - 0x80) as usize] |= SCON_TI;
                 let offset = (self.total_cycles - self.frame_start_cycle) as u32;
                 self.events
-                    .push(offset, EventKind::UartTx, 0, self.uart.tx_shift);
+                    .push(offset, EventKind::UartTx, 0, 0, self.uart.tx_shift as u32);
             } else {
                 self.uart.tx_ovf_rem -= ovf_count as u32;
             }

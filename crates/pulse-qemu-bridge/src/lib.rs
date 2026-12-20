@@ -274,7 +274,7 @@ mod tests {
             extra_sfrs: &[],
         };
         let mut session = QemuSession::new(&TEST_ESP32, None, None);
-        let frame = session.take_frame_v2();
+        let frame = session.take_frame();
         let dec = decode_wire_v2(&frame).unwrap();
         assert_eq!(dec.header.arch_id, McuArch::Xtensa.arch_id());
         assert_eq!(
@@ -480,7 +480,7 @@ mod tests {
         assert_eq!(loaded, 4 * 1024 * 1024);
         assert_eq!(session.last_status(), 3); // Halted at -S reset point
         assert_eq!(session.pc(), 0x4000_0000); // ESP32-C3 ROM reset vector
-        let frame = session.take_frame_v2();
+        let frame = session.take_frame();
         let dec = decode_wire_v2(&frame).unwrap();
         assert_eq!(dec.header.arch_id, McuArch::Riscv32.arch_id());
         assert_eq!(dec.header.pc, 0x4000_0000);
@@ -576,7 +576,7 @@ mod tests {
             assert_eq!(loaded, 4 * 1024 * 1024);
             assert_eq!(session.last_status(), 3); // Halted at -S reset point
             assert_eq!(session.pc(), 0x4000_0400, "{} reset PC", profile.id);
-            let frame = session.take_frame_v2();
+            let frame = session.take_frame();
             let dec = decode_wire_v2(&frame).unwrap();
             assert_eq!(dec.header.arch_id, McuArch::Xtensa.arch_id());
             assert_eq!(dec.header.pc, session.pc());

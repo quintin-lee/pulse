@@ -315,7 +315,7 @@ fn decode_hex(hex: &str) -> Option<Vec<u8>> {
 
 fn read_reg_bytes(inner: &mut SimInner) -> Vec<u8> {
     let arch = inner.sim.profile().arch;
-    let frame = inner.sim.take_frame_v2();
+    let frame = inner.sim.take_frame();
     let Ok(dec) = decode_wire_v2(&frame) else {
         return vec![0; 4];
     };

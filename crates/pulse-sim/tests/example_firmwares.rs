@@ -23,7 +23,7 @@ fn example_stm32f030_blink_uart_runs_cleanly() {
     .unwrap();
 
     sim.run_frame(5_000);
-    let frame = sim.take_frame_v2();
+    let frame = sim.take_frame();
     let dec = decode_wire_v2(&frame).unwrap();
     assert_eq!(collect_uart(&dec.events, 0), "Hello STM32F030!\r\n");
     assert!(dec
@@ -44,7 +44,7 @@ fn example_stm32f103_bluepill_oled_pwm_runs_cleanly() {
     .unwrap();
 
     sim.run_frame(10_000);
-    let frame = sim.take_frame_v2();
+    let frame = sim.take_frame();
     let dec = decode_wire_v2(&frame).unwrap();
     assert_eq!(collect_uart(&dec.events, 0), "Blue Pill M3 Ready!\r\n");
 
@@ -73,7 +73,7 @@ fn example_stm32f407_explorer_demo_runs_and_tracks_adc() {
     .unwrap();
 
     sim.run_frame(10_000);
-    let frame = sim.take_frame_v2();
+    let frame = sim.take_frame();
     let dec = decode_wire_v2(&frame).unwrap();
     assert_eq!(collect_uart(&dec.events, 0), "STM32F407 M4 Ready!\r\n");
 
@@ -97,7 +97,7 @@ fn example_stm32f407_explorer_demo_runs_and_tracks_adc() {
     // 调整 ADC1_IN0 (PA0) 电位器滑块至 2475mV (~75% -> 749‰) 并运行下一帧验证 TIM2 PWM 随动
     sim.set_pin_input(0, PinLevel::Analog(2475));
     sim.run_frame(400_000);
-    let frame2 = sim.take_frame_v2();
+    let frame2 = sim.take_frame();
     let dec2 = decode_wire_v2(&frame2).unwrap();
     assert!(
         dec2.events.iter().any(|e| e.kind == EventKind::PwmDuty
@@ -119,7 +119,7 @@ fn example_esp32c3_oled_rgb_adc_responds_to_slider() {
     .unwrap();
 
     sim.run_frame(10_000);
-    let frame = sim.take_frame_v2();
+    let frame = sim.take_frame();
     let dec = decode_wire_v2(&frame).unwrap();
     assert_eq!(collect_uart(&dec.events, 0), "Hello ESP32-C3 RV32IMC!\r\n");
     assert_eq!(collect_uart(&dec.events, 1), "USB-JTAG OK\r\n");
@@ -136,7 +136,7 @@ fn example_esp32c3_oled_rgb_adc_responds_to_slider() {
     // 调整 ADC0 电位器滑块至 2475mV (~75% -> 749‰) 并运行下一帧验证动态 PWM 响应
     sim.set_pin_input(0, PinLevel::Analog(2475));
     sim.run_frame(350_000);
-    let frame2 = sim.take_frame_v2();
+    let frame2 = sim.take_frame();
     let dec2 = decode_wire_v2(&frame2).unwrap();
     assert!(
         dec2.events

@@ -12,7 +12,7 @@ use crate::uart::UartState;
 use pulse_core::arch::{McuProfile, PinLevel};
 use pulse_core::bus::BusSystem;
 use pulse_core::debug_map::{DebugMap, SourceStepMode};
-use pulse_core::events::{EventKind, EventRingBuffer};
+use pulse_core::events::{EventKind, EventV2Buffer};
 use pulse_core::firmware::{load_intel_hex, HexError};
 pub use pulse_core::machine::RunStatus;
 
@@ -46,7 +46,7 @@ pub struct Mcu {
     pub prev_p1_pins: u8,
     pub breakpoints: [u64; 1024],
     pub bp_count: usize,
-    pub events: EventRingBuffer,
+    pub events: EventV2Buffer,
     pub uart: UartState,
     /// 晶振频率（Hz），仅用于外部总线器件的 µs ↔ 机器周期换算
     pub clock_hz: u32,
@@ -88,7 +88,7 @@ impl Mcu {
             prev_p1_pins: 0xFF,  // P1 复位后默认高电平
             breakpoints: [0; 1024],
             bp_count: 0,
-            events: EventRingBuffer::new(),
+            events: EventV2Buffer::new(),
             uart: UartState::new(),
             clock_hz: profile.default_clock_hz,
             bus: None,
@@ -366,7 +366,7 @@ impl Mcu {
             self.step();
             if self.bp_count > 0 && self.has_breakpoint(self.pc) {
                 let offset = (self.total_cycles - self.frame_start_cycle) as u32;
-                self.events.push(offset, EventKind::BreakpointHit, 0, 0);
+                self.events.push(offset, EventKind::BreakpointHit, 0, 0, 0);
                 return RunStatus::BreakpointHit(self.pc as u32);
             }
         }
@@ -410,7 +410,7 @@ impl Mcu {
 
             if self.bp_count > 0 && self.has_breakpoint(self.pc) {
                 let offset = (self.total_cycles - self.frame_start_cycle) as u32;
-                self.events.push(offset, EventKind::BreakpointHit, 0, 0);
+                self.events.push(offset, EventKind::BreakpointHit, 0, 0, 0);
                 return RunStatus::BreakpointHit(self.pc as u32);
             }
 
@@ -470,8 +470,13 @@ impl Mcu {
             let new_pin = self.ports[idx].read_pin();
             if old_pin != new_pin {
                 let offset = (self.total_cycles - self.frame_start_cycle) as u32;
-                self.events
-                    .push(offset, EventKind::PinChange, idx as u8, new_pin);
+                self.events.push(
+                    offset,
+                    EventKind::PinChange,
+                    idx as u8,
+                    idx as u16,
+                    new_pin as u32,
+                );
                 if idx == 1 {
                     self.update_timer2_ext_pins();
                 } else if idx == 3 {
@@ -526,8 +531,13 @@ impl Mcu {
                     let new_pin = self.ports[idx].read_pin();
                     if old_pin != new_pin {
                         let offset = (self.total_cycles - self.frame_start_cycle) as u32;
-                        self.events
-                            .push(offset, EventKind::PinChange, idx as u8, new_pin);
+                        self.events.push(
+                            offset,
+                            EventKind::PinChange,
+                            idx as u8,
+                            idx as u16,
+                            new_pin as u32,
+                        );
                     }
                 }
             }
@@ -654,8 +664,13 @@ impl Mcu {
         let new_pin = self.ports[idx].read_pin();
         if old_pin != new_pin {
             let offset = (self.total_cycles - self.frame_start_cycle) as u32;
-            self.events
-                .push(offset, EventKind::PinChange, idx as u8, new_pin);
+            self.events.push(
+                offset,
+                EventKind::PinChange,
+                idx as u8,
+                idx as u16,
+                new_pin as u32,
+            );
         }
         if port == 1 {
             self.update_timer2_ext_pins();
@@ -684,8 +699,13 @@ impl Mcu {
         let new_pin = self.ports[idx].read_pin();
         if old_pin != new_pin {
             let offset = (self.total_cycles - self.frame_start_cycle) as u32;
-            self.events
-                .push(offset, EventKind::PinChange, idx as u8, new_pin);
+            self.events.push(
+                offset,
+                EventKind::PinChange,
+                idx as u8,
+                idx as u16,
+                new_pin as u32,
+            );
         }
         if port == 1 {
             self.update_timer2_ext_pins();

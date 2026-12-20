@@ -136,7 +136,7 @@ pub trait McuCore: Send {
     /// 导出 Wire v2 二进制帧
     fn pack_frame_v2(&mut self, last_status: u8) -> Vec<u8>;
 
-    /// 导出前端兼容帧（8051 默认保持 Wire v1 404B，其余架构返回 Wire v2）
+    /// 导出前端统一帧（全架构均为 Wire v2 `"P2"`）
     fn pack_frame(&mut self, last_status: u8) -> Vec<u8> {
         self.pack_frame_v2(last_status)
     }
@@ -166,7 +166,6 @@ pub trait SimSession: Send {
     fn run_frame(&mut self, budget: u64) -> u8;
     fn step_source(&mut self, mode: SourceStepMode, max_ins: usize) -> u8;
     fn take_frame(&mut self) -> Vec<u8>;
-    fn take_frame_v2(&mut self) -> Vec<u8>;
     /// 无副作用读取当前帧快照（不排空异步会话的待消费事件）
     fn peek_frame(&mut self) -> Vec<u8> {
         self.take_frame()

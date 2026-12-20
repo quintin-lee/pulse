@@ -1260,9 +1260,16 @@ mod tests {
         sim.write_register_or_mem(2, 0x0010, 0x3C);
 
         let frame = sim.take_frame();
-        assert_eq!(frame[20 + 0x7F], 0xAB);
-        assert_eq!(frame[14 + 1], 0x55); // P1 latch
-        assert_eq!(frame[276 + (0xD0 - 0x80)] & 0x01, 0x01); // PSW.P
+        let dec = pulse_sim::wire_v2::decode_wire_v2(&frame).expect("Wire v2 decode");
+        let regs = dec
+            .tlvs
+            .iter()
+            .find(|t| t.raw_type == pulse_sim::wire_v2::TlvType::CoreRegsMcs51 as u8)
+            .expect("CoreRegsMcs51 TLV")
+            .payload;
+        assert_eq!(regs[8 + 0x7F], 0xAB); // iram[0x7F]
+        assert_eq!(regs[4 + 1], 0x55); // P1 latch
+        assert_eq!(regs[264 + (0xD0 - 0x80)] & 0x01, 0x01); // PSW.P
         assert_eq!(sim.read_memory(1, 0x0010, 1), vec![0x3C]);
 
         let switched = sim.select_mcu("at89c51").expect("切换到 AT89C51");

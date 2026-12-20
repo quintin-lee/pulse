@@ -583,7 +583,7 @@ fn cmd_run(args: &[String]) {
         // Collect UART TX events before the next frame clears the buffer
         for ev in mcu.events.as_slice() {
             if ev.kind == EventKind::UartTx {
-                tx_bytes.push(ev.value);
+                tx_bytes.push((ev.value & 0xFF) as u8);
             }
         }
         cycles_executed += budget;
@@ -717,7 +717,7 @@ fn cmd_run_multi_arch(
         }
         let budget = cmp::min(frame_budget, remaining);
         let status = sim.run_frame(budget);
-        let frame = sim.take_frame_v2();
+        let frame = sim.take_frame();
         if let Ok(dec) = decode_wire_v2(&frame) {
             for ev in &dec.events {
                 match ev.kind {
@@ -761,7 +761,7 @@ fn cmd_run_multi_arch(
     }
 
     if last_frame.is_empty() {
-        last_frame = sim.take_frame_v2();
+        last_frame = sim.take_frame();
     }
     let elapsed = start.elapsed();
 

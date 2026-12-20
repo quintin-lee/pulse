@@ -1,7 +1,8 @@
 //! 外部总线器件端到端测试：加载 SDCC 编译的示例固件（apps/web/src/examples/bin），
 //! 挂载 DS18B20 / AT24C02 / DS1302 后运行，校验串口输出与器件状态。
 
-use pulse_sim::Simulator;
+use pulse_sim::wire_v2::decode_wire_v2;
+use pulse_sim::{EventKind, Simulator};
 
 const CYCLES_PER_SEC: u64 = 11_059_200 / 12;
 const FRAME: u64 = CYCLES_PER_SEC / 50; // 20ms
@@ -25,9 +26,10 @@ fn run_uart(sim: &mut Simulator, secs: f64) -> String {
     for _ in 0..frames {
         sim.run_frame(FRAME);
         let frame = sim.take_frame();
-        for ev in frame[404..].chunks_exact(8) {
-            if ev[4] == 2 {
-                out.push(ev[6]);
+        let dec = decode_wire_v2(&frame).expect("Wire v2 解码应成功");
+        for ev in &dec.events {
+            if ev.kind == EventKind::UartTx {
+                out.push((ev.value & 0xFF) as u8);
             }
         }
     }
@@ -194,8 +196,9 @@ fn bus_pin_changes_emit_events_and_unattached_has_no_effect() {
     for _ in 0..20 {
         sim.run_frame(FRAME);
         let frame = sim.take_frame();
-        for ev in frame[404..].chunks_exact(8) {
-            if ev[4] == 1 && ev[5] == 3 && ev[6] & 0x80 == 0 {
+        let dec = decode_wire_v2(&frame).expect("Wire v2 解码应成功");
+        for ev in &dec.events {
+            if ev.kind == EventKind::PinChange && ev.channel == 3 && (ev.value & 0x80) == 0 {
                 saw_p3_low = true;
             }
         }

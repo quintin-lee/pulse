@@ -3,10 +3,8 @@ import {
   ArchId,
   EVENT_V2_BYTES,
   EventKind,
-  SNAPSHOT_V1_BYTES,
   TlvType,
   WIRE_V2_HEADER_BYTES,
-  decodeEvents,
   decodeFrame,
   decodeSnapshot,
   isWireV2,
@@ -78,36 +76,40 @@ function buildWireV2Frame(opts: {
   return buf;
 }
 
-describe("protocol Wire v1 & v2 decoder", () => {
-  it("decodes Wire v1 snapshot + 8B event stream", () => {
-    const buf = new Uint8Array(SNAPSHOT_V1_BYTES + 16);
-    const view = new DataView(buf.buffer);
-    view.setUint16(0, 0x0123, true); // pc
-    view.setBigUint64(2, 987654n, true); // totalCycles
-    buf.set([0xaa, 0x55, 0xff, 0x0f], 10); // pins
-    buf.set([0xaa, 0x55, 0xff, 0x0e], 14); // latches
-    buf[18] = 1; // status = BreakpointHit
-    buf[19] = 0x04; // irqActiveMask
-    buf[20 + 0x10] = 0x42; // iram[0x10]
-    buf[276 + 0x60] = 0x77; // sfr[0xE0 - 0x80]
+describe("protocol Wire v2 decoder", () => {
+  it("decodes Wire v2 MCS-51 CoreRegsMcs51, GpioSnapshot, and 12B EventV2 stream", () => {
+    const regsPayload = new Uint8Array(4 + 4 + 256 + 128);
+    regsPayload.set([0xaa, 0x55, 0xff, 0x0f], 0); // pins
+    regsPayload.set([0xaa, 0x55, 0xff, 0x0e], 4); // latches
+    regsPayload[8 + 0x10] = 0x42; // iram[0x10]
+    regsPayload[264 + 0x60] = 0x77; // sfr[0xE0 - 0x80]
 
-    // Event 0: UartTx 'A' @ cycle 12
-    const ev0 = SNAPSHOT_V1_BYTES;
-    view.setUint32(ev0, 12, true);
-    buf[ev0 + 4] = EventKind.UartTx;
-    buf[ev0 + 5] = 0;
-    buf[ev0 + 6] = 0x41;
+    const gpioPayload = new Uint8Array(4 + 8);
+    const gv = new DataView(gpioPayload.buffer);
+    gv.setUint16(0, 32, true);
+    gv.setUint16(2, 4, true);
+    gpioPayload.set([0xaa, 0x55, 0xff, 0x0f], 4);
+    gpioPayload.set([0xaa, 0x55, 0xff, 0x0e], 8);
 
-    // Event 1: PinChange P1=0xFE @ cycle 24
-    const ev1 = SNAPSHOT_V1_BYTES + 8;
-    view.setUint32(ev1, 24, true);
-    buf[ev1 + 4] = EventKind.PinChange;
-    buf[ev1 + 5] = 1;
-    buf[ev1 + 6] = 0xfe;
+    const buf = buildWireV2Frame({
+      archId: ArchId.Mcs51,
+      pc: 0x0123,
+      totalCycles: 987654n,
+      status: 1,
+      irqActiveMask: 0x04,
+      tlvs: [
+        { type: TlvType.CoreRegsMcs51, payload: regsPayload },
+        { type: TlvType.GpioSnapshot, payload: gpioPayload },
+      ],
+      events: [
+        { cycleOffset: 12, kind: EventKind.UartTx, channel: 0, pinOrSub: 0, value: 0x41 },
+        { cycleOffset: 24, kind: EventKind.PinChange, channel: 1, pinOrSub: 1, value: 0xfe },
+      ],
+    });
 
-    expect(isWireV2(buf)).toBe(false);
+    expect(isWireV2(buf)).toBe(true);
     const { snapshot, events } = decodeFrame(buf);
-    expect(snapshot.wireVersion).toBe(1);
+    expect(snapshot.wireVersion).toBe(2);
     expect(snapshot.archId).toBe(ArchId.Mcs51);
     expect(snapshot.pc).toBe(0x0123);
     expect(snapshot.totalCycles).toBe(987654n);
@@ -115,10 +117,16 @@ describe("protocol Wire v1 & v2 decoder", () => {
     expect(snapshot.iram[0x10]).toBe(0x42);
     expect(snapshot.sfr[0x60]).toBe(0x77);
     expect(events).toEqual([
-      { cycleOffset: 12, kind: EventKind.UartTx, port: 0, value: 0x41 },
-      { cycleOffset: 24, kind: EventKind.PinChange, port: 1, value: 0xfe },
+      { cycleOffset: 12, kind: EventKind.UartTx, port: 0, pinOrSub: 0, value: 0x41 },
+      { cycleOffset: 24, kind: EventKind.PinChange, port: 1, pinOrSub: 1, value: 0xfe },
     ]);
-    expect(decodeEvents(buf.subarray(SNAPSHOT_V1_BYTES))).toEqual(events);
+  });
+
+  it("rejects non-Wire-v2 buffers", () => {
+    const legacy = new Uint8Array(64);
+    expect(isWireV2(legacy)).toBe(false);
+    expect(() => decodeFrame(legacy)).toThrow(/Wire v2/);
+    expect(() => decodeSnapshot(legacy)).toThrow(/Wire v2/);
   });
 
   it("decodes Wire v2 ARM Cortex-M registers, GpioSnapshot, and events", () => {

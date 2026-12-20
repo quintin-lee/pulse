@@ -27,7 +27,6 @@ export const enum TlvType {
   NetStatus = 0x20,
 }
 
-export const SNAPSHOT_V1_BYTES = 404;
 export const WIRE_V2_HEADER_BYTES = 32;
 export const EVENT_V2_BYTES = 12;
 export const INVALID_BREAKPOINT_ADDR = 0xffffffff;
@@ -95,7 +94,7 @@ export interface CpuSnapshot {
   irqActiveMask: number;
   iram: Uint8Array; // 8051 256B IRAM（非 8051 为空视图）
   sfr: Uint8Array; // 8051 128B SFR（非 8051 为空视图）
-  wireVersion?: 1 | 2;
+  wireVersion?: 2;
   archId?: ArchId;
   flags?: number;
   armCm?: ArmCmRegs;
@@ -164,38 +163,6 @@ const EMPTY_PORT4 = new Uint8Array(4);
 
 export function isWireV2(buf: Uint8Array): boolean {
   return buf.byteLength >= WIRE_V2_HEADER_BYTES && buf[0] === 0x50 && buf[1] === 0x32 && buf[2] === 2;
-}
-
-function decodeSnapshotV1(buf: Uint8Array): CpuSnapshot {
-  const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
-  return {
-    wireVersion: 1,
-    archId: ArchId.Mcs51,
-    pc: view.getUint16(0, true),
-    totalCycles: view.getBigUint64(2, true),
-    pins: buf.subarray(10, 14),
-    latches: buf.subarray(14, 18),
-    status: buf[18],
-    irqActiveMask: buf[19],
-    iram: buf.subarray(20, 276),
-    sfr: buf.subarray(276, 404),
-  };
-}
-
-export function decodeEvents(buf: Uint8Array): SimEvent[] {
-  const count = buf.byteLength >> 3;
-  const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
-  const list: SimEvent[] = new Array(count);
-  for (let i = 0; i < count; i++) {
-    const off = i * 8;
-    list[i] = {
-      cycleOffset: view.getUint32(off, true),
-      kind: buf[off + 4] as EventKind,
-      port: buf[off + 5],
-      value: buf[off + 6],
-    };
-  }
-  return list;
 }
 
 function decodeFrameV2(raw: Uint8Array): { snapshot: CpuSnapshot; events: SimEvent[] } {
@@ -371,15 +338,15 @@ function decodeFrameV2(raw: Uint8Array): { snapshot: CpuSnapshot; events: SimEve
 }
 
 export function decodeFrame(raw: Uint8Array): { snapshot: CpuSnapshot; events: SimEvent[] } {
-  if (isWireV2(raw)) {
-    return decodeFrameV2(raw);
+  if (!isWireV2(raw)) {
+    throw new Error(`Invalid Wire v2 frame (len=${raw.byteLength})`);
   }
-  return {
-    snapshot: decodeSnapshotV1(raw.subarray(0, SNAPSHOT_V1_BYTES)),
-    events: raw.byteLength > SNAPSHOT_V1_BYTES ? decodeEvents(raw.subarray(SNAPSHOT_V1_BYTES)) : [],
-  };
+  return decodeFrameV2(raw);
 }
 
 export function decodeSnapshot(buf: Uint8Array): CpuSnapshot {
-  return isWireV2(buf) ? decodeFrameV2(buf).snapshot : decodeSnapshotV1(buf);
+  if (!isWireV2(buf)) {
+    throw new Error(`Invalid Wire v2 snapshot (len=${buf.byteLength})`);
+  }
+  return decodeFrameV2(buf).snapshot;
 }

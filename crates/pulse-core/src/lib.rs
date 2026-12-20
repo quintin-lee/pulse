@@ -12,7 +12,7 @@ pub use arch::{
     ClockMode, McuArch, McuFeatures, McuProfile, PinLevel, RuntimeEngine, SfrDesc, BASE_8051_SFRS,
 };
 pub use debug_map::{DebugMap, FuncSymbol, GlobalVar, MemSpace, SourceLoc, SourceStepMode};
-pub use events::{EventKind, EventRingBuffer, EventV2, EventV2Buffer, SimEvent};
+pub use events::{EventKind, EventV2, EventV2Buffer};
 pub use firmware::{
     load_intel_hex, load_intel_hex_into_region, FirmwareError, FirmwareImage, HexError,
 };

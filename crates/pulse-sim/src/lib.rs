@@ -12,7 +12,7 @@ pub use pulse_mcs51::{cpu, disasm, interrupt, memory, opcodes, timers, uart, wir
 
 pub use cpu::Mcu;
 pub use debug_map::{DebugMap, FuncSymbol, GlobalVar, MemSpace, SourceLoc, SourceStepMode};
-pub use events::{EventKind, EventV2, SimEvent};
+pub use events::{EventKind, EventV2};
 pub use loader::{FirmwareError, FirmwareImage, HexError};
 pub use machine::{
     create_mcu_core, McuCore, RunStatus, SimSession, Simulator, WatchpointHit, WatchpointKind,

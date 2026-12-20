@@ -665,10 +665,6 @@ impl SimSession for QemuSession {
     }
 
     fn take_frame(&mut self) -> Vec<u8> {
-        self.take_frame_v2()
-    }
-
-    fn take_frame_v2(&mut self) -> Vec<u8> {
         self.build_frame_v2(true)
     }
 

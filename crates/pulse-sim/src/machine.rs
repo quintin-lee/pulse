@@ -180,10 +180,6 @@ impl Simulator {
     }
 
     pub fn take_frame(&mut self) -> Vec<u8> {
-        self.core.pack_frame(self.last_status)
-    }
-
-    pub fn take_frame_v2(&mut self) -> Vec<u8> {
         self.core.pack_frame_v2(self.last_status)
     }
 
@@ -395,10 +391,6 @@ impl SimSession for Simulator {
 
     fn take_frame(&mut self) -> Vec<u8> {
         Simulator::take_frame(self)
-    }
-
-    fn take_frame_v2(&mut self) -> Vec<u8> {
-        Simulator::take_frame_v2(self)
     }
 
     fn read_memory(&self, space: u8, addr: u32, len: u32) -> Vec<u8> {
