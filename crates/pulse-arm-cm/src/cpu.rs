@@ -319,6 +319,12 @@ impl ArmCmMcu {
     pub fn bus_write16(&mut self, addr: u32, val: u16) {
         let a = addr & !1;
         self.check_watchpoint(a, 2, true);
+        if (0x6C00_0000..=0x6FFF_FFFF).contains(&a)
+            && self.periph.variant == crate::periph::Stm32Variant::F4
+        {
+            self.periph.write_fsmc_tft16(a, val);
+            return;
+        }
         if !self.ccm.is_empty()
             && a >= CCM_BASE
             && a.saturating_add(1) < CCM_BASE.saturating_add(self.ccm.len() as u32)

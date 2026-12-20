@@ -1907,3 +1907,47 @@ fn stm32_spi1_drives_st7789_tft_display() {
     assert_eq!(&rgba[0..4], &[0, 255, 0, 255]);
     assert_eq!(mcu.tft_info(), Some((16, 16, false)));
 }
+
+#[test]
+fn stm32f4_fsmc_8080_drives_ili9341_tft() {
+    use pulse_core::display::{SpiTftBinding, TftController, TftDirtyRect};
+
+    let mut mcu = ArmCmMcu::with_profile(&PROFILE_STM32F407ZET6);
+    let mut cfg = TftController::Ili9341.default_config();
+    cfg.width = 16;
+    cfg.height = 16;
+    cfg.bgr_default = false;
+    mcu.attach_tft(SpiTftBinding::new(0, None, 0, None, None, cfg));
+
+    let lcd_reg = 0x6C00_0000;
+    let lcd_ram = 0x6C00_0080;
+
+    mcu.bus_write16(lcd_reg, 0x11); // SLPOUT
+    mcu.bus_write16(lcd_reg, 0x29); // DISPON
+    let _ = mcu.take_tft_dirty_rgba();
+
+    mcu.bus_write16(lcd_reg, 0x2A); // CASET
+    for b in [0, 3, 0, 4] {
+        mcu.bus_write16(lcd_ram, b);
+    }
+    mcu.bus_write16(lcd_reg, 0x2B); // RASET
+    for b in [0, 5, 0, 6] {
+        mcu.bus_write16(lcd_ram, b);
+    }
+    mcu.bus_write16(lcd_reg, 0x2C); // RAMWR
+    for _ in 0..4 {
+        mcu.bus_write16(lcd_ram, 0xF800); // 16-bit 纯红
+    }
+
+    let (rect, rgba) = mcu.take_tft_dirty_rgba().expect("expected fsmc dirty rect");
+    assert_eq!(
+        rect,
+        TftDirtyRect {
+            x: 3,
+            y: 5,
+            width: 2,
+            height: 2,
+        }
+    );
+    assert_eq!(&rgba[0..4], &[255, 0, 0, 255]);
+}

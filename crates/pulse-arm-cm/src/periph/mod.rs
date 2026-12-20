@@ -326,6 +326,10 @@ impl Stm32Peripherals {
         cycle_offset: u32,
     ) {
         if self.variant == Stm32Variant::F4 {
+            if (0x6C00_0000..=0x6FFF_FFFF).contains(&addr) {
+                self.write_fsmc_tft16(addr, val as u16);
+                return;
+            }
             match addr {
                 0xE000_E010..=0xE000_E01F => {
                     self.systick
@@ -478,6 +482,25 @@ impl Stm32Peripherals {
                 self.gpio[2].write32(addr - 0x4001_1000, val, events, cycle_offset)
             }
             _ => {}
+        }
+    }
+
+    /// STM32F407 FSMC Bank1 NE4 16-bit 8080 并口 TFT 快速写入。
+    ///
+    /// 默认按正点原子 Explorer 约定使用地址线 A6（16-bit 模式下字节偏移 bit 7 = `0x80`）：
+    /// - `0x6C00_0000` (A6 = 0): 命令寄存器 (`write_cmd`)
+    /// - `0x6C00_0080` (A6 = 1): 数据寄存器 (`write_data16`)
+    pub fn write_fsmc_tft16(&mut self, addr: u32, val: u16) {
+        if self.variant != Stm32Variant::F4 {
+            return;
+        }
+        let Some(tft) = &mut self.tft else {
+            return;
+        };
+        if (addr & 0x80) != 0 {
+            tft.display.write_data16(val);
+        } else {
+            tft.display.write_cmd((val & 0xFF) as u8);
         }
     }
 
