@@ -39,7 +39,7 @@ apps/web/
     │   ├── LogicAnalyzerDrawer.tsx # 底部可缩放多通道逻辑分析仪抽屉（跨端口通道/A-B游标/触发）
     │   ├── PinoutPanel.tsx  # 交互式引脚实时电平与板卡外设连线检查器
     │   ├── RegisterPanel.tsx # 多架构寄存器/PSW/SFR/端口监视 + SFR 位域解码 + 32 位 SVD 面板
-    │   ├── PeripheralSvdPanel.tsx # 32 位无副作用 SVD 外设寄存器位域视图
+    │   ├── PeripheralSvdPanel.tsx # 32 位 SVD 外设寄存器位域视图（支持暂停态点击翻转位与双击改值）
     │   ├── DisasmPanel.tsx  # 反汇编 + 断点管理 + 跳转定位 + 源码行联动
     │   ├── MemoryPanel.tsx  # IRAM/SFR/XRAM/ROM 或 Flash/SRAM/MMIO 查看器 + 暂停态编辑
     │   ├── UartPanel.tsx    # 串口终端：实时收发监视 + 波特率推断 + 双向交互
@@ -49,9 +49,9 @@ apps/web/
     ├── scene3d/            # Three.js 3D 场景引擎（仅在切入 3D 模式时动态加载为独立 chunk）
     │   ├── types.ts        # 2D 逻辑坐标→3D 世界坐标映射、Interactable3D / Device3DWidget 接口
     │   ├── materials.ts    # 共享 PBR 材质库、发光精灵贴图、程序化 DIP IC 构建器
-    │   ├── pcbBuilder.ts   # 绿油阻焊 PCB + FR-4 芯层 + 铜柱 + 后方 DIP-40 MCU / 晶振 / USB-C
+    │   ├── pcbBuilder.ts   # 绿油阻焊 PCB + FR-4 芯层 + 铜柱 + 按架构 DIP-40 / LQFP / ESP32 模组封装 / 晶振 / USB-C
     │   ├── widgetsBasic.ts # LED 阵列 / 数码管 / LCD1602 / 矩阵键盘 / 按键 / 拨码 / 蜂鸣器 / 逻辑分析仪 3D 模型
-    │   ├── widgetsExtended.ts # 8×8 点阵 / 74HC595 / 步进电机 / RGB / 直流电机 / 编码器 / DS18B20 / AT24C02 / DS1302 3D 模型
+    │   ├── widgetsExtended.ts # 8×8 点阵 / 74HC595 / 步进电机 / RGB / 直流电机 / 编码器 / DS18B20 / AT24C02 / DS1302 / OLED / WS2812 / ADC 电位器 3D 模型
     │   └── Board3DScene.ts # WebGLRenderer / RoomEnvironment / OrbitControls / Raycaster 交互与销毁管理
     ├── devices/
     │   ├── types.ts        # VirtualDevice 接口定义
@@ -338,7 +338,7 @@ export interface VirtualDevice {
 - **SFR 位域解码器 (`backend/sfrBits.ts`)**：单击核心 SFR 或在解码器标签栏选择 `TMOD` / `TCON` / `IE` / `IP` / `IPH` / `SCON` / `PCON` / `T2CON` / `AUXR` / `AUXR1` / `WDT_CONTR`（含 `WDT_F` 复位标志） / `PSW`，展示 8 位逐位功能网格与人类可读配置摘要（如 Timer 工作方式、1T/12T 状态、4 级优先级扩展、UART 模式、看门狗分频与标志），暂停态直接点击可写位即可翻转寄存器对应比特。
 - **中断活动掩码**：bit0=INT0, bit1=INT1, bit2=T0, bit3=T1, bit4=UART
 - **32 位架构视图（ARM Cortex-M / RISC-V RV32 / Xtensa）**：
-  - 展示 `R0–R15` / `MSP` / `PSP` / `xPSR` / `PRIMASK`（均支持暂停态双击改值）、`N/Z/C/V` 标志，以及 RISC-V `x0–x31` / `pc`（支持双击改值）/ `mstatus` / `mcause` / `mepc` 与 Xtensa `A0–A15` / `PC` / `PS` / `SAR`。
+  - 展示 `R0–R15` / `MSP` / `PSP` / `xPSR` / `PRIMASK` / `BASEPRI` / `FAULTMASK` / `CONTROL`（均支持暂停态双击改值）、`N/Z/C/V` 标志，以及 RISC-V `x0–x31` / `pc`（支持双击改值）/ `mstatus` / `mcause` / `mepc` 与 Xtensa `A0–A15` / `PC` / `PS` / `SAR`。
   - **Cortex-M4F FPv4-SP 浮点监视（STM32F4）**：解码 Wire v2 `FpuRegsArmCm (0x05)` TLV，显示 `FPSCR`（可双击修改）、舍入模式 `RM`、`FZ`、`FPCCR` 与 `LSPACT` 延迟压栈待冲刷徽标，以及 `S0–S31`（支持 `f32`/`hex` 切换、S16–S31 折叠与双击按 Hex 改值）。
   - **GPIO Bank 与 SVD 外设位域**：支持 STM32 最多 9 组（`GPIOA–GPIOI`）及 ESP32 分组 16-bit 实时引脚视图；内嵌 **外设寄存器语义视图 (`PeripheralSvdPanel.tsx`)**，基于 `backend/svdCatalog.ts` 无副作用读取并拆解 STM32F0/F1/F4（含 `SCB / FPU` 的 `ICSR/VTOR/CPACR/FPCCR/FPCAR/FPDSCR`）及 ESP32-C3 外设位域。
 

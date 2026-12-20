@@ -21,9 +21,9 @@ sudo pacman -S sdcc ucsim
 | 子命令 | 用途 | 需要外部工具 |
 |--------|------|--------------|
 | `diff` | 与参考模拟器逐指令差分比对（MCS-51） | sdcc / s51 |
-| `run` | 无头运行 `.c`/`.ihx`/`.elf`/`.bin` 固件至 `while(1)` 或周期上限（支持 `--mcu`、`--base-addr`） | 仅 `.c` 需 sdcc |
-| `disasm` | 按指定 MCU 型号反汇编 `.ihx`/`.elf`/`.bin` 固件（支持 `--mcu`、`--base-addr`、32 位起始地址） | 无 |
-| `mcus` | 列出或查询内置多架构 MCU 型号（支持 `[ID]`、`--arch`、`--engine`、`--json`） | 无 |
+| `run` | 无头运行 `.c`/`.ihx`/`.elf`/`.bin`（含 MCS-51 `.bin` 与 ESP `0xE9` 镜像，支持 `--mcu`、`--base-addr`，输出完整 RV32 `t`/`s` 寄存器及 `SpiXfer`/`Fault` 计数） | 仅 `.c` 需 sdcc |
+| `disasm` | 按指定 MCU 型号反汇编 `.ihx`/`.elf`/`.bin` 固件（支持 MCS-51 `.bin`、`--mcu`、`--base-addr`、32 位起始地址） | 无 |
+| `mcus` | 列出或查询内置多架构 MCU 型号（支持 `[ID]`、`--arch`、`--engine`、`--json`，与 `McuProfile::to_json()` 同构） | 无 |
 
 ## 3. diff — 差分测试
 

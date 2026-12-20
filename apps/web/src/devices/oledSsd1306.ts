@@ -39,6 +39,22 @@ export class OledSsd1306Device implements VirtualDevice {
     this.color = cfg.color ?? "#38bdf8";
   }
 
+  public getSnapshot(): {
+    gddram: Uint8Array;
+    displayOn: boolean;
+    inverted: boolean;
+    color: string;
+    i2cAddr: number;
+  } {
+    return {
+      gddram: this.gddram,
+      displayOn: this.displayOn,
+      inverted: this.inverted,
+      color: this.color,
+      i2cAddr: this.i2cAddr,
+    };
+  }
+
   public reset(): void {
     this.gddram.fill(0);
     this.expectControl = true;

@@ -50,8 +50,11 @@ export function buildLedArray3D(
   // 标签牌
   const snapInit = dev.getSnapshot();
   const baseColor = new THREE.Color(snapInit.color);
+  const labelTxt = /^P[A-I]$/.test(cfg.pins.port)
+    ? `LED ${cfg.pins.port}7 .. ${cfg.pins.port}0`
+    : `LED P${snapInit.port}.7 .. P${snapInit.port}.0`;
   const { material: lblMat, texture: lblTex } = makeSilkscreenLabelMaterial(
-    `LED P${snapInit.port}.7 .. P${snapInit.port}.0`,
+    labelTxt,
     320,
     40,
     "#181d26",

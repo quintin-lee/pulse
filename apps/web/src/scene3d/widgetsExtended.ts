@@ -8,12 +8,15 @@ import {
   type Ds1302Device,
   type Ds18b20Device,
 } from "../devices/busDevices";
+import type { AdcPotDevice } from "../devices/adcPot";
 import { DC_MOTOR_SIZE, type DcMotorDevice } from "../devices/dcMotor";
 import { LED_MATRIX_SIZE, type LedMatrixDevice } from "../devices/ledMatrix";
+import type { OledSsd1306Device } from "../devices/oledSsd1306";
 import { RGB_LED_SIZE, type RgbLedDevice } from "../devices/rgbLed";
 import { ROTARY_ENCODER_SIZE, type RotaryEncoderDevice } from "../devices/rotaryEncoder";
 import { SHIFT_595_SIZE, type Shift595Device } from "../devices/shift595";
 import { STEPPER_SIZE, type StepperDevice } from "../devices/stepper";
+import type { Ws2812StripDevice } from "../devices/ws2812Strip";
 import { createDipChip, makeSilkscreenLabelMaterial } from "./materials";
 import {
   boardRectToWorld,
@@ -1106,6 +1109,246 @@ export function buildDs13023D(
         c.fillText(halt ? "CH 停振" : wp ? "写保护" : "运行中", 8, 74);
         scr.update();
       }
+    },
+    dispose() {
+      for (const d of disposables) d.dispose();
+    },
+  };
+}
+
+/** 18. SSD1306 128×64 I2C OLED 模块（暗蓝 PCB + 4 脚排针 + 动态 CanvasTexture 屏幕） */
+export function buildOledSsd13063D(
+  cfg: Extract<DeviceConfig, { type: "oled-ssd1306" }>,
+  dev: OledSsd1306Device,
+  ctx: WidgetContext,
+): Device3DWidget {
+  const group = new THREE.Group();
+  const disposables: Array<{ dispose(): void }> = [];
+  const { cx, cz, ww, wd } = boardRectToWorld(ctx.boardW, ctx.boardH, cfg.x, cfg.y, 276, 158);
+  group.position.set(cx, 0, cz);
+
+  const pcbMat = new THREE.MeshStandardMaterial({ color: 0x0f2544, roughness: 0.65, metalness: 0.08 });
+  disposables.push(pcbMat);
+  group.add(makeModuleBase(ww, wd, 0.045, pcbMat, disposables));
+
+  // 顶部 4 脚 I2C 排针（GND/VCC/SCL/SDA）
+  const pinGeo = new THREE.CylinderGeometry(0.014, 0.014, 0.08, 8);
+  disposables.push(pinGeo);
+  for (let i = 0; i < 4; i++) {
+    const pin = new THREE.Mesh(pinGeo, ctx.mats.gold);
+    pin.position.set(-0.27 + i * 0.18, 0.08, -wd * 0.42);
+    group.add(pin);
+  }
+
+  // 黑色玻璃边框与 OLED 点阵屏幕
+  const bezelGeo = new THREE.BoxGeometry(ww * 0.92, 0.025, wd * 0.78);
+  const bezel = new THREE.Mesh(bezelGeo, ctx.mats.bezelDark);
+  bezel.position.set(0, 0.056, wd * 0.06);
+  bezel.castShadow = true;
+  group.add(bezel);
+  disposables.push(bezelGeo);
+
+  const scr = createCanvasScreen(THREE, 256, 128);
+  const scrGeo = new THREE.PlaneGeometry(ww * 0.86, wd * 0.68);
+  const scrMat = new THREE.MeshStandardMaterial({
+    map: scr.texture,
+    emissive: new THREE.Color(0xffffff),
+    emissiveMap: scr.texture,
+    emissiveIntensity: 0.85,
+  });
+  const scrMesh = new THREE.Mesh(scrGeo, scrMat);
+  scrMesh.rotation.x = -Math.PI / 2;
+  scrMesh.position.set(0, 0.071, wd * 0.06);
+  group.add(scrMesh);
+  disposables.push(scr, scrGeo, scrMat);
+
+  let prevHash = -1;
+  return {
+    group,
+    interactables: [],
+    sync() {
+      const { gddram, displayOn, inverted, color } = dev.getSnapshot();
+      let hash = (displayOn ? 1 : 0) | (inverted ? 2 : 0);
+      for (let i = 0; i < gddram.length; i++) {
+        hash = (hash * 31 + gddram[i]) | 0;
+      }
+      if (hash === prevHash) return;
+      prevHash = hash;
+      const { ctx: c, canvas } = scr;
+      c.fillStyle = "#020617";
+      c.fillRect(0, 0, canvas.width, canvas.height);
+      if (displayOn) {
+        c.fillStyle = color;
+        for (let page = 0; page < 8; page++) {
+          for (let col = 0; col < 128; col++) {
+            const byte = gddram[page * 128 + col];
+            const bits = inverted ? ~byte & 0xff : byte;
+            if (bits === 0) continue;
+            for (let bit = 0; bit < 8; bit++) {
+              if ((bits & (1 << bit)) !== 0) {
+                c.fillRect(col * 2, (page * 8 + bit) * 2, 2, 2);
+              }
+            }
+          }
+        }
+      }
+      scr.update();
+    },
+    dispose() {
+      for (const d of disposables) d.dispose();
+    },
+  };
+}
+
+/** 19. WS2812 RGB 灯带（黑色 PCB + 5050 SMD 发光珠） */
+export function buildWs2812Strip3D(
+  cfg: Extract<DeviceConfig, { type: "ws2812-strip" }>,
+  dev: Ws2812StripDevice,
+  ctx: WidgetContext,
+): Device3DWidget {
+  const init = dev.getSnapshot();
+  const pitch = 28;
+  const wPx = init.count * pitch + 20;
+  const hPx = 58;
+  const group = new THREE.Group();
+  const disposables: Array<{ dispose(): void }> = [];
+  const { cx, cz, ww, wd } = boardRectToWorld(ctx.boardW, ctx.boardH, cfg.x, cfg.y, wPx, hPx);
+  group.position.set(cx, 0, cz);
+
+  group.add(makeModuleBase(ww, wd, 0.032, ctx.mats.darkHousing, disposables));
+
+  const pkgGeo = new THREE.BoxGeometry(0.16, 0.036, 0.16);
+  const lensGeo = new THREE.CylinderGeometry(0.056, 0.056, 0.022, 16);
+  const whiteMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.35, metalness: 0.05 });
+  disposables.push(pkgGeo, lensGeo, whiteMat);
+
+  const ledMats: THREE.MeshStandardMaterial[] = [];
+  const span = ww * 0.86;
+  const stepX = init.count > 1 ? span / (init.count - 1) : 0;
+  for (let i = 0; i < init.count; i++) {
+    const lx = init.count > 1 ? -span * 0.5 + i * stepX : 0;
+    const pkg = new THREE.Mesh(pkgGeo, whiteMat);
+    pkg.position.set(lx, 0.048, 0);
+    pkg.castShadow = true;
+    group.add(pkg);
+
+    const mat = new THREE.MeshStandardMaterial({
+      color: 0x1e293b,
+      emissive: 0x000000,
+      emissiveIntensity: 1.1,
+      roughness: 0.2,
+    });
+    const lens = new THREE.Mesh(lensGeo, mat);
+    lens.position.set(lx, 0.068, 0);
+    group.add(lens);
+    ledMats.push(mat);
+    disposables.push(mat);
+  }
+
+  return {
+    group,
+    interactables: [],
+    sync() {
+      const { pixels } = dev.getSnapshot();
+      for (let i = 0; i < ledMats.length; i++) {
+        const [r, g, b] = pixels[i] ?? [16, 24, 38];
+        const m = ledMats[i];
+        m.color.setRGB(r / 255, g / 255, b / 255);
+        m.emissive.setRGB(r / 255, g / 255, b / 255);
+      }
+    },
+    dispose() {
+      for (const d of disposables) d.dispose();
+    },
+  };
+}
+
+/** 20. 交互式 ADC 电位器（蓝色基座 + 可旋转旋钮 + 数值显示，支持点击/滚轮步进调节） */
+export function buildAdcPot3D(
+  cfg: Extract<DeviceConfig, { type: "adc-pot" }>,
+  dev: AdcPotDevice,
+  ctx: WidgetContext,
+): Device3DWidget {
+  const group = new THREE.Group();
+  const disposables: Array<{ dispose(): void }> = [];
+  const { cx, cz, ww, wd } = boardRectToWorld(ctx.boardW, ctx.boardH, cfg.x, cfg.y, 200, 58);
+  group.position.set(cx, 0, cz);
+
+  group.add(makeModuleBase(ww, wd, 0.04, ctx.mats.darkHousing, disposables));
+
+  // 蓝色电位器基座
+  const potGeo = new THREE.BoxGeometry(0.32, 0.14, 0.32);
+  const potMat = new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.45, metalness: 0.08 });
+  const pot = new THREE.Mesh(potGeo, potMat);
+  pot.position.set(-ww * 0.34, 0.11, 0);
+  pot.castShadow = true;
+  group.add(pot);
+  disposables.push(potGeo, potMat);
+
+  // 可旋转旋钮与指针
+  const knobPivot = new THREE.Group();
+  knobPivot.position.set(-ww * 0.34, 0.19, 0);
+  const knobGeo = new THREE.CylinderGeometry(0.11, 0.12, 0.08, 20);
+  const knob = new THREE.Mesh(knobGeo, ctx.mats.brushedAlu);
+  knob.castShadow = true;
+  knobPivot.add(knob);
+  const ptrGeo = new THREE.BoxGeometry(0.024, 0.018, 0.095);
+  const ptrMat = new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.35, metalness: 0.05 });
+  const ptr = new THREE.Mesh(ptrGeo, ptrMat);
+  ptr.position.set(0, 0.045, -0.04);
+  knobPivot.add(ptr);
+  group.add(knobPivot);
+  disposables.push(knobGeo, ptrGeo, ptrMat);
+
+  // 电压读数屏幕
+  const scr = createCanvasScreen(THREE, 192, 56);
+  const scrGeo = new THREE.PlaneGeometry(ww * 0.56, wd * 0.72);
+  const scrMat = new THREE.MeshStandardMaterial({
+    map: scr.texture,
+    emissive: new THREE.Color(0xffffff),
+    emissiveMap: scr.texture,
+    emissiveIntensity: 0.45,
+  });
+  const scrMesh = new THREE.Mesh(scrGeo, scrMat);
+  scrMesh.rotation.x = -Math.PI / 2;
+  scrMesh.position.set(ww * 0.16, 0.042, 0);
+  group.add(scrMesh);
+  disposables.push(scr, scrGeo, scrMat);
+
+  let prevMv = -1;
+  const interactables: Interactable3D[] = [
+    {
+      object: group,
+      onDown: () => {
+        const next = dev.getMillivolts() + 330;
+        dev.setMillivolts(next > 3300 ? 0 : next);
+      },
+      onWheel: (deltaY) => {
+        dev.setMillivolts(dev.getMillivolts() + (deltaY < 0 ? 150 : -150));
+      },
+    },
+  ];
+
+  return {
+    group,
+    interactables,
+    sync() {
+      const mv = dev.getMillivolts();
+      if (mv === prevMv) return;
+      prevMv = mv;
+      const ratio = mv / 3300;
+      // -135° .. +135°
+      knobPivot.rotation.y = (0.75 - ratio * 1.5) * Math.PI;
+      const { ctx: c, canvas } = scr;
+      c.fillStyle = "#0b1220";
+      c.fillRect(0, 0, canvas.width, canvas.height);
+      c.fillStyle = "#94a3b8";
+      c.font = "12px ui-monospace, monospace";
+      c.fillText(dev.getLabel(), 8, 18);
+      c.fillStyle = "#fbbf24";
+      c.font = "bold 20px ui-monospace, monospace";
+      c.fillText(`${(mv / 1000).toFixed(2)}V (${mv}mV)`, 8, 44);
+      scr.update();
     },
     dispose() {
       for (const d of disposables) d.dispose();

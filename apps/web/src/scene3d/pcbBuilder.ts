@@ -100,20 +100,101 @@ export function buildPcbAndMcu(
   // 5. 后方 MCU 主控区 (-Z 侧条带)
   const mcuZ = -pcbD * 0.5 + MCU_STRIP_DEPTH * 0.55;
 
-  // DIP-40 插座
-  const sockGeo = new THREE.BoxGeometry(1.78, 0.045, 0.58);
-  const sock = new THREE.Mesh(sockGeo, mats.darkHousing);
-  sock.position.set(-0.35, 0.0225, mcuZ);
-  sock.castShadow = true;
-  sock.receiveShadow = true;
-  group.add(sock);
-  disposables.push(sockGeo);
+  // 按 MCU 架构选择 3D 芯片封装：LQFP（STM32）/ 屏蔽罩模组（ESP32）/ DIP-40（8051）
+  const upperLabel = (mcuLabel || "STC89C52RC").toUpperCase();
+  if (upperLabel.includes("STM32")) {
+    const bodySize = upperLabel.includes("F407") ? 0.72 : 0.56;
+    const bodyGeo = new THREE.BoxGeometry(bodySize, 0.08, bodySize);
+    const body = new THREE.Mesh(bodyGeo, mats.icBlack);
+    body.position.set(-0.35, 0.045, mcuZ);
+    body.castShadow = true;
+    body.receiveShadow = true;
+    group.add(body);
+    disposables.push(bodyGeo);
 
-  // DIP-40 8051 MCU 芯片
-  const chip = createDipChip(40, 1.66, 0.44, 0.11, mcuLabel || "STC89C52RC", mats);
-  chip.group.position.set(-0.35, 0.04, mcuZ);
-  group.add(chip.group);
-  disposables.push(...chip.disposables);
+    const pinsPerSide = upperLabel.includes("F407") ? 18 : 12;
+    const leadGeo = new THREE.BoxGeometry(0.018, 0.02, 0.08);
+    const pitch = (bodySize * 0.86) / Math.max(1, pinsPerSide - 1);
+    for (let i = 0; i < pinsPerSide; i++) {
+      const off = -bodySize * 0.43 + i * pitch;
+      for (const side of [-1, 1]) {
+        const lFB = new THREE.Mesh(leadGeo, mats.silver);
+        lFB.position.set(-0.35 + off, 0.012, mcuZ + side * (bodySize * 0.5 + 0.032));
+        group.add(lFB);
+        const lLR = new THREE.Mesh(leadGeo, mats.silver);
+        lLR.rotation.y = Math.PI * 0.5;
+        lLR.position.set(-0.35 + side * (bodySize * 0.5 + 0.032), 0.012, mcuZ + off);
+        group.add(lLR);
+      }
+    }
+    disposables.push(leadGeo);
+
+    const { material: lblMat, texture: lblTex } = makeSilkscreenLabelMaterial(
+      mcuLabel || "STM32",
+      180,
+      180,
+      "#171a21",
+      "#cbd5e1",
+      20,
+    );
+    const lblGeo = new THREE.PlaneGeometry(bodySize * 0.86, bodySize * 0.86);
+    const lbl = new THREE.Mesh(lblGeo, lblMat);
+    lbl.rotation.x = -Math.PI / 2;
+    lbl.position.set(-0.35, 0.086, mcuZ);
+    group.add(lbl);
+    disposables.push(lblGeo, lblMat, lblTex);
+  } else if (upperLabel.includes("ESP32")) {
+    const carrierGeo = new THREE.BoxGeometry(1.18, 0.04, 0.72);
+    const carrier = new THREE.Mesh(carrierGeo, mats.darkHousing);
+    carrier.position.set(-0.35, 0.02, mcuZ);
+    carrier.castShadow = true;
+    carrier.receiveShadow = true;
+    group.add(carrier);
+    disposables.push(carrierGeo);
+
+    const canGeo = new THREE.BoxGeometry(0.82, 0.11, 0.62);
+    const can = new THREE.Mesh(canGeo, mats.brushedAlu);
+    can.position.set(-0.5, 0.095, mcuZ);
+    can.castShadow = true;
+    group.add(can);
+    disposables.push(canGeo);
+
+    const antGeo = new THREE.BoxGeometry(0.28, 0.015, 0.54);
+    const ant = new THREE.Mesh(antGeo, mats.gold);
+    ant.position.set(0.08, 0.046, mcuZ);
+    group.add(ant);
+    disposables.push(antGeo);
+
+    const { material: lblMat, texture: lblTex } = makeSilkscreenLabelMaterial(
+      mcuLabel || "ESP32",
+      240,
+      96,
+      "#9aa5b1",
+      "#1e293b",
+      24,
+    );
+    const lblGeo = new THREE.PlaneGeometry(0.72, 0.28);
+    const lbl = new THREE.Mesh(lblGeo, lblMat);
+    lbl.rotation.x = -Math.PI / 2;
+    lbl.position.set(-0.5, 0.152, mcuZ);
+    group.add(lbl);
+    disposables.push(lblGeo, lblMat, lblTex);
+  } else {
+    // DIP-40 插座
+    const sockGeo = new THREE.BoxGeometry(1.78, 0.045, 0.58);
+    const sock = new THREE.Mesh(sockGeo, mats.darkHousing);
+    sock.position.set(-0.35, 0.0225, mcuZ);
+    sock.castShadow = true;
+    sock.receiveShadow = true;
+    group.add(sock);
+    disposables.push(sockGeo);
+
+    // DIP-40 8051 MCU 芯片
+    const chip = createDipChip(40, 1.66, 0.44, 0.11, mcuLabel || "STC89C52RC", mats);
+    chip.group.position.set(-0.35, 0.04, mcuZ);
+    group.add(chip.group);
+    disposables.push(...chip.disposables);
+  }
 
   // HC-49S 银色晶振 + 2 颗瓷片电容
   const xtalX = 0.92;

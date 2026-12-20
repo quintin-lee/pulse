@@ -44,6 +44,18 @@ export class AdcPotDevice implements VirtualDevice {
     return this.mv;
   }
 
+  public getLabel(): string {
+    return this.label;
+  }
+
+  public setMillivolts(mv: number): void {
+    const next = Math.max(0, Math.min(3300, Math.round(mv)));
+    if (next !== this.mv) {
+      this.mv = next;
+      this.onChange?.(this.pinId, this.mv);
+    }
+  }
+
   public reset(): void {
     this.mv = this.initialMv;
     this.dragging = false;

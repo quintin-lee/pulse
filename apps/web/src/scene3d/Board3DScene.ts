@@ -3,6 +3,7 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import type { LoadedBoard, LoadedDeviceEntry } from "../board/loader";
 import type { BoardConfig } from "../board/schema";
+import type { AdcPotDevice } from "../devices/adcPot";
 import type { BuzzerDevice } from "../devices/buzzer";
 import type { At24c02Device, Ds1302Device, Ds18b20Device } from "../devices/busDevices";
 import type { DcMotorDevice } from "../devices/dcMotor";
@@ -12,12 +13,14 @@ import type { LedArrayDevice } from "../devices/ledArray";
 import type { LedMatrixDevice } from "../devices/ledMatrix";
 import type { LogicAnalyzerDevice } from "../devices/logicAnalyzer";
 import type { MatrixKeypadDevice } from "../devices/matrixKeypad";
+import type { OledSsd1306Device } from "../devices/oledSsd1306";
 import type { PushButtonsDevice } from "../devices/pushButtons";
 import type { RgbLedDevice } from "../devices/rgbLed";
 import type { RotaryEncoderDevice } from "../devices/rotaryEncoder";
 import type { SevenSeg4Device } from "../devices/sevenSeg4";
 import type { Shift595Device } from "../devices/shift595";
 import type { StepperDevice } from "../devices/stepper";
+import type { Ws2812StripDevice } from "../devices/ws2812Strip";
 import { SharedMaterials } from "./materials";
 import { buildPcbAndMcu } from "./pcbBuilder";
 import { boardDimensions, type Device3DWidget, type Interactable3D, type WidgetContext } from "./types";
@@ -32,15 +35,18 @@ import {
   buildSevenSeg43D,
 } from "./widgetsBasic";
 import {
+  buildAdcPot3D,
   buildAt24c023D,
   buildDcMotor3D,
   buildDs13023D,
   buildDs18b203D,
   buildLedMatrix3D,
+  buildOledSsd13063D,
   buildRgbLed3D,
   buildRotaryEncoder3D,
   buildShift5953D,
   buildStepper3D,
+  buildWs2812Strip3D,
 } from "./widgetsExtended";
 
 export type CameraPreset = "iso" | "top";
@@ -83,9 +89,11 @@ function createWidget(entry: LoadedDeviceEntry, ctx: WidgetContext): Device3DWid
     case "ds1302":
       return buildDs13023D(config, device as Ds1302Device, ctx);
     case "oled-ssd1306":
+      return buildOledSsd13063D(config, device as OledSsd1306Device, ctx);
     case "ws2812-strip":
+      return buildWs2812Strip3D(config, device as Ws2812StripDevice, ctx);
     case "adc-pot":
-      return null;
+      return buildAdcPot3D(config, device as AdcPotDevice, ctx);
   }
 }
 

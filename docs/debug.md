@@ -4,7 +4,7 @@
 
 ## 1. 反汇编器 (`crates/pulse-mcs51/src/disasm.rs` 等)
 
-> 注：除 MCS-51 外，`crates/pulse-arm-cm/src/disasm.rs` 现已覆盖 ARMv6-M/ARMv7E-M Thumb-1、Thumb-2（含完整寄存器移位、位域、加载/存储寻址模式及 FPv4-SP 浮点指令解码），`crates/pulse-riscv/src/cpu.rs` 提供 RV32IMC 指令反汇编，均通过 `McuCore` 导出统一 TSV 格式。
+> 注：除 MCS-51 外，`crates/pulse-arm-cm/src/disasm.rs` 现已覆盖 ARMv6-M/ARMv7E-M Thumb-1、Thumb-2（含完整寄存器移位、位域、加载/存储寻址模式及 FPv4-SP 浮点指令解码），`crates/pulse-riscv/src/disasm.rs` 提供完整立即数/偏移/CSR/跳转目标的 RV32IMC 指令反汇编，均通过 `McuCore` 导出统一 TSV 格式。Web/WASM 与桌面 Tauri 双端现已统一通过 `getDebugInfo` 支持 ELF/DWARF 源码映射；桌面端 QEMU 会话支持暂停态 `read_memory`、UART0 双向 RX/TX 与 QMP `query-status`/`stop` 暂停联动。
 
 ### 1.1 核心 API
 

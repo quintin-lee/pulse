@@ -28,6 +28,13 @@ export class Ws2812StripDevice implements VirtualDevice {
     this.pixels = Array.from({ length: this.count }, () => [16, 24, 38]);
   }
 
+  public getSnapshot(): {
+    count: number;
+    pixels: ReadonlyArray<[number, number, number]>;
+  } {
+    return { count: this.count, pixels: this.pixels };
+  }
+
   public reset(): void {
     this.rxBuf = [];
     this.pixels = Array.from({ length: this.count }, () => [16, 24, 38]);
