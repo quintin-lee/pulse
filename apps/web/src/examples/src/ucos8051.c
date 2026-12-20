@@ -9,8 +9,8 @@
  *   T0 LED    ：100ms 流水灯
  *   T1 LCD    ：300ms 刷新 LCD1602（数据 P0，RS=P2.6 RW=P2.5 E=P2.7），显示运行秒数与看门狗状态
  *   T2 KEYPAD ：100ms 扫描键盘，新按键写入邮箱
- *   T3 UART   ：100ms 排空邮箱输出 "KEY=xx"（终端可见）；500ms 打印内核心跳
- *   T4 WATCH  ：500ms 检查任务超期（由内核看门狗判定），告警后保持供串口/LCD 输出
+ *   T3 UART   ：100ms 排空邮箱输出 "[KEY] x"（终端可见）；500ms 打印内核心跳
+ *   T4 WATCH  ：500ms 看门狗心跳占位（超期判定由内核主循环执行并锁存告警）
  * 演示内核 API：uos_task_add / uos_mailbox_put / uos_mailbox_get
  */
 
@@ -41,11 +41,12 @@ static void uart_put_u16(unsigned int v) {
 static void uart_init(void) {
     TMOD = (TMOD & 0x0F) | 0x20;  /* Timer1 Mode 2 自动重装 */
     TH1 = 0xFD;                   /* 9600bps @ 11.0592MHz, SMOD=0 */
+    TL1 = 0xFD;
     SCON = 0x50;                  /* Mode 1, REN=1 */
     PCON = 0x00;                  /* SMOD=0 */
     RI = 0;
     TI = 1;                       /* 发送空闲就绪 */
-    ES = 1;
+    /* 不开启 ES：TX 采用轮询 TI，避免电平触发的 TI=1 造成中断风暴并阻断 PCON.IDL 休眠 */
     TR1 = 1;
 }
 
@@ -86,8 +87,8 @@ static void lcd_write_byte(unsigned char is_data, unsigned char byte) {
 }
 
 static void lcd_delay(void) {
-    unsigned int i;
-    for (i = 0; i < 400; i++) i++;
+    volatile unsigned int i;
+    for (i = 0; i < 200; i++) { }
 }
 
 static void lcd_command(unsigned char cmd) {
@@ -102,8 +103,9 @@ static void lcd_string(const char *s) {
     }
 }
 
+/* address 为 DDRAM 偏移 (0x00..0x27 第一行, 0x40..0x67 第二行) */
 static void lcd_char_at(unsigned char address, char c) {
-    lcd_command((unsigned char)(0x80 + address));
+    lcd_command((unsigned char)(0x80u | (address & 0x7Fu)));
     lcd_write_byte(1, (unsigned char)c);
 }
 
@@ -118,6 +120,7 @@ struct uos_task {
     unsigned char next;
     unsigned int last_run;    /* 最近一次执行 tick（unsigned int：看门狗判活需无 8 位回卷） */
     unsigned char state;      /* 运行计数 */
+    unsigned char active;     /* 1 = 调度中，0 = 单次任务已完成 */
 };
 
 static struct uos_task uos_tasks[URTOS_NUM_TASKS];
@@ -133,9 +136,10 @@ static void uos_task_add(void (*fn)(void), unsigned char period) {
     struct uos_task *t = &uos_tasks[uos_task_num++];
     t->fn = fn;
     t->period = period;
-    t->next = period;    /* 首次执行在 tick=period（若 next=0 则须等 tick 达到 256 的倍数才首次运行） */
+    t->next = period == 0 ? 1 : period; /* period=0 在下一 tick 单次执行 */
     t->last_run = 0;
     t->state = 0;
+    t->active = 1;
 }
 
 static void uos_mailbox_put(unsigned char b) {
@@ -152,33 +156,42 @@ static unsigned char uos_mailbox_get(unsigned char *out) {
     return 1;
 }
 
-/* 内核主循环：每 100ms 轮转调度；任务表全空时进入 PCON.IDL 空闲休眠 */
-static volatile unsigned char uos_tick_flag = 0;
+/* 内核主循环：每 100ms 轮转调度；无待处理 tick 时进入 PCON.IDL 空闲休眠 */
+static volatile unsigned char uos_tick_pending = 0;
 static unsigned char uos_wdt_stale = 0;
 
 static void ucos_run(void) {
     unsigned char cur;
     while (1) {
-        if (!uos_tick_flag) {
-            PCON |= 0x01;  /* 空闲：等待 Timer0 tick 或 UART RX 中断唤醒 */
+        if (!uos_tick_pending) {
+            PCON |= 0x01;  /* 空闲：等待 Timer0 tick 中断唤醒 */
             continue;
         }
-        uos_tick_flag = 0;
+        EA = 0;
+        uos_tick_pending--;
+        EA = 1;
         uos_tick_ms++;
 
         for (cur = 0; cur < uos_task_num; cur++) {
             struct uos_task *t = &uos_tasks[cur];
+            if (!t->active) continue;
             if ((unsigned char)uos_tick_ms != t->next) continue;
-            t->next = (unsigned char)(t->next + t->period);
+            if (t->period == 0) {
+                t->active = 0;
+            } else {
+                t->next = (unsigned char)(t->next + t->period);
+            }
             t->last_run = uos_tick_ms;   /* 无截断：看门狗判活需完整 tick 计数 */
             t->fn();
             t->state++;
         }
 
-        /* 看门狗：按各自周期判定超期——超过 period+5 tick（500ms 容差）未执行则标记异常（串口告警） */
+        /* 看门狗：按各自周期判定超期——超过 period+5 tick（500ms 容差）未执行则锁存异常（串口/LCD 告警） */
         for (cur = 0; cur < uos_task_num; cur++) {
-            unsigned int d = uos_tick_ms - uos_tasks[cur].last_run;
-            if (d > (unsigned int)uos_tasks[cur].period + 5u) {
+            struct uos_task *t = &uos_tasks[cur];
+            if (!t->active || t->period == 0) continue;
+            unsigned int d = uos_tick_ms - t->last_run;
+            if (d > (unsigned int)t->period + 5u) {
                 uos_wdt_stale = 1;
                 break;
             }
@@ -202,17 +215,17 @@ static void task_lcd(void) {
     lcd_command(0x80);
     lcd_string("uCos/8051 kernel");
 
-    /* 第二行: "sec=XX WDT:OK/ST"（先写占位串，再逐位覆盖数字） */
+    /* 第二行: "sec=XX WDT:OK/ST"（先写占位串，再逐位覆盖 DDRAM 0x44/0x45/0x4B/0x4C） */
     lcd_command(0xC0);
     lcd_string("sec=00 WDT:OK");
-    lcd_char_at(0xC4, '0' + (unsigned char)(sec / 10) % 10);
-    lcd_char_at(0xC5, '0' + (unsigned char)(sec % 10) % 10);
+    lcd_char_at(0x44, '0' + (unsigned char)(sec / 10) % 10);
+    lcd_char_at(0x45, '0' + (unsigned char)(sec % 10) % 10);
     if (uos_wdt_stale) {
-        lcd_char_at(0xCB, 'S');
-        lcd_char_at(0xCC, 'T');
+        lcd_char_at(0x4B, 'S');
+        lcd_char_at(0x4C, 'T');
     } else {
-        lcd_char_at(0xCB, 'O');
-        lcd_char_at(0xCC, 'K');
+        lcd_char_at(0x4B, 'O');
+        lcd_char_at(0x4C, 'K');
     }
 }
 
@@ -247,8 +260,7 @@ static void task_uart(void) {
 }
 
 static void task_watchdog(void) {
-    /* 喂狗：所有任务均未超期（内核看门狗已确认）则清除异常标志；否则保持告警供串口输出 */
-    if (!uos_wdt_stale) P1_7 = 0;
+    /* 周期性监控占位：超期异常由内核主循环置位 uos_wdt_stale 并锁存，不覆盖 task_led 驱动的 P1 */
 }
 
 /* ---------------- ISR ---------------- */
@@ -261,12 +273,10 @@ void timer0_ISR(void) __interrupt(1) {
     t0_div++;
     if (t0_div >= 2) {
         t0_div = 0;
-        uos_tick_flag = 1;     /* 100ms 系统节拍 */
+        if (uos_tick_pending < 255) {
+            uos_tick_pending++; /* 100ms 系统节拍 */
+        }
     }
-}
-
-void serial_ISR(void) __interrupt(4) {
-    if (RI) RI = 0;   /* RX 仅清标志（按键走键盘扫描 → 邮箱） */
 }
 
 /* ---------------- main ---------------- */

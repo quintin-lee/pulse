@@ -488,7 +488,7 @@ pnpm --filter @pulse51/web build    # 生产构建 → apps/web/dist
 
 ## 9. 内置示例固件
 
-`apps/web/src/examples/firmware.ts` 内嵌 10 个 SDCC 编译的经典示例 Intel HEX 与 `.cdb`（按「基础入门 / 外设交互 / 进阶硬件」分组展示），选择示例后自动加载推荐板卡并同步重置外设状态：
+`apps/web/src/examples/firmware.ts` 按需懒加载 22 个内置经典示例（19 个 SDCC 编译的 8051 `.ihx`/`.cdb` 与 3 个 32 位 STM32/ESP32-C3 `.bin.hex`），选择示例后自动加载推荐板卡并同步重置外设状态：
 
 | 分类 | 示例 | 说明 | 推荐板卡 |
 |------|------|------|----------|
