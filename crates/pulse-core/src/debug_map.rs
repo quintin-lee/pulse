@@ -155,6 +155,7 @@ impl DebugMap {
         let mut sym_space: HashMap<String, (MemSpace, u8)> = HashMap::new();
         let mut local_pending: HashMap<String, (String, String, MemSpace, u8)> = HashMap::new();
         let mut local_addrs: Vec<(String, u32)> = Vec::new();
+        let mut seen_reg_locals: HashSet<(String, String, Vec<u8>)> = HashSet::new();
         let mut var_addrs: Vec<(String, String, Option<String>, u32)> = Vec::new();
         let mut func_starts: HashMap<String, u32> = HashMap::new();
         let mut func_ends: HashMap<String, u32> = HashMap::new();
@@ -194,7 +195,13 @@ impl DebugMap {
                                 match after_paren.as_bytes().first() {
                                     Some(b'R') => {
                                         let regs = parse_cdb_reg_list(after_paren);
-                                        if !regs.is_empty() {
+                                        if !regs.is_empty()
+                                            && seen_reg_locals.insert((
+                                                func_name.clone(),
+                                                var_name.clone(),
+                                                regs.clone(),
+                                            ))
+                                        {
                                             map.locals.push(LocalVar {
                                                 name: var_name,
                                                 func: func_name,
@@ -598,16 +605,20 @@ S:Ldemo.ee_read$buf$1_0$20({3}DG,SC:U),E,0,0
 S:Ldemo.ee_read$sloc0$0_1$0({1}:U),E,0,0
 S:Ldemo.lcd_cmd$cmd$1_0$30({1}SC:U),R,0,0,[]
 S:Ldemo.page_test$tmp$1_0$40({1}SC:U),F,0,0
+S:Ldemo.main$dup$4_0$47({1}SC:U),R,0,0,[r6]
+S:Ldemo.main$dup$4_0$51({1}SC:U),R,0,0,[r6]
 L:Ldemo.ee_read$buf$1_0$20:25
 L:Ldemo.ee_read$sloc0$0_1$0:29
 L:Ldemo.page_test$tmp$1_0$40:100
 ";
         let m = DebugMap::parse_cdb(cdb);
         let main_locals = m.locals_for_func("main");
-        assert_eq!(main_locals.len(), 1);
+        assert_eq!(main_locals.len(), 2);
         assert_eq!(main_locals[0].name, "count");
         assert_eq!(main_locals[0].location, LocalVarLocation::Regs(vec![6, 7]));
         assert_eq!(main_locals[0].size, 2);
+        assert_eq!(main_locals[1].name, "dup");
+        assert_eq!(main_locals[1].location, LocalVarLocation::Regs(vec![6]));
 
         let ee_locals = m.locals_for_func("ee_read");
         assert_eq!(ee_locals.len(), 1);

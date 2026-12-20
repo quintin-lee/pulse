@@ -32,7 +32,7 @@ void main(void) {
     }
 }
 
-void timer1_ISR(void) __interrupt(4) {
+void timer1_ISR(void) __interrupt(3) {
     SBUF = tx_seq;
     tx_seq++;
 }

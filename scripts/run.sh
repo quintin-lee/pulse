@@ -129,7 +129,7 @@ case "$cmd" in
   check) cmd_check ;;
   test)  cmd_test "$@" ;;
   build) cmd_build ;;
-  diff)  cmd_diff ;;
+  diff)  cmd_diff "$@" ;;
   package) cmd_package "$@" ;;
   format) cmd_format ;;
   all)   cmd_all ;;

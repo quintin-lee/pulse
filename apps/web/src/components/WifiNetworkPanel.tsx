@@ -321,13 +321,17 @@ export default function WifiNetworkPanel({
         <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text-primary)" }}>
           虚拟 AP 配置 (pulse_wifi_shim + OpenETH SLiRP)
         </div>
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+        <form
+          onSubmit={(e) => e.preventDefault()}
+          style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}
+        >
           <label style={{ fontSize: 11, color: "var(--text-muted)", display: "flex", flexDirection: "column", gap: 4 }}>
             SSID (1-32 字符)
             <input
               type="text"
               value={ssid}
               maxLength={32}
+              autoComplete="off"
               disabled={!desktopMode || !isQemuMcu}
               onInput={(e) => setSsid((e.target as HTMLInputElement).value)}
               style={{
@@ -346,6 +350,7 @@ export default function WifiNetworkPanel({
               type="password"
               value={password}
               placeholder="空=无密码认证"
+              autoComplete="new-password"
               disabled={!desktopMode || !isQemuMcu}
               onInput={(e) => setPassword((e.target as HTMLInputElement).value)}
               style={{
@@ -358,7 +363,7 @@ export default function WifiNetworkPanel({
               }}
             />
           </label>
-        </div>
+        </form>
 
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <label style={{ fontSize: 11, color: "var(--text-muted)", display: "flex", alignItems: "center", gap: 6 }}>
