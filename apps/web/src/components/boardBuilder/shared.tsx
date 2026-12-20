@@ -92,6 +92,25 @@ export const GENERIC_FORMS: Partial<Record<DeviceConfig["type"], GenericForm>> =
     numbers: [{ key: "i2cAddr", label: "7-bit I2C 地址 (0x3C=60)", def: 60, min: 0, max: 127, step: 1 }],
     colors: [{ key: "color", label: "OLED 像素颜色", def: "#38bdf8" }],
   },
+  "tft-lcd": {
+    pins: [
+      { key: "sck", label: "SPI SCK 时钟", kind: "pin" },
+      { key: "mosi", label: "SPI MOSI 数据", kind: "pin" },
+      { key: "dc", label: "D/C 命令/数据", kind: "pin" },
+      { key: "cs", label: "CS 片选（可选）", kind: "pin", optional: true },
+      { key: "rst", label: "RST 复位（可选）", kind: "pin", optional: true },
+      { key: "bl", label: "BL 背光（可选）", kind: "pin", optional: true },
+    ],
+    texts: [{ key: "controller", label: "控制器 (st7789/ili9341/st7735/gc9a01)", placeholder: "st7789" }],
+    numbers: [
+      { key: "width", label: "面板宽度 (px)", def: 240, min: 16, max: 480, step: 1 },
+      { key: "height", label: "面板高度 (px)", def: 240, min: 16, max: 480, step: 1 },
+      { key: "xOffset", label: "X 偏移", def: 0, min: 0, max: 120, step: 1 },
+      { key: "yOffset", label: "Y 偏移", def: 0, min: 0, max: 120, step: 1 },
+      { key: "spiChannel", label: "SPI 通道号 (STM32=1 / ESP32=2)", def: 1, min: 0, max: 3, step: 1 },
+    ],
+    flags: [{ key: "round", label: "圆形表盘裁切 (GC9A01)", def: false }],
+  },
   "ws2812-strip": {
     pins: [{ key: "din", label: "DIN 数据/PWM 引脚", kind: "pin" }],
     numbers: [

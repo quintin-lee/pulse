@@ -215,6 +215,29 @@ export type DeviceConfig =
       y: number;
       pins: { pin: PinName };
       props?: { label?: string; initialMv?: number };
+    }
+  | {
+      id: string;
+      type: "tft-lcd";
+      x: number;
+      y: number;
+      pins: {
+        sck: PinName;
+        mosi: PinName;
+        dc: PinName;
+        cs?: PinName;
+        rst?: PinName;
+        bl?: PinName;
+      };
+      props?: {
+        controller?: "st7789" | "ili9341" | "st7735" | "gc9a01";
+        width?: number;
+        height?: number;
+        xOffset?: number;
+        yOffset?: number;
+        round?: boolean;
+        spiChannel?: number;
+      };
     };
 
 export type DeviceType = DeviceConfig["type"];
@@ -253,6 +276,7 @@ export function namedDevicePins(dev: DeviceConfig): Array<[string, PinName]> {
     case "oled-ssd1306":
     case "ws2812-strip":
     case "adc-pot":
+    case "tft-lcd":
       return Object.entries(dev.pins).filter((e): e is [string, PinName] => typeof e[1] === "string");
     default:
       return [];
@@ -434,6 +458,7 @@ export function validateBoardConfig(cfg: BoardConfig): ValidationResult {
       case "oled-ssd1306":
       case "ws2812-strip":
       case "adc-pot":
+      case "tft-lcd":
         for (const [, pin] of namedDevicePins(dev)) parsePin(pin);
         break;
       default:

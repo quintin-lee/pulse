@@ -20,6 +20,7 @@ import { SevenSeg4Device } from "../devices/sevenSeg4";
 import { Shift595Device } from "../devices/shift595";
 import { StepperDevice } from "../devices/stepper";
 import { OledSsd1306Device } from "../devices/oledSsd1306";
+import { TftLcdDevice } from "../devices/tftLcd";
 import { Ws2812StripDevice } from "../devices/ws2812Strip";
 import { AdcPotDevice } from "../devices/adcPot";
 import {
@@ -365,6 +366,24 @@ export function loadBoardFromConfig(
             y: dev.y,
             i2cAddr: dev.props?.i2cAddr,
             color: dev.props?.color,
+          }),
+        );
+        break;
+      }
+
+      case "tft-lcd": {
+        const pinLabel = `SCK:${dev.pins.sck} MOSI:${dev.pins.mosi} DC:${dev.pins.dc}${dev.pins.cs ? ` CS:${dev.pins.cs}` : ""}`;
+        register(
+          dev,
+          new TftLcdDevice({
+            id: dev.id,
+            x: dev.x,
+            y: dev.y,
+            controller: dev.props?.controller,
+            width: dev.props?.width,
+            height: dev.props?.height,
+            round: dev.props?.round,
+            pinLabel,
           }),
         );
         break;

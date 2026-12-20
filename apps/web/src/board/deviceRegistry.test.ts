@@ -10,8 +10,8 @@ import {
 import { validateBoardConfig, type BoardConfig } from "./schema";
 
 describe("deviceRegistry", () => {
-  it("registers all 19 active device types with unique identifiers and valid default configs", () => {
-    expect(DEVICE_PALETTE_LIST).toHaveLength(19);
+  it("registers all 20 active device types with unique identifiers and valid default configs", () => {
+    expect(DEVICE_PALETTE_LIST).toHaveLength(20);
     const seen = new Set<string>();
     for (const desc of DEVICE_PALETTE_LIST) {
       expect(seen.has(desc.type)).toBe(false);

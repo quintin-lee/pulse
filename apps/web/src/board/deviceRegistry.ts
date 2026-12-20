@@ -161,6 +161,37 @@ export const DEVICE_REGISTRY: { [K in ActiveDeviceType]: DeviceDescriptor<Extrac
       };
     },
   },
+  "tft-lcd": {
+    type: "tft-lcd",
+    label: "彩色 TFT LCD",
+    builderLabel: "彩色 TFT LCD (ST7789/ILI9341)",
+    shortTag: "TFT",
+    category: "display",
+    color: "#0ea5e9",
+    defaultSize: { w: 224, h: 240 },
+    summarizePins: defaultSummarizePins,
+    createDefault: (id, x, y, mcu) => {
+      const h = makePinHelper(mcu);
+      return {
+        id,
+        type: "tft-lcd",
+        x,
+        y,
+        pins: {
+          sck: h.pin("P1.7", "PA5", "GPIO6"),
+          mosi: h.pin("P1.5", "PA7", "GPIO7"),
+          dc: h.pin("P2.6", "PA3", "GPIO2"),
+          cs: h.pin("P2.7", "PA4", "GPIO10"),
+        },
+        props: {
+          controller: "st7789",
+          width: 240,
+          height: 240,
+          spiChannel: mcu.toLowerCase().startsWith("esp32") ? 2 : 1,
+        },
+      };
+    },
+  },
   "ws2812-strip": {
     type: "ws2812-strip",
     label: "WS2812 RGB 灯带",
