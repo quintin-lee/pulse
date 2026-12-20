@@ -108,7 +108,7 @@ apps/desktop/
 
 - 编译器（SDCC）重新生成 `.hex` 时，通过原子重命名写入文件，`notify` 捕获 `Modify` / `Create` 事件（同时匹配规范化完整路径与文件名兜底，兼容符号链接差异）。
 - 加入 **150ms 防抖**，避免编译器连续写盘触发多次重载。
-- 文件落盘后轻微等待 30ms，再重新 `load_hex`，并向前端发送 Tauri 事件 `pulse://hex-reloaded`，携带 `{ path, bytes }`。
+- 文件落盘后轻微等待 30ms，再通过统一的 `load_firmware_by_format` 重新加载固件，并向前端发送 Tauri 事件 `pulse://hex-reloaded`，携带 `{ path, bytes }`。
 - 前端收到事件后，若处于暂停状态则立即拉取一帧复位快照刷新 UI。
 
 ## 3. 前后端通信

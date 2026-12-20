@@ -62,7 +62,7 @@ Pulse 通过三层解耦支持多 MCU 变体与多指令集架构扩展：
 - `step() -> u8` — 执行一条指令，返回消耗的机器周期
 - `run_cycles(budget: u64) -> RunStatus` — 帧批处理，在周期预算内执行多条指令
 - `step_source(dbg, mode, max_ins) -> RunStatus` — C 源码级单步 (步入/步过/跳出)
-- `load_hex(hex: &str) -> Result<usize, HexError>` — 加载 Intel HEX 固件
+- `load_firmware(image: FirmwareImage) -> Result<usize, FirmwareError>` — 统一固件加载（`load_hex` 为 Intel HEX 快捷入口）
 - `read_sfr(addr) -> u8` / `write_sfr(addr, val)` — 带定时器同步与型号特性感知（如 `AT89C51` 禁用 Timer 2、`STC12` 支持 `AUXR` 分频与 `AUXR1.DPS` 双 DPTR 切换）的 SFR 访问
 - `peek_sfr(addr) -> u8` — 无副作用的 SFR 只读 (调试器专用)
 
@@ -155,7 +155,7 @@ bind_page_ops!  (8× AJMP/ACALL 页码跳转)
   - `Ds18b20`（1-Wire 温度传感器）：支持复位/存在脉冲、READ ROM (`0x33`，带 Dallas CRC8)、SKIP ROM (`0xCC`)、MATCH ROM (`0x55`)、CONVERT T (`0x44`，按 9–12 位分辨率模拟最高 750ms 转换时间)、READ/WRITE SCRATCHPAD (`0xBE`/`0x4E`) 与 `temp_mc` 参数调节。
   - `At24c02`（I2C 256B EEPROM）：支持 START/STOP、7 位地址 `0x50|addr` 匹配与 ACK/NACK、字节写、8 字节页内回绕页写、当前地址读/随机读/顺序读，以及 `clear` 清空参数（同时接入 32 位硬件 `I2cSlaveBus`）。
   - `Ds1302`（3-Wire RTC + 31B RAM）：支持 CE/RST 事务、LSB 先行命令字、BCD 秒/分/时（12/24h）/日/月/星期/年、CH 停振位、WP 写保护位、31B RAM 及时钟/RAM 突发模式（`0xBE`/`0xBF`/`0xFE`/`0xFF`），按仿真纳秒时间走时，支持 `epoch` 同步。
-- **复位与换核持久化**：EEPROM 内容、RTC 时间/RAM 与传感器温度均属于外部芯片状态，`Simulator::reset()`、`load_hex()` 仅重置总线协议状态机而不丢失数据；`select_mcu()` 切换型号时通过 `take_bus()`/`install_bus()` 将器件完整迁移到新内核。只有再次调用 `set_bus_devices()` 才会重建器件。
+- **复位与换核持久化**：EEPROM 内容、RTC 时间/RAM 与传感器温度均属于外部芯片状态，`Simulator::reset()`、`load_firmware()` / `load_hex()` 仅重置总线协议状态机而不丢失数据；`select_mcu()` 切换型号时通过 `take_bus()`/`install_bus()` 将器件完整迁移到新内核。只有再次调用 `set_bus_devices()` 才会重建器件。
 
 ### 2.12 ARM Cortex-M 内核 (`crates/pulse-arm-cm/`)
 

@@ -543,6 +543,58 @@ impl DebugMap {
         out.push_str("]}");
         out
     }
+
+    /// 导出全局变量表 TSV：`"name\tspace\taddr_hex\tsize\n"`
+    pub fn globals_tsv(&self) -> String {
+        use core::fmt::Write as _;
+        let mut out = String::new();
+        for g in &self.globals {
+            let sp = match g.space {
+                MemSpace::Iram => "iram",
+                MemSpace::Xram => "xram",
+                MemSpace::Code => "rom",
+                MemSpace::Sram => "sram",
+                MemSpace::Flash => "flash",
+                MemSpace::Mmio => "mmio",
+            };
+            let _ = writeln!(out, "{}\t{}\t{:04X}\t{}", g.name, sp, g.addr, g.size);
+        }
+        out
+    }
+
+    /// 对 32 位架构（ARM Cortex-M / RISC-V）的指定函数局部变量求值：
+    /// 统一处理 `Sram`、`FbReg` 与 `Reg32` 三类位置描述。
+    pub fn eval_locals_32(
+        &self,
+        func: &str,
+        fp_base: u32,
+        reg_prefix: char,
+        mut read_sram_le: impl FnMut(u32, u8) -> Option<u32>,
+        mut read_reg: impl FnMut(u8) -> Option<u32>,
+    ) -> Vec<crate::machine::LocalVarValue> {
+        let mut out = Vec::new();
+        for v in self.locals_for_func(func) {
+            let (loc_str, value) = match &v.location {
+                LocalVarLocation::Sram(addr) => {
+                    (format!("sram:0x{addr:08X}"), read_sram_le(*addr, v.size))
+                }
+                LocalVarLocation::FbReg(off) => {
+                    let addr = (fp_base as i64 + *off as i64) as u32;
+                    (format!("fp{off:+}"), read_sram_le(addr, v.size))
+                }
+                LocalVarLocation::Reg32(r) => (format!("{reg_prefix}{r}"), read_reg(*r)),
+                _ => continue,
+            };
+            out.push(crate::machine::LocalVarValue {
+                name: v.name.clone(),
+                location: loc_str,
+                size: v.size,
+                value,
+                is_param: v.is_param,
+            });
+        }
+        out
+    }
 }
 
 #[cfg(test)]
@@ -705,5 +757,109 @@ L:Ldemo.page_test$tmp$1_0$40:100
             json,
             "{\"source\":null,\"files\":[{\"name\":\"dir\\\\a\\\"b.c\",\"path\":null,\"text\":null,\"lines\":[[10,256],[12,260]]}]}"
         );
+    }
+
+    #[test]
+    fn globals_tsv_formats_all_mem_spaces() {
+        let mut m = DebugMap::default();
+        for (name, space, addr, size) in [
+            ("g_iram", MemSpace::Iram, 0x20, 1),
+            ("g_xram", MemSpace::Xram, 0x0100, 2),
+            ("g_rom", MemSpace::Code, 0x0040, 1),
+            ("g_sram", MemSpace::Sram, 0x2000_0010, 4),
+            ("g_flash", MemSpace::Flash, 0x0800_0200, 4),
+            ("g_mmio", MemSpace::Mmio, 0x4001_0000, 4),
+        ] {
+            m.globals.push(GlobalVar {
+                name: name.into(),
+                space,
+                addr,
+                size,
+            });
+        }
+        assert_eq!(
+            m.globals_tsv(),
+            "g_iram\tiram\t0020\t1\n\
+             g_xram\txram\t0100\t2\n\
+             g_rom\trom\t0040\t1\n\
+             g_sram\tsram\t20000010\t4\n\
+             g_flash\tflash\t8000200\t4\n\
+             g_mmio\tmmio\t40010000\t4\n"
+        );
+    }
+
+    #[test]
+    fn eval_locals_32_handles_sram_fbreg_reg32_and_skips_8051_locs() {
+        let mut m = DebugMap::default();
+        m.locals = vec![
+            LocalVar {
+                name: "s".into(),
+                func: "foo".into(),
+                location: LocalVarLocation::Sram(0x2000_0010),
+                size: 4,
+                is_param: false,
+            },
+            LocalVar {
+                name: "p".into(),
+                func: "foo".into(),
+                location: LocalVarLocation::FbReg(-4),
+                size: 4,
+                is_param: true,
+            },
+            LocalVar {
+                name: "q".into(),
+                func: "foo".into(),
+                location: LocalVarLocation::FbReg(8),
+                size: 2,
+                is_param: false,
+            },
+            LocalVar {
+                name: "r".into(),
+                func: "foo".into(),
+                location: LocalVarLocation::Reg32(10),
+                size: 4,
+                is_param: true,
+            },
+            LocalVar {
+                name: "ignored_direct".into(),
+                func: "foo".into(),
+                location: LocalVarLocation::Direct(0x25),
+                size: 1,
+                is_param: false,
+            },
+            LocalVar {
+                name: "ignored_regs".into(),
+                func: "foo".into(),
+                location: LocalVarLocation::Regs(vec![6, 7]),
+                size: 2,
+                is_param: false,
+            },
+        ];
+
+        let locals = m.eval_locals_32(
+            "foo",
+            0x2000_1000,
+            'x',
+            |addr, size| Some(addr.wrapping_add(size as u32)),
+            |r| (r == 10).then_some(0xDEAD_BEEF),
+        );
+        assert_eq!(locals.len(), 4);
+        assert_eq!(locals[0].name, "s");
+        assert_eq!(locals[0].location, "sram:0x20000010");
+        assert_eq!(locals[0].value, Some(0x2000_0014));
+        assert_eq!(locals[1].name, "p");
+        assert_eq!(locals[1].location, "fp-4");
+        assert_eq!(locals[1].value, Some(0x2000_1000));
+        assert!(locals[1].is_param);
+        assert_eq!(locals[2].name, "q");
+        assert_eq!(locals[2].location, "fp+8");
+        assert_eq!(locals[2].value, Some(0x2000_100A));
+        assert_eq!(locals[3].name, "r");
+        assert_eq!(locals[3].location, "x10");
+        assert_eq!(locals[3].value, Some(0xDEAD_BEEF));
+
+        let arm_locals = m.eval_locals_32("foo", 0x2000_1000, 'r', |_, _| None, |_| None);
+        assert_eq!(arm_locals[3].location, "r10");
+        assert_eq!(arm_locals[3].value, None);
     }
 }

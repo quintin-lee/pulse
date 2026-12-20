@@ -75,10 +75,7 @@ pub struct SourceLocDto {
 
 #[tauri::command]
 pub fn sim_set_breakpoint(addr: u32, enabled: bool, state: State<'_, SimState>) {
-    state
-        .inner
-        .lock()
-        .unwrap()
+    lock_unpoisoned(&state.inner)
         .sim
         .set_breakpoint(addr, enabled);
 }
@@ -159,10 +156,7 @@ pub fn sim_get_call_stack(state: State<'_, SimState>) -> String {
 /// 获取指定调用帧局部变量 TSV："name\tlocation\tsize\tvalue_hex\tis_param"
 #[tauri::command]
 pub fn sim_get_frame_locals(frame_idx: usize, state: State<'_, SimState>) -> String {
-    state
-        .inner
-        .lock()
-        .unwrap()
+    lock_unpoisoned(&state.inner)
         .sim
         .get_frame_locals_tsv(frame_idx)
 }

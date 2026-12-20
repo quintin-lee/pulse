@@ -9,7 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use pulse_core::arch::{McuArch, McuProfile, PinLevel};
-use pulse_core::debug_map::{DebugMap, MemSpace, SourceLoc, SourceStepMode};
+use pulse_core::debug_map::{DebugMap, SourceLoc, SourceStepMode};
 use pulse_core::events::{EventKind, EventV2, MAX_FRAME_EVENTS_V2};
 use pulse_core::firmware::{FirmwareError, FirmwareImage};
 use pulse_core::machine::SimSession;
@@ -687,9 +687,7 @@ impl SimSession for QemuSession {
         if proc.running {
             return Vec::new();
         }
-        proc.gdb
-            .lock()
-            .unwrap()
+        lock_unpoisoned(&proc.gdb)
             .read_memory(addr, len.min(4096))
             .unwrap_or_default()
     }
@@ -736,19 +734,7 @@ impl SimSession for QemuSession {
     }
 
     fn get_globals_tsv(&self) -> String {
-        let mut out = String::new();
-        for g in &self.debug_map.globals {
-            let sp = match g.space {
-                MemSpace::Iram => "iram",
-                MemSpace::Xram => "xram",
-                MemSpace::Code => "rom",
-                MemSpace::Sram => "sram",
-                MemSpace::Flash => "flash",
-                MemSpace::Mmio => "mmio",
-            };
-            out.push_str(&format!("{}\t{}\t{:04X}\t{}\n", g.name, sp, g.addr, g.size));
-        }
-        out
+        self.debug_map.globals_tsv()
     }
 
     fn set_breakpoint(&mut self, addr: u32, enabled: bool) {

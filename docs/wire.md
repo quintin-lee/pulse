@@ -89,6 +89,6 @@ Wire v2 帧 = [32B 公共头] + [TLV 段 × tlv_count] + [12B EventV2 × event_c
 
 ## 5. 编解码与传输
 
-- **Rust 端**：各架构实现 `McuCore::pack_frame_v2`；`Simulator::take_frame`、`QemuSession::take_frame`、`WasmSimulator::take_frame` 统一返回 Wire v2 字节流。MCS-51 在打包前调用 `sync_timers()` 保证快照一致。
+- **Rust 端**：各架构实现 `McuCore::pack_frame`；`Simulator::take_frame`、`QemuSession::take_frame`、`WasmSimulator::take_frame` 统一返回 Wire v2 字节流。MCS-51 在打包前调用 `sync_timers()` 保证快照一致。
 - **TypeScript 端**：`apps/web/src/backend/protocol.ts` 提供 `isWireV2`、`decodeFrame`、`decodeSnapshot`，严格校验 Wire v2 `"P2"` 头并拒绝非 v2 帧。
 - **传输方式**：WASM Worker 使用 `postMessage` + `Transferable ArrayBuffer` 零拷贝传输；Tauri 使用 `invoke<ArrayBuffer>` 传输二进制载荷。

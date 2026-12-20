@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use pulse_core::arch::{McuArch, McuProfile, PinLevel};
-use pulse_core::debug_map::{DebugMap, LocalVarLocation, SourceStepMode};
+use pulse_core::debug_map::{DebugMap, SourceStepMode};
 use pulse_core::events::{EventKind, EventV2, MAX_FRAME_EVENTS_V2};
 use pulse_core::firmware::{FirmwareError, FirmwareImage};
 use pulse_core::machine::{
@@ -835,35 +835,13 @@ impl McuCore for Esp32C3Mcu {
             frame.sp
         };
 
-        let mut out = Vec::new();
-        for v in dbg.locals_for_func(&frame.func) {
-            let (loc_str, value) = match &v.location {
-                LocalVarLocation::Sram(addr) => {
-                    (format!("sram:0x{addr:08X}"), read_sram_le(*addr, v.size))
-                }
-                LocalVarLocation::FbReg(off) => {
-                    let addr = (fp_base as i64 + *off as i64) as u32;
-                    (format!("fp{off:+}"), read_sram_le(addr, v.size))
-                }
-                LocalVarLocation::Reg32(r) => {
-                    let val = if frame_idx == 0 && (*r as usize) < 32 {
-                        Some(self.regs.reg(*r as usize))
-                    } else {
-                        None
-                    };
-                    (format!("x{r}"), val)
-                }
-                _ => continue,
-            };
-            out.push(LocalVarValue {
-                name: v.name.clone(),
-                location: loc_str,
-                size: v.size,
-                value,
-                is_param: v.is_param,
-            });
-        }
-        out
+        dbg.eval_locals_32(&frame.func, fp_base, 'x', read_sram_le, |r| {
+            if frame_idx == 0 && (r as usize) < 32 {
+                Some(self.regs.reg(r as usize))
+            } else {
+                None
+            }
+        })
     }
 
     fn pack_frame(&mut self, last_status: u8) -> Vec<u8> {

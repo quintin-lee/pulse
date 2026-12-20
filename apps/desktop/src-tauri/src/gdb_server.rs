@@ -539,9 +539,7 @@ fn handle_command(cmd: &str, inner: &Arc<Mutex<SimInner>>) -> String {
         ) else {
             return "E01".into();
         };
-        let ok = inner
-            .lock()
-            .unwrap()
+        let ok = lock_unpoisoned(inner)
             .sim
             .set_watchpoint(addr, len.max(1), wp_kind, enabled);
         return if ok { "OK".into() } else { String::new() };

@@ -69,14 +69,7 @@ pub async fn sim_load_firmware(
         let image_bytes = if let (ActiveSession::Qemu(q), Some(args_path)) =
             (&mut guard.sim, flasher_args_hint.as_deref())
         {
-            let img = match format.trim().to_ascii_lowercase().as_str() {
-                "elf" => FirmwareImage::Elf(&bytes),
-                "esp-flash" => FirmwareImage::EspFlashImage(&bytes),
-                _ => FirmwareImage::RawBin {
-                    data: &bytes,
-                    base_addr: base,
-                },
-            };
+            let img = FirmwareImage::from_bytes(&format, &bytes, base)?;
             q.load_firmware_with_dir(img, Some(args_path))
                 .map_err(|e| format!("{e}"))?
         } else {
@@ -144,8 +137,6 @@ pub fn sim_set_mcu_model(model_id: String, state: State<'_, SimState>) -> Result
     Ok(profile.to_json())
 }
 
-/// 虚拟 Wi-Fi 与网络运行时控制（仅 `engine="qemu"` 会话允许）
-
 #[tauri::command]
 pub fn sim_set_clock_hz(hz: u32, state: State<'_, SimState>) {
     lock_unpoisoned(&state.inner).sim.set_clock_hz(hz);
@@ -160,10 +151,7 @@ pub fn sim_set_bus_devices(spec: String, state: State<'_, SimState>) {
 /// 设置外部总线器件参数
 #[tauri::command]
 pub fn sim_set_bus_device_param(index: usize, key: String, value: f64, state: State<'_, SimState>) {
-    state
-        .inner
-        .lock()
-        .unwrap()
+    lock_unpoisoned(&state.inner)
         .sim
         .set_bus_device_param(index, &key, value);
 }
@@ -224,8 +212,6 @@ pub fn sim_take_tft_dirty_frame(state: State<'_, SimState>) -> Response {
         .unwrap_or_default();
     Response::new(frame)
 }
-
-/// 读取拖入窗口的 board.json（仅允许 .json 扩展名，上限 1 MiB）
 
 #[tauri::command]
 pub fn sim_run_frame(budget: u64, state: State<'_, SimState>) -> Response {

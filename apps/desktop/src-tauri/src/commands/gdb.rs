@@ -6,10 +6,7 @@ use crate::gdb_server::{start_gdb_server, stop_gdb_server, GdbServerStatusDto};
 use crate::state::{lock_unpoisoned, SimState};
 
 fn idle_gdb_status(state: &SimState, port: u16) -> GdbServerStatusDto {
-    let arch = state
-        .inner
-        .lock()
-        .unwrap()
+    let arch = lock_unpoisoned(&state.inner)
         .sim
         .profile()
         .arch

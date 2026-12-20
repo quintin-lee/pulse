@@ -1,4 +1,4 @@
-use crate::debug_map::{DebugMap, MemSpace, SourceLoc, SourceStepMode};
+use crate::debug_map::{DebugMap, SourceLoc, SourceStepMode};
 use crate::loader::{FirmwareError, FirmwareImage, HexError};
 use crate::mcu_profile::{
     default_mcu_profile, find_mcu_profile, profiles_json, McuArch, McuProfile, PinLevel,
@@ -231,19 +231,7 @@ impl Simulator {
     }
 
     pub fn get_globals_tsv(&self) -> String {
-        let mut out = String::new();
-        for g in &self.debug_map.globals {
-            let sp = match g.space {
-                MemSpace::Iram => "iram",
-                MemSpace::Xram => "xram",
-                MemSpace::Code => "rom",
-                MemSpace::Sram => "sram",
-                MemSpace::Flash => "flash",
-                MemSpace::Mmio => "mmio",
-            };
-            out.push_str(&format!("{}\t{}\t{:04X}\t{}\n", g.name, sp, g.addr, g.size));
-        }
-        out
+        self.debug_map.globals_tsv()
     }
 
     pub fn get_call_stack_tsv(&self) -> String {
