@@ -191,32 +191,21 @@ pub fn sim_attach_tft(
     bl_pin: i16,
     state: State<'_, SimState>,
 ) {
-    use pulse_sim::display::{SpiTftBinding, TftController};
-    let ctrl = TftController::parse(&controller).unwrap_or(TftController::St7789);
-    let mut cfg = ctrl.default_config();
-    if width >= 16 {
-        cfg.width = width;
-    }
-    if height >= 16 {
-        cfg.height = height;
-    }
-    cfg.x_offset = x_offset;
-    cfg.y_offset = y_offset;
-    cfg.round = round;
-    let opt = |v: i16| (v >= 0).then_some(v as u8);
-    state
-        .inner
-        .lock()
-        .unwrap()
-        .sim
-        .attach_tft(SpiTftBinding::new(
+    lock_unpoisoned(&state.inner).sim.attach_tft(
+        pulse_sim::display::SpiTftBinding::from_raw_params(
+            &controller,
+            width,
+            height,
+            x_offset,
+            y_offset,
+            round,
             spi_channel,
-            opt(cs_pin),
             dc_pin,
-            opt(rst_pin),
-            opt(bl_pin),
-            cfg,
-        ));
+            cs_pin,
+            rst_pin,
+            bl_pin,
+        ),
+    );
 }
 
 /// 解绑当前 TFT 显示屏
@@ -227,17 +216,13 @@ pub fn sim_detach_tft(state: State<'_, SimState>) {
 
 /// 取出当前 TFT 脏矩形 RGBA 帧：8 字节头 [x, y, w, h] (u16 LE) + RGBA8888；无变化返回空数组
 #[tauri::command]
-pub fn sim_take_tft_dirty_frame(state: State<'_, SimState>) -> Vec<u8> {
-    let Some((rect, rgba)) = lock_unpoisoned(&state.inner).sim.take_tft_dirty_rgba() else {
-        return Vec::new();
-    };
-    let mut out = Vec::with_capacity(8 + rgba.len());
-    out.extend_from_slice(&rect.x.to_le_bytes());
-    out.extend_from_slice(&rect.y.to_le_bytes());
-    out.extend_from_slice(&rect.width.to_le_bytes());
-    out.extend_from_slice(&rect.height.to_le_bytes());
-    out.extend_from_slice(&rgba);
-    out
+pub fn sim_take_tft_dirty_frame(state: State<'_, SimState>) -> Response {
+    let frame = lock_unpoisoned(&state.inner)
+        .sim
+        .take_tft_dirty_rgba()
+        .map(|(rect, rgba)| rect.encode_rgba_frame(&rgba))
+        .unwrap_or_default();
+    Response::new(frame)
 }
 
 /// 读取拖入窗口的 board.json（仅允许 .json 扩展名，上限 1 MiB）

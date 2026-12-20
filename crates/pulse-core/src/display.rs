@@ -131,6 +131,43 @@ impl SpiTftBinding {
         }
     }
 
+    /// 从跨端 FFI/RPC 原始参数构造 SPI TFT 绑定（`cs_pin`/`rst_pin`/`bl_pin` < 0 表示未连接）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_raw_params(
+        controller: &str,
+        width: u16,
+        height: u16,
+        x_offset: u16,
+        y_offset: u16,
+        round: bool,
+        spi_channel: u8,
+        dc_pin: u8,
+        cs_pin: i16,
+        rst_pin: i16,
+        bl_pin: i16,
+    ) -> Self {
+        let ctrl = TftController::parse(controller).unwrap_or(TftController::St7789);
+        let mut cfg = ctrl.default_config();
+        if width >= 16 {
+            cfg.width = width;
+        }
+        if height >= 16 {
+            cfg.height = height;
+        }
+        cfg.x_offset = x_offset;
+        cfg.y_offset = y_offset;
+        cfg.round = round;
+        let opt = |v: i16| u8::try_from(v).ok();
+        Self::new(
+            spi_channel,
+            opt(cs_pin),
+            dc_pin,
+            opt(rst_pin),
+            opt(bl_pin),
+            cfg,
+        )
+    }
+
     /// 同步 RST/BL 控制引脚电平（可在 GPIO 更新后或 SPI 传输前调用）。
     pub fn sync_control_pins(&mut self, mut read_pin: impl FnMut(u8) -> bool) {
         if let Some(rst) = self.rst_pin {
@@ -178,6 +215,17 @@ impl TftDirtyRect {
         self.y = y0;
         self.width = x1 - x0;
         self.height = y1 - y0;
+    }
+
+    /// 打包脏矩形二进制帧：`[x, y, width, height]` (u16 LE, 8B) + RGBA8888 像素数据。
+    pub fn encode_rgba_frame(&self, rgba: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(8 + rgba.len());
+        out.extend_from_slice(&self.x.to_le_bytes());
+        out.extend_from_slice(&self.y.to_le_bytes());
+        out.extend_from_slice(&self.width.to_le_bytes());
+        out.extend_from_slice(&self.height.to_le_bytes());
+        out.extend_from_slice(rgba);
+        out
     }
 }
 
@@ -891,5 +939,54 @@ mod tests {
         let rgba2 = disp.render_rgba();
         assert_eq!(&rgba2[0..4], &[0, 0, 0, 255]);
         assert_eq!(&rgba2[2 * 4 * 4..2 * 4 * 4 + 4], &[255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn from_raw_params_handles_fallback_dimensions_and_optional_pins() {
+        let fallback =
+            SpiTftBinding::from_raw_params("unknown", 8, 12, 10, 20, true, 1, 5, -1, 256, 255);
+        let default_cfg = TftController::St7789.default_config();
+        assert_eq!(fallback.display.config().controller, TftController::St7789);
+        assert_eq!(fallback.display.width(), default_cfg.width);
+        assert_eq!(fallback.display.height(), default_cfg.height);
+        assert_eq!(fallback.display.config().x_offset, 10);
+        assert_eq!(fallback.display.config().y_offset, 20);
+        assert!(fallback.display.config().round);
+        assert_eq!(fallback.spi_channel, 1);
+        assert_eq!(fallback.dc_pin, 5);
+        assert_eq!(fallback.cs_pin, None);
+        assert_eq!(fallback.rst_pin, None);
+        assert_eq!(fallback.bl_pin, Some(255));
+
+        let custom =
+            SpiTftBinding::from_raw_params("ili9341", 320, 240, 0, 0, false, 2, 3, 0, 4, -5);
+        assert_eq!(custom.display.config().controller, TftController::Ili9341);
+        assert_eq!(custom.display.width(), 320);
+        assert_eq!(custom.display.height(), 240);
+        assert_eq!(custom.cs_pin, Some(0));
+        assert_eq!(custom.rst_pin, Some(4));
+        assert_eq!(custom.bl_pin, None);
+    }
+
+    #[test]
+    fn dirty_rect_encode_rgba_frame_writes_le_header_and_payload() {
+        let rect = TftDirtyRect {
+            x: 0x0102,
+            y: 0x0304,
+            width: 2,
+            height: 1,
+        };
+        let rgba = [10, 20, 30, 255, 40, 50, 60, 128];
+        let encoded = rect.encode_rgba_frame(&rgba);
+        assert_eq!(
+            encoded,
+            vec![
+                0x02, 0x01, // x
+                0x04, 0x03, // y
+                0x02, 0x00, // width
+                0x01, 0x00, // height
+                10, 20, 30, 255, 40, 50, 60, 128,
+            ]
+        );
     }
 }

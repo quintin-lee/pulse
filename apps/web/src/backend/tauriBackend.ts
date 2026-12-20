@@ -331,8 +331,8 @@ export class TauriSimulatorBackend extends BaseSimulatorBackend implements Simul
   }
 
   public async takeTftDirtyFrame(): Promise<TftDirtyFrame | null> {
-    const raw = await invoke<number[]>("sim_take_tft_dirty_frame");
-    return decodeTftDirtyFrame(raw);
+    const buf = await invoke<ArrayBuffer>("sim_take_tft_dirty_frame");
+    return decodeTftDirtyFrame(buf);
   }
 
   public wifiControl(req: WifiControlRequest): Promise<WifiControlResponse> {

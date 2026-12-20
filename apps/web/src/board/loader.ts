@@ -1,4 +1,5 @@
 import { BoardRenderer } from "../devices/boardRenderer";
+import type { TftAttachParams, TftDirtyFrame } from "../backend";
 import { BuzzerDevice } from "../devices/buzzer";
 import {
   At24c02Device,
@@ -47,21 +48,9 @@ export interface BoardBackendHooks {
   setBusDevices?(spec: string): void;
   setBusDeviceParam?(index: number, key: string, value: number): void;
   getBusDeviceState?(index: number): Promise<string>;
-  attachTft?(params: {
-    controller: "st7789" | "ili9341" | "st7735" | "gc9a01";
-    width: number;
-    height: number;
-    xOffset: number;
-    yOffset: number;
-    round: boolean;
-    spiChannel: number;
-    dcPin: number;
-    csPin: number;
-    rstPin: number;
-    blPin: number;
-  }): void;
+  attachTft?(params: TftAttachParams): void;
   detachTft?(): void;
-  takeTftDirtyFrame?(): Promise<{ x: number; y: number; width: number; height: number; rgba: Uint8Array } | null>;
+  takeTftDirtyFrame?(): Promise<TftDirtyFrame | null>;
 }
 
 /** 可交互输入外设：对所拥有端口的 external_in 按位合并（AND） */

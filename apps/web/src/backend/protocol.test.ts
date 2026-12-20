@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { decodeTftDirtyFrame } from "./index";
 import {
   ArchId,
   EVENT_V2_BYTES,
@@ -290,5 +291,52 @@ describe("protocol Wire v2 decoder", () => {
     expect(snap.armCm?.basepri).toBe(0x40);
     expect(snap.armCm?.faultmask).toBe(1);
     expect(snap.armCm?.control).toBe(0x06);
+  });
+});
+
+describe("decodeTftDirtyFrame", () => {
+  it("returns null for empty, short, zero-sized, or truncated payloads", () => {
+    expect(decodeTftDirtyFrame(new Uint8Array(0))).toBeNull();
+    expect(decodeTftDirtyFrame(new ArrayBuffer(0))).toBeNull();
+    expect(decodeTftDirtyFrame(new Uint8Array(7))).toBeNull();
+
+    // width = 0
+    const zeroW = new Uint8Array(8);
+    new DataView(zeroW.buffer).setUint16(6, 2, true);
+    expect(decodeTftDirtyFrame(zeroW)).toBeNull();
+
+    // height = 0
+    const zeroH = new Uint8Array(8);
+    new DataView(zeroH.buffer).setUint16(4, 2, true);
+    expect(decodeTftDirtyFrame(zeroH)).toBeNull();
+
+    // 2x1 requires 8 + 8 bytes, give 8 + 7 bytes
+    const truncated = new Uint8Array(15);
+    const tv = new DataView(truncated.buffer);
+    tv.setUint16(4, 2, true);
+    tv.setUint16(6, 1, true);
+    expect(decodeTftDirtyFrame(truncated)).toBeNull();
+  });
+
+  it("decodes u16 LE header and RGBA bytes from Uint8Array and ArrayBuffer", () => {
+    const raw = new Uint8Array(8 + 8);
+    const view = new DataView(raw.buffer);
+    view.setUint16(0, 0x0102, true); // x
+    view.setUint16(2, 0x0304, true); // y
+    view.setUint16(4, 2, true); // width
+    view.setUint16(6, 1, true); // height
+    const rgba = [10, 20, 30, 255, 40, 50, 60, 128];
+    raw.set(rgba, 8);
+
+    const fromU8 = decodeTftDirtyFrame(raw);
+    expect(fromU8).not.toBeNull();
+    expect(fromU8?.x).toBe(0x0102);
+    expect(fromU8?.y).toBe(0x0304);
+    expect(fromU8?.width).toBe(2);
+    expect(fromU8?.height).toBe(1);
+    expect(Array.from(fromU8?.rgba ?? [])).toEqual(rgba);
+
+    const fromBuf = decodeTftDirtyFrame(raw.buffer);
+    expect(fromBuf).toEqual(fromU8);
   });
 });

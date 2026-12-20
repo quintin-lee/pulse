@@ -190,27 +190,20 @@ impl WasmSimulator {
         rst_pin: i16,
         bl_pin: i16,
     ) {
-        use pulse_sim::display::{SpiTftBinding, TftController};
-        let ctrl = TftController::parse(controller).unwrap_or(TftController::St7789);
-        let mut cfg = ctrl.default_config();
-        if width >= 16 {
-            cfg.width = width;
-        }
-        if height >= 16 {
-            cfg.height = height;
-        }
-        cfg.x_offset = x_offset;
-        cfg.y_offset = y_offset;
-        cfg.round = round;
-        let opt = |v: i16| (v >= 0).then_some(v as u8);
-        self.sim.attach_tft(SpiTftBinding::new(
-            spi_channel,
-            opt(cs_pin),
-            dc_pin,
-            opt(rst_pin),
-            opt(bl_pin),
-            cfg,
-        ));
+        self.sim
+            .attach_tft(pulse_sim::display::SpiTftBinding::from_raw_params(
+                controller,
+                width,
+                height,
+                x_offset,
+                y_offset,
+                round,
+                spi_channel,
+                dc_pin,
+                cs_pin,
+                rst_pin,
+                bl_pin,
+            ));
     }
 
     /// 解绑当前 TFT 显示屏
@@ -220,16 +213,10 @@ impl WasmSimulator {
 
     /// 取出当前 TFT 脏矩形 RGBA 帧：8 字节头 [x, y, w, h] (u16 LE) + RGBA8888；无变化返回空数组
     pub fn take_tft_dirty_frame(&mut self) -> Vec<u8> {
-        let Some((rect, rgba)) = self.sim.take_tft_dirty_rgba() else {
-            return Vec::new();
-        };
-        let mut out = Vec::with_capacity(8 + rgba.len());
-        out.extend_from_slice(&rect.x.to_le_bytes());
-        out.extend_from_slice(&rect.y.to_le_bytes());
-        out.extend_from_slice(&rect.width.to_le_bytes());
-        out.extend_from_slice(&rect.height.to_le_bytes());
-        out.extend_from_slice(&rgba);
-        out
+        self.sim
+            .take_tft_dirty_rgba()
+            .map(|(rect, rgba)| rect.encode_rgba_frame(&rgba))
+            .unwrap_or_default()
     }
 }
 

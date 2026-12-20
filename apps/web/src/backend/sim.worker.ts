@@ -169,7 +169,7 @@ function dispatchCommand(cmd: WorkerCommand) {
         break;
       case "takeTftDirtyFrame": {
         const bytes = sim.take_tft_dirty_frame ? sim.take_tft_dirty_frame() : new Uint8Array(0);
-        post({ type: "tftDirtyFrame", reqId: cmd.reqId, bytes });
+        post({ type: "tftDirtyFrame", reqId: cmd.reqId, bytes }, [bytes.buffer]);
         break;
       }
     }

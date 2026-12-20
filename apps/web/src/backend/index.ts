@@ -180,7 +180,7 @@ export interface TftDirtyFrame {
 }
 
 /** 解码后端返回的 `[x, y, w, h] (u16 LE) + RGBA8888` 脏矩形字节流 */
-export function decodeTftDirtyFrame(bytes: Uint8Array | number[]): TftDirtyFrame | null {
+export function decodeTftDirtyFrame(bytes: Uint8Array | ArrayBuffer): TftDirtyFrame | null {
   const buf = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
   if (buf.byteLength < 8) return null;
   const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
