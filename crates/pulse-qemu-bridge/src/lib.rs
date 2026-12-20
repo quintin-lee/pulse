@@ -1,6 +1,7 @@
 pub mod error;
 pub mod flash;
 pub mod gdb;
+mod process;
 pub mod qmp;
 pub mod runtime;
 pub mod session;

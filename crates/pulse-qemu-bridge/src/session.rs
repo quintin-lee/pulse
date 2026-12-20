@@ -1,10 +1,10 @@
 use std::collections::VecDeque;
-use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::io::Write;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::process::{Command, Stdio};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -18,17 +18,14 @@ use pulse_core::wire::{TlvType, WireV2Builder};
 use crate::error::QemuBridgeError;
 use crate::flash::{FlashImageBuilder, FlashPrepared};
 use crate::gdb::{GdbRspClient, Riscv32RegsSnapshot, XtensaRegsSnapshot};
+use crate::process::{
+    alloc_ephemeral_port, configure_process_group, create_session_workdir, kill_child_process,
+    lock_unpoisoned, pump_stderr, read_stderr_tail, spawn_uart0_pump, spawn_wifi_uart1_pump,
+    QemuProcess, BOOT_TIMEOUT_MS, STDERR_RING_LIMIT,
+};
 use crate::qmp::QmpClient;
 use crate::runtime::{QemuRuntimeManager, QemuRuntimeStatus};
 use crate::wifi::{QemuOptions, VirtualWifiController, WifiControlRequest, WifiControlResponse};
-
-const BOOT_TIMEOUT_MS: u64 = 3000;
-const STDERR_RING_LIMIT: usize = 4096;
-
-#[inline]
-fn lock_unpoisoned<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 // ESP32 GPIO 外设基址寄存器偏移（用于 Level-1 暂停态/采样同步）
 const ESP32_GPIO_OUT_REG: u32 = 0x3FF4_4004;
@@ -74,33 +71,6 @@ fn sync_regs_from_gdb(
         }
     } else if let Ok(regs) = gdb.read_xtensa_regs() {
         *last_xt = regs;
-    }
-}
-
-struct QemuProcess {
-    child: Child,
-    qmp: QmpClient,
-    gdb: Mutex<GdbRspClient>,
-    uart0_tx: Arc<Mutex<Option<TcpStream>>>,
-    stop_flag: Arc<AtomicBool>,
-    work_dir: PathBuf,
-    running: bool,
-    stderr_buf: Arc<Mutex<VecDeque<u8>>>,
-}
-
-impl QemuProcess {
-    fn shutdown(mut self) {
-        self.stop_flag.store(true, Ordering::Relaxed);
-        *lock_unpoisoned(&self.uart0_tx) = None;
-        let _ = self.qmp.quit();
-        kill_child_process(&mut self.child);
-        let _ = std::fs::remove_dir_all(&self.work_dir);
-    }
-
-    fn stderr_tail(&self) -> String {
-        let guard = lock_unpoisoned(&self.stderr_buf);
-        let bytes: Vec<u8> = guard.iter().copied().collect();
-        String::from_utf8_lossy(&bytes).into_owned()
     }
 }
 
@@ -351,10 +321,7 @@ impl QemuSession {
         ) {
             Ok(q) => q,
             Err(_) => {
-                let tail = {
-                    let g = lock_unpoisoned(&stderr_buf);
-                    String::from_utf8_lossy(&g.iter().copied().collect::<Vec<_>>()).into_owned()
-                };
+                let tail = read_stderr_tail(&stderr_buf);
                 kill_child_process(&mut child);
                 let _ = std::fs::remove_dir_all(&work_dir);
                 return Err(QemuBridgeError::BootTimeout {
@@ -370,10 +337,7 @@ impl QemuSession {
         ) {
             Ok(g) => g,
             Err(_) => {
-                let tail = {
-                    let g = lock_unpoisoned(&stderr_buf);
-                    String::from_utf8_lossy(&g.iter().copied().collect::<Vec<_>>()).into_owned()
-                };
+                let tail = read_stderr_tail(&stderr_buf);
                 kill_child_process(&mut child);
                 let _ = std::fs::remove_dir_all(&work_dir);
                 return Err(QemuBridgeError::BootTimeout {
@@ -818,160 +782,12 @@ impl SimSession for QemuSession {
     }
 }
 
-fn alloc_ephemeral_port() -> Result<u16, QemuBridgeError> {
-    let listener = TcpListener::bind("127.0.0.1:0")?;
-    Ok(listener.local_addr()?.port())
-}
-
-fn create_session_workdir() -> Result<PathBuf, QemuBridgeError> {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!("pulse-qemu-{}-{nanos}", std::process::id()));
-    std::fs::create_dir_all(&dir)?;
-    Ok(dir)
-}
-
-#[cfg(unix)]
-fn configure_process_group(cmd: &mut Command) {
-    use std::os::unix::process::CommandExt;
-    cmd.process_group(0);
-}
-
-#[cfg(not(unix))]
-fn configure_process_group(_cmd: &mut Command) {}
-
-fn kill_child_process(child: &mut Child) {
-    #[cfg(unix)]
-    {
-        let pgid = format!("-{}", child.id());
-        let _ = Command::new("kill").args(["-9", &pgid]).status();
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
-fn pump_stderr(mut stderr: impl Read, ring: Arc<Mutex<VecDeque<u8>>>) {
-    let mut buf = [0u8; 512];
-    while let Ok(n) = stderr.read(&mut buf) {
-        if n == 0 {
-            break;
-        }
-        let mut guard = lock_unpoisoned(&ring);
-        for &b in &buf[..n] {
-            if guard.len() >= STDERR_RING_LIMIT {
-                guard.pop_front();
-            }
-            guard.push_back(b);
-        }
-    }
-}
-
-fn spawn_uart0_pump(
-    addr: SocketAddr,
-    events: Arc<Mutex<Vec<EventV2>>>,
-    uart0_tx: Arc<Mutex<Option<TcpStream>>>,
-    stop_flag: Arc<AtomicBool>,
-) {
-    thread::spawn(move || {
-        let mut stream = loop {
-            if stop_flag.load(Ordering::Relaxed) {
-                return;
-            }
-            if let Ok(s) = TcpStream::connect_timeout(&addr, Duration::from_millis(200)) {
-                break s;
-            }
-            thread::sleep(Duration::from_millis(25));
-        };
-        let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
-        if let Ok(writer) = stream.try_clone() {
-            *lock_unpoisoned(&uart0_tx) = Some(writer);
-        }
-        let mut buf = [0u8; 256];
-        while !stop_flag.load(Ordering::Relaxed) {
-            match stream.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => {
-                    let mut evs = lock_unpoisoned(&events);
-                    for &byte in &buf[..n] {
-                        if evs.len() >= MAX_FRAME_EVENTS_V2 {
-                            break;
-                        }
-                        evs.push(EventV2 {
-                            cycle_offset: 0,
-                            kind: EventKind::UartTx,
-                            channel: 0,
-                            pin_or_sub: 0,
-                            value: byte as u32,
-                        });
-                    }
-                }
-                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-                    continue
-                }
-                Err(_) => break,
-            }
-        }
-        *lock_unpoisoned(&uart0_tx) = None;
-    });
-}
-
-fn spawn_wifi_uart1_pump(
-    addr: SocketAddr,
-    wifi: Arc<Mutex<VirtualWifiController>>,
-    events: Arc<Mutex<Vec<EventV2>>>,
-    stop_flag: Arc<AtomicBool>,
-) {
-    thread::spawn(move || {
-        let stream = loop {
-            if stop_flag.load(Ordering::Relaxed) {
-                return;
-            }
-            if let Ok(s) = TcpStream::connect_timeout(&addr, Duration::from_millis(200)) {
-                break s;
-            }
-            thread::sleep(Duration::from_millis(25));
-        };
-        let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
-        let Ok(mut writer) = stream.try_clone() else {
-            return;
-        };
-        let mut reader = BufReader::new(stream);
-        let mut line = String::new();
-        while !stop_flag.load(Ordering::Relaxed) {
-            match reader.read_line(&mut line) {
-                Ok(0) => break,
-                Ok(_) => {
-                    let (replies, maybe_ev) = {
-                        let mut guard = lock_unpoisoned(&wifi);
-                        guard.handle_shim_line(&line)
-                    };
-                    if let Some(ev) = maybe_ev {
-                        let mut evs = lock_unpoisoned(&events);
-                        if evs.len() < MAX_FRAME_EVENTS_V2 {
-                            evs.push(ev);
-                        }
-                    }
-                    for rep in replies {
-                        let _ = writeln!(writer, "{rep}");
-                    }
-                    let _ = writer.flush();
-                    line.clear();
-                }
-                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-                    continue
-                }
-                Err(_) => break,
-            }
-        }
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use pulse_core::arch::{ArchFeatures, ClockMode, RuntimeEngine, XtensaFeatures};
+    use std::io::Read;
+    use std::net::TcpListener;
 
     static TEST_ESP_PROFILE: McuProfile = McuProfile {
         id: "esp32-test",
