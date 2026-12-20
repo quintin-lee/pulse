@@ -1,3 +1,4 @@
+import { DEVICE_REGISTRY } from "./deviceRegistry";
 import {
   namedDevicePins,
   parsePin,
@@ -27,29 +28,6 @@ export interface BoardPinMap {
   byPin: Map<string, PinAttachment[]>;
   devices: DeviceWiringSummary[];
 }
-
-const DEVICE_STYLE: Record<DeviceConfig["type"], { label: string; tag: string; color: string }> = {
-  "led-array": { label: "LED 阵列", tag: "LED", color: "#22c55e" },
-  "seven-seg-4": { label: "4位数码管", tag: "SEG", color: "#f59e0b" },
-  lcd1602: { label: "LCD1602", tag: "LCD", color: "#06b6d4" },
-  "matrix-keypad": { label: "矩阵键盘", tag: "KEY", color: "#a855f7" },
-  "push-buttons": { label: "独立按键", tag: "BTN", color: "#3b82f6" },
-  "dip-switch": { label: "拨码开关", tag: "SW", color: "#6366f1" },
-  buzzer: { label: "蜂鸣器", tag: "BZZ", color: "#f43f5e" },
-  "logic-analyzer": { label: "逻辑分析仪", tag: "LA", color: "#64748b" },
-  "led-matrix-8x8": { label: "8×8 点阵", tag: "MTX", color: "#ef4444" },
-  "shift-595": { label: "74HC595", tag: "595", color: "#10b981" },
-  stepper: { label: "步进电机", tag: "STP", color: "#f97316" },
-  "rgb-led": { label: "RGB LED", tag: "RGB", color: "#ec4899" },
-  "dc-motor": { label: "直流电机", tag: "MOT", color: "#0ea5e9" },
-  "rotary-encoder": { label: "旋转编码器", tag: "ENC", color: "#8b5cf6" },
-  ds18b20: { label: "DS18B20 温度", tag: "1W", color: "#eab308" },
-  at24c02: { label: "AT24C02 EEPROM", tag: "I2C", color: "#14b8a6" },
-  ds1302: { label: "DS1302 时钟", tag: "RTC", color: "#84cc16" },
-  "oled-ssd1306": { label: "SSD1306 OLED", tag: "OLED", color: "#38bdf8" },
-  "ws2812-strip": { label: "WS2812 RGB 灯带", tag: "RGB", color: "#c084fc" },
-  "adc-pot": { label: "ADC 电位器", tag: "ADC", color: "#fbbf24" },
-};
 
 function formatPortBit(portName: string, bit: number): string {
   if (/^P[A-I]$/.test(portName)) return `${portName}${bit}`;
@@ -83,11 +61,10 @@ export function extractBoardPinMap(config: BoardConfig | null): BoardPinMap {
   };
 
   for (const dev of config.devices) {
-    const style = DEVICE_STYLE[dev.type] ?? {
-      label: dev.type,
-      tag: "DEV",
-      color: "#94a3b8",
-    };
+    const desc = DEVICE_REGISTRY[dev.type];
+    const style = desc
+      ? { label: desc.label, tag: desc.shortTag, color: desc.color }
+      : { label: dev.type, tag: "DEV", color: "#94a3b8" };
     const devPins: string[] = [];
 
     try {

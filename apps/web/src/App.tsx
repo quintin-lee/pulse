@@ -14,7 +14,8 @@ import { loadBoardFromConfig, type LoadedBoard } from "./board/loader";
 import { BOARD_PRESETS } from "./board/presets";
 import type { BoardConfig } from "./board/schema";
 import Board3DCanvas from "./components/Board3DCanvas";
-import BoardBuilderModal from "./components/BoardBuilderModal";
+import type { ComponentType } from "preact";
+import type { BoardBuilderModalProps } from "./components/boardBuilder/BoardBuilderModal";
 import DisasmPanel from "./components/DisasmPanel";
 import { IconChevronDown, IconChevronUp, IconClose } from "./components/Icons";
 import LogicAnalyzerDrawer from "./components/LogicAnalyzerDrawer";
@@ -55,6 +56,14 @@ export default function App() {
   const [mcuProfile, setMcuProfile] = useState<McuProfileInfo | null>(null);
   const [mcuModalOpen, setMcuModalOpen] = useState(false);
   const [boardBuilderOpen, setBoardBuilderOpen] = useState(false);
+  const [BoardBuilderComp, setBoardBuilderComp] = useState<ComponentType<BoardBuilderModalProps> | null>(null);
+
+  useEffect(() => {
+    if (!boardBuilderOpen || BoardBuilderComp) return;
+    void import("./components/boardBuilder/BoardBuilderModal").then((mod) => {
+      setBoardBuilderComp(() => mod.default);
+    });
+  }, [boardBuilderOpen, BoardBuilderComp]);
 
   const [presetId, setPresetId] = useState<string | null>(null);
   const [activeBoardConfig, setActiveBoardConfig] = useState<BoardConfig | null>(null);
@@ -1157,16 +1166,18 @@ export default function App() {
         onApply={(modelId, customClockHz) => void handleSelectMcu(modelId, customClockHz)}
       />
 
-      <BoardBuilderModal
-        open={boardBuilderOpen}
-        initialConfig={activeBoardConfig}
-        onClose={() => setBoardBuilderOpen(false)}
-        onApply={(cfg) => {
-          setBoardBuilderOpen(false);
-          void applyBoardConfig(cfg, null);
-          pushToast("success", `已应用自定义板卡: ${cfg.name}`);
-        }}
-      />
+      {boardBuilderOpen && BoardBuilderComp && (
+        <BoardBuilderComp
+          open={boardBuilderOpen}
+          initialConfig={activeBoardConfig}
+          onClose={() => setBoardBuilderOpen(false)}
+          onApply={(cfg) => {
+            setBoardBuilderOpen(false);
+            void applyBoardConfig(cfg, null);
+            pushToast("success", `已应用自定义板卡: ${cfg.name}`);
+          }}
+        />
+      )}
 
       {toast && toastStyle && (
         <div

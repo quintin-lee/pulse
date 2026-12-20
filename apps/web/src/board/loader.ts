@@ -53,6 +53,23 @@ export interface BoardBackendHooks {
 interface PortInputSource {
   ownedPorts(): number[];
   portContribution(port: number): number;
+  universalPinLevels(): Array<{ pinId: number; high: boolean }>;
+}
+
+interface ClockAware {
+  setClockConfig(hz: number, cpm: number): void;
+}
+
+interface Pausable {
+  pause(): void;
+}
+
+interface Disposable {
+  dispose(): void;
+}
+
+function hasFn<K extends string>(obj: unknown, key: K): obj is Record<K, (...args: never[]) => unknown> {
+  return typeof obj === "object" && obj !== null && typeof (obj as Record<string, unknown>)[key] === "function";
 }
 
 /** 总线器件状态轮询间隔（ms） */
@@ -89,20 +106,34 @@ export function loadBoardFromConfig(
 
   const renderer = new BoardRenderer(canvas, config.canvas.width, config.canvas.height);
   const devices: LoadedDeviceEntry[] = [];
-  const register = (cfg: DeviceConfig, device: VirtualDevice) => {
-    devices.push({ config: cfg, device });
-    renderer.addDevice(device);
-  };
-  const keypads: MatrixKeypadDevice[] = [];
+  const inputSources: PortInputSource[] = [];
+  const clockAware: ClockAware[] = [];
+  const pausables: Pausable[] = [];
+  const disposables: Disposable[] = [];
   const analyzers: LogicAnalyzerDevice[] = [];
+  const keypads: MatrixKeypadDevice[] = [];
   const pushButtons: PushButtonsDevice[] = [];
   const dipSwitches: DipSwitchDevice[] = [];
   const buzzers: BuzzerDevice[] = [];
   const encoders: RotaryEncoderDevice[] = [];
   const adcPots: AdcPotDevice[] = [];
   const busDevices: Array<{ index: number; dev: BusDeviceBase }> = [];
-  /** 需要晶振配置换算真实时间的外设 */
-  const clockAware: Array<{ setClockConfig(hz: number, cpm: number): void }> = [];
+  const register = (cfg: DeviceConfig, device: VirtualDevice) => {
+    devices.push({ config: cfg, device });
+    renderer.addDevice(device);
+    if (hasFn(device, "ownedPorts") && hasFn(device, "portContribution") && hasFn(device, "universalPinLevels")) {
+      inputSources.push(device as unknown as PortInputSource);
+    }
+    if (hasFn(device, "setClockConfig")) {
+      clockAware.push(device as unknown as ClockAware);
+    }
+    if (hasFn(device, "pause")) {
+      pausables.push(device as unknown as Pausable);
+    }
+    if (hasFn(device, "dispose")) {
+      disposables.push(device as unknown as Disposable);
+    }
+  };
   // syncPortInputs 在下方定义（函数声明提升），编码器等输入外设通过它回写端口
   const requestSync = () => syncPortInputs();
 
@@ -287,7 +318,6 @@ export function loadBoardFromConfig(
           x: dev.x,
           y: dev.y,
         });
-        clockAware.push(st);
         register(dev, st);
         break;
       }
@@ -311,7 +341,6 @@ export function loadBoardFromConfig(
           x: dev.x,
           y: dev.y,
         });
-        clockAware.push(motor);
         register(dev, motor);
         break;
       }
@@ -532,7 +561,6 @@ export function loadBoardFromConfig(
    * 按键组 / 拨码开关对所拥有端口的 external_in 按位合并（AND），
    * 松开按键或拨回开关后也必须显式回写 0xFF，恢复高电平。
    */
-  const inputSources: PortInputSource[] = [...pushButtons, ...dipSwitches, ...encoders];
   const ownedPorts = new Set<number>();
   for (const src of inputSources) {
     for (const port of src.ownedPorts()) ownedPorts.add(port);
@@ -546,15 +574,12 @@ export function loadBoardFromConfig(
     }
     if (backend.setPinInput) {
       const mergedPins = new Map<number, boolean>();
-      const pushLevels = (levels: Array<{ pinId: number; high: boolean }>) => {
-        for (const { pinId, high } of levels) {
+      for (const src of inputSources) {
+        for (const { pinId, high } of src.universalPinLevels()) {
           const prev = mergedPins.get(pinId) ?? true;
           mergedPins.set(pinId, prev && high);
         }
-      };
-      for (const pb of pushButtons) pushLevels(pb.universalPinLevels());
-      for (const ds of dipSwitches) pushLevels(ds.universalPinLevels());
-      for (const enc of encoders) pushLevels(enc.universalPinLevels());
+      }
       for (const [pinId, high] of mergedPins) {
         backend.setPinInput(pinId, high ? 1 : 0);
       }
@@ -584,11 +609,9 @@ export function loadBoardFromConfig(
       void pollBusDevices();
     },
     pause: () => {
-      for (const bz of buzzers) bz.pause();
+      for (const p of pausables) p.pause();
     },
     setClockConfig: (clockHz: number, cpm: number) => {
-      for (const la of analyzers) la.setClockConfig(clockHz, cpm);
-      for (const bz of buzzers) bz.setClockConfig(clockHz, cpm);
       for (const dev of clockAware) dev.setClockConfig(clockHz, cpm);
       renderer.renderOnly();
     },
@@ -600,12 +623,10 @@ export function loadBoardFromConfig(
       canvas.removeEventListener("pointerleave", onPointerLeave);
       window.removeEventListener("pointerup", onPointerUp);
       canvas.removeEventListener("wheel", onWheel);
-      for (const kp of keypads) kp.reset();
-      for (const la of analyzers) la.reset();
-      for (const pb of pushButtons) pb.reset();
-      for (const ds of dipSwitches) ds.reset();
-      for (const bz of buzzers) bz.dispose();
-      for (const enc of encoders) enc.reset();
+      for (const d of disposables) d.dispose();
+      for (const entry of devices) {
+        if (!hasFn(entry.device, "dispose")) entry.device.reset();
+      }
       // 切离当前板卡前释放由按键/拨码拉低的外部引脚，避免新板卡遗留低电平
       for (const port of ownedPorts) backend.setPortIn(port, 0xFF);
       if (busDevices.length > 0) backend.setBusDevices?.("");

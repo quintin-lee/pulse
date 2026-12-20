@@ -28,7 +28,7 @@ apps/web/
     │   ├── wasmBackend.ts # WASM 后端实现 (Web Worker)
     │   ├── tauriBackend.ts # Tauri 后端实现 (桌面共用代码)
     │   └── sim.worker.ts  # Web Worker：承载 WasmSimulator，处理帧循环与 fetchFrame 请求
-    ├── board/              # board.json v1/v2 声明式板卡（schema / loader / presets / pinMap）
+    ├── board/              # board.json v1/v2 声明式板卡（deviceRegistry 单源注册表 / schema / loader / presets / pinMap）
     ├── components/
     │   ├── Icons.tsx        # 统一内联 SVG 图标库
     │   ├── DarkSelect.tsx   # 深色主题自定义下拉控件
@@ -36,7 +36,7 @@ apps/web/
     │   ├── TopToolbar.tsx   # 分组顶栏（固件加载 / 板卡与编辑 / MCU / 晶振 / 仿真控制）
     │   ├── StatusBar.tsx    # 底部状态栏（运行态 / PC / 周期与单步增量 / FPS / 本地 GDB 开关 / 芯片入口）
     │   ├── McuPickerModal.tsx # 按厂商分组的 MCU 选择（含桌面端按架构 QEMU 状态与下载引导）
-    │   ├── BoardBuilderModal.tsx # 可视化板卡编辑器（20 类外设拖拽摆放、引脚配置与 JSON 导入导出）
+    │   ├── boardBuilder/    # 按需懒加载可视化板卡编辑器子模块（BoardBuilderModal / Palette / Canvas / Inspector / SystemEditor / shared）
     │   ├── LogicAnalyzerDrawer.tsx # 底部可缩放多通道逻辑分析仪抽屉（跨端口通道/A-B游标/触发）
     │   ├── PinoutPanel.tsx  # 交互式引脚实时电平与板卡外设连线检查器
     │   ├── RegisterPanel.tsx # 多架构寄存器/PSW/SFR/端口监视 + SFR 位域解码 + 32 位 SVD 面板

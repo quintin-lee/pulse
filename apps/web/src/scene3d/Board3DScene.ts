@@ -23,7 +23,14 @@ import type { StepperDevice } from "../devices/stepper";
 import type { Ws2812StripDevice } from "../devices/ws2812Strip";
 import { SharedMaterials } from "./materials";
 import { buildPcbAndMcu } from "./pcbBuilder";
-import { boardDimensions, type Device3DWidget, type Interactable3D, type WidgetContext } from "./types";
+import { DEVICE_REGISTRY, getDeviceSize } from "../board/deviceRegistry";
+import {
+  boardDimensions,
+  boardRectToWorld,
+  type Device3DWidget,
+  type Interactable3D,
+  type WidgetContext,
+} from "./types";
 import {
   buildBuzzer3D,
   buildDipSwitch3D,
@@ -51,50 +58,70 @@ import {
 
 export type CameraPreset = "iso" | "top";
 
+type Widget3DFactory = (
+  config: LoadedDeviceEntry["config"],
+  device: LoadedDeviceEntry["device"],
+  ctx: WidgetContext,
+) => Device3DWidget | null;
+
+const WIDGET_3D_FACTORIES: Partial<Record<LoadedDeviceEntry["config"]["type"], Widget3DFactory>> = {
+  "led-array": (c, d, ctx) => buildLedArray3D(c as Extract<typeof c, { type: "led-array" }>, d as LedArrayDevice, ctx),
+  "seven-seg-4": (c, d, ctx) => buildSevenSeg43D(c as Extract<typeof c, { type: "seven-seg-4" }>, d as SevenSeg4Device, ctx),
+  lcd1602: (c, d, ctx) => buildLcd16023D(c as Extract<typeof c, { type: "lcd1602" }>, d as Lcd1602Device, ctx),
+  "matrix-keypad": (c, d, ctx) => buildMatrixKeypad3D(c as Extract<typeof c, { type: "matrix-keypad" }>, d as MatrixKeypadDevice, ctx),
+  "push-buttons": (c, d, ctx) => buildPushButtons3D(c as Extract<typeof c, { type: "push-buttons" }>, d as PushButtonsDevice, ctx),
+  "dip-switch": (c, d, ctx) => buildDipSwitch3D(c as Extract<typeof c, { type: "dip-switch" }>, d as DipSwitchDevice, ctx),
+  buzzer: (c, d, ctx) => buildBuzzer3D(c as Extract<typeof c, { type: "buzzer" }>, d as BuzzerDevice, ctx),
+  "logic-analyzer": (c, d, ctx) => buildLogicAnalyzer3D(c as Extract<typeof c, { type: "logic-analyzer" }>, d as LogicAnalyzerDevice, ctx),
+  "led-matrix-8x8": (c, d, ctx) => buildLedMatrix3D(c as Extract<typeof c, { type: "led-matrix-8x8" }>, d as LedMatrixDevice, ctx),
+  "shift-595": (c, d, ctx) => buildShift5953D(c as Extract<typeof c, { type: "shift-595" }>, d as Shift595Device, ctx),
+  stepper: (c, d, ctx) => buildStepper3D(c as Extract<typeof c, { type: "stepper" }>, d as StepperDevice, ctx),
+  "rgb-led": (c, d, ctx) => buildRgbLed3D(c as Extract<typeof c, { type: "rgb-led" }>, d as RgbLedDevice, ctx),
+  "dc-motor": (c, d, ctx) => buildDcMotor3D(c as Extract<typeof c, { type: "dc-motor" }>, d as DcMotorDevice, ctx),
+  "rotary-encoder": (c, d, ctx) => buildRotaryEncoder3D(c as Extract<typeof c, { type: "rotary-encoder" }>, d as RotaryEncoderDevice, ctx),
+  ds18b20: (c, d, ctx) => buildDs18b203D(c as Extract<typeof c, { type: "ds18b20" }>, d as Ds18b20Device, ctx),
+  at24c02: (c, d, ctx) => buildAt24c023D(c as Extract<typeof c, { type: "at24c02" }>, d as At24c02Device, ctx),
+  ds1302: (c, d, ctx) => buildDs13023D(c as Extract<typeof c, { type: "ds1302" }>, d as Ds1302Device, ctx),
+  "oled-ssd1306": (c, d, ctx) => buildOledSsd13063D(c as Extract<typeof c, { type: "oled-ssd1306" }>, d as OledSsd1306Device, ctx),
+  "ws2812-strip": (c, d, ctx) => buildWs2812Strip3D(c as Extract<typeof c, { type: "ws2812-strip" }>, d as Ws2812StripDevice, ctx),
+  "adc-pot": (c, d, ctx) => buildAdcPot3D(c as Extract<typeof c, { type: "adc-pot" }>, d as AdcPotDevice, ctx),
+};
+
+/** 通用 3D 占位封装：未来新增 2D 外设无需强制编写 Three.js 专属模型 */
+function buildGenericModule3D(config: LoadedDeviceEntry["config"], ctx: WidgetContext): Device3DWidget {
+  const desc = DEVICE_REGISTRY[config.type];
+  const { w, h } = getDeviceSize(config);
+  const { cx, cz, ww, wd } = boardRectToWorld(ctx.boardW, ctx.boardH, config.x, config.y, w, h);
+  const wh = 0.22;
+  const group = new THREE.Group();
+  group.position.set(cx, wh / 2, cz);
+
+  const geo = new THREE.BoxGeometry(Math.max(0.4, ww), wh, Math.max(0.3, wd));
+  const body = new THREE.Mesh(geo, ctx.mats.icBlack);
+  group.add(body);
+
+  const stripeGeo = new THREE.BoxGeometry(Math.max(0.3, ww * 0.92), 0.02, Math.max(0.05, wd * 0.16));
+  const stripeMat = new THREE.MeshStandardMaterial({ color: desc?.color ?? "#64748b", roughness: 0.4 });
+  const stripe = new THREE.Mesh(stripeGeo, stripeMat);
+  stripe.position.set(0, wh / 2 + 0.01, -Math.max(0.3, wd) * 0.34);
+  group.add(stripe);
+
+  return {
+    group,
+    interactables: [],
+    sync() {},
+    dispose() {
+      geo.dispose();
+      stripeGeo.dispose();
+      stripeMat.dispose();
+    },
+  };
+}
+
 function createWidget(entry: LoadedDeviceEntry, ctx: WidgetContext): Device3DWidget | null {
-  const { config, device } = entry;
-  switch (config.type) {
-    case "led-array":
-      return buildLedArray3D(config, device as LedArrayDevice, ctx);
-    case "seven-seg-4":
-      return buildSevenSeg43D(config, device as SevenSeg4Device, ctx);
-    case "lcd1602":
-      return buildLcd16023D(config, device as Lcd1602Device, ctx);
-    case "matrix-keypad":
-      return buildMatrixKeypad3D(config, device as MatrixKeypadDevice, ctx);
-    case "push-buttons":
-      return buildPushButtons3D(config, device as PushButtonsDevice, ctx);
-    case "dip-switch":
-      return buildDipSwitch3D(config, device as DipSwitchDevice, ctx);
-    case "buzzer":
-      return buildBuzzer3D(config, device as BuzzerDevice, ctx);
-    case "logic-analyzer":
-      return buildLogicAnalyzer3D(config, device as LogicAnalyzerDevice, ctx);
-    case "led-matrix-8x8":
-      return buildLedMatrix3D(config, device as LedMatrixDevice, ctx);
-    case "shift-595":
-      return buildShift5953D(config, device as Shift595Device, ctx);
-    case "stepper":
-      return buildStepper3D(config, device as StepperDevice, ctx);
-    case "rgb-led":
-      return buildRgbLed3D(config, device as RgbLedDevice, ctx);
-    case "dc-motor":
-      return buildDcMotor3D(config, device as DcMotorDevice, ctx);
-    case "rotary-encoder":
-      return buildRotaryEncoder3D(config, device as RotaryEncoderDevice, ctx);
-    case "ds18b20":
-      return buildDs18b203D(config, device as Ds18b20Device, ctx);
-    case "at24c02":
-      return buildAt24c023D(config, device as At24c02Device, ctx);
-    case "ds1302":
-      return buildDs13023D(config, device as Ds1302Device, ctx);
-    case "oled-ssd1306":
-      return buildOledSsd13063D(config, device as OledSsd1306Device, ctx);
-    case "ws2812-strip":
-      return buildWs2812Strip3D(config, device as Ws2812StripDevice, ctx);
-    case "adc-pot":
-      return buildAdcPot3D(config, device as AdcPotDevice, ctx);
-  }
+  const factory = WIDGET_3D_FACTORIES[entry.config.type];
+  if (factory) return factory(entry.config, entry.device, ctx);
+  return buildGenericModule3D(entry.config, ctx);
 }
 
 export class Board3DScene {
