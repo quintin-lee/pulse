@@ -1,10 +1,12 @@
 use std::collections::BTreeSet;
 
 use pulse_core::arch::{McuArch, McuProfile, PinLevel};
-use pulse_core::debug_map::{DebugMap, SourceStepMode};
+use pulse_core::debug_map::{DebugMap, LocalVarLocation, SourceStepMode};
 use pulse_core::events::MAX_FRAME_EVENTS_V2;
 use pulse_core::firmware::{FirmwareError, FirmwareImage};
-use pulse_core::machine::{McuCore, RunStatus, WatchpointHit, WatchpointKind};
+use pulse_core::machine::{
+    CallFrame, LocalVarValue, McuCore, RunStatus, WatchpointHit, WatchpointKind,
+};
 use pulse_core::wire::{TlvType, WireV2Builder};
 use pulse_debug::elf::ElfImage;
 
@@ -601,6 +603,142 @@ impl McuCore for Esp32C3Mcu {
             None
         };
         disassemble_rv32_tsv(start_pc, count, &mut reader)
+    }
+
+    fn call_stack(&self, dbg: &DebugMap, max_depth: usize) -> Vec<CallFrame> {
+        let cap = max_depth.clamp(1, 32);
+        let sp = self.regs.reg(2);
+        let make_frame = |pc: u32, frame_sp: u32| -> CallFrame {
+            let (func, offset) = dbg
+                .lookup_func(pc)
+                .map(|(n, o)| (n.to_string(), o))
+                .unwrap_or_default();
+            let (file, line) = dbg
+                .lookup_pc(pc)
+                .map(|l| (l.file.clone(), l.line))
+                .unwrap_or_default();
+            CallFrame {
+                pc,
+                sp: frame_sp,
+                func,
+                offset,
+                file,
+                line,
+            }
+        };
+
+        let mut frames = vec![make_frame(self.regs.pc, sp)];
+        if cap <= 1 {
+            return frames;
+        }
+
+        let ra = self.regs.reg(1) & !1;
+        if ra != 0 {
+            let probe = ra.saturating_sub(2);
+            if !dbg.has_funcs() || dbg.has_func_containing(probe) {
+                frames.push(make_frame(probe, sp));
+            }
+        }
+
+        // 沿 RISC-V s0/fp (x8) 帧指针链回溯：[fp-4]=saved ra, [fp-8]=saved fp
+        let mut fp = self.regs.reg(8);
+        let read_sram_u32 = |addr: u32| -> Option<u32> {
+            let off = sram_offset(addr)?;
+            if off + 3 >= self.sram.len() {
+                return None;
+            }
+            Some(u32::from_le_bytes([
+                self.sram[off],
+                self.sram[off + 1],
+                self.sram[off + 2],
+                self.sram[off + 3],
+            ]))
+        };
+        while frames.len() < cap && (fp & 3) == 0 && fp >= SRAM_BASE_DRAM + 8 {
+            let Some(saved_ra) = read_sram_u32(fp - 4) else {
+                break;
+            };
+            let Some(saved_fp) = read_sram_u32(fp - 8) else {
+                break;
+            };
+            let ret_pc = saved_ra & !1;
+            if ret_pc == 0 {
+                break;
+            }
+            let probe = ret_pc.saturating_sub(2);
+            if (!dbg.has_funcs() || dbg.has_func_containing(probe))
+                && frames.last().map(|f| f.pc) != Some(probe)
+            {
+                frames.push(make_frame(probe, fp));
+            }
+            if saved_fp <= fp {
+                break;
+            }
+            fp = saved_fp;
+        }
+        frames
+    }
+
+    fn frame_locals(&self, dbg: &DebugMap, frame_idx: usize) -> Vec<LocalVarValue> {
+        let frames = self.call_stack(dbg, frame_idx + 1);
+        let Some(frame) = frames.get(frame_idx) else {
+            return Vec::new();
+        };
+        if frame.func.is_empty() {
+            return Vec::new();
+        }
+        let read_sram_le = |addr: u32, size: u8| -> Option<u32> {
+            let off = sram_offset(addr)?;
+            let n = size.clamp(1, 4) as usize;
+            let mut val = 0u32;
+            for i in 0..n {
+                if off + i >= self.sram.len() {
+                    break;
+                }
+                val |= (self.sram[off + i] as u32) << (i * 8);
+            }
+            Some(val)
+        };
+        let fp_base = if frame_idx == 0 {
+            let fp = self.regs.reg(8);
+            if sram_offset(fp).is_some() {
+                fp
+            } else {
+                frame.sp
+            }
+        } else {
+            frame.sp
+        };
+
+        let mut out = Vec::new();
+        for v in dbg.locals_for_func(&frame.func) {
+            let (loc_str, value) = match &v.location {
+                LocalVarLocation::Sram(addr) => {
+                    (format!("sram:0x{addr:08X}"), read_sram_le(*addr, v.size))
+                }
+                LocalVarLocation::FbReg(off) => {
+                    let addr = (fp_base as i64 + *off as i64) as u32;
+                    (format!("fp{off:+}"), read_sram_le(addr, v.size))
+                }
+                LocalVarLocation::Reg32(r) => {
+                    let val = if frame_idx == 0 && (*r as usize) < 32 {
+                        Some(self.regs.reg(*r as usize))
+                    } else {
+                        None
+                    };
+                    (format!("x{r}"), val)
+                }
+                _ => continue,
+            };
+            out.push(LocalVarValue {
+                name: v.name.clone(),
+                location: loc_str,
+                size: v.size,
+                value,
+                is_param: v.is_param,
+            });
+        }
+        out
     }
 
     fn pack_frame_v2(&mut self, last_status: u8) -> Vec<u8> {

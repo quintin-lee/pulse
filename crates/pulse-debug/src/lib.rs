@@ -19,6 +19,18 @@ pub fn parse_elf_debug_map(elf_bytes: &[u8]) -> Result<DebugMap, FirmwareError> 
             &mut map,
         );
     }
+    if let (Some(info_sec), Some(abbrev_sec)) = (
+        img.section_data(".debug_info"),
+        img.section_data(".debug_abbrev"),
+    ) {
+        dwarf::parse_debug_info_locals(
+            info_sec,
+            abbrev_sec,
+            img.section_data(".debug_str"),
+            img.section_data(".debug_line_str"),
+            &mut map,
+        );
+    }
     map.finalize();
     Ok(map)
 }
@@ -467,5 +479,65 @@ mod tests {
         assert_eq!(space_of("g_drom"), Some(MemSpace::Flash));
         assert_eq!(space_of("g_irom"), Some(MemSpace::Flash));
         assert_eq!(space_of("g_mmio"), Some(MemSpace::Mmio));
+    }
+
+    #[test]
+    fn parses_dwarf_info_local_variables_and_params() {
+        use pulse_core::debug_map::LocalVarLocation;
+
+        // .debug_abbrev:
+        // code 1: DW_TAG_compile_unit (0x11), has_children=1, no attrs
+        // code 2: DW_TAG_base_type (0x24), has_children=0, byte_size(0x0B)/data1(0x0B)
+        // code 3: DW_TAG_subprogram (0x2E), has_children=1, name(0x03)/string(0x08)
+        // code 4: DW_TAG_formal_parameter (0x05), has_children=0, name(0x03)/string(0x08), location(0x02)/exprloc(0x18), type(0x49)/ref4(0x13)
+        // code 5: DW_TAG_variable (0x34), has_children=0, name(0x03)/string(0x08), location(0x02)/exprloc(0x18), type(0x49)/ref4(0x13)
+        let abbrev: Vec<u8> = vec![
+            1, 0x11, 1, 0, 0, // CU
+            2, 0x24, 0, 0x0B, 0x0B, 0, 0, // base_type
+            3, 0x2E, 1, 0x03, 0x08, 0, 0, // subprogram
+            4, 0x05, 0, 0x03, 0x08, 0x02, 0x18, 0x49, 0x13, 0, 0, // formal_parameter
+            5, 0x34, 0, 0x03, 0x08, 0x02, 0x18, 0x49, 0x13, 0, 0, // variable
+            0,
+        ];
+
+        // Build .debug_info CU (DWARF v4, addr_size=4)
+        let mut body = Vec::new();
+        body.push(1);
+        let type_off = (11 + body.len()) as u32;
+        body.push(2);
+        body.push(2);
+        body.push(3);
+        body.extend_from_slice(b"compute\0");
+        body.push(4);
+        body.extend_from_slice(b"x\0");
+        body.extend_from_slice(&[1, 0x50]);
+        body.extend_from_slice(&type_off.to_le_bytes());
+        body.push(5);
+        body.extend_from_slice(b"acc\0");
+        body.extend_from_slice(&[2, 0x91, 0x78]);
+        body.extend_from_slice(&type_off.to_le_bytes());
+        body.push(0);
+        body.push(0);
+
+        let mut info = Vec::new();
+        let unit_len = (2 + 4 + 1 + body.len()) as u32;
+        info.extend_from_slice(&unit_len.to_le_bytes());
+        info.extend_from_slice(&4u16.to_le_bytes());
+        info.extend_from_slice(&0u32.to_le_bytes());
+        info.push(4);
+        info.extend_from_slice(&body);
+
+        let mut map = DebugMap::default();
+        dwarf::parse_debug_info_locals(&info, &abbrev, None, None, &mut map);
+        let locals = map.locals_for_func("compute");
+        assert_eq!(locals.len(), 2);
+        assert_eq!(locals[0].name, "x");
+        assert!(locals[0].is_param);
+        assert_eq!(locals[0].size, 2);
+        assert_eq!(locals[0].location, LocalVarLocation::Reg32(0));
+        assert_eq!(locals[1].name, "acc");
+        assert!(!locals[1].is_param);
+        assert_eq!(locals[1].size, 2);
+        assert_eq!(locals[1].location, LocalVarLocation::FbReg(-8));
     }
 }

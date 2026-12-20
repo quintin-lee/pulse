@@ -38,6 +38,33 @@ pub struct GlobalVar {
     pub size: u8,
 }
 
+/// 局部变量所在位置（支持 8051 SDCC 与 32 位 DWARF 编码）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LocalVarLocation {
+    /// 8051 IRAM 直接地址
+    Direct(u32),
+    /// 8051 XRAM 外部地址
+    Xram(u32),
+    /// 32 位 SRAM / 全局内存地址
+    Sram(u32),
+    /// 8051 寄存器列表（如 [r6, r7]，按小端字节序拼接）
+    Regs(Vec<u8>),
+    /// 32 位通用寄存器编号（ARM R0..R15 / RISC-V x0..x31）
+    Reg32(u8),
+    /// 相对帧基址/栈指针偏移（如 DWARF DW_OP_fbreg）
+    FbReg(i32),
+}
+
+/// 局部变量 / 函数形参调试符号
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalVar {
+    pub name: String,
+    pub func: String,
+    pub location: LocalVarLocation,
+    pub size: u8,
+    pub is_param: bool,
+}
+
 /// 函数符号范围（供地址标注、反汇编与调用定位使用）
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FuncSymbol {
@@ -72,6 +99,51 @@ pub struct DebugMap {
     funcs: Vec<FuncSymbol>,
     /// 全局变量地址表
     pub globals: Vec<GlobalVar>,
+    /// 函数局部变量与形参表
+    pub locals: Vec<LocalVar>,
+}
+
+/// 解析 SDCC `.cdb` 局部变量记录的 `mod.func$var$scope`，返回 `(func_name, var_name)`。
+/// 过滤掉 `sloc*` 等编译器临时槽位。
+fn parse_cdb_local_key(meta: &str) -> Option<(String, String)> {
+    let mut parts = meta.split('$');
+    let mod_func = parts.next()?;
+    let var_name = parts.next()?;
+    if var_name.is_empty() || var_name.starts_with("sloc") {
+        return None;
+    }
+    let func_name = mod_func.rsplit('.').next().unwrap_or(mod_func);
+    if func_name.is_empty() {
+        return None;
+    }
+    Some((func_name.to_string(), var_name.to_string()))
+}
+
+/// 解析 SDCC `.cdb` 寄存器列表 `[r6,r7]` -> `[6, 7]`
+fn parse_cdb_reg_list(after_paren: &str) -> Vec<u8> {
+    let Some(start) = after_paren.find('[') else {
+        return Vec::new();
+    };
+    let rest = &after_paren[start + 1..];
+    let Some(end) = rest.find(']') else {
+        return Vec::new();
+    };
+    let inner = rest[..end].trim();
+    if inner.is_empty() {
+        return Vec::new();
+    }
+    let mut regs = Vec::new();
+    for tok in inner.split(',') {
+        let t = tok.trim();
+        if let Some(num_s) = t.strip_prefix('r').or_else(|| t.strip_prefix('R')) {
+            if let Ok(r) = num_s.parse::<u8>() {
+                if r < 8 {
+                    regs.push(r);
+                }
+            }
+        }
+    }
+    regs
 }
 
 impl DebugMap {
@@ -81,6 +153,8 @@ impl DebugMap {
 
         let mut map = Self::default();
         let mut sym_space: HashMap<String, (MemSpace, u8)> = HashMap::new();
+        let mut local_pending: HashMap<String, (String, String, MemSpace, u8)> = HashMap::new();
+        let mut local_addrs: Vec<(String, u32)> = Vec::new();
         let mut var_addrs: Vec<(String, String, Option<String>, u32)> = Vec::new();
         let mut func_starts: HashMap<String, u32> = HashMap::new();
         let mut func_ends: HashMap<String, u32> = HashMap::new();
@@ -112,6 +186,43 @@ impl DebugMap {
             }
 
             if let Some(rest) = line.strip_prefix("S:") {
+                if let Some(l_rest) = rest.strip_prefix('L') {
+                    if let Some((type_part, after_paren)) = l_rest.split_once("),") {
+                        if let Some(meta) = type_part.split("({").next() {
+                            if let Some((func_name, var_name)) = parse_cdb_local_key(meta) {
+                                let size = parse_cdb_size(l_rest);
+                                match after_paren.as_bytes().first() {
+                                    Some(b'R') => {
+                                        let regs = parse_cdb_reg_list(after_paren);
+                                        if !regs.is_empty() {
+                                            map.locals.push(LocalVar {
+                                                name: var_name,
+                                                func: func_name,
+                                                location: LocalVarLocation::Regs(regs),
+                                                size,
+                                                is_param: false,
+                                            });
+                                        }
+                                    }
+                                    Some(b'D') | Some(b'E') | Some(b'G') => {
+                                        local_pending.insert(
+                                            meta.to_string(),
+                                            (func_name, var_name, MemSpace::Iram, size),
+                                        );
+                                    }
+                                    Some(b'F') => {
+                                        local_pending.insert(
+                                            meta.to_string(),
+                                            (func_name, var_name, MemSpace::Xram, size),
+                                        );
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                    continue;
+                }
                 let scope_key = if let Some(g_rest) = rest.strip_prefix("G$") {
                     g_rest
                         .split('$')
@@ -191,6 +302,32 @@ impl DebugMap {
                         func_ends.insert(format!("F:{meta}"), addr);
                     }
                 }
+            } else if let Some(rest) = line.strip_prefix("L:L") {
+                if let Some((meta, addr_hex)) = rest.split_once(':') {
+                    if let Ok(addr) = u32::from_str_radix(addr_hex.trim(), 16) {
+                        local_addrs.push((meta.to_string(), addr));
+                    }
+                }
+            }
+        }
+
+        let mut seen_locals: HashSet<(String, String, u32)> = HashSet::new();
+        for (meta, addr) in local_addrs {
+            if let Some((func_name, var_name, space, size)) = local_pending.get(&meta) {
+                if !seen_locals.insert((func_name.clone(), var_name.clone(), addr)) {
+                    continue;
+                }
+                let location = match space {
+                    MemSpace::Xram => LocalVarLocation::Xram(addr),
+                    _ => LocalVarLocation::Direct(addr),
+                };
+                map.locals.push(LocalVar {
+                    name: var_name.clone(),
+                    func: func_name.clone(),
+                    location,
+                    size: *size,
+                    is_param: false,
+                });
             }
         }
 
@@ -271,6 +408,15 @@ impl DebugMap {
         self.globals.push(var);
     }
 
+    pub fn add_local(&mut self, var: LocalVar) {
+        self.locals.push(var);
+    }
+
+    /// 返回指定函数名对应的全部局部变量与形参符号
+    pub fn locals_for_func(&self, func: &str) -> Vec<&LocalVar> {
+        self.locals.iter().filter(|v| v.func == func).collect()
+    }
+
     pub fn finalize(&mut self) {
         self.addr_lines.sort_by_key(|(addr, _)| *addr);
     }
@@ -304,6 +450,16 @@ impl DebugMap {
             .iter()
             .find(|f| !f.name.is_empty() && f.start == addr)
             .map(|f| f.name.as_str())
+    }
+
+    /// 判断地址是否落入任意已知函数范围内（用于调用栈回溯合法性验证）
+    pub fn has_func_containing(&self, pc: u32) -> bool {
+        self.funcs.iter().any(|f| pc >= f.start && pc <= f.end)
+    }
+
+    /// 是否存在带范围的函数符号表
+    pub fn has_funcs(&self) -> bool {
+        !self.funcs.is_empty()
     }
 
     /// 前端点击源码某行时，查询对应的指令断点地址
@@ -432,5 +588,36 @@ L:C$main.c$3$0_0$1:80
         assert_eq!(m.func_at_start(0x0800_0100), Some("reset_handler"));
         assert_eq!(m.lookup_func(0x0800_0108), Some(("reset_handler", 8)));
         assert_eq!(m.addr_for_line("src/main.c", 15), Some(0x0800_0110));
+    }
+
+    #[test]
+    fn parses_sdcc_local_variables_and_registers() {
+        let cdb = "\
+S:Ldemo.main$count$1_0$10({2}SI:U),R,0,0,[r6,r7]
+S:Ldemo.ee_read$buf$1_0$20({3}DG,SC:U),E,0,0
+S:Ldemo.ee_read$sloc0$0_1$0({1}:U),E,0,0
+S:Ldemo.lcd_cmd$cmd$1_0$30({1}SC:U),R,0,0,[]
+S:Ldemo.page_test$tmp$1_0$40({1}SC:U),F,0,0
+L:Ldemo.ee_read$buf$1_0$20:25
+L:Ldemo.ee_read$sloc0$0_1$0:29
+L:Ldemo.page_test$tmp$1_0$40:100
+";
+        let m = DebugMap::parse_cdb(cdb);
+        let main_locals = m.locals_for_func("main");
+        assert_eq!(main_locals.len(), 1);
+        assert_eq!(main_locals[0].name, "count");
+        assert_eq!(main_locals[0].location, LocalVarLocation::Regs(vec![6, 7]));
+        assert_eq!(main_locals[0].size, 2);
+
+        let ee_locals = m.locals_for_func("ee_read");
+        assert_eq!(ee_locals.len(), 1);
+        assert_eq!(ee_locals[0].name, "buf");
+        assert_eq!(ee_locals[0].location, LocalVarLocation::Direct(0x25));
+
+        let page_locals = m.locals_for_func("page_test");
+        assert_eq!(page_locals.len(), 1);
+        assert_eq!(page_locals[0].location, LocalVarLocation::Xram(0x100));
+
+        assert!(m.locals_for_func("lcd_cmd").is_empty());
     }
 }

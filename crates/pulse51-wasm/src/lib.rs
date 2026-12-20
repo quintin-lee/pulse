@@ -179,6 +179,16 @@ impl WasmSimulator {
         self.sim.get_globals_tsv()
     }
 
+    /// 返回当前调用栈（TSV：pc_hex\tsp_hex\tfunc\toffset\tfile\tline）
+    pub fn get_call_stack(&self) -> String {
+        self.sim.get_call_stack_tsv()
+    }
+
+    /// 返回指定帧局部变量实时值（TSV：name\tlocation\tsize\tvalue_hex\tis_param）
+    pub fn get_frame_locals(&self, frame_idx: usize) -> String {
+        self.sim.get_frame_locals_tsv(frame_idx)
+    }
+
     /// 反汇编从 start_pc 开始的 count 条指令，返回 TSV 文本
     pub fn disassemble(&self, start_pc: u32, count: usize) -> String {
         self.sim.disassemble(start_pc, count)

@@ -236,3 +236,19 @@ cd tests/firmware && sdcc -mmcs51 --debug --model-small -o /tmp/bd/ blink_debug.
 
 - 通过 `readMemory(space=2, addr, 4)` 无副作用读取内核 `peek32()` 镜像（不会清除 `ADC1.SR.EOC`、`SPI1.SR.RXNE`、`SysTick.CSR.COUNTFLAG` 或弹出 UART/I2C RX FIFO）。
 - 仅在暂停态、切换外设分组或手动点击“刷新”时拉取寄存器，保持 60Hz 运行态零额外 IPC 压力。
+
+---
+
+## 8. Call Stack 调用栈解析与局部变量查看
+
+### 8.1 调试符号提取
+
+- **8051 (SDCC `.cdb`)**：`DebugMap::parse_cdb` 现解析 `S:L<mod>.<fn>$<var>$<scope>` 与 `L:L...` 局部变量记录，支持 `D`/`E`/`G`（IRAM）、`F`（XRAM）和 `R`（寄存器列表 `[r6,r7]`，按小端序拼接；自动跳过 `sloc*` 编译器临时变量与空 `[]`）。
+- **32 位 ELF (DWARF `.debug_info` + `.debug_abbrev`)**：`pulse_debug::dwarf::parse_debug_info_locals` 解析 DWARF v2–v5 的 `DW_TAG_subprogram`、`DW_TAG_formal_parameter` 与 `DW_TAG_variable`，解码 `DW_OP_fbreg`、`DW_OP_reg0..31` / `DW_OP_regx` 和 `DW_OP_addr`，并结合 `DW_AT_type` 获取变量字节宽度（1..=4B）。
+
+### 8.2 多架构栈回溯与面板展示
+
+- **8051**：从当前 `SP` 向下扫描 IRAM 中的 2 字节返回地址（`PCH` 在高地址、`PCL` 在低地址），并以已知函数符号范围校验合法性；寄存器局部变量仅对顶帧（`#0`）读取当前工作寄存器组（`PSW.RS1:RS0`），避免深层帧显示被覆盖的值。
+- **ARM Cortex-M**：顶帧来自 `PC/SP`，次帧来自 `LR`（屏蔽 `EXC_RETURN`），更深帧向上扫描对齐 SRAM 字并验证 Thumb 返回地址（`word & 1 == 1` 且落入已知函数区间）。
+- **RISC-V RV32IMC**：顶帧来自 `PC/SP`，次帧来自 `ra (x1)`，更深帧沿 `s0/fp (x8)` 帧指针链回溯（`[fp-4]=ra`、`[fp-8]=prev_fp`，严格递增防环）。
+- **前后端接口**：`SimSession::get_call_stack_tsv` / `get_frame_locals_tsv` 同步暴露于 `pulse51-wasm`、`sim.worker.ts` 及桌面端 `sim_get_call_stack` / `sim_get_frame_locals`；暂停态下 `SourceDebugPanel` 支持点击栈帧跳转源码/反汇编并刷新对应帧局部变量。

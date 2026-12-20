@@ -1,4 +1,6 @@
-use pulse_core::debug_map::DebugMap;
+use std::collections::HashMap;
+
+use pulse_core::debug_map::{DebugMap, LocalVar, LocalVarLocation};
 
 struct Reader<'a> {
     buf: &'a [u8],
@@ -464,5 +466,376 @@ pub fn parse_debug_line_with_strs(
                 }
             }
         }
+    }
+}
+
+#[derive(Clone)]
+struct AbbrevEntry {
+    tag: u64,
+    has_children: bool,
+    attrs: Vec<(u64, u64, Option<i64>)>,
+}
+
+fn parse_abbrev_table(section: &[u8], offset: usize) -> HashMap<u64, AbbrevEntry> {
+    let mut table = HashMap::new();
+    let Some(slice) = section.get(offset..) else {
+        return table;
+    };
+    let mut r = Reader::new(slice);
+    while r.remaining() > 0 {
+        let Some(code) = r.read_uleb128() else { break };
+        if code == 0 {
+            break;
+        }
+        let Some(tag) = r.read_uleb128() else { break };
+        let Some(has_children_raw) = r.read_u8() else {
+            break;
+        };
+        let mut attrs = Vec::new();
+        loop {
+            let Some(attr) = r.read_uleb128() else {
+                return table;
+            };
+            let Some(form) = r.read_uleb128() else {
+                return table;
+            };
+            if attr == 0 && form == 0 {
+                break;
+            }
+            let implicit_const = if form == 0x21 { r.read_sleb128() } else { None };
+            attrs.push((attr, form, implicit_const));
+        }
+        table.insert(
+            code,
+            AbbrevEntry {
+                tag,
+                has_children: has_children_raw != 0,
+                attrs,
+            },
+        );
+    }
+    table
+}
+
+#[derive(Default)]
+enum AttrValue<'a> {
+    #[default]
+    Other,
+    Str(String),
+    Block(&'a [u8]),
+    Ref(u32),
+    UInt(u64),
+}
+
+fn read_dwarf_attr<'a>(
+    r: &mut Reader<'a>,
+    form: u64,
+    implicit_const: Option<i64>,
+    address_size: usize,
+    cu_start: usize,
+    strs: DebugStrTables<'_>,
+) -> Option<AttrValue<'a>> {
+    match form {
+        0x01 => {
+            // DW_FORM_addr
+            let _ = r.read_bytes(address_size)?;
+            Some(AttrValue::Other)
+        }
+        0x03 => {
+            // DW_FORM_block2
+            let len = r.read_u16()? as usize;
+            Some(AttrValue::Block(r.read_bytes(len)?))
+        }
+        0x04 => {
+            // DW_FORM_block4
+            let len = r.read_u32()? as usize;
+            Some(AttrValue::Block(r.read_bytes(len)?))
+        }
+        0x05 => Some(AttrValue::UInt(r.read_u16()? as u64)),
+        0x06 => Some(AttrValue::UInt(r.read_u32()? as u64)),
+        0x07 => {
+            let b = r.read_bytes(8)?;
+            Some(AttrValue::UInt(u64::from_le_bytes([
+                b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+            ])))
+        }
+        0x08 => Some(AttrValue::Str(r.read_cstr()?)),
+        0x09 => {
+            // DW_FORM_block
+            let len = r.read_uleb128()? as usize;
+            Some(AttrValue::Block(r.read_bytes(len)?))
+        }
+        0x0A => {
+            // DW_FORM_block1
+            let len = r.read_u8()? as usize;
+            Some(AttrValue::Block(r.read_bytes(len)?))
+        }
+        0x0B => Some(AttrValue::UInt(r.read_u8()? as u64)),
+        0x0C | 0x25 => {
+            let _ = r.read_u8()?;
+            Some(AttrValue::Other)
+        }
+        0x0D => Some(AttrValue::UInt(r.read_sleb128()? as u64)),
+        0x0E => {
+            let off = r.read_u32()?;
+            match read_cstr_at(strs.debug_str, off) {
+                Some(s) => Some(AttrValue::Str(s)),
+                None => Some(AttrValue::Other),
+            }
+        }
+        0x0F => Some(AttrValue::UInt(r.read_uleb128()?)),
+        0x10 => {
+            // DW_FORM_ref_addr (DWARF32)
+            Some(AttrValue::Ref(r.read_u32()?))
+        }
+        0x11 => Some(AttrValue::Ref(
+            (cu_start as u32).saturating_add(r.read_u8()? as u32),
+        )),
+        0x12 => Some(AttrValue::Ref(
+            (cu_start as u32).saturating_add(r.read_u16()? as u32),
+        )),
+        0x13 => Some(AttrValue::Ref(
+            (cu_start as u32).saturating_add(r.read_u32()?),
+        )),
+        0x14 => {
+            let _ = r.read_bytes(8)?;
+            Some(AttrValue::Other)
+        }
+        0x15 => {
+            let _ = r.read_uleb128()?;
+            Some(AttrValue::Other)
+        }
+        0x17 | 0x28 => {
+            // DW_FORM_sec_offset / DW_FORM_strp_sup
+            let _ = r.read_u32()?;
+            Some(AttrValue::Other)
+        }
+        0x18 => {
+            // DW_FORM_exprloc
+            let len = r.read_uleb128()? as usize;
+            Some(AttrValue::Block(r.read_bytes(len)?))
+        }
+        0x19 => {
+            // DW_FORM_flag_present
+            Some(AttrValue::Other)
+        }
+        0x1A | 0x1B | 0x22 | 0x23 | 0x27 => {
+            let _ = r.read_uleb128()?;
+            Some(AttrValue::Other)
+        }
+        0x1E => {
+            let _ = r.read_bytes(16)?;
+            Some(AttrValue::Other)
+        }
+        0x1F => {
+            // DW_FORM_line_strp
+            let off = r.read_u32()?;
+            match read_cstr_at(strs.debug_line_str, off) {
+                Some(s) => Some(AttrValue::Str(s)),
+                None => Some(AttrValue::Other),
+            }
+        }
+        0x20 => {
+            // DW_FORM_ref_sig8
+            let _ = r.read_bytes(8)?;
+            Some(AttrValue::Other)
+        }
+        0x21 => {
+            // DW_FORM_implicit_const
+            Some(AttrValue::UInt(implicit_const.unwrap_or(0) as u64))
+        }
+        0x26 => {
+            let _ = r.read_u16()?;
+            Some(AttrValue::Other)
+        }
+        0x16 => {
+            // DW_FORM_indirect
+            let real_form = r.read_uleb128()?;
+            read_dwarf_attr(r, real_form, None, address_size, cu_start, strs)
+        }
+        _ => None,
+    }
+}
+
+fn decode_location_expr(expr: &[u8], address_size: usize) -> Option<LocalVarLocation> {
+    let mut r = Reader::new(expr);
+    let op = r.read_u8()?;
+    match op {
+        0x91 => {
+            // DW_OP_fbreg
+            let off = r.read_sleb128()?;
+            Some(LocalVarLocation::FbReg(off as i32))
+        }
+        0x50..=0x6F => {
+            // DW_OP_reg0 .. DW_OP_reg31
+            Some(LocalVarLocation::Reg32(op - 0x50))
+        }
+        0x90 => {
+            // DW_OP_regx
+            let reg = r.read_uleb128()?;
+            u8::try_from(reg).ok().map(LocalVarLocation::Reg32)
+        }
+        0x03 if address_size == 4 => {
+            // DW_OP_addr (32-bit)
+            let addr = r.read_u32()?;
+            Some(LocalVarLocation::Sram(addr))
+        }
+        _ => None,
+    }
+}
+
+/// 解析 ELF32 的 `.debug_info` + `.debug_abbrev` 提取函数局部变量与形参信息。
+/// 遇到截断、DWARF64 或暂不支持的编码属性时优雅跳过，不 panic。
+pub fn parse_debug_info_locals(
+    debug_info: &[u8],
+    debug_abbrev: &[u8],
+    debug_str: Option<&[u8]>,
+    debug_line_str: Option<&[u8]>,
+    map: &mut DebugMap,
+) {
+    let strs = DebugStrTables {
+        debug_str,
+        debug_line_str,
+    };
+    let mut pos = 0usize;
+    while pos + 4 <= debug_info.len() {
+        let cu_start = pos;
+        let mut hdr = Reader::new(&debug_info[pos..]);
+        let Some(unit_len_raw) = hdr.read_u32() else {
+            break;
+        };
+        if unit_len_raw == 0 || unit_len_raw == 0xFFFF_FFFF {
+            break;
+        }
+        let unit_len = unit_len_raw as usize;
+        let Some(unit_end) = pos.checked_add(4).and_then(|s| s.checked_add(unit_len)) else {
+            break;
+        };
+        if unit_end > debug_info.len() {
+            break;
+        }
+        let Some(version) = hdr.read_u16() else { break };
+        let (abbrev_off, address_size) = if version == 5 {
+            let Some(_unit_type) = hdr.read_u8() else {
+                break;
+            };
+            let Some(addr_sz) = hdr.read_u8() else { break };
+            let Some(ab_off) = hdr.read_u32() else { break };
+            (ab_off as usize, addr_sz as usize)
+        } else if (2..=4).contains(&version) {
+            let Some(ab_off) = hdr.read_u32() else { break };
+            let Some(addr_sz) = hdr.read_u8() else { break };
+            (ab_off as usize, addr_sz as usize)
+        } else {
+            pos = unit_end;
+            continue;
+        };
+        if address_size == 0 || address_size > 8 {
+            pos = unit_end;
+            continue;
+        }
+
+        let abbrevs = parse_abbrev_table(debug_abbrev, abbrev_off);
+        let dies_start = cu_start + hdr.pos;
+        let mut r = Reader::new(&debug_info[dies_start..unit_end]);
+
+        let mut func_stack: Vec<Option<String>> = Vec::new();
+        let mut type_sizes: HashMap<u32, u8> = HashMap::new();
+        let mut pending_locals: Vec<(String, String, LocalVarLocation, Option<u32>, bool)> =
+            Vec::new();
+
+        while r.remaining() > 0 {
+            let die_offset = (dies_start + r.pos) as u32;
+            let Some(code) = r.read_uleb128() else { break };
+            if code == 0 {
+                func_stack.pop();
+                continue;
+            }
+            let Some(abbrev) = abbrevs.get(&code) else {
+                break;
+            };
+
+            let mut name: Option<String> = None;
+            let mut loc_expr: Option<&[u8]> = None;
+            let mut type_ref: Option<u32> = None;
+            let mut byte_size: Option<u8> = None;
+            let mut ok = true;
+
+            for &(attr, form, imp) in &abbrev.attrs {
+                let Some(val) = read_dwarf_attr(&mut r, form, imp, address_size, cu_start, strs)
+                else {
+                    ok = false;
+                    break;
+                };
+                match (attr, val) {
+                    (0x03, AttrValue::Str(s)) => name = Some(s),
+                    (0x02, AttrValue::Block(b)) => loc_expr = Some(b),
+                    (0x49, AttrValue::Ref(off)) => type_ref = Some(off),
+                    (0x0B, AttrValue::UInt(sz)) => byte_size = Some((sz as u8).clamp(1, 4)),
+                    _ => {}
+                }
+            }
+            if !ok {
+                break;
+            }
+
+            // Record base/pointer/struct type sizes for subsequent DW_AT_type lookups
+            if abbrev.tag == 0x24 || abbrev.tag == 0x0F || abbrev.tag == 0x13 {
+                let sz = byte_size.unwrap_or(if abbrev.tag == 0x0F {
+                    address_size as u8
+                } else {
+                    4
+                });
+                type_sizes.insert(die_offset, sz.clamp(1, 4));
+            }
+
+            let active_func = func_stack.iter().rev().find_map(|f| f.clone());
+            match abbrev.tag {
+                0x2E => {
+                    // DW_TAG_subprogram
+                    if abbrev.has_children {
+                        func_stack.push(name);
+                    }
+                }
+                0x05 | 0x34 => {
+                    // DW_TAG_formal_parameter / DW_TAG_variable
+                    if let (Some(func), Some(var_name), Some(expr)) = (active_func, name, loc_expr)
+                    {
+                        if let Some(location) = decode_location_expr(expr, address_size) {
+                            pending_locals.push((
+                                func,
+                                var_name,
+                                location,
+                                type_ref,
+                                abbrev.tag == 0x05,
+                            ));
+                        }
+                    }
+                    if abbrev.has_children {
+                        func_stack.push(None);
+                    }
+                }
+                _ => {
+                    if abbrev.has_children {
+                        func_stack.push(None);
+                    }
+                }
+            }
+        }
+
+        for (func, name, location, type_ref, is_param) in pending_locals {
+            let size = type_ref
+                .and_then(|r| type_sizes.get(&r).copied())
+                .unwrap_or(4);
+            map.add_local(LocalVar {
+                name,
+                func,
+                location,
+                size,
+                is_param,
+            });
+        }
+
+        pos = unit_end;
     }
 }

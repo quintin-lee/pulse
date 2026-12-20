@@ -16,6 +16,8 @@ pub use pulse_core::{
 };
 
 use crate::disasm::disasm_window_tsv_for_profile;
+use pulse_core::debug_map::LocalVarLocation;
+use pulse_core::machine::{CallFrame, LocalVarValue};
 
 impl McuCore for Mcu {
     fn profile(&self) -> &'static McuProfile {
@@ -141,6 +143,119 @@ impl McuCore for Mcu {
             return String::new();
         }
         disasm_window_tsv_for_profile(&self.rom, start_pc as u16, count, self.profile)
+    }
+
+    fn call_stack(&self, dbg: &DebugMap, max_depth: usize) -> Vec<CallFrame> {
+        let cap = max_depth.clamp(1, 32);
+        let sp_cur = self.sfr[(memory::SP - 0x80) as usize] as u32;
+        let make_frame = |pc: u32, sp: u32| -> CallFrame {
+            let (func, offset) = dbg
+                .lookup_func(pc)
+                .map(|(n, o)| (n.to_string(), o))
+                .unwrap_or_default();
+            let (file, line) = dbg
+                .lookup_pc(pc)
+                .map(|l| (l.file.clone(), l.line))
+                .unwrap_or_default();
+            CallFrame {
+                pc,
+                sp,
+                func,
+                offset,
+                file,
+                line,
+            }
+        };
+
+        let mut frames = vec![make_frame(self.pc as u32, sp_cur)];
+        if !dbg.has_funcs() || cap <= 1 {
+            return frames;
+        }
+
+        // 8051 LCALL/ACALL 将 PCL 先压入低地址、PCH 后压入高地址（SP 指向 PCH）
+        let mut cursor = sp_cur as i32;
+        while cursor >= 0x09 && frames.len() < cap {
+            let hi = self.iram[cursor as usize] as u32;
+            let lo = self.iram[(cursor - 1) as usize] as u32;
+            let ret_addr = (hi << 8) | lo;
+            if ret_addr > 0
+                && ret_addr <= u16::MAX as u32
+                && dbg.has_func_containing(ret_addr.saturating_sub(1))
+            {
+                frames.push(make_frame(ret_addr, (cursor - 2) as u32));
+                cursor -= 2;
+            } else {
+                cursor -= 1;
+            }
+        }
+        frames
+    }
+
+    fn frame_locals(&self, dbg: &DebugMap, frame_idx: usize) -> Vec<LocalVarValue> {
+        let frames = self.call_stack(dbg, frame_idx + 1);
+        let Some(frame) = frames.get(frame_idx) else {
+            return Vec::new();
+        };
+        if frame.func.is_empty() {
+            return Vec::new();
+        }
+        let bank_base = (((self.sfr[(memory::PSW - 0x80) as usize] >> 3) & 0x03) as usize) * 8;
+        let read_le = |slice: &[u8], addr: usize, size: u8| -> Option<u32> {
+            if addr >= slice.len() {
+                return None;
+            }
+            let n = (size.clamp(1, 4)) as usize;
+            let mut val = 0u32;
+            for i in 0..n {
+                if addr + i >= slice.len() {
+                    break;
+                }
+                val |= (slice[addr + i] as u32) << (i * 8);
+            }
+            Some(val)
+        };
+
+        let mut out = Vec::new();
+        for v in dbg.locals_for_func(&frame.func) {
+            let (loc_str, value) = match &v.location {
+                LocalVarLocation::Direct(a) => (
+                    format!("iram:0x{:02X}", a & 0xFF),
+                    read_le(&self.iram, *a as usize, v.size),
+                ),
+                LocalVarLocation::Xram(a) => (
+                    format!("xram:0x{:04X}", a & 0xFFFF),
+                    read_le(&self.xram, *a as usize, v.size),
+                ),
+                LocalVarLocation::Regs(rs) => {
+                    let label = rs
+                        .iter()
+                        .map(|r| format!("r{r}"))
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    let val = if frame_idx == 0 {
+                        let mut acc = 0u32;
+                        for (i, &r) in rs.iter().take(4).enumerate() {
+                            if bank_base + (r as usize) < self.iram.len() {
+                                acc |= (self.iram[bank_base + r as usize] as u32) << (i * 8);
+                            }
+                        }
+                        Some(acc)
+                    } else {
+                        None
+                    };
+                    (format!("reg:[{label}]"), val)
+                }
+                _ => continue,
+            };
+            out.push(LocalVarValue {
+                name: v.name.clone(),
+                location: loc_str,
+                size: v.size,
+                value,
+                is_param: v.is_param,
+            });
+        }
+        out
     }
 
     fn pack_frame_v2(&mut self, last_status: u8) -> Vec<u8> {

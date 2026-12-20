@@ -244,6 +244,33 @@ impl Simulator {
         out
     }
 
+    pub fn get_call_stack_tsv(&self) -> String {
+        let mut out = String::new();
+        for f in self.core.call_stack(&self.debug_map, 16) {
+            out.push_str(&format!(
+                "{:08X}\t{:08X}\t{}\t{}\t{}\t{}\n",
+                f.pc, f.sp, f.func, f.offset, f.file, f.line
+            ));
+        }
+        out
+    }
+
+    pub fn get_frame_locals_tsv(&self, frame_idx: usize) -> String {
+        let mut out = String::new();
+        for v in self.core.frame_locals(&self.debug_map, frame_idx) {
+            let val_hex = v.value.map(|x| format!("{:X}", x)).unwrap_or_default();
+            out.push_str(&format!(
+                "{}\t{}\t{}\t{}\t{}\n",
+                v.name,
+                v.location,
+                v.size,
+                val_hex,
+                if v.is_param { 1 } else { 0 }
+            ));
+        }
+        out
+    }
+
     pub fn set_breakpoint(&mut self, addr: u32, enabled: bool) {
         self.core.set_breakpoint(addr, enabled);
     }
@@ -412,6 +439,14 @@ impl SimSession for Simulator {
         Simulator::get_globals_tsv(self)
     }
 
+    fn get_call_stack_tsv(&self) -> String {
+        Simulator::get_call_stack_tsv(self)
+    }
+
+    fn get_frame_locals_tsv(&self, frame_idx: usize) -> String {
+        Simulator::get_frame_locals_tsv(self, frame_idx)
+    }
+
     fn set_breakpoint(&mut self, addr: u32, enabled: bool) {
         Simulator::set_breakpoint(self, addr, enabled);
     }
@@ -476,5 +511,117 @@ impl SimSession for Simulator {
 impl Default for Simulator {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::debug_map::{LocalVar, LocalVarLocation};
+
+    #[test]
+    fn mcs51_call_stack_and_locals_roundtrip() {
+        let mut sim = Simulator::new();
+        // Fake 8051 stack: main (0x0040..0x005F) called worker (0x0080..0x00AF), return addr 0x0048 pushed (PCL=0x48, PCH=0x00)
+        sim.write_register_or_mem(1, 0x81, 0x09); // SP = 0x09
+        sim.write_register_or_mem(0, 0x08, 0x48); // PCL
+        sim.write_register_or_mem(0, 0x09, 0x00); // PCH
+        sim.write_register_or_mem(3, 0, 0x0084); // PC inside worker
+                                                 // r6=0x34, r7=0x12 (bank 0)
+        sim.write_register_or_mem(0, 0x06, 0x34);
+        sim.write_register_or_mem(0, 0x07, 0x12);
+        // direct local in IRAM 0x22 = 0xAB
+        sim.write_register_or_mem(0, 0x22, 0xAB);
+
+        let cdb = "\
+L:G$main$0_0$0:40
+L:XG$main$0_0$0:5F
+L:G$worker$0_0$0:80
+L:XG$worker$0_0$0:AF
+L:C$demo.c$12$0_0$1:48
+L:C$demo.c$24$0_0$1:84
+S:Ldemo.worker$cnt$1_0$1({2}SI:U),R,0,0,[r6,r7]
+S:Ldemo.worker$tmp$1_0$2({1}SC:U),E,0,0
+L:Ldemo.worker$tmp$1_0$2:22
+";
+        sim.load_cdb(cdb);
+        let stack = sim.get_call_stack_tsv();
+        let rows: Vec<&str> = stack.lines().collect();
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].contains("\tworker\t4\tdemo.c\t24"));
+        assert!(rows[1].contains("\tmain\t8\tdemo.c\t12"));
+
+        let locals = sim.get_frame_locals_tsv(0);
+        assert!(locals.contains("cnt\treg:[r6,r7]\t2\t1234\t0"));
+        assert!(locals.contains("tmp\tiram:0x22\t1\tAB\t0"));
+    }
+
+    #[test]
+    fn arm_and_riscv_call_stack_and_locals() {
+        // ARM Cortex-M
+        let mut arm = Simulator::new();
+        arm.select_mcu("stm32f103c8t6").unwrap();
+        arm.write_register_or_mem(0, 13, 0x2000_4FF0); // SP
+        arm.write_register_or_mem(0, 14, 0x0800_0113); // LR -> 0x0800_0110 (Thumb)
+        arm.write_register_or_mem(0, 0, 0xCAFE); // r0
+        arm.write_register_or_mem(3, 0, 0x0800_0208); // PC
+                                                      // stack slot fp-4 = 0x1234
+        let fb_addr = 0x2000_4FF0u32 - 4;
+        arm.write_register_or_mem(2, fb_addr, 0x34);
+        arm.write_register_or_mem(2, fb_addr + 1, 0x12);
+        {
+            let dm = arm.debug_map_mut();
+            dm.add_func_symbol("main", 0x0800_0100, 0x0800_0140);
+            dm.add_func_symbol("callee", 0x0800_0200, 0x0800_0240);
+            dm.add_local(LocalVar {
+                name: "x".into(),
+                func: "callee".into(),
+                location: LocalVarLocation::Reg32(0),
+                size: 4,
+                is_param: true,
+            });
+            dm.add_local(LocalVar {
+                name: "sum".into(),
+                func: "callee".into(),
+                location: LocalVarLocation::FbReg(-4),
+                size: 2,
+                is_param: false,
+            });
+            dm.finalize();
+        }
+        let arm_stack = arm.get_call_stack_tsv();
+        assert!(arm_stack.contains("\tcallee\t8\t"));
+        assert!(arm_stack.contains("\tmain\t16\t"));
+        let arm_locals = arm.get_frame_locals_tsv(0);
+        assert!(arm_locals.contains("x\tr0\t4\tCAFE\t1"));
+        assert!(arm_locals.contains("sum\tfp-4\t2\t1234\t0"));
+
+        // RISC-V RV32IMC
+        let mut rv = Simulator::new();
+        rv.select_mcu("esp32-c3").unwrap();
+        let fp = 0x3FC8_2000u32;
+        rv.write_register_or_mem(0, 2, fp - 16); // sp
+        rv.write_register_or_mem(0, 8, fp); // s0/fp
+        rv.write_register_or_mem(0, 1, 0x4200_0114); // ra -> 0x4200_0112
+        rv.write_register_or_mem(0, 10, 0x55AA); // a0 (x10)
+        rv.write_register_or_mem(3, 0, 0x4200_0204); // pc
+        {
+            let dm = rv.debug_map_mut();
+            dm.add_func_symbol("app_main", 0x4200_0100, 0x4200_0180);
+            dm.add_func_symbol("helper", 0x4200_0200, 0x4200_0280);
+            dm.add_local(LocalVar {
+                name: "arg0".into(),
+                func: "helper".into(),
+                location: LocalVarLocation::Reg32(10),
+                size: 4,
+                is_param: true,
+            });
+            dm.finalize();
+        }
+        let rv_stack = rv.get_call_stack_tsv();
+        assert!(rv_stack.contains("\thelper\t4\t"));
+        assert!(rv_stack.contains("\tapp_main\t18\t"));
+        let rv_locals = rv.get_frame_locals_tsv(0);
+        assert!(rv_locals.contains("arg0\tx10\t4\t55AA\t1"));
     }
 }

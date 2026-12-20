@@ -27,6 +27,27 @@ pub struct WatchpointHit {
     pub addr: u32,
 }
 
+/// 调用栈帧（供前后端 Call Stack 视图与帧切换使用）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallFrame {
+    pub pc: u32,
+    pub sp: u32,
+    pub func: String,
+    pub offset: u32,
+    pub file: String,
+    pub line: u32,
+}
+
+/// 局部变量 / 形参实时求值结果
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalVarValue {
+    pub name: String,
+    pub location: String,
+    pub size: u8,
+    pub value: Option<u32>,
+    pub is_param: bool,
+}
+
 impl RunStatus {
     pub const fn as_status_byte(&self) -> u8 {
         match self {
@@ -86,6 +107,32 @@ pub trait McuCore: Send {
     fn write_register_or_mem(&mut self, space: u8, addr: u32, value: u32);
     fn disassemble_tsv(&self, start_pc: u32, count: usize) -> String;
 
+    /// 解析当前调用栈（默认返回仅包含当前 PC 的顶帧）
+    fn call_stack(&self, dbg: &DebugMap, _max_depth: usize) -> Vec<CallFrame> {
+        let pc = self.pc();
+        let (func, offset) = dbg
+            .lookup_func(pc)
+            .map(|(n, o)| (n.to_string(), o))
+            .unwrap_or_default();
+        let (file, line) = dbg
+            .lookup_pc(pc)
+            .map(|l| (l.file.clone(), l.line))
+            .unwrap_or_default();
+        vec![CallFrame {
+            pc,
+            sp: 0,
+            func,
+            offset,
+            file,
+            line,
+        }]
+    }
+
+    /// 读取指定调用帧所属函数的局部变量实时值
+    fn frame_locals(&self, _dbg: &DebugMap, _frame_idx: usize) -> Vec<LocalVarValue> {
+        Vec::new()
+    }
+
     /// 导出 Wire v2 二进制帧
     fn pack_frame_v2(&mut self, last_status: u8) -> Vec<u8>;
 
@@ -130,6 +177,14 @@ pub trait SimSession: Send {
     fn lookup_pc(&self, pc: u32) -> Option<&SourceLoc>;
     fn toggle_source_breakpoint(&mut self, file: &str, line: u32, enabled: bool) -> Option<u32>;
     fn get_globals_tsv(&self) -> String;
+    /// 返回调用栈 TSV：`pc_hex\tsp_hex\tfunc\toffset\tfile\tline`
+    fn get_call_stack_tsv(&self) -> String {
+        String::new()
+    }
+    /// 返回指定帧局部变量 TSV：`name\tlocation\tsize\tvalue_hex_or_empty\tis_param`
+    fn get_frame_locals_tsv(&self, _frame_idx: usize) -> String {
+        String::new()
+    }
     fn set_breakpoint(&mut self, addr: u32, enabled: bool);
     fn set_watchpoint(
         &mut self,
