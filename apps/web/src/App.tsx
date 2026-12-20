@@ -1,56 +1,39 @@
-import { useCallback, useEffect, useRef, useState } from "preact/hooks";
-import {
-  createSimulatorBackend,
-  isTauriEnv,
-  type CpuSnapshot,
-  type FramePayload,
-  type GdbServerStatus,
-  type McuProfileInfo,
-  type SimulatorBackend,
-} from "./backend/index";
-import { formatMemorySize } from "./backend/mcu";
-import { EventKind } from "./backend/protocol";
-import { loadBoardFromConfig, type LoadedBoard } from "./board/loader";
-import { BOARD_PRESETS } from "./board/presets";
-import type { BoardConfig } from "./board/schema";
-import Board3DCanvas from "./components/Board3DCanvas";
 import type { ComponentType } from "preact";
+import { useEffect, useRef, useState } from "preact/hooks";
+import { isTauriEnv, type SimulatorBackend } from "./backend/index";
+import type { LoadedBoard } from "./board/loader";
+import Board3DCanvas from "./components/Board3DCanvas";
 import type { BoardBuilderModalProps } from "./components/boardBuilder/BoardBuilderModal";
 import { IconClose } from "./components/Icons";
 import McuPickerModal from "./components/McuPickerModal";
 import StatusBar from "./components/StatusBar";
 import TopToolbar, { formatClockMHz } from "./components/TopToolbar";
-import type { WifiEventLogItem } from "./components/WifiNetworkPanel";
 import WorkbenchBottomDrawer from "./components/WorkbenchBottomDrawer";
 import WorkbenchRightPane from "./components/WorkbenchRightPane";
 import { LogicCaptureBuffer } from "./devices/logicCapture";
-import {
-  STORAGE_KEYS,
-  readStoredNumber,
-  writeStored,
-} from "./hooks/storage";
 import { useDebuggerState } from "./hooks/useDebuggerState";
 import { useFirmwareActions } from "./hooks/useFirmwareActions";
+import { useSimRuntime } from "./hooks/useSimRuntime";
 import { useToast } from "./hooks/useToast";
 import { useWorkbenchLayout, type BottomTab } from "./hooks/useWorkbenchLayout";
-
-const PRESET_IDS = Object.keys(BOARD_PRESETS);
 
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   // 后端生命周期独立于板卡：仅首次挂载创建一次，切换板卡不销毁 Worker
   const simRef = useRef<SimulatorBackend | null>(null);
   const boardRef = useRef<LoadedBoard | null>(null);
-  const boardInitRef = useRef(false);
   const stageRef = useRef<HTMLDivElement>(null);
   const paneLeftRef = useRef<HTMLElement>(null);
+  const logicCaptureRef = useRef(new LogicCaptureBuffer());
+  const prevStepCyclesRef = useRef<number | null>(null);
 
-  const [backend, setBackend] = useState<SimulatorBackend | null>(null);
-  const [mcuProfiles, setMcuProfiles] = useState<McuProfileInfo[]>([]);
-  const [mcuProfile, setMcuProfile] = useState<McuProfileInfo | null>(null);
   const [mcuModalOpen, setMcuModalOpen] = useState(false);
   const [boardBuilderOpen, setBoardBuilderOpen] = useState(false);
   const [BoardBuilderComp, setBoardBuilderComp] = useState<ComponentType<BoardBuilderModalProps> | null>(null);
+  const [status, setStatus] = useState("初始化…");
+  const [running, setRunning] = useState(false);
+  /** 每次重建板卡渲染器自增，用于触发画布缩放重算 */
+  const [boardRev, setBoardRev] = useState(0);
 
   useEffect(() => {
     if (!boardBuilderOpen || BoardBuilderComp) return;
@@ -59,34 +42,7 @@ export default function App() {
     });
   }, [boardBuilderOpen, BoardBuilderComp]);
 
-  const [presetId, setPresetId] = useState<string | null>(null);
-  const [activeBoardConfig, setActiveBoardConfig] = useState<BoardConfig | null>(null);
-
-  const [status, setStatus] = useState("初始化…");
-  const [running, setRunning] = useState(false);
-  const [lastSnapshot, setLastSnapshot] = useState<CpuSnapshot | null>(null);
-  const [clockHz, setClockHz] = useState(11_059_200);
-  const [cyclesPerMachine, setCyclesPerMachine] = useState(12);
-  const [speed, setSpeed] = useState(() => readStoredNumber(STORAGE_KEYS.speed, 1, 0.1, 5));
-  const [fps, setFps] = useState(0);
-  const [stepDeltaCycles, setStepDeltaCycles] = useState(0);
-
-  const [firmwareRev, setFirmwareRev] = useState(0);
-  const [logicRev, setLogicRev] = useState(0);
-  /** 每次重建板卡渲染器自增，用于触发画布缩放重算 */
-  const [boardRev, setBoardRev] = useState(0);
-  const [wifiEvents, setWifiEvents] = useState<WifiEventLogItem[]>([]);
-  const [gdbStatus, setGdbStatus] = useState<GdbServerStatus | null>(null);
-
-  const bumpLogicRev = useCallback(() => setLogicRev((r) => r + 1), []);
-  const bumpFirmwareRev = useCallback(() => setFirmwareRev((r) => r + 1), []);
-
   const desktopMode = isTauriEnv();
-  const logicCaptureRef = useRef(new LogicCaptureBuffer());
-  const prevStepCyclesRef = useRef<number | null>(null);
-  const lastCyclesRef = useRef<number>(0);
-  const frameCountRef = useRef(0);
-
   const { toast, toastStyle, pushToast, dismissToast } = useToast();
 
   const layout = useWorkbenchLayout({
@@ -106,202 +62,64 @@ export default function App() {
     setStatus,
   });
 
-  /** 1 秒定时器更新状态栏实时 FPS */
-  useEffect(() => {
-    const id = window.setInterval(() => {
-      setFps(frameCountRef.current);
-      frameCountRef.current = 0;
-    }, 1000);
-    return () => window.clearInterval(id);
-  }, []);
+  const rt = useSimRuntime({
+    desktopMode,
+    canvasRef,
+    simRef,
+    boardRef,
+    logicCaptureRef,
+    prevStepCyclesRef,
+    bottomCollapsedRef: layout.bottomCollapsedRef,
+    bottomTabRef: layout.bottomTabRef,
+    status,
+    setStatus,
+    running,
+    setRunning,
+    setBoardRev,
+    mcuModalOpen,
+    boardBuilderOpen,
+    setMcuModalOpen,
+    cdbLoaded: dbg.cdbLoaded,
+    onBreakpointHitRef: dbg.onBreakpointHitRef,
+    clearAllBpsOnReload: dbg.clearAllBpsOnReload,
+    resetSourceDebugState: dbg.resetSourceDebugState,
+    setJumpAddrBoth: dbg.setJumpAddrBoth,
+    refreshDesktopDebugInfo: dbg.refreshDesktopDebugInfo,
+    pushToast,
+  });
 
-  /** 加载板卡到画布；保留后端实例，仅重建虚拟外设并切换 MCU 型号 */
-  const applyBoardConfig = useCallback(
-    async (config: BoardConfig, id: string | null) => {
-      const canvas = canvasRef.current!;
-      const sim = simRef.current!;
-      if (boardRef.current) boardRef.current.dispose();
-
-      let activeProfile: McuProfileInfo | null = null;
-      let modelWarning = "";
-      try {
-        activeProfile = await sim.setMcuModel(config.mcu.model);
-        setMcuProfile(activeProfile);
-      } catch (err) {
-        modelWarning = err instanceof Error ? err.message : String(err);
-      }
-
-      const cpm = activeProfile
-        ? activeProfile.cyclesPerMachine
-        : config.mcu.clockMode === "1T"
-          ? 1
-          : config.mcu.clockMode === "6T"
-            ? 6
-            : 12;
-
-      sim.clockHz = config.mcu.clockHz;
-      sim.cyclesPerMachine = cpm;
-      setClockHz(config.mcu.clockHz);
-      setCyclesPerMachine(cpm);
-      setStepDeltaCycles(0);
-      prevStepCyclesRef.current = null;
-
-      const loaded = loadBoardFromConfig(canvas, config, {
-        clockHz: sim.clockHz,
-        cyclesPerMachine: cpm,
-        setPortKeypadMask: (port, mask) => sim.setPortKeypadMask(port, mask),
-        setPortIn: (port, value) => sim.setPortIn(port, value),
-        setPinInput: (pinId, level, analogMv) => sim.setPinInput?.(pinId, level, analogMv),
-        setBusDevices: (spec) => sim.setBusDevices(spec),
-        setBusDeviceParam: (index, key, value) => sim.setBusDeviceParam(index, key, value),
-        getBusDeviceState: (index) => sim.getBusDeviceState(index),
-      });
-      boardRef.current = loaded;
-      setBoardRev((r) => r + 1);
-
-      setActiveBoardConfig(config);
-      setPresetId(id);
-      setRunning(false);
-      dbg.clearAllBpsOnReload();
-      dbg.resetSourceDebugState();
-      if (desktopMode && sim.getGdbServerStatus) {
-        void sim.getGdbServerStatus().then(setGdbStatus).catch(() => {});
-      }
-      logicCaptureRef.current.reset();
-      bumpLogicRev();
-      bumpFirmwareRev();
-
-      const mcuLabel = activeProfile ? activeProfile.name : config.mcu.model;
-      const modeSuffix =
-        (activeProfile?.arch ?? "mcs51") === "mcs51"
-          ? ` ${activeProfile ? activeProfile.clockMode : config.mcu.clockMode}`
-          : "";
-      const msg = modelWarning
-        ? `已加载板卡: ${config.name}（MCU 提示: ${modelWarning}）`
-        : `已加载板卡: ${config.name} (${mcuLabel} · ${formatClockMHz(config.mcu.clockHz)}${modeSuffix})`;
-      setStatus(msg);
-      if (modelWarning) pushToast("warning", msg);
-    },
-    [dbg, desktopMode, pushToast, bumpLogicRev, bumpFirmwareRev],
-  );
-
-  const loadBoard = useCallback(
-    async (id: string) => {
-      const sim = simRef.current;
-      if (!sim || !canvasRef.current) return;
-      const config = BOARD_PRESETS[id];
-      if (!config) {
-        const msg = `未知板卡预设: ${id}`;
-        setStatus(msg);
-        pushToast("error", msg);
-        setPresetId(null);
-        return;
-      }
-      await applyBoardConfig(config, id);
-    },
-    [applyBoardConfig, pushToast],
-  );
-
-  /** 在不更换外设板卡的前提下切换 MCU 型号（保留当前固件并复位） */
-  const handleSelectMcu = useCallback(
-    async (modelId: string, customClockHz?: number) => {
-      const sim = simRef.current;
-      if (!sim || !modelId) return;
-      try {
-        setRunning(false);
-        const profile = await sim.setMcuModel(modelId);
-        const targetClock =
-          customClockHz && Number.isFinite(customClockHz) && customClockHz > 0
-            ? customClockHz
-            : profile.defaultClockHz;
-
-        sim.clockHz = targetClock;
-        sim.cyclesPerMachine = profile.cyclesPerMachine;
-        setClockHz(targetClock);
-        setCyclesPerMachine(profile.cyclesPerMachine);
-        setStepDeltaCycles(0);
-        prevStepCyclesRef.current = null;
-
-        boardRef.current?.setClockConfig(targetClock, profile.cyclesPerMachine);
-        boardRef.current?.renderer.reset();
-        boardRef.current?.syncInputs();
-        dbg.clearAllBpsOnReload();
-        setMcuProfile(profile);
-        setMcuModalOpen(false);
-        if (desktopMode && sim.getGdbServerStatus) {
-          void sim.getGdbServerStatus().then(setGdbStatus).catch(() => {});
-        }
-        logicCaptureRef.current.reset();
-        bumpLogicRev();
-        bumpFirmwareRev();
-
-        const memLabel =
-          profile.arch === "mcs51"
-            ? `${formatMemorySize(profile.romSize)} ROM / ${formatMemorySize(profile.iramSize)} IRAM`
-            : `${formatMemorySize(profile.romSize)} Flash / ${formatMemorySize(profile.iramSize)} SRAM`;
-        const modePart = profile.arch === "mcs51" ? `${profile.clockMode}, ` : "";
-        const msg = `已切换 MCU: ${profile.name} (${modePart}${formatClockMHz(targetClock)}, ${memLabel})`;
-        setStatus(msg);
-        pushToast("success", msg);
-      } catch (err) {
-        const msg = `MCU 切换失败: ${err instanceof Error ? err.message : String(err)}`;
-        setStatus(msg);
-        pushToast("error", msg);
-      }
-    },
-    [dbg, desktopMode, bumpLogicRev, bumpFirmwareRev, pushToast],
-  );
-
-  /** 在线调节系统晶振频率 */
-  const handleClockHzChange = useCallback(
-    (nextHz: number) => {
-      const sim = simRef.current;
-      if (!sim || !Number.isFinite(nextHz) || nextHz <= 0) return;
-      sim.clockHz = nextHz;
-      setClockHz(nextHz);
-      boardRef.current?.setClockConfig(nextHz, sim.cyclesPerMachine);
-      const tSuffix = (mcuProfile?.arch ?? "mcs51") === "mcs51" ? ` (${sim.cyclesPerMachine}T)` : "";
-      const msg = `系统时钟已设为 ${formatClockMHz(nextHz)}${tSuffix}`;
-      setStatus(msg);
-      pushToast("info", msg);
-    },
-    [mcuProfile?.arch, pushToast],
-  );
-
-  /** 全局仿真倍速调节 */
-  const handleSpeedChange = useCallback((nextSpeed: number) => {
-    const sim = simRef.current;
-    if (sim) sim.speedMultiplier = nextSpeed;
-    setSpeed(nextSpeed);
-    writeStored(STORAGE_KEYS.speed, String(nextSpeed));
-  }, []);
-
-  /** 桌面端启停本地 GDB RSP Server */
-  const handleToggleGdbServer = useCallback(async () => {
-    const sim = simRef.current;
-    if (!sim) return;
-    try {
-      if (gdbStatus?.running) {
-        if (!sim.stopGdbServer) return;
-        const st = await sim.stopGdbServer();
-        setGdbStatus(st);
-        const msg = "本地 GDB RSP Server 已停止";
-        setStatus(msg);
-        pushToast("info", msg);
-      } else {
-        if (!sim.startGdbServer) return;
-        const st = await sim.startGdbServer(3333);
-        setGdbStatus(st);
-        const msg = `GDB RSP Server 已启动: target remote ${st.address}`;
-        setStatus(msg);
-        pushToast("success", msg);
-      }
-    } catch (err) {
-      const msg = `GDB 服务操作失败: ${err instanceof Error ? err.message : String(err)}`;
-      setStatus(msg);
-      pushToast("error", msg);
-    }
-  }, [gdbStatus?.running, pushToast]);
+  const {
+    backend,
+    mcuProfiles,
+    mcuProfile,
+    presetId,
+    activeBoardConfig,
+    lastSnapshot,
+    clockHz,
+    cyclesPerMachine,
+    speed,
+    fps,
+    stepDeltaCycles,
+    setStepDeltaCycles,
+    firmwareRev,
+    logicRev,
+    wifiEvents,
+    gdbStatus,
+    bumpLogicRev,
+    bumpFirmwareRev,
+    applyBoardConfig,
+    loadBoard,
+    handleSelectMcu,
+    handleClockHzChange,
+    handleSpeedChange,
+    handleToggleGdbServer,
+    handlePlay,
+    handlePause,
+    handleStep,
+    handleStepSource,
+    handleManualSnapshotRefresh,
+    handleReset,
+  } = rt;
 
   const fw = useFirmwareActions({
     desktopMode,
@@ -335,228 +153,6 @@ export default function App() {
     setCompiling: dbg.setCompiling,
     setCompileLog: dbg.setCompileLog,
   });
-
-  /** 仿真控制动作（按钮与快捷键共用） */
-  const handlePlay = useCallback(() => {
-    const sim = simRef.current;
-    if (!sim) return;
-    prevStepCyclesRef.current = null;
-    setStepDeltaCycles(0);
-    dbg.setJumpAddrBoth(null);
-    sim.play();
-    setRunning(true);
-  }, [dbg]);
-
-  const handlePause = useCallback(() => {
-    const sim = simRef.current;
-    if (!sim) return;
-    sim.pause();
-    boardRef.current?.pause();
-    setRunning(false);
-  }, []);
-
-  const handleStep = useCallback(
-    (useSourceStep = false) => {
-      const sim = simRef.current;
-      if (!sim) return;
-      prevStepCyclesRef.current = lastCyclesRef.current;
-      dbg.setJumpAddrBoth(null);
-      setRunning(false);
-      if (useSourceStep && dbg.cdbLoaded) void sim.stepSource(1);
-      else sim.step();
-    },
-    [dbg],
-  );
-
-  const handleStepSource = useCallback(
-    (mode: 0 | 1 | 2) => {
-      const sim = simRef.current;
-      if (!sim) return;
-      prevStepCyclesRef.current = lastCyclesRef.current;
-      dbg.setJumpAddrBoth(null);
-      setRunning(false);
-      void sim.stepSource(mode);
-    },
-    [dbg],
-  );
-
-  const handleManualSnapshotRefresh = useCallback((snap: CpuSnapshot) => {
-    setLastSnapshot(snap);
-    boardRef.current?.renderer.onFrame({ snapshot: snap, events: [], frameCycles: 0 });
-  }, []);
-
-  const handleReset = useCallback(() => {
-    const sim = simRef.current;
-    if (!sim) return;
-    prevStepCyclesRef.current = null;
-    setStepDeltaCycles(0);
-    sim.reset();
-    boardRef.current?.renderer.reset();
-    boardRef.current?.syncInputs();
-    logicCaptureRef.current.reset();
-    bumpLogicRev();
-    setRunning(false);
-    dbg.setJumpAddrBoth(null);
-    bumpFirmwareRev();
-  }, [dbg, bumpLogicRev, bumpFirmwareRev]);
-
-  /** 键盘快捷键（模态窗打开时交由模态窗自行处理 Escape） */
-  useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      if (mcuModalOpen || boardBuilderOpen) return;
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-      const sim = simRef.current;
-      if (!sim) return;
-      if (e.key === "F5" && !e.shiftKey) {
-        e.preventDefault();
-        if (running) handlePause();
-        else handlePlay();
-      } else if (e.key === "F5" && e.shiftKey) {
-        e.preventDefault();
-        handleReset();
-      } else if (e.key === "F10") {
-        e.preventDefault();
-        handleStep(dbg.cdbLoaded);
-      } else if (e.key === "F11" && dbg.cdbLoaded) {
-        e.preventDefault();
-        handleStepSource(e.shiftKey ? 2 : 0);
-      }
-    };
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
-  }, [
-    running,
-    dbg.cdbLoaded,
-    mcuModalOpen,
-    boardBuilderOpen,
-    handlePlay,
-    handlePause,
-    handleReset,
-    handleStep,
-    handleStepSource,
-  ]);
-
-  // 后端初始化
-  useEffect(() => {
-    const sim = createSimulatorBackend();
-    simRef.current = sim;
-    sim.speedMultiplier = speed;
-
-    logicCaptureRef.current.onTriggerHit = (cyc) => {
-      bumpLogicRev();
-      pushToast("info", `逻辑分析仪触发命中并冻结 (cycle ${cyc.toLocaleString()})`);
-    };
-
-    sim.onReady = () => {
-      setStatus("就绪");
-      void (async () => {
-        try {
-          const list = await sim.listMcuProfiles();
-          setMcuProfiles(list);
-        } catch {
-          // 忽略列表获取失败
-        }
-        if (!boardInitRef.current && canvasRef.current) {
-          boardInitRef.current = true;
-          const config = BOARD_PRESETS[PRESET_IDS[0]];
-          if (config) {
-            await loadBoard(PRESET_IDS[0]);
-            return;
-          }
-        }
-        sim.reset();
-        try {
-          const prof = await sim.getMcuProfile();
-          setMcuProfile(prof);
-          setCyclesPerMachine(prof.cyclesPerMachine);
-        } catch {
-          // ignore
-        }
-        if (desktopMode && sim.getGdbServerStatus) {
-          void sim.getGdbServerStatus().then(setGdbStatus).catch(() => {});
-        }
-      })();
-    };
-
-    sim.onFrame = (payload: FramePayload) => {
-      frameCountRef.current++;
-      const totalCyc = Number(payload.snapshot.totalCycles);
-      lastCyclesRef.current = totalCyc;
-      if (prevStepCyclesRef.current !== null) {
-        const delta = totalCyc - prevStepCyclesRef.current;
-        setStepDeltaCycles(delta > 0 ? delta : 0);
-        prevStepCyclesRef.current = null;
-      }
-      setLastSnapshot(payload.snapshot);
-      const newWifi = payload.events.filter((ev) => ev.kind === EventKind.WifiEvent);
-      if (newWifi.length > 0) {
-        setWifiEvents((prev) => {
-          const added = newWifi.map((ev, idx) => {
-            const sub = ev.pinOrSub ?? 0;
-            const ip = [
-              (ev.value >>> 24) & 0xff,
-              (ev.value >>> 16) & 0xff,
-              (ev.value >>> 8) & 0xff,
-              ev.value & 0xff,
-            ].join(".");
-            const label =
-              sub === 1
-                ? `STA CONNECTED (${ip})`
-                : sub === 2
-                  ? "STA AUTH_FAIL"
-                  : sub === 3
-                    ? `SCAN_DONE (found=${ev.value})`
-                    : "STA DISCONNECTED";
-            return { id: Date.now() + idx + Math.random(), sub, value: ev.value, label };
-          });
-          return [...added, ...prev].slice(0, 100);
-        });
-      }
-      logicCaptureRef.current.pushFrame(payload);
-      if (!layout.bottomCollapsedRef.current && layout.bottomTabRef.current === "logic") {
-        bumpLogicRev();
-      }
-      if (boardRef.current) {
-        boardRef.current.renderer.onFrame(payload);
-      }
-    };
-
-    sim.onBreakpoint = (bpPc: number) => dbg.onBreakpointHitRef.current(bpPc);
-
-    sim.onError = (msg: string) => {
-      setStatus(`错误: ${msg}`);
-      pushToast("error", `错误: ${msg}`);
-      sim.pause();
-      boardRef.current?.pause();
-      setRunning(false);
-    };
-
-    sim.onHexReloaded = ({ path, bytes }) => {
-      const fileName = path.split(/[\\/]/).pop() ?? path;
-      boardRef.current?.renderer.reset();
-      boardRef.current?.syncInputs();
-      void dbg.refreshDesktopDebugInfo(sim);
-      setStepDeltaCycles(0);
-      prevStepCyclesRef.current = null;
-      logicCaptureRef.current.reset();
-      bumpLogicRev();
-      bumpFirmwareRev();
-      const msg = `已热重载固件: ${fileName} (${bytes} B)`;
-      setStatus(msg);
-      pushToast("info", msg);
-    };
-
-    setBackend(sim);
-
-    return () => {
-      boardInitRef.current = false;
-      sim.dispose();
-      simRef.current = null;
-      boardRef.current?.dispose();
-      boardRef.current = null;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   /** 编译输出标签：桌面端常驻，Web 端仅在有日志时出现 */
   const showBuildTab = desktopMode || dbg.compileLog !== null;

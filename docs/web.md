@@ -65,6 +65,7 @@ apps/web/
     │   ├── boardRenderer.ts # 画布底板与设备容器
     │   ├── matrixKeypad.ts  # 4×4 矩阵键盘虚拟外设
     │   ├── logicCapture.ts # 全架构多通道逻辑分析仪边沿捕获缓存
+    │   ├── logicWaveformRenderer.ts # 多通道波形/标尺/触发/A-B 游标纯 Canvas 渲染器
     │   ├── ledArray.ts      # LED 阵列
     │   ├── sevenSeg4.ts     # 4 位七段数码管
     │   ├── lcd1602.ts       # LCD1602 字符液晶（4-bit 模式、CGRAM、读忙状态）
@@ -82,6 +83,7 @@ apps/web/
     │   ├── oledSsd1306.ts  # SSD1306 I2C 128×64 OLED 显示屏
     │   ├── ws2812Strip.ts  # WS2812 可寻址 RGB LED 灯带
     │   └── adcPot.ts       # ADC 模拟电压输入滑块（0–3300 mV）
+    ├── hooks/              # 状态与生命周期 Hook（useSimRuntime / useDebuggerState / useFirmwareActions / useWorkbenchLayout / useToast / storage）
     └── wasm/               # wasm-pack 生成的 WASM 绑定（pnpm build:wasm 生成，不入库）
 ```
 
