@@ -160,7 +160,7 @@ bind_page_ops!  (8× AJMP/ACALL 页码跳转)
 
 ### 2.12 ARM Cortex-M 内核 (`crates/pulse-arm-cm/`)
 
-- **处理器核心 (`cpu.rs`, `thumb.rs`, `fpu.rs`, `regs.rs`, `disasm.rs`)**：覆盖 ARMv6-M (Cortex-M0)、ARMv7-M (Cortex-M3) 与 ARMv7E-M (Cortex-M4F)，支持完整的 16/32 位 Thumb / Thumb-2 指令集（包括 `STRD`/`LDRD`、32 位寄存器移位、符号/零扩展、位域、`CLZ`/`MUL`/DP 家族）、双堆栈 `MSP`/`PSP`、异常压栈/出栈（`EXC_RETURN`）、`BASEPRI`/`BASEPRI_MAX` 中断优先级屏蔽及 `WFI` 在被屏蔽挂起中断上的正确唤醒。
+- **处理器核心 (`cpu.rs`, `thumb/`, `fpu.rs`, `regs.rs`, `disasm.rs`)**：`thumb/` 已拆分为 `mod.rs`（异常进出与分发）、`thumb16.rs`（16 位 Thumb 指令）与 `thumb32.rs`（32 位 Thumb-2 指令）；覆盖 ARMv6-M (Cortex-M0)、ARMv7-M (Cortex-M3) 与 ARMv7E-M (Cortex-M4F)，支持完整的 16/32 位 Thumb / Thumb-2 指令集（包括 `STRD`/`LDRD`、32 位寄存器移位、符号/零扩展、位域、`CLZ`/`MUL`/DP 家族）、双堆栈 `MSP`/`PSP`、异常压栈/出栈（`EXC_RETURN`）、`BASEPRI`/`BASEPRI_MAX` 中断优先级屏蔽及 `WFI` 在被屏蔽挂起中断上的正确唤醒。
 - **FPv4-SP 单精度 FPU 与 `LSPACT` 惰性压栈 (`fpu.rs` & `thumb.rs`)**：支持 `CPACR` (`CP10`/`CP11`) 使能、`S0..S31` / `D0..D15` 别名、`FPSCR` 与浮点运算（`VADD`/`VSUB`/`VMUL`/`VDIV`/`VMLA`/`VFMA`/`VSQRT`/`VCMP`/`VCVT`/`VLDR`/`VSTR`/`VPUSH`/`VPOP`/`VMRS`/`VMSR`）；异常入口在 `FPCCR.LSPEN == 1` 时模拟 **LSPACT** 延迟写回与 `FPCAR` 记录，并在 ISR 首条 VFP 指令前按需触发 `flush_lazy_fp_state()` 及 `FPDSCR` 到 `FPSCR` 的默认控制位传播。
 - **片上外设与存储 (`periph/`)**：已拆分为 `mod.rs`、`core_periph.rs`（`SysTick`/`Nvic`/`Scb`）、`rcc.rs`、`gpio.rs`、`usart.rs`、`timer.rs`、`comm.rs`（`I2C1`/`SPI`）、`analog_ctrl.rs`（`EXTI`/`ADC1`/`IWDG`/`DMA1`）；支持 STM32F0/F1/F4（F407 新增 `0x1000_0000` 64KB CCM RAM 与 `GPIOA–GPI`) 的 `RCC`/`FLASH_ACR`、`GPIO`（`CRL/CRH` 与 `MODER`）、`EXTI`、`SysTick`、`TIM2–TIM3`（含 PWM 输出）、`USART1–2`、`I2C1`（含 SSD1306 事件与 `AT24C02`/`LM75` 从机）、`SPI1`、`ADC1`（支持 `SWSTART` 触发与引脚模拟值注入）、`DMA1` 与 `IWDG`。
 
