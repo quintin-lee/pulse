@@ -84,6 +84,50 @@ export function useFirmwareActions({
   const pickingFileRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  /** 解析并应用自定义 board.json（浏览器与桌面拖拽共用） */
+  const applyImportedBoardJson = useCallback(
+    async (text: string) => {
+      const config = JSON.parse(text) as BoardConfig;
+      const { warnings } = validateBoardConfig(config);
+      await applyBoardConfig(config, null);
+      if (warnings.length > 0) {
+        const msg = `已导入板卡: ${config.name}（共享引脚提示：${warnings.join("；")}）`;
+        setStatus(msg);
+        pushToast("warning", msg);
+      } else {
+        pushToast("success", `已导入自定义板卡: ${config.name}`);
+      }
+    },
+    [applyBoardConfig, setStatus, pushToast],
+  );
+
+  /** 固件加载/编译成功后统一重置画布、断点、步进计数与逻辑分析仪 */
+  const resetRuntimeAfterFirmwareLoad = useCallback(
+    (opts?: { resetSourceDebug?: boolean }) => {
+      boardRef.current?.renderer.reset();
+      boardRef.current?.syncInputs();
+      clearAllBpsOnReload();
+      if (opts?.resetSourceDebug) {
+        resetSourceDebugState();
+      }
+      setStepDeltaCycles(0);
+      prevStepCyclesRef.current = null;
+      logicCaptureRef.current.reset();
+      bumpLogicRev();
+      bumpFirmwareRev();
+    },
+    [
+      boardRef,
+      clearAllBpsOnReload,
+      resetSourceDebugState,
+      setStepDeltaCycles,
+      prevStepCyclesRef,
+      logicCaptureRef,
+      bumpLogicRev,
+      bumpFirmwareRev,
+    ],
+  );
+
   /** 拖拽导入自定义 board.json */
   const importBoardFromFile = useCallback(
     async (file: File) => {
@@ -96,46 +140,50 @@ export function useFirmwareActions({
         return;
       }
       try {
-        const text = await file.text();
-        const config = JSON.parse(text) as BoardConfig;
-        const { warnings } = validateBoardConfig(config);
-        await applyBoardConfig(config, null);
-        if (warnings.length > 0) {
-          const msg = `已导入板卡: ${config.name}（共享引脚提示：${warnings.join("；")}）`;
-          setStatus(msg);
-          pushToast("warning", msg);
-        } else {
-          pushToast("success", `已导入自定义板卡: ${config.name}`);
-        }
+        await applyImportedBoardJson(await file.text());
       } catch (err) {
         const msg = `导入失败: ${err instanceof Error ? err.message : String(err)}`;
         setStatus(msg);
         pushToast("error", msg);
       }
     },
-    [simRef, canvasRef, applyBoardConfig, setStatus, pushToast],
+    [simRef, canvasRef, applyImportedBoardJson, setStatus, pushToast],
   );
 
-  /** 桌面端：通过本地路径加载固件 */
-  const loadDesktopHexPath = useCallback(
+  /** 桌面端：按扩展名统一加载本地 .hex/.ihx/.elf/.bin 固件 */
+  const loadDesktopFirmwarePath = useCallback(
     async (path: string) => {
       const sim = simRef.current;
       if (!sim || !desktopMode) return;
+      const lower = path.toLowerCase();
+      const format = lower.endsWith(".elf")
+        ? "elf"
+        : lower.endsWith(".bin")
+          ? "bin"
+          : "ihx";
+      const fileName = path.split(/[\\/]/).pop() ?? path;
       try {
         setRunning(false);
-        await sim.loadFirmware({ kind: "file", path, format: "ihx", autoReload: true });
-        boardRef.current?.renderer.reset();
-        boardRef.current?.syncInputs();
-        clearAllBpsOnReload();
-        resetSourceDebugState();
-        setStepDeltaCycles(0);
-        prevStepCyclesRef.current = null;
-        logicCaptureRef.current.reset();
-        bumpLogicRev();
-        const hasCdb = await refreshDesktopDebugInfo(sim);
-        bumpFirmwareRev();
-        const fileName = path.split(/[\\/]/).pop() ?? path;
-        const msg = `已加载固件 (热重载已开启): ${fileName}${hasCdb ? " + .cdb" : ""}`;
+        await sim.loadFirmware(
+          format === "ihx"
+            ? { kind: "file", path, format: "ihx", autoReload: true }
+            : {
+                kind: "file",
+                path,
+                format,
+                modelId: mcuProfile?.id,
+                baseAddr: mcuProfile?.flashBase,
+              },
+        );
+        resetRuntimeAfterFirmwareLoad({ resetSourceDebug: true });
+        const hasDebug = await refreshDesktopDebugInfo(sim);
+        const reloadTag = format === "ihx" ? " (热重载已开启)" : "";
+        const debugTag = hasDebug
+          ? format === "ihx"
+            ? " + .cdb"
+            : " (+ DWARF)"
+          : "";
+        const msg = `已加载固件${reloadTag}: ${fileName}${debugTag}`;
         setStatus(msg);
         pushToast("success", msg);
       } catch (err) {
@@ -146,17 +194,13 @@ export function useFirmwareActions({
     },
     [
       simRef,
-      boardRef,
-      logicCaptureRef,
-      prevStepCyclesRef,
+      desktopMode,
+      mcuProfile?.id,
+      mcuProfile?.flashBase,
       setRunning,
-      setStatus,
-      setStepDeltaCycles,
-      bumpLogicRev,
-      bumpFirmwareRev,
-      clearAllBpsOnReload,
-      resetSourceDebugState,
       refreshDesktopDebugInfo,
+      resetRuntimeAfterFirmwareLoad,
+      setStatus,
       pushToast,
     ],
   );
@@ -176,17 +220,10 @@ export function useFirmwareActions({
         setRunning(false);
         const res = await sim.compileAndLoadC(cPath);
         const usedTool = res.toolchain || toolLabel;
-        boardRef.current?.renderer.reset();
-        boardRef.current?.syncInputs();
-        clearAllBpsOnReload();
         await refreshDesktopDebugInfo(sim);
         setCdbLoaded(res.cdb_loaded);
         setDiagnostics(parseSdccDiagnostics(res.log));
-        setStepDeltaCycles(0);
-        prevStepCyclesRef.current = null;
-        logicCaptureRef.current.reset();
-        bumpLogicRev();
-        bumpFirmwareRev();
+        resetRuntimeAfterFirmwareLoad();
         if (res.log.trim().length > 0) {
           setCompileLog({ title: `${usedTool} 编译输出 (${fileName})`, ok: true, text: res.log });
         }
@@ -205,17 +242,11 @@ export function useFirmwareActions({
     },
     [
       simRef,
-      boardRef,
-      logicCaptureRef,
-      prevStepCyclesRef,
       mcuProfile,
       setStatus,
       setRunning,
-      setStepDeltaCycles,
-      bumpLogicRev,
-      bumpFirmwareRev,
-      clearAllBpsOnReload,
       refreshDesktopDebugInfo,
+      resetRuntimeAfterFirmwareLoad,
       setCdbLoaded,
       setDiagnostics,
       setCompiling,
@@ -238,9 +269,6 @@ export function useFirmwareActions({
         setRunning(false);
         const res = await sim.saveAndCompileC(fileName, content, filePath);
         const usedTool = res.toolchain || toolLabel;
-        boardRef.current?.renderer.reset();
-        boardRef.current?.syncInputs();
-        clearAllBpsOnReload();
         const hasCdb = await refreshDesktopDebugInfo(sim);
         if (!hasCdb) {
           setCFile(fileName);
@@ -249,11 +277,7 @@ export function useFirmwareActions({
         }
         setCdbLoaded(res.cdb_loaded);
         setDiagnostics(parseSdccDiagnostics(res.log));
-        setStepDeltaCycles(0);
-        prevStepCyclesRef.current = null;
-        logicCaptureRef.current.reset();
-        bumpLogicRev();
-        bumpFirmwareRev();
+        resetRuntimeAfterFirmwareLoad();
         if (res.log.trim().length > 0) {
           setCompileLog({ title: `${usedTool} 编译输出 (${fileName})`, ok: true, text: res.log });
         }
@@ -274,17 +298,11 @@ export function useFirmwareActions({
     },
     [
       simRef,
-      boardRef,
-      logicCaptureRef,
-      prevStepCyclesRef,
       mcuProfile,
       setStatus,
       setRunning,
-      setStepDeltaCycles,
-      bumpLogicRev,
-      bumpFirmwareRev,
-      clearAllBpsOnReload,
       refreshDesktopDebugInfo,
+      resetRuntimeAfterFirmwareLoad,
       setCFile,
       setCSource,
       setSourceFiles,
@@ -292,60 +310,6 @@ export function useFirmwareActions({
       setDiagnostics,
       setCompiling,
       setCompileLog,
-      pushToast,
-    ],
-  );
-
-  /** 桌面端：加载本地 .elf / .bin 固件并重置调试与波形状态 */
-  const loadDesktopBinaryPath = useCallback(
-    async (path: string) => {
-      const sim = simRef.current;
-      if (!sim || !desktopMode) return;
-      const lower = path.toLowerCase();
-      const fmt = lower.endsWith(".elf") ? "elf" : "bin";
-      const fileName = path.split(/[\\/]/).pop() ?? path;
-      try {
-        setRunning(false);
-        await sim.loadFirmware({
-          kind: "file",
-          path,
-          format: fmt,
-          modelId: mcuProfile?.id,
-          baseAddr: mcuProfile?.flashBase,
-        });
-        boardRef.current?.renderer.reset();
-        boardRef.current?.syncInputs();
-        clearAllBpsOnReload();
-        resetSourceDebugState();
-        setStepDeltaCycles(0);
-        prevStepCyclesRef.current = null;
-        logicCaptureRef.current.reset();
-        bumpLogicRev();
-        const hasDebug = await refreshDesktopDebugInfo(sim);
-        bumpFirmwareRev();
-        const msg = `已加载固件: ${fileName}${hasDebug ? " (+ DWARF)" : ""}`;
-        setStatus(msg);
-        pushToast("success", msg);
-      } catch (err) {
-        const msg = `打开固件失败: ${err instanceof Error ? err.message : String(err)}`;
-        setStatus(msg);
-        pushToast("error", msg);
-      }
-    },
-    [
-      simRef,
-      boardRef,
-      logicCaptureRef,
-      prevStepCyclesRef,
-      mcuProfile,
-      setRunning,
-      setStatus,
-      setStepDeltaCycles,
-      clearAllBpsOnReload,
-      resetSourceDebugState,
-      refreshDesktopDebugInfo,
-      bumpLogicRev,
-      bumpFirmwareRev,
       pushToast,
     ],
   );
@@ -362,12 +326,7 @@ export function useFirmwareActions({
           ["hex", "ihx", "elf", "bin"],
         );
         if (path) {
-          const lower = path.toLowerCase();
-          if (lower.endsWith(".elf") || lower.endsWith(".bin")) {
-            await loadDesktopBinaryPath(path);
-          } else {
-            await loadDesktopHexPath(path);
-          }
+          await loadDesktopFirmwarePath(path);
         }
       } catch (err) {
         const msg = `打开固件失败: ${err instanceof Error ? err.message : String(err)}`;
@@ -379,7 +338,7 @@ export function useFirmwareActions({
       return;
     }
     fileInputRef.current?.click();
-  }, [desktopMode, simRef, loadDesktopBinaryPath, loadDesktopHexPath, setStatus, pushToast]);
+  }, [desktopMode, simRef, loadDesktopFirmwarePath, setStatus, pushToast]);
 
   const handleCompileCClick = useCallback(async () => {
     const sim = simRef.current;
@@ -437,26 +396,15 @@ export function useFirmwareActions({
               data: bytes,
               baseAddr: mcuProfile?.flashBase ?? 0,
             });
-            boardRef.current?.renderer.reset();
-            boardRef.current?.syncInputs();
-            clearAllBpsOnReload();
-            resetSourceDebugState();
+            resetRuntimeAfterFirmwareLoad({ resetSourceDebug: true });
             if (isElf) {
               hasDebug = await refreshDesktopDebugInfo(sim);
             }
           } else {
             const hexText = await file.text();
             await sim.loadFirmware({ kind: "bytes", format: "ihx", data: hexText });
-            boardRef.current?.renderer.reset();
-            boardRef.current?.syncInputs();
-            clearAllBpsOnReload();
-            resetSourceDebugState();
+            resetRuntimeAfterFirmwareLoad({ resetSourceDebug: true });
           }
-          setStepDeltaCycles(0);
-          prevStepCyclesRef.current = null;
-          logicCaptureRef.current.reset();
-          bumpLogicRev();
-          bumpFirmwareRev();
           const msg = `已加载固件: ${file.name}${hasDebug ? " (+ DWARF)" : ""}`;
           setStatus(msg);
           pushToast("success", msg);
@@ -506,19 +454,13 @@ export function useFirmwareActions({
     },
     [
       simRef,
-      boardRef,
-      logicCaptureRef,
-      prevStepCyclesRef,
       importBoardFromFile,
-      clearAllBpsOnReload,
-      resetSourceDebugState,
+      refreshDesktopDebugInfo,
+      resetRuntimeAfterFirmwareLoad,
       applyCdbText,
       mcuProfile,
       setRunning,
       setStatus,
-      setStepDeltaCycles,
-      bumpLogicRev,
-      bumpFirmwareRev,
       setCSource,
       setCFile,
       setSourceFiles,
@@ -568,9 +510,7 @@ export function useFirmwareActions({
         } else {
           await sim.loadFirmware({ kind: "bytes", format: "ihx", data: payload.hexText });
         }
-        boardRef.current?.renderer.reset();
-        boardRef.current?.syncInputs();
-        clearAllBpsOnReload();
+        resetRuntimeAfterFirmwareLoad();
         if (payload.cdbText && sim.loadCdb) {
           sim.loadCdb(payload.cdbText);
           applyCdbText(payload.cdbText);
@@ -583,11 +523,6 @@ export function useFirmwareActions({
         setCSource(payload.sourceCode);
         setSourceFiles([{ name: ex.sourceFile, text: payload.sourceCode }]);
         setCompileLog(null);
-        setStepDeltaCycles(0);
-        prevStepCyclesRef.current = null;
-        logicCaptureRef.current.reset();
-        bumpLogicRev();
-        bumpFirmwareRev();
         const msg = payload.cdbText
           ? `已加载示例: ${ex.name} (含 C 源码与 .cdb)`
           : `已加载示例: ${ex.name} (含 C 参考源码)`;
@@ -601,13 +536,10 @@ export function useFirmwareActions({
     },
     [
       simRef,
-      boardRef,
-      logicCaptureRef,
-      prevStepCyclesRef,
       loadBoard,
       presetId,
       mcuProfile?.id,
-      clearAllBpsOnReload,
+      resetRuntimeAfterFirmwareLoad,
       applyCdbText,
       clearCdbMaps,
       setRunning,
@@ -616,9 +548,6 @@ export function useFirmwareActions({
       setCSource,
       setSourceFiles,
       setCompileLog,
-      setStepDeltaCycles,
-      bumpLogicRev,
-      bumpFirmwareRev,
       setStatus,
       pushToast,
     ],
@@ -666,23 +595,16 @@ export function useFirmwareActions({
             const lower = path.toLowerCase();
             if (lower.endsWith(".c")) {
               await compileDesktopCPath(path);
-            } else if (lower.endsWith(".hex") || lower.endsWith(".ihx")) {
-              await loadDesktopHexPath(path);
-            } else if (lower.endsWith(".elf") || lower.endsWith(".bin")) {
-              await loadDesktopBinaryPath(path);
+            } else if (
+              lower.endsWith(".hex") ||
+              lower.endsWith(".ihx") ||
+              lower.endsWith(".elf") ||
+              lower.endsWith(".bin")
+            ) {
+              await loadDesktopFirmwarePath(path);
             } else if (lower.endsWith(".json") && sim?.readBoardJson) {
               try {
-                const jsonText = await sim.readBoardJson(path);
-                const config = JSON.parse(jsonText) as BoardConfig;
-                const { warnings } = validateBoardConfig(config);
-                await applyBoardConfig(config, null);
-                if (warnings.length > 0) {
-                  const msg = `已导入板卡: ${config.name}（共享引脚提示：${warnings.join("；")}）`;
-                  setStatus(msg);
-                  pushToast("warning", msg);
-                } else {
-                  pushToast("success", `已导入板卡: ${config.name}`);
-                }
+                await applyImportedBoardJson(await sim.readBoardJson(path));
               } catch (err) {
                 const msg = `板卡导入失败: ${err instanceof Error ? err.message : String(err)}`;
                 setStatus(msg);
@@ -702,17 +624,10 @@ export function useFirmwareActions({
   }, [
     desktopMode,
     simRef,
-    boardRef,
     compileDesktopCPath,
-    loadDesktopBinaryPath,
-    loadDesktopHexPath,
-    applyBoardConfig,
-    clearAllBpsOnReload,
-    mcuProfile,
-    setRunning,
+    loadDesktopFirmwarePath,
+    applyImportedBoardJson,
     setStatus,
-    bumpLogicRev,
-    bumpFirmwareRev,
     pushToast,
   ]);
 
