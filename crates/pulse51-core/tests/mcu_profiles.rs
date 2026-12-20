@@ -22,6 +22,14 @@ fn registry_ids_are_unique_and_aliases_resolve() {
     assert_eq!(find_mcu_profile("8052").unwrap().id, "stc89c52rc");
     assert_eq!(find_mcu_profile("stc89c52").unwrap().id, "stc89c52rc");
     assert_eq!(find_mcu_profile("STC12C5A60S2").unwrap().id, "stc12c5a60s2");
+    assert_eq!(find_mcu_profile("stc89c51").unwrap().id, "stc89c51rc");
+    assert_eq!(find_mcu_profile("stc89c516rd+").unwrap().id, "stc89c516rdp");
+    assert_eq!(find_mcu_profile("stc90c516").unwrap().id, "stc90c516rdp");
+    assert_eq!(find_mcu_profile("stc12c2052").unwrap().id, "stc12c2052ad");
+    assert_eq!(find_mcu_profile("stc15").unwrap().id, "stc15f2k60s2");
+    assert_eq!(find_mcu_profile("stc8a").unwrap().id, "stc8a8k64d4");
+    assert_eq!(find_mcu_profile("stc8g").unwrap().id, "stc8g1k08");
+    assert_eq!(find_mcu_profile("stc8h").unwrap().id, "stc8h8k64u");
     assert_eq!(
         find_mcu_profile("stm32f407zet6").unwrap().id,
         "stm32f407zet6"
@@ -307,4 +315,77 @@ fn simulator_stm32f030_cross_arch_switch_and_wire_v2() {
         .select_mcu("stc89c52rc")
         .expect("切回 STC89C52RC 应成功");
     assert_eq!(mcs.arch, McuArch::Mcs51);
+}
+
+#[test]
+fn extended_stc_profiles_expose_accurate_memory_and_wdt_sfr() {
+    let cases = [
+        (
+            "stc89c51rc",
+            4 * 1024,
+            256,
+            ClockMode::T12,
+            Some(WDT_CONTR_STC89),
+        ),
+        (
+            "stc89c516rdp",
+            64 * 1024,
+            1024,
+            ClockMode::T12,
+            Some(WDT_CONTR_STC89),
+        ),
+        (
+            "stc90c516rdp",
+            64 * 1024,
+            1024,
+            ClockMode::T12,
+            Some(WDT_CONTR_STC89),
+        ),
+        (
+            "stc12c2052ad",
+            2 * 1024,
+            0,
+            ClockMode::T1,
+            Some(WDT_CONTR_STC12),
+        ),
+        (
+            "stc15f2k60s2",
+            60 * 1024,
+            1792,
+            ClockMode::T1,
+            Some(WDT_CONTR_STC12),
+        ),
+        (
+            "stc8a8k64d4",
+            64 * 1024,
+            8192,
+            ClockMode::T1,
+            Some(WDT_CONTR_STC12),
+        ),
+        (
+            "stc8g1k08",
+            8 * 1024,
+            1024,
+            ClockMode::T1,
+            Some(WDT_CONTR_STC12),
+        ),
+        (
+            "stc8h8k64u",
+            64 * 1024,
+            8192,
+            ClockMode::T1,
+            Some(WDT_CONTR_STC12),
+        ),
+    ];
+    for (id, rom, xram, mode, wdt_addr) in cases {
+        let prof = find_mcu_profile(id).expect(id);
+        assert_eq!(prof.vendor, "STC", "{id}");
+        assert_eq!(prof.rom_size, rom, "{id}");
+        assert_eq!(prof.xram_size, xram, "{id}");
+        assert_eq!(prof.clock_mode, mode, "{id}");
+        let mcu = Mcu::with_profile(prof);
+        assert_eq!(mcu.wdt_sfr_addr(), wdt_addr, "{id}");
+    }
+    let mut stc12_2052 = Mcu::with_profile(find_mcu_profile("stc12c2052ad").unwrap());
+    assert_eq!(stc12_2052.read_sfr(T2CON), 0xFF);
 }
