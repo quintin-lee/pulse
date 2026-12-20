@@ -1,5 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { BOARD_PRESETS } from "../board/presets";
 import {
+  namedDevicePins,
+  parsePin,
   validateBoardConfig,
   type BoardConfig,
   type DeviceConfig,
@@ -16,7 +19,12 @@ const MCS51_PINS: PinName[] = MCS51_PORTS.flatMap((p) =>
 const STM32_PORTS_BASE: PortName[] = ["PA", "PB", "PC"];
 const STM32_PORTS_F4: PortName[] = ["PA", "PB", "PC", "PD", "PE", "PF", "PG", "PH", "PI"];
 
-function getArchPinChoices(model: string): { ports: PortName[]; pins: PinName[]; isArm: boolean; isEsp: boolean } {
+function getArchPinChoices(model: string): {
+  ports: PortName[];
+  pins: PinName[];
+  isArm: boolean;
+  isEsp: boolean;
+} {
   const m = model.trim().toLowerCase();
   if (m.startsWith("stm32f4")) {
     const pins = STM32_PORTS_F4.flatMap((p) =>
@@ -38,40 +46,55 @@ function getArchPinChoices(model: string): { ports: PortName[]; pins: PinName[];
   return { ports: MCS51_PORTS, pins: MCS51_PINS, isArm: false, isEsp: false };
 }
 
+type PaletteCategory = "all" | "display" | "input" | "bus" | "actuator" | "debug";
+
+const CATEGORY_LABELS: Array<{ id: PaletteCategory; label: string }> = [
+  { id: "all", label: "全部" },
+  { id: "display", label: "显示" },
+  { id: "input", label: "输入" },
+  { id: "bus", label: "总线" },
+  { id: "actuator", label: "执行" },
+  { id: "debug", label: "调试" },
+];
+
 const PALETTE_ITEMS: Array<{
   type: DeviceConfig["type"];
   label: string;
+  category: Exclude<PaletteCategory, "all">;
   color: string;
   w: number;
   h: number;
 }> = [
-  { type: "led-array", label: "LED 阵列 (8位)", color: "#22c55e", w: 230, h: 64 },
-  { type: "seven-seg-4", label: "4位数码管", color: "#f59e0b", w: 210, h: 78 },
-  { type: "lcd1602", label: "LCD1602 液晶", color: "#06b6d4", w: 240, h: 90 },
-  { type: "matrix-keypad", label: "4×4 矩阵键盘", color: "#a855f7", w: 170, h: 150 },
-  { type: "push-buttons", label: "独立按键组", color: "#3b82f6", w: 190, h: 60 },
-  { type: "dip-switch", label: "拨码开关", color: "#6366f1", w: 190, h: 60 },
-  { type: "buzzer", label: "蜂鸣器", color: "#f43f5e", w: 96, h: 60 },
-  { type: "logic-analyzer", label: "板载逻辑分析仪", color: "#64748b", w: 260, h: 120 },
-  { type: "led-matrix-8x8", label: "8×8 LED 点阵", color: "#ef4444", w: 176, h: 200 },
-  { type: "shift-595", label: "74HC595 移位寄存器", color: "#10b981", w: 300, h: 92 },
-  { type: "stepper", label: "步进电机 ULN2003", color: "#f97316", w: 200, h: 150 },
-  { type: "rgb-led", label: "RGB LED", color: "#ec4899", w: 150, h: 96 },
-  { type: "dc-motor", label: "直流电机 (PWM)", color: "#0ea5e9", w: 170, h: 120 },
-  { type: "rotary-encoder", label: "旋转编码器 EC11", color: "#8b5cf6", w: 170, h: 110 },
-  { type: "ds18b20", label: "DS18B20 温度 (1-Wire)", color: "#eab308", w: 180, h: 96 },
-  { type: "at24c02", label: "AT24C02 EEPROM (I2C)", color: "#14b8a6", w: 284, h: 120 },
-  { type: "ds1302", label: "DS1302 实时时钟", color: "#84cc16", w: 210, h: 96 },
-  { type: "oled-ssd1306", label: "SSD1306 OLED (128×64)", color: "#38bdf8", w: 276, h: 158 },
-  { type: "ws2812-strip", label: "WS2812 RGB 灯带", color: "#c084fc", w: 244, h: 58 },
-  { type: "adc-pot", label: "ADC 电位器 (0-3.3V)", color: "#fbbf24", w: 200, h: 58 },
+  { type: "led-array", label: "LED 阵列 (8位)", category: "display", color: "#22c55e", w: 230, h: 64 },
+  { type: "seven-seg-4", label: "4位数码管", category: "display", color: "#f59e0b", w: 210, h: 78 },
+  { type: "lcd1602", label: "LCD1602 液晶", category: "display", color: "#06b6d4", w: 240, h: 90 },
+  { type: "led-matrix-8x8", label: "8×8 LED 点阵", category: "display", color: "#ef4444", w: 176, h: 200 },
+  { type: "rgb-led", label: "RGB LED", category: "display", color: "#ec4899", w: 150, h: 96 },
+  { type: "oled-ssd1306", label: "SSD1306 OLED (128×64)", category: "display", color: "#38bdf8", w: 276, h: 158 },
+  { type: "ws2812-strip", label: "WS2812 RGB 灯带", category: "display", color: "#c084fc", w: 244, h: 58 },
+  { type: "matrix-keypad", label: "4×4 矩阵键盘", category: "input", color: "#a855f7", w: 170, h: 150 },
+  { type: "push-buttons", label: "独立按键组", category: "input", color: "#3b82f6", w: 190, h: 60 },
+  { type: "dip-switch", label: "拨码开关", category: "input", color: "#6366f1", w: 190, h: 60 },
+  { type: "rotary-encoder", label: "旋转编码器 EC11", category: "input", color: "#8b5cf6", w: 170, h: 110 },
+  { type: "adc-pot", label: "ADC 电位器 (0-3.3V)", category: "input", color: "#fbbf24", w: 200, h: 58 },
+  { type: "shift-595", label: "74HC595 移位寄存器", category: "bus", color: "#10b981", w: 300, h: 92 },
+  { type: "ds18b20", label: "DS18B20 温度 (1-Wire)", category: "bus", color: "#eab308", w: 180, h: 96 },
+  { type: "at24c02", label: "AT24C02 EEPROM (I2C)", category: "bus", color: "#14b8a6", w: 284, h: 120 },
+  { type: "ds1302", label: "DS1302 实时时钟", category: "bus", color: "#84cc16", w: 210, h: 96 },
+  { type: "buzzer", label: "蜂鸣器", category: "actuator", color: "#f43f5e", w: 96, h: 60 },
+  { type: "stepper", label: "步进电机 ULN2003", category: "actuator", color: "#f97316", w: 200, h: 150 },
+  { type: "dc-motor", label: "直流电机 (PWM)", category: "actuator", color: "#0ea5e9", w: 170, h: 120 },
+  { type: "logic-analyzer", label: "板载逻辑分析仪", category: "debug", color: "#64748b", w: 260, h: 120 },
 ];
 
-/** 新版外设的通用属性表单描述：引脚 / 端口选择 + 布尔开关 + 数值 */
+const QUICK_COLORS = ["#22c55e", "#38bdf8", "#ef4444", "#f59e0b", "#a855f7", "#ec4899", "#ffffff"];
+
 interface GenericForm {
   pins: Array<{ key: string; label: string; kind: "pin" | "port"; optional?: boolean }>;
   flags?: Array<{ key: string; label: string; def: boolean }>;
   numbers?: Array<{ key: string; label: string; def: number; min: number; max: number; step: number }>;
+  texts?: Array<{ key: string; label: string; placeholder?: string }>;
+  colors?: Array<{ key: string; label: string; def: string }>;
 }
 
 const GENERIC_FORMS: Partial<Record<DeviceConfig["type"], GenericForm>> = {
@@ -84,6 +107,7 @@ const GENERIC_FORMS: Partial<Record<DeviceConfig["type"], GenericForm>> = {
       { key: "rowActiveHigh", label: "行高电平有效（接阳极）", def: true },
       { key: "colActiveLow", label: "列低电平有效（接阴极）", def: true },
     ],
+    colors: [{ key: "color", label: "点阵发光颜色", def: "#ef4444" }],
   },
   "shift-595": {
     pins: [
@@ -92,6 +116,7 @@ const GENERIC_FORMS: Partial<Record<DeviceConfig["type"], GenericForm>> = {
       { key: "rck", label: "RCLK 锁存时钟 (STCP)", kind: "pin" },
     ],
     flags: [{ key: "activeLow", label: "输出低电平点亮 LED", def: false }],
+    colors: [{ key: "color", label: "输出 LED 颜色", def: "#22c55e" }],
   },
   stepper: {
     pins: [
@@ -151,19 +176,32 @@ const GENERIC_FORMS: Partial<Record<DeviceConfig["type"], GenericForm>> = {
       { key: "sda", label: "I2C SDA", kind: "pin" },
     ],
     numbers: [{ key: "i2cAddr", label: "7-bit I2C 地址 (0x3C=60)", def: 60, min: 0, max: 127, step: 1 }],
+    colors: [{ key: "color", label: "OLED 像素颜色", def: "#38bdf8" }],
   },
   "ws2812-strip": {
     pins: [{ key: "din", label: "DIN 数据/PWM 引脚", kind: "pin" }],
-    numbers: [{ key: "count", label: "灯珠数量", def: 8, min: 1, max: 16, step: 1 }],
+    numbers: [
+      { key: "count", label: "灯珠数量", def: 8, min: 1, max: 16, step: 1 },
+      { key: "channel", label: "RMT/PWM 通道", def: 0, min: 0, max: 7, step: 1 },
+    ],
   },
   "adc-pot": {
     pins: [{ key: "pin", label: "模拟输入引脚", kind: "pin" }],
+    texts: [{ key: "label", label: "电位器标签", placeholder: "如 POT1 / VR1" }],
     numbers: [{ key: "initialMv", label: "初始电压 (mV)", def: 1650, min: 0, max: 3300, step: 50 }],
   },
 };
 
 function getDeviceMeta(type: DeviceConfig["type"]) {
   return PALETTE_ITEMS.find((p) => p.type === type) ?? PALETTE_ITEMS[0];
+}
+
+function getDeviceSize(dev: DeviceConfig): { w: number; h: number } {
+  const meta = getDeviceMeta(dev.type);
+  if (dev.type === "logic-analyzer") {
+    return { w: dev.props?.width ?? meta.w, h: dev.props?.height ?? meta.h };
+  }
+  return { w: meta.w, h: meta.h };
 }
 
 function summarizeDevicePins(dev: DeviceConfig): string {
@@ -189,6 +227,100 @@ function summarizeDevicePins(dev: DeviceConfig): string {
         .map(([k, v]) => `${k.toUpperCase()}:${v}`)
         .join(" ");
   }
+}
+
+/** 轻量计算画布内存在引脚/端口共享冲突或重复 ID 的外设下标集合 */
+function computeConflictIndices(devices: DeviceConfig[]): Set<number> {
+  const conflicted = new Set<number>();
+  const pinUsers = new Map<string, number[]>();
+  const idUsers = new Map<string, number[]>();
+
+  const track = (key: string, idx: number) => {
+    const arr = pinUsers.get(key) ?? [];
+    arr.push(idx);
+    pinUsers.set(key, arr);
+  };
+
+  devices.forEach((dev, idx) => {
+    const ids = idUsers.get(dev.id) ?? [];
+    ids.push(idx);
+    idUsers.set(dev.id, ids);
+
+    if (dev.type === "led-array" || dev.type === "matrix-keypad") {
+      track(`port:${dev.pins.port}`, idx);
+    } else if (dev.type === "seven-seg-4") {
+      track(`port:${dev.pins.segments}`, idx);
+      const pm = /^(P[0-3])\./.exec(dev.pins.digits);
+      if (pm) track(`port:${pm[1]}`, idx);
+    } else if (dev.type === "lcd1602") {
+      track(`port:${dev.pins.data}`, idx);
+      track(`pin:${dev.pins.rs}`, idx);
+      track(`pin:${dev.pins.rw}`, idx);
+      track(`pin:${dev.pins.e}`, idx);
+    } else if (dev.type === "led-matrix-8x8") {
+      track(`port:${dev.pins.rows}`, idx);
+      track(`port:${dev.pins.cols}`, idx);
+    } else if (dev.type === "push-buttons") {
+      for (const p of dev.pins.buttons) track(`pin:${p}`, idx);
+    } else if (dev.type === "dip-switch") {
+      for (const p of dev.pins.switches) track(`pin:${p}`, idx);
+    } else {
+      for (const [, p] of namedDevicePins(dev)) track(`pin:${p}`, idx);
+    }
+  });
+
+  for (const users of pinUsers.values()) {
+    if (users.length > 1) users.forEach((i) => conflicted.add(i));
+  }
+  for (const users of idUsers.values()) {
+    if (users.length > 1) users.forEach((i) => conflicted.add(i));
+  }
+  return conflicted;
+}
+
+function parsePinList(raw: string): { valid: PinName[]; invalid: string[] } {
+  const valid: PinName[] = [];
+  const invalid: string[] = [];
+  for (const token of raw.split(/[,，\s]+/)) {
+    const t = token.trim();
+    if (!t) continue;
+    try {
+      const parsed = parsePin(t);
+      valid.push(parsed.canonical as PinName);
+    } catch {
+      invalid.push(t);
+    }
+  }
+  return { valid, invalid };
+}
+
+function autoArrangeDevices(cfg: BoardConfig): BoardConfig {
+  const pad = 16;
+  const gap = 16;
+  const maxW = Math.max(320, cfg.canvas.width);
+  let cursorX = pad;
+  let cursorY = pad;
+  let rowH = 0;
+
+  const arranged = cfg.devices.map((dev) => {
+    const { w, h } = getDeviceSize(dev);
+    if (cursorX > pad && cursorX + w + pad > maxW) {
+      cursorX = pad;
+      cursorY += rowH + gap;
+      rowH = 0;
+    }
+    const next = { ...dev, x: cursorX, y: cursorY };
+    cursorX += w + gap;
+    rowH = Math.max(rowH, h);
+    return next;
+  });
+
+  const neededH = Math.max(cfg.canvas.height, cursorY + rowH + pad);
+  return {
+    ...cfg,
+    canvas: { ...cfg.canvas, height: Math.min(1200, Math.ceil(neededH / 16) * 16) },
+    devices: arranged,
+  };
 }
 
 function createDefaultDevice(
@@ -227,6 +359,7 @@ function createDefaultDevice(
           rw: pin("P2.5", "PA1", "GPIO5"),
           e: pin("P2.7", "PA2", "GPIO6"),
         },
+        props: { bitMode: 8, cgram: true },
       };
     case "matrix-keypad":
       return { id, type, x, y, pins: { port: port("P3") } };
@@ -268,7 +401,7 @@ function createDefaultDevice(
         x,
         y,
         pins: { pin: pin("P1.5", "PA8", "GPIO18") },
-        props: { type: "passive", muted: true },
+        props: { type: "passive", muted: true, maxFreq: 5000 },
       };
     case "logic-analyzer":
       return { id, type, x, y, pins: { port: port("P1") }, props: { width: 420, height: 160 } };
@@ -380,6 +513,8 @@ const FALLBACK_BOARD: BoardConfig = {
   devices: [],
 };
 
+const MAX_HISTORY = 40;
+
 interface Props {
   open: boolean;
   initialConfig: BoardConfig | null;
@@ -396,11 +531,23 @@ export default function BoardBuilderModal({
   const [draft, setDraft] = useState<BoardConfig>(() =>
     structuredClone(initialConfig ?? FALLBACK_BOARD),
   );
+  const [undoStack, setUndoStack] = useState<BoardConfig[]>([]);
+  const [redoStack, setRedoStack] = useState<BoardConfig[]>([]);
   const [selectedIdx, setSelectedIdx] = useState<number>(0);
   const [viewMode, setViewMode] = useState<"visual" | "json">("visual");
+  const [leftTab, setLeftTab] = useState<"palette" | "layers">("palette");
+  const [paletteQuery, setPaletteQuery] = useState("");
+  const [paletteCategory, setPaletteCategory] = useState<PaletteCategory>("all");
+  const [snapGrid, setSnapGrid] = useState(true);
+  const [zoomOverride, setZoomOverride] = useState<number | null>(null);
+  const [confirmClear, setConfirmClear] = useState(false);
+
   const [jsonText, setJsonText] = useState("");
   const [jsonError, setJsonError] = useState<string | null>(null);
   const [pinListDraft, setPinListDraft] = useState("");
+  const [pinListInvalid, setPinListInvalid] = useState<string[]>([]);
+  const [labelListDraft, setLabelListDraft] = useState("");
+  const [idDraft, setIdDraft] = useState("");
   const [draggingDevice, setDraggingDevice] = useState(false);
 
   const stageRef = useRef<HTMLDivElement>(null);
@@ -412,26 +559,64 @@ export default function BoardBuilderModal({
     origX: number;
     origY: number;
     scale: number;
+    snapshot: BoardConfig;
+    moved: boolean;
   } | null>(null);
+
+  const commitDraft = useCallback((updater: (prev: BoardConfig) => BoardConfig) => {
+    setDraft((prev) => {
+      const next = updater(prev);
+      setUndoStack((st) => [...st.slice(-(MAX_HISTORY - 1)), prev]);
+      setRedoStack([]);
+      return next;
+    });
+  }, []);
+
+  const handleUndo = useCallback(() => {
+    setUndoStack((st) => {
+      if (st.length === 0) return st;
+      const previous = st[st.length - 1];
+      setDraft((cur) => {
+        setRedoStack((r) => [...r.slice(-(MAX_HISTORY - 1)), cur]);
+        return previous;
+      });
+      setSelectedIdx((idx) => Math.max(0, Math.min(idx, Math.max(0, previous.devices.length - 1))));
+      return st.slice(0, -1);
+    });
+  }, []);
+
+  const handleRedo = useCallback(() => {
+    setRedoStack((st) => {
+      if (st.length === 0) return st;
+      const next = st[st.length - 1];
+      setDraft((cur) => {
+        setUndoStack((u) => [...u.slice(-(MAX_HISTORY - 1)), cur]);
+        return next;
+      });
+      setSelectedIdx((idx) => Math.max(0, Math.min(idx, Math.max(0, next.devices.length - 1))));
+      return st.slice(0, -1);
+    });
+  }, []);
 
   useEffect(() => {
     if (!open) return;
     const cloned = structuredClone(initialConfig ?? FALLBACK_BOARD);
     setDraft(cloned);
+    setUndoStack([]);
+    setRedoStack([]);
     setSelectedIdx(0);
     setViewMode("visual");
     setJsonText(JSON.stringify(cloned, null, 2));
     setJsonError(null);
+    setConfirmClear(false);
+    setZoomOverride(null);
   }, [open, initialConfig]);
 
   useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
+    if (!confirmClear) return;
+    const timer = window.setTimeout(() => setConfirmClear(false), 3000);
+    return () => window.clearTimeout(timer);
+  }, [confirmClear]);
 
   useEffect(() => {
     if (!draggingDevice) return;
@@ -440,9 +625,14 @@ export default function BoardBuilderModal({
       if (!drag) return;
       const dx = (e.clientX - drag.startClientX) / drag.scale;
       const dy = (e.clientY - drag.startClientY) / drag.scale;
+      if (Math.abs(dx) > 1 || Math.abs(dy) > 1) drag.moved = true;
       setDraft((prev) => {
-        const nx = Math.max(0, Math.min(prev.canvas.width - 40, Math.round((drag.origX + dx) / 8) * 8));
-        const ny = Math.max(0, Math.min(prev.canvas.height - 30, Math.round((drag.origY + dy) / 8) * 8));
+        const rawX = drag.origX + dx;
+        const rawY = drag.origY + dy;
+        const snappedX = snapGrid ? Math.round(rawX / 8) * 8 : Math.round(rawX);
+        const snappedY = snapGrid ? Math.round(rawY / 8) * 8 : Math.round(rawY);
+        const nx = Math.max(0, Math.min(prev.canvas.width - 40, snappedX));
+        const ny = Math.max(0, Math.min(prev.canvas.height - 30, snappedY));
         return {
           ...prev,
           devices: prev.devices.map((d, i) => (i === drag.idx ? { ...d, x: nx, y: ny } : d)),
@@ -450,6 +640,11 @@ export default function BoardBuilderModal({
       });
     };
     const onUp = () => {
+      const drag = dragRef.current;
+      if (drag && drag.moved) {
+        setUndoStack((st) => [...st.slice(-(MAX_HISTORY - 1)), drag.snapshot]);
+        setRedoStack([]);
+      }
       dragRef.current = null;
       setDraggingDevice(false);
     };
@@ -459,24 +654,47 @@ export default function BoardBuilderModal({
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
     };
-  }, [draggingDevice]);
+  }, [draggingDevice, snapGrid]);
 
   const currentSelDev = draft.devices[selectedIdx];
   useEffect(() => {
     if (!currentSelDev) {
       setPinListDraft("");
+      setPinListInvalid([]);
+      setLabelListDraft("");
+      setIdDraft("");
       return;
     }
+    setIdDraft(currentSelDev.id);
+    setPinListInvalid([]);
     if (currentSelDev.type === "push-buttons") {
       setPinListDraft(currentSelDev.pins.buttons.join(", "));
+      setLabelListDraft((currentSelDev.props?.labels ?? []).join(", "));
     } else if (currentSelDev.type === "dip-switch") {
       setPinListDraft(currentSelDev.pins.switches.join(", "));
+      setLabelListDraft("");
+    } else {
+      setLabelListDraft("");
     }
   }, [selectedIdx, currentSelDev?.id, currentSelDev?.type]);
 
   const validation = useMemo(() => {
     try {
       const { warnings } = validateBoardConfig(draft);
+      const idSet = new Set<string>();
+      for (const dev of draft.devices) {
+        if (!dev.id.trim()) {
+          return {
+            ok: false as const,
+            warnings: [] as string[],
+            error: "存在空的设备 ID",
+          };
+        }
+        if (idSet.has(dev.id)) {
+          warnings.push(`存在重复的设备 ID: ${dev.id}`);
+        }
+        idSet.add(dev.id);
+      }
       return { ok: true as const, warnings, error: null as string | null };
     } catch (err) {
       return {
@@ -487,23 +705,137 @@ export default function BoardBuilderModal({
     }
   }, [draft]);
 
-  if (!open) return null;
+  const conflictIndices = useMemo(() => computeConflictIndices(draft.devices), [draft.devices]);
 
-  const selectedDev = draft.devices[selectedIdx] ?? null;
+  // 所有 Hooks 必须放在条件 return 之前
   const { ports: availablePorts, pins: availablePins } = useMemo(
     () => getArchPinChoices(draft.mcu.model),
     [draft.mcu.model],
   );
 
+  const filteredPalette = useMemo(() => {
+    const q = paletteQuery.trim().toLowerCase();
+    return PALETTE_ITEMS.filter((item) => {
+      if (paletteCategory !== "all" && item.category !== paletteCategory) return false;
+      if (!q) return true;
+      return item.label.toLowerCase().includes(q) || item.type.toLowerCase().includes(q);
+    });
+  }, [paletteQuery, paletteCategory]);
+
+  const duplicateSelected = useCallback(() => {
+    commitDraft((prev) => {
+      const src = prev.devices[selectedIdx];
+      if (!src) return prev;
+      const copy = structuredClone(src);
+      let n = 2;
+      while (prev.devices.some((d) => d.id === `${src.id}_${n}`)) n++;
+      copy.id = `${src.id}_${n}`;
+      copy.x = Math.min(prev.canvas.width - 40, src.x + 16);
+      copy.y = Math.min(prev.canvas.height - 30, src.y + 16);
+      const nextDevices = [...prev.devices, copy];
+      setSelectedIdx(nextDevices.length - 1);
+      return { ...prev, devices: nextDevices };
+    });
+  }, [commitDraft, selectedIdx]);
+
+  const deleteSelected = useCallback(() => {
+    commitDraft((prev) => {
+      if (!prev.devices[selectedIdx]) return prev;
+      const nextDevices = prev.devices.filter((_, i) => i !== selectedIdx);
+      setSelectedIdx(Math.max(0, Math.min(selectedIdx, nextDevices.length - 1)));
+      return { ...prev, devices: nextDevices };
+    });
+  }, [commitDraft, selectedIdx]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        onClose();
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      const inInput =
+        target?.tagName === "INPUT" ||
+        target?.tagName === "TEXTAREA" ||
+        target?.tagName === "SELECT" ||
+        target?.isContentEditable;
+      if (inInput || viewMode !== "visual") return;
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "y") {
+        e.preventDefault();
+        handleRedo();
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "d") {
+        e.preventDefault();
+        duplicateSelected();
+        return;
+      }
+      if (e.key === "Delete" || e.key === "Backspace") {
+        if (draft.devices[selectedIdx]) {
+          e.preventDefault();
+          deleteSelected();
+        }
+        return;
+      }
+      const step = e.shiftKey ? 8 : 1;
+      let dx = 0;
+      let dy = 0;
+      if (e.key === "ArrowLeft") dx = -step;
+      else if (e.key === "ArrowRight") dx = step;
+      else if (e.key === "ArrowUp") dy = -step;
+      else if (e.key === "ArrowDown") dy = step;
+      if (dx !== 0 || dy !== 0) {
+        e.preventDefault();
+        commitDraft((prev) => ({
+          ...prev,
+          devices: prev.devices.map((d, i) =>
+            i === selectedIdx
+              ? {
+                  ...d,
+                  x: Math.max(0, Math.min(prev.canvas.width - 40, d.x + dx)),
+                  y: Math.max(0, Math.min(prev.canvas.height - 30, d.y + dy)),
+                }
+              : d,
+          ),
+        }));
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    open,
+    onClose,
+    viewMode,
+    selectedIdx,
+    draft.devices,
+    handleUndo,
+    handleRedo,
+    duplicateSelected,
+    deleteSelected,
+    commitDraft,
+  ]);
+
+  if (!open) return null;
+
+  const selectedDev = draft.devices[selectedIdx] ?? null;
+
   const updateDevice = (idx: number, updater: (d: DeviceConfig) => DeviceConfig) => {
-    setDraft((prev) => ({
+    commitDraft((prev) => ({
       ...prev,
       devices: prev.devices.map((d, i) => (i === idx ? updater(d) : d)),
     }));
   };
 
   const addDevice = (type: DeviceConfig["type"]) => {
-    setDraft((prev) => {
+    commitDraft((prev) => {
       const nextDev = createDefaultDevice(type, prev.devices, prev.mcu.model);
       const nextDevices = [...prev.devices, nextDev];
       setSelectedIdx(nextDevices.length - 1);
@@ -511,28 +843,27 @@ export default function BoardBuilderModal({
     });
   };
 
-  const deleteSelected = () => {
-    if (!selectedDev) return;
-    setDraft((prev) => {
-      const nextDevices = prev.devices.filter((_, i) => i !== selectedIdx);
-      setSelectedIdx(Math.max(0, Math.min(selectedIdx, nextDevices.length - 1)));
-      return { ...prev, devices: nextDevices };
+  const moveLayer = (idx: number, delta: -1 | 1) => {
+    const target = idx + delta;
+    if (target < 0 || target >= draft.devices.length) return;
+    commitDraft((prev) => {
+      const arr = [...prev.devices];
+      const [item] = arr.splice(idx, 1);
+      arr.splice(target, 0, item);
+      setSelectedIdx(target);
+      return { ...prev, devices: arr };
     });
   };
 
-  const duplicateSelected = () => {
-    if (!selectedDev) return;
-    setDraft((prev) => {
-      const copy = structuredClone(selectedDev);
-      let n = 2;
-      while (prev.devices.some((d) => d.id === `${selectedDev.id}_${n}`)) n++;
-      copy.id = `${selectedDev.id}_${n}`;
-      copy.x = Math.min(prev.canvas.width - 40, selectedDev.x + 16);
-      copy.y = Math.min(prev.canvas.height - 30, selectedDev.y + 16);
-      const nextDevices = [...prev.devices, copy];
-      setSelectedIdx(nextDevices.length - 1);
-      return { ...prev, devices: nextDevices };
-    });
+  const loadPreset = (presetId: string) => {
+    const preset = BOARD_PRESETS[presetId];
+    if (!preset) return;
+    const cloned = structuredClone(preset);
+    commitDraft(() => cloned);
+    setSelectedIdx(0);
+    setJsonText(JSON.stringify(cloned, null, 2));
+    setJsonError(null);
+    setZoomOverride(null);
   };
 
   const switchMode = (nextMode: "visual" | "json") => {
@@ -544,7 +875,7 @@ export default function BoardBuilderModal({
       try {
         const parsed = JSON.parse(jsonText) as BoardConfig;
         validateBoardConfig(parsed);
-        setDraft(parsed);
+        commitDraft(() => parsed);
         setSelectedIdx(0);
         setJsonError(null);
         setViewMode("visual");
@@ -581,9 +912,17 @@ export default function BoardBuilderModal({
   };
 
   // 计算中心预览画布缩放比例
-  const previewW = 500;
-  const scale = Math.min(1, previewW / Math.max(200, draft.canvas.width));
-  const previewH = Math.max(220, Math.round(draft.canvas.height * scale));
+  const fitScale = Math.min(1, 540 / Math.max(200, draft.canvas.width));
+  const scale = zoomOverride ?? fitScale;
+  const previewW = Math.round(draft.canvas.width * scale);
+  const previewH = Math.max(200, Math.round(draft.canvas.height * scale));
+  const presetOptions = [
+    { value: "", label: "从模板载入…" },
+    ...Object.entries(BOARD_PRESETS).map(([id, cfg]) => ({
+      value: id,
+      label: `${cfg.name} (${cfg.mcu.model})`,
+    })),
+  ];
 
   return (
     <div
@@ -594,7 +933,7 @@ export default function BoardBuilderModal({
     >
       <div
         className="modal-card"
-        style={{ width: "min(1040px, 95vw)", maxHeight: "90vh" }}
+        style={{ width: "min(1120px, 96vw)", maxHeight: "92vh", display: "flex", flexDirection: "column" }}
         role="dialog"
         aria-modal="true"
         aria-label="可视化板卡编辑器"
@@ -602,98 +941,159 @@ export default function BoardBuilderModal({
         {/* Header */}
         <div
           style={{
-            padding: "10px 14px",
+            padding: "9px 14px",
             borderBottom: "1px solid var(--border-subtle)",
             background: "var(--bg-panel)",
             display: "flex",
-            alignItems: "center",
+            flexDirection: "column",
             gap: 8,
-            flexWrap: "wrap",
           }}
         >
-          <IconBoard size={16} />
-          <strong style={{ fontSize: 14 }}>可视化板卡编辑器</strong>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <IconBoard size={16} />
+            <strong style={{ fontSize: 14 }}>可视化板卡编辑器</strong>
+            <div style={{ width: 210 }}>
+              <DarkSelect
+                width="100%"
+                value=""
+                onChange={(v) => {
+                  if (v) loadPreset(v);
+                }}
+                options={presetOptions}
+              />
+            </div>
 
-          <input
-            value={draft.name}
-            onInput={(e) => setDraft((p) => ({ ...p, name: e.currentTarget.value }))}
-            placeholder="板卡名称"
-            style={inputStyle(160)}
-          />
-          <span style={{ fontSize: 11, color: "var(--text-muted)" }}>画布:</span>
-          <input
-            type="number"
-            min={240}
-            max={1600}
-            step={20}
-            value={draft.canvas.width}
-            onInput={(e) => {
-              const width = Math.max(240, Number(e.currentTarget.value) || 560);
-              setDraft((p) => ({ ...p, canvas: { ...p.canvas, width } }));
-            }}
-            style={inputStyle(68)}
-            title="画布宽度 (px)"
-          />
-          <span style={{ fontSize: 11, color: "var(--text-muted)" }}>×</span>
-          <input
-            type="number"
-            min={180}
-            max={1200}
-            step={20}
-            value={draft.canvas.height}
-            onInput={(e) => {
-              const height = Math.max(180, Number(e.currentTarget.value) || 320);
-              setDraft((p) => ({ ...p, canvas: { ...p.canvas, height } }));
-            }}
-            style={inputStyle(68)}
-            title="画布高度 (px)"
-          />
+            <span style={{ flex: 1 }} />
 
-          <span style={{ flex: 1 }} />
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => switchMode(viewMode === "visual" ? "json" : "visual")}
+            >
+              {viewMode === "visual" ? "JSON 源码" : "返回可视化"}
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => importRef.current?.click()}
+            >
+              导入 JSON
+            </button>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={exportJson}>
+              导出 .json
+            </button>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={onClose} title="关闭 (Esc)">
+              <IconClose size={12} />
+            </button>
+            <input
+              ref={importRef}
+              type="file"
+              accept=".json"
+              style={{ display: "none" }}
+              onChange={(e) => {
+                const f = e.currentTarget.files?.[0];
+                if (!f) return;
+                void f.text().then((txt) => {
+                  try {
+                    const cfg = JSON.parse(txt) as BoardConfig;
+                    validateBoardConfig(cfg);
+                    commitDraft(() => cfg);
+                    setJsonText(JSON.stringify(cfg, null, 2));
+                    setJsonError(null);
+                    setSelectedIdx(0);
+                  } catch (err) {
+                    setJsonError(err instanceof Error ? err.message : String(err));
+                  }
+                });
+                e.currentTarget.value = "";
+              }}
+            />
+          </div>
 
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm"
-            onClick={() => switchMode(viewMode === "visual" ? "json" : "visual")}
-          >
-            {viewMode === "visual" ? "JSON 源码" : "返回可视化"}
-          </button>
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm"
-            onClick={() => importRef.current?.click()}
-          >
-            导入 JSON
-          </button>
-          <button type="button" className="btn btn-ghost btn-sm" onClick={exportJson}>
-            导出 .json
-          </button>
-          <button type="button" className="btn btn-ghost btn-sm" onClick={onClose}>
-            <IconClose size={12} />
-          </button>
-          <input
-            ref={importRef}
-            type="file"
-            accept=".json"
-            style={{ display: "none" }}
-            onChange={(e) => {
-              const f = e.currentTarget.files?.[0];
-              if (!f) return;
-              void f.text().then((txt) => {
-                try {
-                  const cfg = JSON.parse(txt) as BoardConfig;
-                  validateBoardConfig(cfg);
-                  setDraft(cfg);
-                  setJsonText(JSON.stringify(cfg, null, 2));
-                  setJsonError(null);
-                  setSelectedIdx(0);
-                } catch (err) {
-                  setJsonError(err instanceof Error ? err.message : String(err));
+          {/* 板卡基础属性栏 */}
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", fontSize: 11 }}>
+            <span style={{ color: "var(--text-muted)" }}>名称</span>
+            <input
+              value={draft.name}
+              onInput={(e) => setDraft((p) => ({ ...p, name: e.currentTarget.value }))}
+              placeholder="板卡名称"
+              style={inputStyle(148)}
+            />
+            <span style={{ color: "var(--text-muted)" }}>ID</span>
+            <input
+              value={draft.id}
+              onInput={(e) => setDraft((p) => ({ ...p, id: e.currentTarget.value }))}
+              placeholder="board-id"
+              style={inputStyle(112)}
+            />
+            <span style={{ color: "var(--text-muted)" }}>MCU</span>
+            <input
+              value={draft.mcu.model}
+              onInput={(e) =>
+                setDraft((p) => ({ ...p, mcu: { ...p.mcu, model: e.currentTarget.value } }))
+              }
+              placeholder="stc89c52rc"
+              style={inputStyle(112)}
+              title="芯片型号 (决定可用引脚，如 stc89c52rc / stm32f103c8t6 / stm32f407zet6 / esp32-c3)"
+            />
+            <span style={{ color: "var(--text-muted)" }}>时钟(Hz)</span>
+            <input
+              type="number"
+              min={1000}
+              step={100000}
+              value={draft.mcu.clockHz}
+              onInput={(e) => {
+                const clockHz = Math.max(1000, Number(e.currentTarget.value) || 11_059_200);
+                setDraft((p) => ({ ...p, mcu: { ...p.mcu, clockHz } }));
+              }}
+              style={inputStyle(96)}
+            />
+            <div style={{ width: 68 }}>
+              <DarkSelect
+                width="100%"
+                value={draft.mcu.clockMode}
+                onChange={(m) =>
+                  setDraft((p) => ({
+                    ...p,
+                    mcu: { ...p.mcu, clockMode: m as "12T" | "6T" | "1T" },
+                  }))
                 }
-              });
-              e.currentTarget.value = "";
-            }}
-          />
+                options={[
+                  { value: "12T", label: "12T" },
+                  { value: "6T", label: "6T" },
+                  { value: "1T", label: "1T" },
+                ]}
+              />
+            </div>
+            <span style={{ color: "var(--text-muted)" }}>画布</span>
+            <input
+              type="number"
+              min={240}
+              max={1600}
+              step={20}
+              value={draft.canvas.width}
+              onInput={(e) => {
+                const width = Math.max(240, Number(e.currentTarget.value) || 560);
+                setDraft((p) => ({ ...p, canvas: { ...p.canvas, width } }));
+              }}
+              style={inputStyle(62)}
+              title="画布宽度 (px)"
+            />
+            <span style={{ color: "var(--text-muted)" }}>×</span>
+            <input
+              type="number"
+              min={180}
+              max={1200}
+              step={20}
+              value={draft.canvas.height}
+              onInput={(e) => {
+                const height = Math.max(180, Number(e.currentTarget.value) || 320);
+                setDraft((p) => ({ ...p, canvas: { ...p.canvas, height } }));
+              }}
+              style={inputStyle(62)}
+              title="画布高度 (px)"
+            />
+          </div>
         </div>
 
         {/* Body */}
@@ -716,7 +1116,7 @@ export default function BoardBuilderModal({
               }}
               style={{
                 flex: 1,
-                minHeight: 340,
+                minHeight: 360,
                 padding: 10,
                 background: "var(--bg-inset)",
                 border: `1px solid ${jsonError ? "var(--danger)" : "var(--border-strong)"}`,
@@ -733,143 +1133,385 @@ export default function BoardBuilderModal({
           </div>
         ) : (
           <div style={{ flex: 1, minHeight: 0, display: "flex", overflow: "hidden" }}>
-            {/* 左侧：添加外设 */}
+            {/* 左侧：添加外设 / 已添加列表 */}
             <div
               style={{
-                width: 178,
+                width: 214,
                 borderRight: "1px solid var(--border-subtle)",
-                padding: 10,
-                overflowY: "auto",
                 display: "flex",
                 flexDirection: "column",
-                gap: 6,
                 background: "var(--bg-app)",
+                minHeight: 0,
               }}
             >
-              <div style={{ fontSize: 11, color: "var(--text-muted)", fontWeight: 600 }}>
-                添加虚拟外设
-              </div>
-              {PALETTE_ITEMS.map((item) => (
-                <button
-                  key={item.type}
-                  type="button"
-                  onClick={() => addDevice(item.type)}
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 6,
-                    padding: "6px 8px",
-                    borderRadius: 5,
-                    border: "1px solid var(--border-subtle)",
-                    background: "var(--bg-panel)",
-                    color: "var(--text-primary)",
-                    fontSize: 11,
-                    cursor: "pointer",
-                    textAlign: "left",
-                  }}
-                >
-                  <span style={{ width: 8, height: 8, borderRadius: "50%", background: item.color, flexShrink: 0 }} />
-                  <span>+ {item.label}</span>
-                </button>
-              ))}
-            </div>
-
-            {/* 中央：拖拽摆放画布 */}
-            <div
-              style={{
-                flex: 1,
-                minWidth: 0,
-                overflow: "auto",
-                padding: 14,
-                display: "flex",
-                flexDirection: "column",
-                alignItems: "center",
-                justifyContent: "center",
-                background: "var(--bg-inset)",
-              }}
-            >
-              <div
-                ref={stageRef}
-                style={{
-                  position: "relative",
-                  width: Math.round(draft.canvas.width * scale),
-                  height: previewH,
-                  background:
-                    "radial-gradient(circle, rgba(148,163,184,0.16) 1px, transparent 1px), #0f172a",
-                  backgroundSize: "16px 16px",
-                  border: "1px solid var(--border-strong)",
-                  borderRadius: 8,
-                  overflow: "hidden",
-                  userSelect: "none",
-                }}
-              >
-                {draft.devices.map((dev, idx) => {
-                  const meta = getDeviceMeta(dev.type);
-                  const w =
-                    dev.type === "logic-analyzer" && dev.props?.width
-                      ? dev.props.width
-                      : meta.w;
-                  const h =
-                    dev.type === "logic-analyzer" && dev.props?.height
-                      ? dev.props.height
-                      : meta.h;
-                  const isSel = idx === selectedIdx;
-
+              <div style={{ display: "flex", borderBottom: "1px solid var(--border-subtle)" }}>
+                {(["palette", "layers"] as const).map((tab) => {
+                  const active = leftTab === tab;
                   return (
-                    <div
-                      key={`${dev.id}-${idx}`}
-                      onPointerDown={(e) => {
-                        e.stopPropagation();
-                        setSelectedIdx(idx);
-                        dragRef.current = {
-                          idx,
-                          startClientX: e.clientX,
-                          startClientY: e.clientY,
-                          origX: dev.x,
-                          origY: dev.y,
-                          scale,
-                        };
-                        setDraggingDevice(true);
-                      }}
+                    <button
+                      key={tab}
+                      type="button"
+                      onClick={() => setLeftTab(tab)}
                       style={{
-                        position: "absolute",
-                        left: Math.round(dev.x * scale),
-                        top: Math.round(dev.y * scale),
-                        width: Math.max(48, Math.round(w * scale)),
-                        height: Math.max(28, Math.round(h * scale)),
-                        padding: 4,
-                        borderRadius: 5,
-                        cursor: "grab",
-                        border: `2px solid ${isSel ? "#38bdf8" : meta.color}`,
-                        background: isSel ? "rgba(56,189,248,0.16)" : "rgba(15, 23, 42, 0.88)",
-                        display: "flex",
-                        flexDirection: "column",
-                        justifyContent: "space-between",
-                        overflow: "hidden",
+                        flex: 1,
+                        padding: "8px 6px",
+                        border: "none",
+                        borderBottom: `2px solid ${active ? "var(--cyan)" : "transparent"}`,
+                        background: active ? "var(--bg-panel)" : "transparent",
+                        color: active ? "var(--text-primary)" : "var(--text-muted)",
+                        fontSize: 11,
+                        fontWeight: active ? 600 : 400,
+                        cursor: "pointer",
                       }}
                     >
-                      <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10, fontWeight: 600 }}>
-                        <span style={{ color: meta.color }}>{dev.id}</span>
-                        <span style={{ color: "var(--text-muted)", fontFamily: "var(--font-mono)" }}>
-                          {dev.x},{dev.y}
-                        </span>
-                      </div>
-                      <div style={{ fontSize: 10, color: "var(--text-secondary)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                        {summarizeDevicePins(dev)}
-                      </div>
-                    </div>
+                      {tab === "palette" ? "添加外设" : `已添加 (${draft.devices.length})`}
+                    </button>
                   );
                 })}
               </div>
-              <div style={{ marginTop: 8, fontSize: 11, color: "var(--text-muted)" }}>
-                拖拽画布中外设模块调整坐标（按 8px 网格对齐）
+
+              {leftTab === "palette" ? (
+                <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", padding: 8, gap: 6 }}>
+                  <input
+                    value={paletteQuery}
+                    onInput={(e) => setPaletteQuery(e.currentTarget.value)}
+                    placeholder="搜索外设名称或类型…"
+                    style={inputStyle("100%")}
+                  />
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+                    {CATEGORY_LABELS.map((cat) => {
+                      const active = paletteCategory === cat.id;
+                      return (
+                        <button
+                          key={cat.id}
+                          type="button"
+                          onClick={() => setPaletteCategory(cat.id)}
+                          style={{
+                            padding: "2px 6px",
+                            borderRadius: 4,
+                            border: `1px solid ${active ? "var(--cyan)" : "var(--border-subtle)"}`,
+                            background: active ? "rgba(56,189,248,0.14)" : "transparent",
+                            color: active ? "var(--cyan)" : "var(--text-muted)",
+                            fontSize: 10,
+                            cursor: "pointer",
+                          }}
+                        >
+                          {cat.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div style={{ flex: 1, overflowY: "auto", display: "flex", flexDirection: "column", gap: 5 }}>
+                    {filteredPalette.length === 0 ? (
+                      <div style={{ fontSize: 11, color: "var(--text-muted)", padding: 6 }}>无匹配外设</div>
+                    ) : (
+                      filteredPalette.map((item) => (
+                        <button
+                          key={item.type}
+                          type="button"
+                          onClick={() => addDevice(item.type)}
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            gap: 6,
+                            padding: "6px 8px",
+                            borderRadius: 5,
+                            border: "1px solid var(--border-subtle)",
+                            background: "var(--bg-panel)",
+                            color: "var(--text-primary)",
+                            fontSize: 11,
+                            cursor: "pointer",
+                            textAlign: "left",
+                          }}
+                        >
+                          <span
+                            style={{
+                              width: 8,
+                              height: 8,
+                              borderRadius: "50%",
+                              background: item.color,
+                              flexShrink: 0,
+                            }}
+                          />
+                          <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                            + {item.label}
+                          </span>
+                        </button>
+                      ))
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div style={{ flex: 1, overflowY: "auto", padding: 8, display: "flex", flexDirection: "column", gap: 4 }}>
+                  {draft.devices.length === 0 ? (
+                    <div style={{ fontSize: 11, color: "var(--text-muted)", padding: 6 }}>
+                      画布暂无外设，可切换到“添加外设”添加
+                    </div>
+                  ) : (
+                    draft.devices.map((dev, idx) => {
+                      const meta = getDeviceMeta(dev.type);
+                      const isSel = idx === selectedIdx;
+                      const isConflict = conflictIndices.has(idx);
+                      return (
+                        <div
+                          key={`${dev.id}-${idx}`}
+                          onClick={() => setSelectedIdx(idx)}
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            gap: 6,
+                            padding: "6px 7px",
+                            borderRadius: 5,
+                            cursor: "pointer",
+                            border: `1px solid ${isSel ? "var(--cyan)" : isConflict ? "#f59e0b" : "var(--border-subtle)"}`,
+                            background: isSel ? "rgba(56,189,248,0.14)" : "var(--bg-panel)",
+                          }}
+                        >
+                          <span style={{ width: 7, height: 7, borderRadius: "50%", background: meta.color, flexShrink: 0 }} />
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div style={{ fontSize: 11, fontWeight: 600, display: "flex", alignItems: "center", gap: 4 }}>
+                              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                {dev.id}
+                              </span>
+                              {isConflict && (
+                                <span style={{ color: "#fbbf24", fontSize: 10 }} title="引脚/端口或 ID 冲突">
+                                  ⚠
+                                </span>
+                              )}
+                            </div>
+                            <div style={{ fontSize: 10, color: "var(--text-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                              {summarizeDevicePins(dev)}
+                            </div>
+                          </div>
+                          <div style={{ display: "flex", flexDirection: "column", gap: 1 }}>
+                            <button
+                              type="button"
+                              disabled={idx === 0}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                moveLayer(idx, -1);
+                              }}
+                              style={miniBtnStyle}
+                              title="上移"
+                            >
+                              ▲
+                            </button>
+                            <button
+                              type="button"
+                              disabled={idx === draft.devices.length - 1}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                moveLayer(idx, 1);
+                              }}
+                              style={miniBtnStyle}
+                              title="下移"
+                            >
+                              ▼
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* 中央：画布工具条 + 拖拽摆放画布 */}
+            <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", background: "var(--bg-inset)" }}>
+              <div
+                style={{
+                  padding: "6px 12px",
+                  borderBottom: "1px solid var(--border-subtle)",
+                  background: "var(--bg-app)",
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 6,
+                  flexWrap: "wrap",
+                  fontSize: 11,
+                }}
+              >
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  disabled={undoStack.length === 0}
+                  onClick={handleUndo}
+                  title="撤销 (Ctrl+Z)"
+                >
+                  撤销
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  disabled={redoStack.length === 0}
+                  onClick={handleRedo}
+                  title="重做 (Ctrl+Y)"
+                >
+                  重做
+                </button>
+                <span style={{ color: "var(--border-strong)" }}>|</span>
+                <label style={{ display: "flex", alignItems: "center", gap: 4, cursor: "pointer", color: "var(--text-secondary)" }}>
+                  <input
+                    type="checkbox"
+                    checked={snapGrid}
+                    onChange={(e) => setSnapGrid(e.currentTarget.checked)}
+                  />
+                  <span>8px 网格吸附</span>
+                </label>
+                <span style={{ color: "var(--border-strong)" }}>|</span>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => setZoomOverride(Math.max(0.4, +(scale - 0.1).toFixed(2)))}
+                  title="缩小"
+                >
+                  −
+                </button>
+                <span style={{ minWidth: 38, textAlign: "center", fontFamily: "var(--font-mono)", color: "var(--text-secondary)" }}>
+                  {Math.round(scale * 100)}%
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => setZoomOverride(Math.min(1.6, +(scale + 0.1).toFixed(2)))}
+                  title="放大"
+                >
+                  +
+                </button>
+                {zoomOverride !== null && (
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => setZoomOverride(null)}>
+                    自适应
+                  </button>
+                )}
+                <span style={{ flex: 1 }} />
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  disabled={draft.devices.length === 0}
+                  onClick={() => commitDraft(autoArrangeDevices)}
+                >
+                  自动排列
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${confirmClear ? "btn-danger" : "btn-ghost"}`}
+                  disabled={draft.devices.length === 0}
+                  onClick={() => {
+                    if (!confirmClear) {
+                      setConfirmClear(true);
+                      return;
+                    }
+                    commitDraft((p) => ({ ...p, devices: [] }));
+                    setSelectedIdx(0);
+                    setConfirmClear(false);
+                  }}
+                >
+                  {confirmClear ? "确认清空？" : "清空"}
+                </button>
+              </div>
+
+              <div
+                style={{
+                  flex: 1,
+                  minHeight: 0,
+                  overflow: "auto",
+                  padding: 14,
+                  display: "flex",
+                  flexDirection: "column",
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                <div
+                  ref={stageRef}
+                  style={{
+                    position: "relative",
+                    width: previewW,
+                    height: previewH,
+                    flexShrink: 0,
+                    background:
+                      "radial-gradient(circle, rgba(148,163,184,0.18) 1px, transparent 1px), #0f172a",
+                    backgroundSize: `${Math.max(8, Math.round(16 * scale))}px ${Math.max(8, Math.round(16 * scale))}px`,
+                    border: "1px solid var(--border-strong)",
+                    borderRadius: 8,
+                    overflow: "hidden",
+                    userSelect: "none",
+                  }}
+                >
+                  {draft.devices.map((dev, idx) => {
+                    const meta = getDeviceMeta(dev.type);
+                    const { w, h } = getDeviceSize(dev);
+                    const isSel = idx === selectedIdx;
+                    const isConflict = conflictIndices.has(idx);
+
+                    return (
+                      <div
+                        key={`${dev.id}-${idx}`}
+                        onPointerDown={(e) => {
+                          e.stopPropagation();
+                          setSelectedIdx(idx);
+                          dragRef.current = {
+                            idx,
+                            startClientX: e.clientX,
+                            startClientY: e.clientY,
+                            origX: dev.x,
+                            origY: dev.y,
+                            scale,
+                            snapshot: draft,
+                            moved: false,
+                          };
+                          setDraggingDevice(true);
+                        }}
+                        style={{
+                          position: "absolute",
+                          left: Math.round(dev.x * scale),
+                          top: Math.round(dev.y * scale),
+                          width: Math.max(48, Math.round(w * scale)),
+                          height: Math.max(28, Math.round(h * scale)),
+                          padding: 4,
+                          borderRadius: 5,
+                          cursor: draggingDevice && isSel ? "grabbing" : "grab",
+                          border: `${isSel ? 2 : 1.5}px ${isConflict && !isSel ? "dashed" : "solid"} ${
+                            isSel ? "#38bdf8" : isConflict ? "#f59e0b" : meta.color
+                          }`,
+                          boxShadow: isSel ? "0 0 0 2px rgba(56,189,248,0.28)" : undefined,
+                          background: isSel
+                            ? "rgba(56,189,248,0.16)"
+                            : isConflict
+                              ? "rgba(245,158,11,0.12)"
+                              : "rgba(15, 23, 42, 0.88)",
+                          display: "flex",
+                          flexDirection: "column",
+                          justifyContent: "space-between",
+                          overflow: "hidden",
+                        }}
+                      >
+                        <div style={{ display: "flex", justifyContent: "space-between", gap: 4, fontSize: 10, fontWeight: 600 }}>
+                          <span style={{ color: meta.color, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                            {isConflict ? "⚠ " : ""}
+                            {dev.id}
+                          </span>
+                          <span style={{ color: "var(--text-muted)", fontFamily: "var(--font-mono)", flexShrink: 0 }}>
+                            {dev.x},{dev.y}
+                          </span>
+                        </div>
+                        <div style={{ fontSize: 10, color: "var(--text-secondary)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          {summarizeDevicePins(dev)}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+                <div style={{ marginTop: 8, fontSize: 11, color: "var(--text-muted)" }}>
+                  拖拽调整位置 · 方向键微调 (Shift+8px) · Ctrl+D 复制 · Delete 删除 · Ctrl+Z/Y 撤销重做
+                </div>
               </div>
             </div>
 
             {/* 右侧：属性检查器 */}
             <div
               style={{
-                width: 280,
+                width: 288,
                 borderLeft: "1px solid var(--border-subtle)",
                 padding: 12,
                 overflowY: "auto",
@@ -891,10 +1533,15 @@ export default function BoardBuilderModal({
                 <>
                   <FieldRow label="设备 ID">
                     <input
-                      value={selectedDev.id}
+                      value={idDraft}
                       onInput={(e) => {
-                        const id = e.currentTarget.value.trim() || selectedDev.id;
-                        updateDevice(selectedIdx, (d) => ({ ...d, id }));
+                        const raw = e.currentTarget.value;
+                        setIdDraft(raw);
+                        const trimmed = raw.trim();
+                        if (trimmed) updateDevice(selectedIdx, (d) => ({ ...d, id: trimmed }));
+                      }}
+                      onBlur={() => {
+                        if (!idDraft.trim()) setIdDraft(selectedDev.id);
                       }}
                       style={inputStyle("100%")}
                     />
@@ -904,7 +1551,7 @@ export default function BoardBuilderModal({
                     <FieldRow label="X 坐标">
                       <input
                         type="number"
-                        step={8}
+                        step={snapGrid ? 8 : 1}
                         value={selectedDev.x}
                         onInput={(e) =>
                           updateDevice(selectedIdx, (d) => ({
@@ -918,7 +1565,7 @@ export default function BoardBuilderModal({
                     <FieldRow label="Y 坐标">
                       <input
                         type="number"
-                        step={8}
+                        step={snapGrid ? 8 : 1}
                         value={selectedDev.y}
                         onInput={(e) =>
                           updateDevice(selectedIdx, (d) => ({
@@ -954,20 +1601,31 @@ export default function BoardBuilderModal({
                   )}
 
                   {selectedDev.type === "led-array" && (
-                    <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12 }}>
-                      <input
-                        type="checkbox"
-                        checked={selectedDev.props?.activeLow ?? true}
-                        onChange={(e) =>
+                    <>
+                      <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12 }}>
+                        <input
+                          type="checkbox"
+                          checked={selectedDev.props?.activeLow ?? true}
+                          onChange={(e) =>
+                            updateDevice(selectedIdx, (d) =>
+                              d.type === "led-array"
+                                ? { ...d, props: { ...d.props, activeLow: e.currentTarget.checked } }
+                                : d,
+                            )
+                          }
+                        />
+                        <span>低电平点亮 (activeLow)</span>
+                      </label>
+                      <ColorField
+                        label="LED 发光颜色"
+                        value={selectedDev.props?.color ?? "#22c55e"}
+                        onChange={(color) =>
                           updateDevice(selectedIdx, (d) =>
-                            d.type === "led-array"
-                              ? { ...d, props: { ...d.props, activeLow: e.currentTarget.checked } }
-                              : d,
+                            d.type === "led-array" ? { ...d, props: { ...d.props, color } } : d,
                           )
                         }
                       />
-                      <span>低电平点亮 (activeLow)</span>
-                    </label>
+                    </>
                   )}
 
                   {selectedDev.type === "seven-seg-4" && (
@@ -986,7 +1644,7 @@ export default function BoardBuilderModal({
                           options={availablePorts.map((p) => ({ value: p, label: p }))}
                         />
                       </FieldRow>
-                      <FieldRow label="位选引脚范围">
+                      <FieldRow label="位选引脚范围 (8051 P0–P3)">
                         <DarkSelect
                           width="100%"
                           value={selectedDev.pins.digits}
@@ -1072,6 +1730,37 @@ export default function BoardBuilderModal({
                           />
                         </FieldRow>
                       ))}
+                      <FieldRow label="总线位宽">
+                        <DarkSelect
+                          width="100%"
+                          value={String(selectedDev.props?.bitMode ?? 8)}
+                          onChange={(v) =>
+                            updateDevice(selectedIdx, (d) =>
+                              d.type === "lcd1602"
+                                ? { ...d, props: { ...d.props, bitMode: Number(v) as 4 | 8 } }
+                                : d,
+                            )
+                          }
+                          options={[
+                            { value: "8", label: "8 位并行" },
+                            { value: "4", label: "4 位并行" },
+                          ]}
+                        />
+                      </FieldRow>
+                      <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12 }}>
+                        <input
+                          type="checkbox"
+                          checked={selectedDev.props?.cgram ?? true}
+                          onChange={(e) =>
+                            updateDevice(selectedIdx, (d) =>
+                              d.type === "lcd1602"
+                                ? { ...d, props: { ...d.props, cgram: e.currentTarget.checked } }
+                                : d,
+                            )
+                          }
+                        />
+                        <span>启用自定义字库 (CGRAM)</span>
+                      </label>
                     </>
                   )}
 
@@ -1147,6 +1836,22 @@ export default function BoardBuilderModal({
                           ]}
                         />
                       </FieldRow>
+                      <FieldRow label="最高频率 (Hz)">
+                        <input
+                          type="number"
+                          min={100}
+                          max={20000}
+                          step={100}
+                          value={selectedDev.props?.maxFreq ?? 5000}
+                          onInput={(e) => {
+                            const maxFreq = Math.max(100, Math.min(20000, Number(e.currentTarget.value) || 5000));
+                            updateDevice(selectedIdx, (d) =>
+                              d.type === "buzzer" ? { ...d, props: { ...d.props, maxFreq } } : d,
+                            );
+                          }}
+                          style={inputStyle("100%")}
+                        />
+                      </FieldRow>
                       <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12 }}>
                         <input
                           type="checkbox"
@@ -1165,46 +1870,90 @@ export default function BoardBuilderModal({
                   )}
 
                   {selectedDev.type === "push-buttons" && (
-                    <FieldRow label="按键引脚列表 (逗号分隔)">
-                      <input
-                        value={pinListDraft}
-                        onInput={(e) => {
-                          const raw = e.currentTarget.value;
-                          setPinListDraft(raw);
-                          const list = raw
-                            .split(",")
-                            .map((s) => s.trim())
-                            .filter((s): s is PinName => /^P[0-3]\.[0-7]$/.test(s));
-                          if (list.length > 0) {
+                    <>
+                      <FieldRow label="按键引脚列表 (支持 8051/STM32/ESP32)">
+                        <input
+                          value={pinListDraft}
+                          placeholder="如 P3.2, P3.3 或 PA0, PB1 或 GPIO0"
+                          onInput={(e) => {
+                            const raw = e.currentTarget.value;
+                            setPinListDraft(raw);
+                            const { valid, invalid } = parsePinList(raw);
+                            setPinListInvalid(invalid);
+                            if (valid.length > 0 && invalid.length === 0) {
+                              updateDevice(selectedIdx, (d) =>
+                                d.type === "push-buttons" ? { ...d, pins: { buttons: valid } } : d,
+                              );
+                            }
+                          }}
+                          style={inputStyle("100%")}
+                        />
+                        {pinListInvalid.length > 0 && (
+                          <span style={{ fontSize: 10, color: "#fca5a5" }}>
+                            无效引脚：{pinListInvalid.join(", ")}
+                          </span>
+                        )}
+                      </FieldRow>
+                      <FieldRow label="按键标签 (逗号分隔)">
+                        <input
+                          value={labelListDraft}
+                          placeholder="如 K1, K2, K3"
+                          onInput={(e) => {
+                            const raw = e.currentTarget.value;
+                            setLabelListDraft(raw);
+                            const labels = raw
+                              .split(",")
+                              .map((s) => s.trim())
+                              .filter(Boolean);
                             updateDevice(selectedIdx, (d) =>
-                              d.type === "push-buttons" ? { ...d, pins: { buttons: list } } : d,
+                              d.type === "push-buttons"
+                                ? { ...d, props: { ...d.props, labels: labels.length ? labels : undefined } }
+                                : d,
                             );
+                          }}
+                          style={inputStyle("100%")}
+                        />
+                      </FieldRow>
+                      <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12 }}>
+                        <input
+                          type="checkbox"
+                          checked={selectedDev.props?.activeLow ?? true}
+                          onChange={(e) =>
+                            updateDevice(selectedIdx, (d) =>
+                              d.type === "push-buttons"
+                                ? { ...d, props: { ...d.props, activeLow: e.currentTarget.checked } }
+                                : d,
+                            )
                           }
-                        }}
-                        style={inputStyle("100%")}
-                      />
-                    </FieldRow>
+                        />
+                        <span>按下为低电平 (activeLow)</span>
+                      </label>
+                    </>
                   )}
 
                   {selectedDev.type === "dip-switch" && (
-                    <FieldRow label="拨码引脚列表 (逗号分隔)">
+                    <FieldRow label="拨码引脚列表 (支持 8051/STM32/ESP32)">
                       <input
                         value={pinListDraft}
+                        placeholder="如 P2.0, P2.1 或 PA0, PA1 或 GPIO4"
                         onInput={(e) => {
                           const raw = e.currentTarget.value;
                           setPinListDraft(raw);
-                          const list = raw
-                            .split(",")
-                            .map((s) => s.trim())
-                            .filter((s): s is PinName => /^P[0-3]\.[0-7]$/.test(s));
-                          if (list.length > 0) {
+                          const { valid, invalid } = parsePinList(raw);
+                          setPinListInvalid(invalid);
+                          if (valid.length > 0 && invalid.length === 0) {
                             updateDevice(selectedIdx, (d) =>
-                              d.type === "dip-switch" ? { ...d, pins: { switches: list } } : d,
+                              d.type === "dip-switch" ? { ...d, pins: { switches: valid } } : d,
                             );
                           }
                         }}
                         style={inputStyle("100%")}
                       />
+                      {pinListInvalid.length > 0 && (
+                        <span style={{ fontSize: 10, color: "#fca5a5" }}>
+                          无效引脚：{pinListInvalid.join(", ")}
+                        </span>
+                      )}
                     </FieldRow>
                   )}
 
@@ -1218,11 +1967,26 @@ export default function BoardBuilderModal({
                     />
                   )}
 
-                  <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6, marginTop: 4 }}>
                     <button
                       type="button"
                       className="btn btn-ghost btn-sm"
-                      style={{ flex: 1 }}
+                      disabled={selectedIdx === 0}
+                      onClick={() => moveLayer(selectedIdx, -1)}
+                    >
+                      上移图层
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      disabled={selectedIdx === draft.devices.length - 1}
+                      onClick={() => moveLayer(selectedIdx, 1)}
+                    >
+                      下移图层
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
                       onClick={duplicateSelected}
                     >
                       复制外设
@@ -1230,7 +1994,6 @@ export default function BoardBuilderModal({
                     <button
                       type="button"
                       className="btn btn-danger btn-sm"
-                      style={{ flex: 1 }}
                       onClick={deleteSelected}
                     >
                       删除外设
@@ -1261,7 +2024,7 @@ export default function BoardBuilderModal({
               <span style={{ color: "#fca5a5" }}>配置错误: {validation.error}</span>
             ) : validation.warnings.length > 0 ? (
               <span style={{ color: "#fbbf24" }}>
-                共享引脚提示: {validation.warnings.join("；")}
+                共享/提示: {validation.warnings.join("；")}
               </span>
             ) : (
               <span style={{ color: "#4ade80" }}>
@@ -1330,6 +2093,16 @@ function GenericDeviceFields({
           />
         </FieldRow>
       ))}
+      {form.texts?.map((t) => (
+        <FieldRow key={t.key} label={t.label}>
+          <input
+            value={typeof props[t.key] === "string" ? (props[t.key] as string) : ""}
+            placeholder={t.placeholder}
+            onInput={(e) => setProp(t.key, e.currentTarget.value)}
+            style={inputStyle("100%")}
+          />
+        </FieldRow>
+      ))}
       {form.numbers?.map((n) => (
         <FieldRow key={n.key} label={n.label}>
           <input
@@ -1346,6 +2119,14 @@ function GenericDeviceFields({
           />
         </FieldRow>
       ))}
+      {form.colors?.map((c) => (
+        <ColorField
+          key={c.key}
+          label={c.label}
+          value={typeof props[c.key] === "string" ? (props[c.key] as string) : c.def}
+          onChange={(v) => setProp(c.key, v)}
+        />
+      ))}
       {form.flags?.map((fl) => (
         <label key={fl.key} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12 }}>
           <input
@@ -1360,6 +2141,46 @@ function GenericDeviceFields({
   );
 }
 
+function ColorField({
+  label,
+  value,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  onChange: (next: string) => void;
+}) {
+  return (
+    <FieldRow label={label}>
+      <div style={{ display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap" }}>
+        <input
+          type="color"
+          value={value}
+          onInput={(e) => onChange(e.currentTarget.value)}
+          style={{ width: 28, height: 24, padding: 0, border: "none", background: "transparent", cursor: "pointer" }}
+        />
+        {QUICK_COLORS.map((hex) => (
+          <button
+            key={hex}
+            type="button"
+            onClick={() => onChange(hex)}
+            title={hex}
+            style={{
+              width: 16,
+              height: 16,
+              borderRadius: "50%",
+              border: value.toLowerCase() === hex.toLowerCase() ? "2px solid #fff" : "1px solid var(--border-strong)",
+              background: hex,
+              cursor: "pointer",
+              padding: 0,
+            }}
+          />
+        ))}
+      </div>
+    </FieldRow>
+  );
+}
+
 function FieldRow({ label, children }: { label: string; children: preact.ComponentChildren }) {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
@@ -1368,6 +2189,19 @@ function FieldRow({ label, children }: { label: string; children: preact.Compone
     </div>
   );
 }
+
+const miniBtnStyle = {
+  width: 18,
+  height: 14,
+  padding: 0,
+  border: "1px solid var(--border-subtle)",
+  borderRadius: 3,
+  background: "var(--bg-inset)",
+  color: "var(--text-secondary)",
+  fontSize: 8,
+  lineHeight: 1,
+  cursor: "pointer",
+} as const;
 
 function inputStyle(width: number | string) {
   return {
