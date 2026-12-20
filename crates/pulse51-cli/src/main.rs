@@ -34,8 +34,8 @@ use pulse51_core::mcu_profile::PROFILE_GENERIC_8052;
 use pulse51_core::memory::{ACC, B, DPH, DPL, IE, IP, IPH, PCON, PSW, SP};
 use pulse51_core::wire_v2::{decode_wire_v2, TlvType};
 use pulse51_core::{
-    find_mcu_profile, EventKind, FirmwareImage, Mcu, McuArch, McuProfile, RunStatus, RuntimeEngine,
-    Simulator, MCU_PROFILES,
+    find_mcu_profile, EventKind, FirmwareImage, Mcu, McuArch, McuCore, McuProfile, RunStatus,
+    RuntimeEngine, Simulator, MCU_PROFILES,
 };
 
 fn main() {
@@ -358,6 +358,13 @@ fn load_firmware_into_sim(
             .load_firmware(FirmwareImage::IntelHex(&hex_text))
             .map_err(|e| format!("failed to load HEX: {e}"));
     }
+    if profile.arch == McuArch::Riscv32
+        && (bytes.first().copied() == Some(0xE9) || bytes.get(0x10000).copied() == Some(0xE9))
+    {
+        return sim
+            .load_firmware(FirmwareImage::EspFlashImage(&bytes))
+            .map_err(|e| format!("failed to load ESP flash image: {e}"));
+    }
     let base = base_addr.unwrap_or(profile.flash_base);
     sim.load_firmware(FirmwareImage::RawBin {
         data: &bytes,
@@ -540,14 +547,6 @@ fn cmd_run(args: &[String]) {
         input_path
     };
 
-    let hex_text = match fs::read_to_string(&ihx_path) {
-        Ok(t) => t,
-        Err(e) => {
-            eprintln!("Error: cannot read {}: {e}", ihx_path.display());
-            process::exit(1);
-        }
-    };
-
     let mut mcu = if let Some(id) = mcu_id.as_deref() {
         match find_mcu_profile(id) {
             Some(profile) => Mcu::with_profile(profile),
@@ -559,11 +558,42 @@ fn cmd_run(args: &[String]) {
     } else {
         Mcu::new()
     };
-    let loaded = match mcu.load_hex(&hex_text) {
-        Ok(n) => n,
-        Err(e) => {
-            eprintln!("Error: failed to load HEX: {e:?}");
-            process::exit(1);
+    let is_bin = ihx_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("bin"));
+    let loaded = if is_bin {
+        let bytes = match fs::read(&ihx_path) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("Error: cannot read {}: {e}", ihx_path.display());
+                process::exit(1);
+            }
+        };
+        match mcu.load_firmware(FirmwareImage::RawBin {
+            data: &bytes,
+            base_addr: base_addr.unwrap_or(0),
+        }) {
+            Ok(n) => n,
+            Err(e) => {
+                eprintln!("Error: failed to load BIN: {e}");
+                process::exit(1);
+            }
+        }
+    } else {
+        let hex_text = match fs::read_to_string(&ihx_path) {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("Error: cannot read {}: {e}", ihx_path.display());
+                process::exit(1);
+            }
+        };
+        match mcu.load_hex(&hex_text) {
+            Ok(n) => n,
+            Err(e) => {
+                eprintln!("Error: failed to load HEX: {e:?}");
+                process::exit(1);
+            }
         }
     };
 
@@ -744,17 +774,17 @@ fn cmd_run_multi_arch(
             break;
         }
 
-        // Detect tight while(1) self-branch halt loops
+        // Detect tight while(1) self-branch halt loops across Flash/SRAM/IRAM
         let pc = sim.pc();
         match profile.arch {
             McuArch::ArmCortexM => {
-                let ins = sim.read_memory(0, pc & !1, 2);
+                let ins = sim.read_memory(2, pc & !1, 2);
                 if ins.as_slice() == [0xFE, 0xE7] {
                     break;
                 }
             }
             McuArch::Riscv32 => {
-                let ins = sim.read_memory(0, pc, 4);
+                let ins = sim.read_memory(2, pc, 4);
                 if ins.len() >= 2 && ins[0..2] == [0x01, 0xA0] {
                     break;
                 }
@@ -1019,20 +1049,40 @@ fn cmd_disasm(args: &[String]) {
     }
     let start = start as u16;
 
-    let hex_text = match fs::read_to_string(&path_str) {
-        Ok(t) => t,
-        Err(e) => {
-            eprintln!("Error: cannot read {path_str}: {e}");
+    let mut rom = [0u8; 65536];
+    let is_bin = Path::new(&path_str)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("bin"));
+    if is_bin {
+        let bytes = match fs::read(&path_str) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("Error: cannot read {path_str}: {e}");
+                process::exit(1);
+            }
+        };
+        let base = base_addr.unwrap_or(0) as usize;
+        if base >= rom.len() {
+            eprintln!("Error: base address {base:#X} out of 64KB ROM range");
             process::exit(1);
         }
-    };
-
-    let mut rom = [0u8; 65536];
-    match pulse51_core::loader::load_intel_hex(&hex_text, &mut rom) {
-        Ok(_) => {}
-        Err(e) => {
-            eprintln!("Error: failed to parse HEX: {e:?}");
-            process::exit(1);
+        let n = bytes.len().min(rom.len() - base);
+        rom[base..base + n].copy_from_slice(&bytes[..n]);
+    } else {
+        let hex_text = match fs::read_to_string(&path_str) {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("Error: cannot read {path_str}: {e}");
+                process::exit(1);
+            }
+        };
+        match pulse51_core::loader::load_intel_hex(&hex_text, &mut rom) {
+            Ok(_) => {}
+            Err(e) => {
+                eprintln!("Error: failed to parse HEX: {e:?}");
+                process::exit(1);
+            }
         }
     }
 

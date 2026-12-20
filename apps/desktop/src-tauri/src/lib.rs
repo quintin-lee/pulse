@@ -58,6 +58,8 @@ pub(crate) struct SimInner {
     pub(crate) sim: ActiveSession,
     /// 最近一次编译的 C 源文件（用于定位 .cdb 中引用的源码）
     pub(crate) c_source: Option<PathBuf>,
+    /// 最近一次加载的 ELF/固件所在目录（用于安全解析 DWARF 相对/同目录源码）
+    pub(crate) source_root: Option<PathBuf>,
     pub(crate) qemu_custom_path: Option<PathBuf>,
     pub(crate) qemu_app_data_dir: Option<PathBuf>,
 }
@@ -76,6 +78,7 @@ impl SimState {
             inner: Arc::new(Mutex::new(SimInner {
                 sim: ActiveSession::Native(Box::new(Simulator::new())),
                 c_source: None,
+                source_root: None,
                 qemu_custom_path: None,
                 qemu_app_data_dir: None,
             })),
@@ -153,7 +156,8 @@ fn collect_debug_info(inner: &SimInner) -> DebugInfoDto {
     let root = inner
         .c_source
         .as_ref()
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .or_else(|| inner.source_root.clone());
     let files = inner
         .sim
         .debug_map()
@@ -256,6 +260,7 @@ fn sim_load_hex_file(
             .map_err(|e| format!("Intel HEX 解析失败: {e:?}"))?;
         guard.sim.clear_debug_map();
         guard.c_source = None;
+        guard.source_root = None;
         load_companion_debug_info(&mut guard, &target);
         guard.sim.take_frame()
     };
@@ -365,6 +370,7 @@ fn sim_load_hex_text(hex: String, state: State<'_, SimState>) -> Result<Response
         .map_err(|e| format!("Intel HEX 解析失败: {e:?}"))?;
     guard.sim.clear_debug_map();
     guard.c_source = None;
+    guard.source_root = None;
     Ok(Response::new(guard.sim.take_frame()))
 }
 
@@ -380,6 +386,7 @@ fn sim_load_firmware_bytes(
     let mut guard = state.inner.lock().unwrap();
     guard.sim.clear_debug_map();
     guard.c_source = None;
+    guard.source_root = None;
     load_firmware_by_format(&mut *guard.sim, &format, &data, base_addr)?;
     Ok(Response::new(guard.sim.take_frame()))
 }
@@ -413,10 +420,23 @@ async fn sim_load_firmware(
         }
         guard.sim.clear_debug_map();
         guard.c_source = None;
+        guard.source_root = None;
         let base = base_addr.unwrap_or_else(|| guard.sim.profile().flash_base);
         let image_bytes = load_firmware_by_format(&mut *guard.sim, &format, &bytes, base)?;
         if format.eq_ignore_ascii_case("ihx") || format.eq_ignore_ascii_case("hex") {
             load_companion_debug_info(&mut guard, &target);
+        } else if format.eq_ignore_ascii_case("elf") {
+            guard.source_root = target.parent().map(|d| d.to_path_buf());
+            let same_c = target.with_extension("c");
+            let parent_c = target
+                .parent()
+                .and_then(|p| p.parent())
+                .and_then(|p| target.file_stem().map(|s| p.join(s).with_extension("c")));
+            guard.c_source = if same_c.is_file() {
+                Some(same_c)
+            } else {
+                parent_c.filter(|p| p.is_file())
+            };
         }
         let prof = guard.sim.profile();
         let debug_format = if guard.sim.debug_map().is_empty() {
@@ -466,8 +486,12 @@ fn sim_get_mcu_profile(state: State<'_, SimState>) -> String {
 /// 切换 MCU 型号（保留已加载固件并复位内核，返回激活档案 JSON）
 #[tauri::command]
 fn sim_set_mcu_model(model_id: String, state: State<'_, SimState>) -> Result<String, String> {
+    stop_gdb_server(&mut state.gdb_server.lock().unwrap());
+    *state.watcher.lock().unwrap() = None;
     let mut guard = state.inner.lock().unwrap();
     let profile = switch_session_mcu(&mut guard, &model_id)?;
+    guard.c_source = None;
+    guard.source_root = None;
     Ok(profile.to_json())
 }
 
@@ -1088,6 +1112,7 @@ mod tests {
         SimInner {
             sim: ActiveSession::Native(Box::new(sim)),
             c_source,
+            source_root: None,
             qemu_custom_path: None,
             qemu_app_data_dir: None,
         }
@@ -1146,8 +1171,9 @@ mod tests {
         assert!(out
             .ihx_path
             .starts_with(tmp.join(".pulse51-build").canonicalize().unwrap()));
-        let mut inner = inner_with(&out.cdb, Some(out.src.clone()));
+        let mut inner = inner_with("", Some(out.src.clone()));
         assert!(inner.sim.load_hex(&out.hex).unwrap() > 0);
+        inner.sim.load_cdb(&out.cdb);
         let info = collect_debug_info(&inner);
         assert_eq!(info.files[0].name, "blink_debug.c");
         assert!(info.files[0]
@@ -1235,6 +1261,7 @@ mod tests {
         let mut inner = SimInner {
             sim: ActiveSession::Native(Box::new(Simulator::new())),
             c_source: None,
+            source_root: None,
             qemu_custom_path: None,
             qemu_app_data_dir: None,
         };

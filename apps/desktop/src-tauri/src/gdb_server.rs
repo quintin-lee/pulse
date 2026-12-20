@@ -382,7 +382,15 @@ fn handle_command(cmd: &str, inner: &Arc<Mutex<SimInner>>) -> String {
             return "E01".into();
         };
         let mut guard = inner.lock().unwrap();
+        let arch = guard.sim.profile().arch;
         let regs = read_reg_bytes(&mut guard);
+        if arch == McuArch::Mcs51 {
+            return match reg_idx {
+                0 if regs.len() >= 4 => encode_hex(&regs[0..4]),
+                1..=6 if 3 + reg_idx < regs.len() => encode_hex(&regs[3 + reg_idx..4 + reg_idx]),
+                _ => "00".into(),
+            };
+        }
         let off = reg_idx * 4;
         if off + 4 <= regs.len() {
             return encode_hex(&regs[off..off + 4]);
@@ -397,12 +405,50 @@ fn handle_command(cmd: &str, inner: &Arc<Mutex<SimInner>>) -> String {
         else {
             return "E01".into();
         };
+        let mut guard = inner.lock().unwrap();
+        let arch = guard.sim.profile().arch;
+        if arch == McuArch::Mcs51 {
+            if val_bytes.is_empty() {
+                return "E01".into();
+            }
+            match idx {
+                0 => {
+                    if val_bytes.len() < 2 {
+                        return "E01".into();
+                    }
+                    let mut buf = [0u8; 4];
+                    let n = val_bytes.len().min(4);
+                    buf[..n].copy_from_slice(&val_bytes[..n]);
+                    guard
+                        .sim
+                        .write_register_or_mem(3, 0, u32::from_le_bytes(buf) & 0xFFFF);
+                }
+                1 => guard
+                    .sim
+                    .write_register_or_mem(1, 0xE0, val_bytes[0] as u32), // ACC
+                2 => guard
+                    .sim
+                    .write_register_or_mem(1, 0xF0, val_bytes[0] as u32), // B
+                3 => guard
+                    .sim
+                    .write_register_or_mem(1, 0xD0, val_bytes[0] as u32), // PSW
+                4 => guard
+                    .sim
+                    .write_register_or_mem(1, 0x81, val_bytes[0] as u32), // SP
+                5 => guard
+                    .sim
+                    .write_register_or_mem(1, 0x82, val_bytes[0] as u32), // DPL
+                6 => guard
+                    .sim
+                    .write_register_or_mem(1, 0x83, val_bytes[0] as u32), // DPH
+                _ => return "E01".into(),
+            }
+            return "OK".into();
+        }
         if val_bytes.len() < 4 {
             return "E01".into();
         }
         let val = u32::from_le_bytes([val_bytes[0], val_bytes[1], val_bytes[2], val_bytes[3]]);
-        let mut guard = inner.lock().unwrap();
-        let arch = guard.sim.profile().arch;
         match (arch, idx) {
             (McuArch::ArmCortexM, 15) | (McuArch::Riscv32, 32) => {
                 guard.sim.write_register_or_mem(3, 0, val);
@@ -598,6 +644,7 @@ mod tests {
         let inner = Arc::new(Mutex::new(SimInner {
             sim: ActiveSession::Native(Box::new(sim)),
             c_source: None,
+            source_root: None,
             qemu_custom_path: None,
             qemu_app_data_dir: None,
         }));
@@ -656,6 +703,7 @@ mod tests {
         let inner = Arc::new(Mutex::new(SimInner {
             sim: ActiveSession::Native(Box::new(sim)),
             c_source: None,
+            source_root: None,
             qemu_custom_path: None,
             qemu_app_data_dir: None,
         }));
@@ -705,6 +753,7 @@ mod tests {
         let inner = Arc::new(Mutex::new(SimInner {
             sim: ActiveSession::Native(Box::new(sim)),
             c_source: None,
+            source_root: None,
             qemu_custom_path: None,
             qemu_app_data_dir: None,
         }));
