@@ -356,8 +356,13 @@ impl McuCore for Esp32C3Mcu {
         self.regs.set_reg(2, INITIAL_SP);
         let mut preserved_i2c_bus = std::mem::take(&mut self.periph.i2c0_bus);
         preserved_i2c_bus.reset_protocol();
+        let mut preserved_tft = self.periph.tft.take();
+        if let Some(tft) = &mut preserved_tft {
+            tft.display.reset();
+        }
         self.periph = Esp32C3Peripherals::new();
         self.periph.i2c0_bus = preserved_i2c_bus;
+        self.periph.tft = preserved_tft;
         self.total_cycles = 0;
         self.frame_start_cycles = 0;
         self.halted = false;

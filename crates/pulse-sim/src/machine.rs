@@ -773,16 +773,11 @@ L:Ldemo.worker$tmp$1_0$2:22
             assert_eq!(px(&rgba, 128, 127, 159), [255, 255, 0, 255]);
         }
 
-        // 4. ESP32-C3 + GC9A01 round dial
+        // 4. ESP32-C3 + GC9A01 round dial (attach TFT BEFORE load_firmware to match UI order)
         {
             let bin = std::fs::read(fw_dir.join("esp32c3_gc9a01_dial.bin")).unwrap();
             let mut sim = Simulator::new();
             sim.select_mcu("esp32-c3").unwrap();
-            sim.load_firmware(FirmwareImage::RawBin {
-                data: &bin,
-                base_addr: 0x4200_0000,
-            })
-            .unwrap();
             sim.attach_tft(SpiTftBinding::new(
                 2,
                 Some(10),
@@ -791,6 +786,11 @@ L:Ldemo.worker$tmp$1_0$2:22
                 None,
                 TftController::Gc9a01.default_config(),
             ));
+            sim.load_firmware(FirmwareImage::RawBin {
+                data: &bin,
+                base_addr: 0x4200_0000,
+            })
+            .unwrap();
             sim.run_frame(8_000_000);
             let rgba = sim.tft_render_rgba().unwrap();
             // Corner clipped transparent
