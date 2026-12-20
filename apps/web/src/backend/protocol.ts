@@ -105,7 +105,7 @@ export interface CpuSnapshot {
 
 export type WorkerCommand =
   | { type: "loadHex"; hex: string; reqId: number }
-  | { type: "loadFirmware"; format: "ihx" | "elf" | "bin"; data: Uint8Array; baseAddr: number; reqId: number }
+  | { type: "loadFirmware"; format: "ihx" | "elf" | "bin" | "esp-flash"; data: Uint8Array; baseAddr: number; reqId: number }
   | { type: "reset" }
   | { type: "step" }
   | { type: "runFrame"; budget: number }
@@ -121,6 +121,7 @@ export type WorkerCommand =
   | { type: "toggleSourceBreakpoint"; file: string; line: number; enabled: boolean; reqId: number }
   | { type: "stepSource"; mode: number; reqId: number }
   | { type: "getGlobals"; reqId: number }
+  | { type: "getDebugInfo"; reqId: number }
   | { type: "getCallStack"; reqId: number }
   | { type: "getFrameLocals"; frameIdx: number; reqId: number }
   | { type: "disassemble"; start_pc: number; count: number; reqId: number }
@@ -145,6 +146,7 @@ export type WorkerMessage =
   | { type: "toggleSourceBreakpoint"; reqId: number; addr: number }
   | { type: "stepSource"; reqId: number; status: number }
   | { type: "getGlobals"; reqId: number; tsv: string }
+  | { type: "debugInfo"; reqId: number; json: string }
   | { type: "getCallStack"; reqId: number; tsv: string }
   | { type: "getFrameLocals"; reqId: number; tsv: string }
   | { type: "fetchFrame"; reqId: number; snapshot: Uint8Array }

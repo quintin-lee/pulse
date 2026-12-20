@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import type { McuProfileInfo, SimulatorBackend } from "../backend/index";
 import type { LoadedBoard } from "../board/loader";
+import { BOARD_PRESETS } from "../board/presets";
 import { validateBoardConfig, type BoardConfig } from "../board/schema";
 import { parseSdccDiagnostics, type SdccDiagnostic } from "../components/cSyntax";
 import { activeToolchainLabel } from "../components/TopToolbar";
@@ -295,6 +296,54 @@ export function useFirmwareActions({
     ],
   );
 
+  /** 桌面端：加载本地 .elf / .bin 固件并重置调试与波形状态 */
+  const loadDesktopBinaryPath = useCallback(
+    async (path: string) => {
+      const sim = simRef.current;
+      if (!sim?.loadFirmwareFile) return;
+      const lower = path.toLowerCase();
+      const fmt = lower.endsWith(".elf") ? "elf" : "bin";
+      const fileName = path.split(/[\\/]/).pop() ?? path;
+      try {
+        setRunning(false);
+        await sim.loadFirmwareFile(path, fmt, mcuProfile?.id, mcuProfile?.flashBase);
+        boardRef.current?.renderer.reset();
+        boardRef.current?.syncInputs();
+        clearAllBpsOnReload();
+        resetSourceDebugState();
+        setStepDeltaCycles(0);
+        prevStepCyclesRef.current = null;
+        logicCaptureRef.current.reset();
+        bumpLogicRev();
+        const hasDebug = await refreshDesktopDebugInfo(sim);
+        bumpFirmwareRev();
+        const msg = `已加载固件: ${fileName}${hasDebug ? " (+ DWARF)" : ""}`;
+        setStatus(msg);
+        pushToast("success", msg);
+      } catch (err) {
+        const msg = `打开固件失败: ${err instanceof Error ? err.message : String(err)}`;
+        setStatus(msg);
+        pushToast("error", msg);
+      }
+    },
+    [
+      simRef,
+      boardRef,
+      logicCaptureRef,
+      prevStepCyclesRef,
+      mcuProfile,
+      setRunning,
+      setStatus,
+      setStepDeltaCycles,
+      clearAllBpsOnReload,
+      resetSourceDebugState,
+      refreshDesktopDebugInfo,
+      bumpLogicRev,
+      bumpFirmwareRev,
+      pushToast,
+    ],
+  );
+
   const handleOpenFirmwareClick = useCallback(async () => {
     const sim = simRef.current;
     if (desktopMode && sim?.pickFile) {
@@ -309,16 +358,7 @@ export function useFirmwareActions({
         if (path) {
           const lower = path.toLowerCase();
           if ((lower.endsWith(".elf") || lower.endsWith(".bin")) && sim.loadFirmwareFile) {
-            setRunning(false);
-            const fmt = lower.endsWith(".elf") ? "elf" : "bin";
-            await sim.loadFirmwareFile(path, fmt, mcuProfile?.id, mcuProfile?.flashBase);
-            boardRef.current?.renderer.reset();
-            boardRef.current?.syncInputs();
-            clearAllBpsOnReload();
-            bumpLogicRev();
-            bumpFirmwareRev();
-            const fileName = path.split(/[\\/]/).pop() ?? path;
-            pushToast("success", `已加载固件: ${fileName}`);
+            await loadDesktopBinaryPath(path);
           } else {
             await loadDesktopHexPath(path);
           }
@@ -333,19 +373,7 @@ export function useFirmwareActions({
       return;
     }
     fileInputRef.current?.click();
-  }, [
-    desktopMode,
-    simRef,
-    boardRef,
-    loadDesktopHexPath,
-    mcuProfile,
-    setRunning,
-    setStatus,
-    clearAllBpsOnReload,
-    bumpLogicRev,
-    bumpFirmwareRev,
-    pushToast,
-  ]);
+  }, [desktopMode, simRef, loadDesktopBinaryPath, loadDesktopHexPath, setStatus, pushToast]);
 
   const handleCompileCClick = useCallback(async () => {
     const sim = simRef.current;
@@ -387,6 +415,7 @@ export function useFirmwareActions({
         if (!sim) return;
         try {
           setRunning(false);
+          let hasDebug = false;
           if (name.endsWith(".elf") || name.endsWith(".bin")) {
             if (!sim.loadFirmwareBytes) {
               throw new Error("当前后端不支持加载二进制固件");
@@ -400,20 +429,27 @@ export function useFirmwareActions({
                 bytes[2] === 0x4c &&
                 bytes[3] === 0x46);
             await sim.loadFirmwareBytes(isElf ? "elf" : "bin", bytes, mcuProfile?.flashBase ?? 0);
+            boardRef.current?.renderer.reset();
+            boardRef.current?.syncInputs();
+            clearAllBpsOnReload();
+            resetSourceDebugState();
+            if (isElf) {
+              hasDebug = await refreshDesktopDebugInfo(sim);
+            }
           } else {
             const hexText = await file.text();
             await sim.loadHex(hexText);
+            boardRef.current?.renderer.reset();
+            boardRef.current?.syncInputs();
+            clearAllBpsOnReload();
+            resetSourceDebugState();
           }
-          boardRef.current?.renderer.reset();
-          boardRef.current?.syncInputs();
-          clearAllBpsOnReload();
-          resetSourceDebugState();
           setStepDeltaCycles(0);
           prevStepCyclesRef.current = null;
           logicCaptureRef.current.reset();
           bumpLogicRev();
           bumpFirmwareRev();
-          const msg = `已加载固件: ${file.name}`;
+          const msg = `已加载固件: ${file.name}${hasDebug ? " (+ DWARF)" : ""}`;
           setStatus(msg);
           pushToast("success", msg);
         } catch (err) {
@@ -504,7 +540,11 @@ export function useFirmwareActions({
       setExampleId(id);
       const ex = EXAMPLE_FIRMWARE.find((e) => e.id === id);
       if (!ex) return;
-      if (ex.recommendedBoard && ex.recommendedBoard !== presetId) {
+      const recBoard = ex.recommendedBoard ? BOARD_PRESETS[ex.recommendedBoard] : null;
+      if (
+        ex.recommendedBoard &&
+        (ex.recommendedBoard !== presetId || (recBoard && mcuProfile?.id !== recBoard.mcu.model))
+      ) {
         await loadBoard(ex.recommendedBoard);
       }
       try {
@@ -557,6 +597,7 @@ export function useFirmwareActions({
       prevStepCyclesRef,
       loadBoard,
       presetId,
+      mcuProfile?.id,
       clearAllBpsOnReload,
       applyCdbText,
       clearCdbMaps,
@@ -619,19 +660,7 @@ export function useFirmwareActions({
             } else if (lower.endsWith(".hex") || lower.endsWith(".ihx")) {
               await loadDesktopHexPath(path);
             } else if ((lower.endsWith(".elf") || lower.endsWith(".bin")) && sim?.loadFirmwareFile) {
-              setRunning(false);
-              await sim.loadFirmwareFile(
-                path,
-                lower.endsWith(".elf") ? "elf" : "bin",
-                mcuProfile?.id,
-                mcuProfile?.flashBase,
-              );
-              boardRef.current?.renderer.reset();
-              boardRef.current?.syncInputs();
-              clearAllBpsOnReload();
-              bumpLogicRev();
-              bumpFirmwareRev();
-              pushToast("success", `已加载固件: ${path.split(/[\\/]/).pop() ?? path}`);
+              await loadDesktopBinaryPath(path);
             } else if (lower.endsWith(".json") && sim?.readBoardJson) {
               try {
                 const jsonText = await sim.readBoardJson(path);
@@ -666,6 +695,7 @@ export function useFirmwareActions({
     simRef,
     boardRef,
     compileDesktopCPath,
+    loadDesktopBinaryPath,
     loadDesktopHexPath,
     applyBoardConfig,
     clearAllBpsOnReload,

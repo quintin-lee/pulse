@@ -1,5 +1,11 @@
 import type { McuProfileInfo } from "./mcu";
-import type { QemuRuntimeStatus, WifiControlRequest, WifiControlResponse } from "./index";
+import type {
+  DebugInfo,
+  QemuRuntimeStatus,
+  SimulatorBackend,
+  WifiControlRequest,
+  WifiControlResponse,
+} from "./index";
 import {
   EventKind,
   decodeFrame,
@@ -24,6 +30,7 @@ type PendingReq =
   | { kind: "toggleSourceBreakpoint"; resolve: (v: number) => void; reject?: (err: Error) => void }
   | { kind: "stepSource"; resolve: () => void; reject?: (err: Error) => void }
   | { kind: "getGlobals"; resolve: (v: string) => void; reject?: (err: Error) => void }
+  | { kind: "getDebugInfo"; resolve: (v: string) => void; reject?: (err: Error) => void }
   | { kind: "getCallStack"; resolve: (v: string) => void; reject?: (err: Error) => void }
   | { kind: "getFrameLocals"; resolve: (v: string) => void; reject?: (err: Error) => void }
   | { kind: "fetchFrame"; resolve: (v: Uint8Array) => void; reject?: (err: Error) => void }
@@ -32,7 +39,7 @@ type PendingReq =
   | { kind: "setMcuModel"; resolve: (v: string) => void; reject: (err: Error) => void }
   | { kind: "getBusDeviceState"; resolve: (v: string) => void; reject?: (err: Error) => void };
 
-export class WasmSimulatorBackend {
+export class WasmSimulatorBackend implements SimulatorBackend {
   private worker: Worker;
   private running = false;
   private inFlight = false;
@@ -210,6 +217,14 @@ export class WasmSimulatorBackend {
         }
         break;
       }
+      case "debugInfo": {
+        const req = this.pendingReqs.get(msg.reqId);
+        if (req && req.kind === "getDebugInfo") {
+          req.resolve(msg.json);
+          this.pendingReqs.delete(msg.reqId);
+        }
+        break;
+      }
       case "getCallStack": {
         const req = this.pendingReqs.get(msg.reqId);
         if (req && req.kind === "getCallStack") {
@@ -288,7 +303,7 @@ export class WasmSimulatorBackend {
   }
 
   public loadFirmwareBytes(
-    format: "ihx" | "elf" | "bin",
+    format: "ihx" | "elf" | "bin" | "esp-flash",
     data: Uint8Array,
     baseAddr = 0,
   ): Promise<void> {
@@ -500,6 +515,14 @@ export class WasmSimulatorBackend {
 
   public setBusDeviceParam(index: number, key: string, value: number) {
     this.send({ type: "setBusDeviceParam", index, key, value });
+  }
+
+  public getDebugInfo(): Promise<DebugInfo> {
+    return this.withReq(
+      "getDebugInfo",
+      (reqId) => ({ type: "getDebugInfo", reqId }),
+      (json: string) => JSON.parse(json) as DebugInfo,
+    );
   }
 
   public getBusDeviceState(index: number): Promise<string> {

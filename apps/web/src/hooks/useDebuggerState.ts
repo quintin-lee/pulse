@@ -146,8 +146,17 @@ export function useDebuggerState({
         setCSource(loadedFiles[0].text);
       }
       const hasLines = info.files.some((f) => f.lines.length > 0);
-      setCdbLoaded(hasLines);
-      return hasLines;
+      let hasDebug = hasLines || info.files.length > 0;
+      if (!hasDebug) {
+        try {
+          const globalsTsv = await sim.getGlobals();
+          hasDebug = globalsTsv.trim().length > 0;
+        } catch {
+          // ignore
+        }
+      }
+      setCdbLoaded(hasDebug);
+      return hasDebug;
     } catch {
       return false;
     }
@@ -245,7 +254,8 @@ export function useDebuggerState({
   /** 断点命中后自动定位反汇编面板 */
   const onBreakpointHit = useCallback(
     (bpPc: number) => {
-      const msg = `断点命中 PC=0x${bpPc.toString(16).toUpperCase().padStart(4, "0")}`;
+      const width = bpPc > 0xffff ? 8 : 4;
+      const msg = `断点命中 PC=0x${bpPc.toString(16).toUpperCase().padStart(width, "0")}`;
       setStatus(msg);
       pushToast("warning", msg);
       boardRef.current?.pause();

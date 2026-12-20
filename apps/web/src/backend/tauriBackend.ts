@@ -22,7 +22,7 @@ import type {
 } from "./index";
 import type { McuProfileInfo } from "./mcu";
 
-export class TauriSimulatorBackend {
+export class TauriSimulatorBackend implements SimulatorBackend {
   private running = false;
   private inFlight = false;
   private rafId = 0;
@@ -223,7 +223,7 @@ export class TauriSimulatorBackend {
   }
 
   public async loadFirmwareBytes(
-    format: "ihx" | "elf" | "bin",
+    format: "ihx" | "elf" | "bin" | "esp-flash",
     data: Uint8Array,
     baseAddr = 0,
   ) {

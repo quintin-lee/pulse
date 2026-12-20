@@ -117,7 +117,7 @@ export interface SimulatorBackend {
   /** 注入原始字节流到 8051 串口 RX FIFO（HEX 发送模式） */
   sendUartBytes(bytes: Uint8Array): void;
   loadHex(hex: string): void | Promise<void>;
-  loadFirmwareBytes?(format: "ihx" | "elf" | "bin", data: Uint8Array, baseAddr?: number): Promise<void>;
+  loadFirmwareBytes?(format: "ihx" | "elf" | "bin" | "esp-flash", data: Uint8Array, baseAddr?: number): Promise<void>;
   loadFirmwareFile?(path: string, format: string, modelId?: string, baseAddr?: number): Promise<void>;
   /** 桌面端原生能力（仅 Tauri 后端实现） */
   pickFile?(title: string, filterName: string, extensions: string[]): Promise<string | null>;
@@ -190,5 +190,6 @@ export function createSimulatorBackend(): SimulatorBackend {
   return isTauriEnv() ? new TauriSimulatorBackend() : new WasmSimulatorBackend();
 }
 
+export { ArchId } from "./protocol";
 export type { CpuSnapshot, FramePayload };
 export type { McuProfileInfo, McuSfrDef, McuFeatures } from "./mcu";

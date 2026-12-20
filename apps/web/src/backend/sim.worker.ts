@@ -100,6 +100,10 @@ function dispatchCommand(cmd: WorkerCommand) {
         post({ type: "getGlobals", reqId: cmd.reqId, tsv: sim.get_globals() });
         break;
       }
+      case "getDebugInfo": {
+        post({ type: "debugInfo", reqId: cmd.reqId, json: sim.get_debug_info_json() });
+        break;
+      }
       case "getCallStack": {
         post({ type: "getCallStack", reqId: cmd.reqId, tsv: sim.get_call_stack() });
         break;
