@@ -235,3 +235,40 @@ fn exits_cleanly_on_broken_pipe() {
         "stderr:\n{stderr}"
     );
 }
+
+#[test]
+fn run_tft_firmware_exports_ppm_screenshot() {
+    let fw = repo_root().join("examples/firmware/stm32_st7789_bars.bin");
+    let out_ppm = std::env::temp_dir().join(format!("pulse_cli_tft_{}.ppm", std::process::id()));
+    let _ = std::fs::remove_file(&out_ppm);
+
+    let out = Command::new(cli_bin())
+        .args([
+            "run",
+            fw.to_str().unwrap(),
+            "--mcu",
+            "stm32f103c8t6",
+            "--tft",
+            "st7789",
+            "--screenshot",
+            out_ppm.to_str().unwrap(),
+            "--max-cycles",
+            "2000000",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("TFT Screenshot:"), "stdout:\n{stdout}");
+
+    let raw = std::fs::read(&out_ppm).expect("ppm file written");
+    let _ = std::fs::remove_file(&out_ppm);
+    let header = b"P6\n240 240\n255\n";
+    assert!(raw.starts_with(header));
+    assert_eq!(raw.len(), header.len() + 240 * 240 * 3);
+    assert!(raw[header.len()..].iter().any(|&b| b != 0));
+}

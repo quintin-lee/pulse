@@ -2,6 +2,7 @@ use std::cmp;
 use std::path::PathBuf;
 use std::process;
 
+use pulse_sim::display::{SpiTftBinding, TftController};
 use pulse_sim::memory::{
     ACC, B, DPH, DPL, IE, IP, IPH, PCON, PSW, SP, WDT_CONTR_STC12, WDT_CONTR_STC89,
 };
@@ -92,12 +93,42 @@ fn format_mcs51_final_state(payload: &[u8], pc: u32, profile: &McuProfile) -> Ve
     lines
 }
 
+fn build_cli_tft_binding(spec: &str, arch: McuArch) -> Result<SpiTftBinding, String> {
+    let ctrl = TftController::parse(spec).ok_or_else(|| {
+        format!("Unknown TFT controller '{spec}' (expected st7789|ili9341|st7735|gc9a01)")
+    })?;
+    let cfg = ctrl.default_config();
+    let binding = match (arch, ctrl) {
+        (McuArch::Riscv32, _) => SpiTftBinding::new(2, Some(7), 2, Some(3), Some(10), cfg),
+        _ => SpiTftBinding::new(1, Some(4), 3, Some(2), Some(1), cfg),
+    };
+    Ok(binding)
+}
+
+fn write_ppm_rgb(
+    path: &std::path::Path,
+    width: u16,
+    height: u16,
+    rgba: &[u8],
+) -> Result<(), String> {
+    let mut out = Vec::with_capacity(32 + (width as usize) * (height as usize) * 3);
+    out.extend_from_slice(format!("P6\n{width} {height}\n255\n").as_bytes());
+    for px in rgba.as_chunks::<4>().0 {
+        out.push(px[0]);
+        out.push(px[1]);
+        out.push(px[2]);
+    }
+    std::fs::write(path, out).map_err(|e| format!("Failed to write {}: {e}", path.display()))
+}
+
 pub(crate) fn cmd_run(args: &[String]) {
     let mut firmware: Option<String> = None;
     let mut mcu_id: Option<String> = None;
     let mut max_cycles: u64 = 10_000_000;
     let mut uart_rx: Option<String> = None;
     let mut base_addr: Option<u32> = None;
+    let mut tft_spec: Option<String> = None;
+    let mut screenshot_path: Option<PathBuf> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -130,6 +161,22 @@ pub(crate) fn cmd_run(args: &[String]) {
                         process::exit(1);
                     }
                 }
+            }
+            "--tft" => {
+                i += 1;
+                let Some(raw) = args.get(i) else {
+                    eprintln!("Missing value for --tft");
+                    process::exit(1);
+                };
+                tft_spec = Some(raw.clone());
+            }
+            "--screenshot" => {
+                i += 1;
+                let Some(raw) = args.get(i) else {
+                    eprintln!("Missing value for --screenshot");
+                    process::exit(1);
+                };
+                screenshot_path = Some(PathBuf::from(raw));
             }
             s if s.starts_with('-') => {
                 eprintln!("Unknown flag: {s}");
@@ -174,6 +221,21 @@ pub(crate) fn cmd_run(args: &[String]) {
     };
 
     let mut sim = Simulator::with_profile(profile);
+    let mut tft_fb: Option<(u16, u16, Vec<u8>)> = None;
+    if let Some(spec) = tft_spec.as_deref() {
+        match build_cli_tft_binding(spec, profile.arch) {
+            Ok(binding) => {
+                let w = binding.display.width();
+                let h = binding.display.height();
+                sim.attach_tft(binding);
+                tft_fb = Some((w, h, vec![0u8; (w as usize) * (h as usize) * 4]));
+            }
+            Err(e) => {
+                eprintln!("Error: {e}");
+                process::exit(1);
+            }
+        }
+    }
     let loaded = match load_firmware_into_sim(&mut sim, &resolved_path, profile, base_addr) {
         Ok(n) => n,
         Err(e) => {
@@ -204,6 +266,19 @@ pub(crate) fn cmd_run(args: &[String]) {
         }
         let budget = cmp::min(frame_budget, remaining);
         let status = sim.run_frame(budget);
+        if let Some((fb_w, _fb_h, ref mut fb)) = tft_fb {
+            if let Some((rect, rgba)) = sim.take_tft_dirty_rgba() {
+                for row in 0..rect.height as usize {
+                    let dst_y = rect.y as usize + row;
+                    let dst_off = (dst_y * fb_w as usize + rect.x as usize) * 4;
+                    let src_off = row * rect.width as usize * 4;
+                    let len = rect.width as usize * 4;
+                    if dst_off + len <= fb.len() && src_off + len <= rgba.len() {
+                        fb[dst_off..dst_off + len].copy_from_slice(&rgba[src_off..src_off + len]);
+                    }
+                }
+            }
+        }
         let frame = sim.take_frame();
         if let Ok(dec) = decode_wire_v2(&frame) {
             for ev in &dec.events {
@@ -402,6 +477,34 @@ pub(crate) fn cmd_run(args: &[String]) {
         outln!(
             "Events: PinChange={pin_changes}, I2cTx={i2c_events}, SpiXfer={spi_events}, PwmDuty={pwm_events}, Fault={fault_events}"
         );
+    }
+
+    if let Some(out_path) = screenshot_path.as_deref() {
+        match tft_fb {
+            Some((w, h, ref fb)) => {
+                if let Err(e) = write_ppm_rgb(out_path, w, h, fb) {
+                    eprintln!("Error: {e}");
+                    process::exit(1);
+                }
+                let non_black = fb
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .filter(|px| px[0] != 0 || px[1] != 0 || px[2] != 0)
+                    .count();
+                outln!(
+                    "TFT Screenshot: {} ({}x{}, {} non-black pixels)",
+                    out_path.display(),
+                    w,
+                    h,
+                    non_black
+                );
+            }
+            None => {
+                eprintln!("Error: --screenshot requires --tft <st7789|ili9341|st7735|gc9a01>");
+                process::exit(1);
+            }
+        }
     }
 
     outln!();
