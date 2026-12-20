@@ -401,6 +401,215 @@ pub fn disasm_thumb_at<F: Fn(u32) -> u16>(addr: u32, read16: &F) -> DisasmRow {
                 };
             }
         }
+        // BFC / BFI / SBFX / UBFX
+        if (hw1 & 0xFB10) == 0xF300 && (hw2 & 0x8000) == 0 {
+            let op = (hw1 >> 4) & 0x1F;
+            let rn = (hw1 & 0x0F) as usize;
+            let rd = ((hw2 >> 8) & 0x0F) as usize;
+            let lsb = (((hw2 >> 12) & 0x07) << 2) | ((hw2 >> 6) & 0x03);
+            let widthm1 = (hw2 & 0x1F) as u32;
+            match op {
+                0x1C | 0x14 => {
+                    let mnem = if op == 0x1C { "UBFX" } else { "SBFX" };
+                    return DisasmRow {
+                        addr,
+                        len: 4,
+                        bytes,
+                        mnemonic: mnem,
+                        operands: format!(
+                            "{}, {}, #{lsb}, #{}",
+                            REG_NAMES[rd],
+                            REG_NAMES[rn],
+                            widthm1 + 1
+                        ),
+                        target: None,
+                    };
+                }
+                0x16 => {
+                    let width = widthm1.saturating_sub(lsb as u32) + 1;
+                    let (mnem, operands) = if rn == 15 {
+                        ("BFC", format!("{}, #{lsb}, #{width}", REG_NAMES[rd]))
+                    } else {
+                        (
+                            "BFI",
+                            format!("{}, {}, #{lsb}, #{width}", REG_NAMES[rd], REG_NAMES[rn]),
+                        )
+                    };
+                    return DisasmRow {
+                        addr,
+                        len: 4,
+                        bytes,
+                        mnemonic: mnem,
+                        operands,
+                        target: None,
+                    };
+                }
+                _ => {}
+            }
+        }
+        // Data-processing modified immediate (11110 i 0 op S rn | 0 imm3 rd imm8)
+        if (hw1 & 0xFA00) == 0xF000 && (hw2 & 0x8000) == 0 {
+            let i = ((hw1 >> 10) & 1) as u32;
+            let op = ((hw1 >> 5) & 0x0F) as u8;
+            let set_flags = ((hw1 >> 4) & 1) != 0;
+            let rn = (hw1 & 0x0F) as usize;
+            let imm3 = ((hw2 >> 12) & 0x07) as u32;
+            let rd = ((hw2 >> 8) & 0x0F) as usize;
+            let imm8 = (hw2 & 0xFF) as u32;
+            if let Some((mnem, omit_rn, omit_rd)) = t2_alu_mnemonic(op, set_flags, rn, rd) {
+                let imm32 = thumb_expand_imm((i << 11) | (imm3 << 8) | imm8);
+                let operands = if omit_rn {
+                    format!("{}, #0x{imm32:X}", REG_NAMES[rd])
+                } else if omit_rd {
+                    format!("{}, #0x{imm32:X}", REG_NAMES[rn])
+                } else {
+                    format!("{}, {}, #0x{imm32:X}", REG_NAMES[rd], REG_NAMES[rn])
+                };
+                return DisasmRow {
+                    addr,
+                    len: 4,
+                    bytes,
+                    mnemonic: mnem,
+                    operands,
+                    target: None,
+                };
+            }
+        }
+        // Data-processing shifted register (11101 01 op S rn | 0 imm3 rd imm2 type rm)
+        if (hw1 & 0xFE00) == 0xEA00 && (hw2 & 0x8000) == 0 {
+            let op = ((hw1 >> 5) & 0x0F) as u8;
+            let set_flags = ((hw1 >> 4) & 1) != 0;
+            let rn = (hw1 & 0x0F) as usize;
+            let imm3 = ((hw2 >> 12) & 0x07) as u32;
+            let rd = ((hw2 >> 8) & 0x0F) as usize;
+            let imm2 = ((hw2 >> 6) & 0x03) as u32;
+            let stype = ((hw2 >> 4) & 0x03) as u8;
+            let rm = (hw2 & 0x0F) as usize;
+            if let Some((mnem, omit_rn, omit_rd)) = t2_alu_mnemonic(op, set_flags, rn, rd) {
+                let shift_n = (imm3 << 2) | imm2;
+                let sh = match (stype, shift_n) {
+                    (0, 0) => String::new(),
+                    (0, n) => format!(", LSL #{n}"),
+                    (1, 0) => ", LSR #32".to_string(),
+                    (1, n) => format!(", LSR #{n}"),
+                    (2, 0) => ", ASR #32".to_string(),
+                    (2, n) => format!(", ASR #{n}"),
+                    (3, 0) => ", RRX".to_string(),
+                    (_, n) => format!(", ROR #{n}"),
+                };
+                let operands = if omit_rn {
+                    format!("{}, {}{sh}", REG_NAMES[rd], REG_NAMES[rm])
+                } else if omit_rd {
+                    format!("{}, {}{sh}", REG_NAMES[rn], REG_NAMES[rm])
+                } else {
+                    format!(
+                        "{}, {}, {}{sh}",
+                        REG_NAMES[rd], REG_NAMES[rn], REG_NAMES[rm]
+                    )
+                };
+                return DisasmRow {
+                    addr,
+                    len: 4,
+                    bytes,
+                    mnemonic: mnem,
+                    operands,
+                    target: None,
+                };
+            }
+        }
+        // CLZ / RBIT
+        if (hw1 & 0xFFF0) == 0xFAB0 && (hw2 & 0xF0F0) == 0xF080 {
+            let rd = ((hw2 >> 8) & 0x0F) as usize;
+            let rm = (hw2 & 0x0F) as usize;
+            return DisasmRow {
+                addr,
+                len: 4,
+                bytes,
+                mnemonic: "CLZ",
+                operands: format!("{}, {}", REG_NAMES[rd], REG_NAMES[rm]),
+                target: None,
+            };
+        }
+        if (hw1 & 0xFFF0) == 0xFA90 && (hw2 & 0xF0F0) == 0xF0A0 {
+            let rd = ((hw2 >> 8) & 0x0F) as usize;
+            let rm = (hw2 & 0x0F) as usize;
+            return DisasmRow {
+                addr,
+                len: 4,
+                bytes,
+                mnemonic: "RBIT",
+                operands: format!("{}, {}", REG_NAMES[rd], REG_NAMES[rm]),
+                target: None,
+            };
+        }
+        // MUL / MLA / MLS / UDIV / SDIV / UMULL / SMULL
+        if (hw1 & 0xFFF0) == 0xFB00 && (hw2 & 0x00F0) == 0x0000 {
+            let rn = (hw1 & 0x0F) as usize;
+            let ra = ((hw2 >> 12) & 0x0F) as usize;
+            let rd = ((hw2 >> 8) & 0x0F) as usize;
+            let rm = (hw2 & 0x0F) as usize;
+            let (mnem, operands) = if ra == 15 {
+                (
+                    "MUL.W",
+                    format!("{}, {}, {}", REG_NAMES[rd], REG_NAMES[rn], REG_NAMES[rm]),
+                )
+            } else {
+                (
+                    "MLA",
+                    format!(
+                        "{}, {}, {}, {}",
+                        REG_NAMES[rd], REG_NAMES[rn], REG_NAMES[rm], REG_NAMES[ra]
+                    ),
+                )
+            };
+            return DisasmRow {
+                addr,
+                len: 4,
+                bytes,
+                mnemonic: mnem,
+                operands,
+                target: None,
+            };
+        }
+        if (hw1 & 0xFFF0) == 0xFB00 && (hw2 & 0x00F0) == 0x0010 {
+            let rn = (hw1 & 0x0F) as usize;
+            let ra = ((hw2 >> 12) & 0x0F) as usize;
+            let rd = ((hw2 >> 8) & 0x0F) as usize;
+            let rm = (hw2 & 0x0F) as usize;
+            return DisasmRow {
+                addr,
+                len: 4,
+                bytes,
+                mnemonic: "MLS",
+                operands: format!(
+                    "{}, {}, {}, {}",
+                    REG_NAMES[rd], REG_NAMES[rn], REG_NAMES[rm], REG_NAMES[ra]
+                ),
+                target: None,
+            };
+        }
+        if ((hw1 & 0xFFF0) == 0xFBA0 || (hw1 & 0xFFF0) == 0xFB80) && (hw2 & 0x00F0) == 0x0000 {
+            let mnem = if (hw1 & 0xFFF0) == 0xFB80 {
+                "SMULL"
+            } else {
+                "UMULL"
+            };
+            let rn = (hw1 & 0x0F) as usize;
+            let rd_lo = ((hw2 >> 12) & 0x0F) as usize;
+            let rd_hi = ((hw2 >> 8) & 0x0F) as usize;
+            let rm = (hw2 & 0x0F) as usize;
+            return DisasmRow {
+                addr,
+                len: 4,
+                bytes,
+                mnemonic: mnem,
+                operands: format!(
+                    "{}, {}, {}, {}",
+                    REG_NAMES[rd_lo], REG_NAMES[rd_hi], REG_NAMES[rn], REG_NAMES[rm]
+                ),
+                target: None,
+            };
+        }
         // PUSH.W / POP.W
         if hw1 == 0xE92D || hw1 == 0xE8BD {
             let mnem = if hw1 == 0xE92D { "PUSH.W" } else { "POP.W" };
@@ -719,6 +928,59 @@ pub fn disasm_thumb_at<F: Fn(u32) -> u16>(addr: u32, read16: &F) -> DisasmRow {
             let target = addr.wrapping_add(4).wrapping_add(off as u32);
             mk("B", format!("0x{target:08X}"), Some(target))
         }
+    }
+}
+
+fn thumb_expand_imm(imm12: u32) -> u32 {
+    if (imm12 >> 10) == 0 {
+        let b = imm12 & 0xFF;
+        match (imm12 >> 8) & 3 {
+            0 => b,
+            1 => (b << 16) | b,
+            2 => (b << 24) | (b << 8),
+            _ => (b << 24) | (b << 16) | (b << 8) | b,
+        }
+    } else {
+        (0x80u32 | (imm12 & 0x7F)).rotate_right(imm12 >> 7)
+    }
+}
+
+fn t2_alu_mnemonic(
+    op: u8,
+    set_flags: bool,
+    rn: usize,
+    rd: usize,
+) -> Option<(&'static str, bool, bool)> {
+    match (op, set_flags, rn, rd) {
+        (0x0, true, _, 15) => Some(("TST.W", false, true)),
+        (0x0, false, _, _) => Some(("AND.W", false, false)),
+        (0x0, true, _, _) => Some(("ANDS.W", false, false)),
+        (0x1, false, _, _) => Some(("BIC.W", false, false)),
+        (0x1, true, _, _) => Some(("BICS.W", false, false)),
+        (0x2, false, 15, _) => Some(("MOV.W", true, false)),
+        (0x2, true, 15, _) => Some(("MOVS.W", true, false)),
+        (0x2, false, _, _) => Some(("ORR.W", false, false)),
+        (0x2, true, _, _) => Some(("ORRS.W", false, false)),
+        (0x3, false, 15, _) => Some(("MVN.W", true, false)),
+        (0x3, true, 15, _) => Some(("MVNS.W", true, false)),
+        (0x3, false, _, _) => Some(("ORN.W", false, false)),
+        (0x3, true, _, _) => Some(("ORNS.W", false, false)),
+        (0x4, true, _, 15) => Some(("TEQ.W", false, true)),
+        (0x4, false, _, _) => Some(("EOR.W", false, false)),
+        (0x4, true, _, _) => Some(("EORS.W", false, false)),
+        (0x8, true, _, 15) => Some(("CMN.W", false, true)),
+        (0x8, false, _, _) => Some(("ADD.W", false, false)),
+        (0x8, true, _, _) => Some(("ADDS.W", false, false)),
+        (0xA, false, _, _) => Some(("ADC.W", false, false)),
+        (0xA, true, _, _) => Some(("ADCS.W", false, false)),
+        (0xB, false, _, _) => Some(("SBC.W", false, false)),
+        (0xB, true, _, _) => Some(("SBCS.W", false, false)),
+        (0xD, true, _, 15) => Some(("CMP.W", false, true)),
+        (0xD, false, _, _) => Some(("SUB.W", false, false)),
+        (0xD, true, _, _) => Some(("SUBS.W", false, false)),
+        (0xE, false, _, _) => Some(("RSB.W", false, false)),
+        (0xE, true, _, _) => Some(("RSBS.W", false, false)),
+        _ => None,
     }
 }
 

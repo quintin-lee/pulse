@@ -1203,4 +1203,33 @@ mod tests {
             ("STR.W", "R4, [R2, R1, LSL #2]")
         );
     }
+
+    #[test]
+    fn thumb2_dp_bitfield_clz_mul_disasm() {
+        let cases: &[(u16, u16, &str, &str)] = &[
+            (0xF003, 0x030F, "AND.W", "R3, R3, #0xF"),
+            (0xF083, 0x0301, "EOR.W", "R3, R3, #0x1"),
+            (0xF06F, 0x035A, "MVN.W", "R3, #0x5A"),
+            (0xF502, 0x5240, "ADD.W", "R2, R2, #0x3000"),
+            (0xF04F, 0x23E0, "MOV.W", "R3, #0xE000E000"),
+            (0xEA4F, 0x7EE1, "MOV.W", "LR, R1, ASR #31"),
+            (0xEB03, 0x0883, "ADD.W", "R8, R3, R3, LSL #2"),
+            (0xF3C0, 0x2046, "UBFX", "R0, R0, #9, #7"),
+            (0xFAB6, 0xF686, "CLZ", "R6, R6"),
+            (0xFB83, 0x5301, "SMULL", "R5, R3, R3, R1"),
+            (0xFBA4, 0x5400, "UMULL", "R5, R4, R4, R0"),
+        ];
+        for &(hw1, hw2, mnem, ops) in cases {
+            let mut bytes = [0u8; 4];
+            bytes[0..2].copy_from_slice(&hw1.to_le_bytes());
+            bytes[2..4].copy_from_slice(&hw2.to_le_bytes());
+            let read16 = |a: u32| {
+                let off = a as usize;
+                u16::from_le_bytes([bytes[off], bytes[off + 1]])
+            };
+            let row = crate::disasm::disasm_thumb_at(0, &read16);
+            assert_eq!(row.mnemonic, mnem, "hw1={hw1:#06X} hw2={hw2:#06X}");
+            assert_eq!(row.operands, ops, "hw1={hw1:#06X} hw2={hw2:#06X}");
+        }
+    }
 }
