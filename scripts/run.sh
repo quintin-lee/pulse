@@ -485,12 +485,17 @@ cmd_package() {
       run_step package:web generic pnpm --filter @pulse51/web build
       ;;
     desktop)
+      shift || true
       ensure_node_modules
-      run_step package:desktop-ui generic pnpm --filter @pulse51/desktop build
-      if [[ "$SILENT" == "1" && "$SHORT_DIAG" == "1" ]]; then
-        run_step package:desktop-bin cargo cargo build --release --message-format=short -p pulse51-desktop --features custom-protocol
+      if [[ "${1:-}" == "--bin-only" ]]; then
+        run_step package:desktop-ui generic pnpm --filter @pulse51/desktop build
+        if [[ "$SILENT" == "1" && "$SHORT_DIAG" == "1" ]]; then
+          run_step package:desktop-bin cargo cargo build --release --message-format=short -p pulse51-desktop --features custom-protocol
+        else
+          run_step package:desktop-bin cargo cargo build --release -p pulse51-desktop --features custom-protocol
+        fi
       else
-        run_step package:desktop-bin cargo cargo build --release -p pulse51-desktop --features custom-protocol
+        run_step package:desktop-bundle generic pnpm --filter @pulse51/desktop tauri build "$@"
       fi
       ;;
     *)

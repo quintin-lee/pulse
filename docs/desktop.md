@@ -12,16 +12,18 @@ apps/desktop/
 └── src-tauri/            # Tauri Rust 后端
     ├── Cargo.toml
     ├── build.rs          # tauri_build::build()
-    ├── tauri.conf.json   # Tauri v2 配置
+    ├── tauri.conf.json   # Tauri v2 配置与安装包 bundle/图标声明
+    ├── icons/            # 多尺寸应用图标（32/64/128/256 PNG, .icns, .ico）
     ├── capabilities/
     │   └── default.json  # 主窗口权限（core:default：事件监听、拖拽事件）
     └── src/
         ├── main.rs       # 入口：pulse51_desktop_lib::run()
-        └── lib.rs        # Tauri 命令 + SimState 状态管理
+        ├── lib.rs        # Tauri 命令 + SimState 会话调度与热重载
+        ├── toolchain.rs  # 多架构 C 源码编译（sdcc / arm-none-eabi-gcc / riscv32-gcc）
+        └── gdb_server.rs # 本地 GDB RSP Server（127.0.0.1:3333，断点/Z2-Z4 观察点）
 ```
 
 前端源码只在 `apps/web/src` 维护一份，详见 [docs/web.md](./web.md)。
-```
 
 ## 2. 核心组件
 
@@ -31,18 +33,20 @@ apps/desktop/
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
-| `inner` | `Arc<Mutex<SimInner>>` | 仿真器核心状态 |
-| `watcher` | `Mutex<Option<RecommendedWatcher>>` | `.hex` 文件变更监听器（热重载） |
+| `inner` | `Arc<Mutex<SimInner>>` | 仿真器核心与 QEMU 会话状态 |
+| `watcher` | `Mutex<Option<RecommendedWatcher>>` | 固件文件变更监听器（热重载） |
+| `gdb_server` | `Mutex<Option<GdbServerHandle>>` | 本地 GDB RSP Server 句柄 |
+| `qemu_downloading` | `Arc<AtomicBool>` | QEMU 运行时下载互斥标志 |
+| `qemu_download_cancel` | `Arc<AtomicBool>` | QEMU 下载取消信号 |
 
 `SimInner` 包含：
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
-| `mcu` | `Mcu` | Pulse51 核心仿真器实例 |
-| `last_status` | `u8` | 上一帧状态 (0=正常, 1=断点) |
-| `debug_map` | `DebugMap` | SDCC `.cdb` 解析后的 C 源码级调试映射 |
-| `rom_bytes` | `usize` | 最近一次加载写入 ROM 的字节数 |
-| `c_source` | `Option<PathBuf>` | 最近一次编译的 `.c` 绝对路径（定位源码；加载 `.hex` 时清空） |
+| `sim` | `ActiveSession` | `ActiveSession::Native(Box<Simulator>)` 或 `ActiveSession::Qemu(Box<QemuSession>)`，统一实现 `SimSession` |
+| `c_source` | `Option<PathBuf>` | 最近一次编译的 `.c` 绝对路径（定位源码；加载外部固件时清空） |
+| `qemu_custom_path` | `Option<PathBuf>` | 用户指定的本地 QEMU 可执行路径 |
+| `qemu_app_data_dir` | `Option<PathBuf>` | Tauri `app_data_dir`（托管下载的 QEMU 运行时目录） |
 
 ### 2.2 Tauri 命令一览
 
@@ -53,24 +57,39 @@ apps/desktop/
 | 命令 | 参数 | 返回 | 说明 |
 |------|------|------|------|
 | `sim_pick_file` | `{ title, filterName, extensions }` → `Option<String>` | 选中文件路径 | 弹出系统原生文件选择对话框 |
-| `sim_load_hex_file` | `{ path, autoReload }` → `Response(ArrayBuffer)` | 二进制帧 (404B + 事件流) | 加载本地 `.hex` 固件（自动加载同目录伴随 `.cdb`/`.c`），可选开启热重载 |
+| `sim_load_hex_file` | `{ path, autoReload }` → `Response(ArrayBuffer)` | 二进制帧 | 加载本地 `.hex`/`.ihx` 固件（自动加载同目录伴随 `.cdb`/`.c`），可选开启热重载 |
+| `sim_load_hex_text` | `{ hex: String }` → `Response(ArrayBuffer)` | 二进制帧 | 加载前端传入的 HEX 文本，停止旧的热重载监听 |
+| `sim_load_firmware_bytes` | `{ format, data, baseAddr }` → `Response(ArrayBuffer)` | 二进制帧 | 从内存字节加载 `.ihx`/`.elf`/`.bin` 多架构固件 |
+| `sim_load_firmware` | `{ modelId, format, path, baseAddr, autoReload, qemuOptions }` → `Response(ArrayBuffer)` | 二进制帧 | 按型号加载本地多架构固件并切换至 Native 或 QEMU 会话，发送 `pulse://session-meta` |
 | `sim_fetch_snapshot` | `{}` → `Response(ArrayBuffer)` | 二进制帧 | 无副作用读取最新完整快照，不清除事件状态 |
-| `sim_load_hex_text` | `{ hex: String }` → `Response(ArrayBuffer)` | 二进制帧 | 加载前端传入的 HEX 文本（文件选择框），停止旧的热重载监听 |
-| `sim_rom_bytes` | `{}` → `usize` | 字节数 | 最近一次加载写入 ROM 的字节数 |
-| `sim_set_mcu_model` | `{ modelId: String }` → `String` | 激活型号 JSON | 切换 MCU 型号并迁移已挂载总线器件 |
-| `sim_set_clock_hz` | `{ hz: u32 }` → 空 | — | 同步晶振频率（供总线器件 µs/RTC 换算） |
+| `sim_rom_bytes` | `{}` → `usize` | 字节数 | 最近一次加载写入 ROM/Flash 的字节数 |
+| `sim_list_mcu_profiles` | `{}` → `String` | JSON 数组 | 获取内置 20 款 MCU 型号档案 |
+| `sim_get_mcu_profile` | `{}` → `String` | JSON 对象 | 获取当前激活 MCU 型号档案 |
+| `sim_set_mcu_model` | `{ modelId: String }` → `String` | 激活型号 JSON | 切换 MCU 型号（Native/QEMU 自动切换）并迁移已挂载总线器件 |
+| `sim_set_clock_hz` | `{ hz: u32 }` → 空 | — | 同步晶振/主频（供总线器件与时间换算） |
 | `sim_set_bus_devices` | `{ spec: String }` → 空 | — | 替换全部核心总线器件（换行分隔，空串卸载） |
 | `sim_set_bus_device_param` | `{ index: usize, key: String, value: f64 }` → 空 | — | 设置核心总线器件参数（`temp_mc` / `epoch` / `clear`） |
 | `sim_get_bus_device_state` | `{ index: usize }` → `String` | 分号分隔状态串 | 查询核心总线器件状态（温度 / EEPROM 内存 / RTC 时间） |
 | `sim_read_board_json` | `{ path }` → `String` | JSON 文本 | 读取拖入的 board.json（限 `.json` 扩展名、≤ 1 MiB） |
-| `sim_run_frame` | `{ budget: u64 }` → `Response(ArrayBuffer)` | 二进制帧 | 执行 `budget` 个机器周期，打包状态快照 |
+| `sim_run_frame` | `{ budget: u64 }` → `Response(ArrayBuffer)` | 二进制帧 | 执行 `budget` 个机器周期（或拉取 QEMU 聚合帧），打包状态快照 |
 | `sim_step` | `{}` → `Response(ArrayBuffer)` | 二进制帧 | 单步执行一条指令 |
 | `sim_reset` | `{}` → `Response(ArrayBuffer)` | 二进制帧 | 复位仿真器 |
-| `sim_set_breakpoint` | `{ addr: u16, enabled: bool }` → 空 | — | 设置/清除 PC 断点 |
+| `sim_set_breakpoint` | `{ addr: u32, enabled: bool }` → 空 | — | 设置/清除 32 位 PC 断点 |
 | `sim_set_port_in` | `{ port: u8, value: u8 }` → 空 | — | 设置端口外部输入电平 (P0–P3) |
 | `sim_set_port_keypad_mask` | `{ port: u8, mask: u16 }` → 空 | — | 设置 4×4 矩阵键盘按键掩码 |
+| `sim_set_pin_input` | `{ pinId: u16, level: u8, analogMv: u16 }` → 空 | — | 设置多架构通用引脚数字/模拟输入电平 |
 | `sim_uart_rx` | `{ bytes: Vec<u8> }` → `usize` | 成功入队字节数 | 向 UART RX FIFO 注入字节 |
-| `sim_disassemble` | `{ startPc, count }` → `String` | TSV 文本 | 反汇编指定范围指令 |
+| `sim_disassemble` | `{ startPc: u32, count: usize }` → `String` | TSV 文本 | 反汇编指定范围指令 |
+| `sim_read_memory` | `{ space: u8, addr: u32, len: u32 }` → `Response(Vec<u8>)` | 原始字节 | 读取 `0=ROM/Flash`、`1=XRAM/SRAM`、`2=物理总线/无副作用 MMIO` |
+| `sim_write_register_or_mem` | `{ space: u8, addr: u32, value: u32 }` → 空 | — | 暂停态调试改值（IRAM/SFR/XRAM/PC） |
+| `sim_get_globals` | `{}` → `String` | TSV 文本 | 获取 `.cdb` / ELF 全局变量表 `name\tspace\taddr\tsize` |
+| `sim_load_cdb` | `{ cdb: String }` → 空 | — | 手动加载 `.cdb` 调试符号文本 |
+| `sim_wifi_control` | `{ req: WifiControlRequest }` → `WifiControlResponse` | 虚拟 Wi-Fi 状态 | 管理 QEMU 会话虚拟 AP、弱网延迟及 `127.0.0.1` 端口转发 |
+| `sim_qemu_status` | `{}` → `QemuRuntimeStatus` | 运行时状态 | 查询 `qemu-system-xtensa` / `riscv32` 探测与安装路径 |
+| `sim_qemu_manifest` | `{ arch?: String }` → `QemuDownloadManifest` | 下载清单 | 按架构（`xtensa` / `riscv32`）与宿主机平台返回官方 QEMU 下载元数据 |
+| `sim_qemu_download` | `{ arch?: String }` → `QemuRuntimeStatus` | 安装后状态 | 流式下载并校验 SHA-256，推送 `pulse51://qemu-download-progress` |
+| `sim_qemu_download_cancel` | `{}` → 空 | — | 取消正在进行的 QEMU 下载任务 |
+| `sim_set_qemu_path` | `{ path: String }` → `QemuRuntimeStatus` | 更新后状态 | 手动指定并校验支持 ESP 机型的 QEMU 可执行路径 |
 | `sim_compile_and_load_c` | `{ cPath }` → `CompileResult` | 编译结果（含输出路径、`cdbLoaded`、`toolchain`、编译器 `log`） | 按当前激活 MCU 架构调用 `sdcc`（8051）/ `arm-none-eabi-gcc`（STM32）/ `riscv32-gcc`（ESP32-C3）编译 `.c` 并自动加载 `.ihx+.cdb` 或 `.elf`（含 DWARF 调试映射） |
 | `sim_save_and_compile_c` | `{ fileName, content, filePath }` → `CompileResult` | 编译结果（含编译器 `log` 与 `toolchain`） | 将内置编辑器中的 C 源码写盘（未传 `filePath` 时安全写入临时 `pulse51-scratch` 目录）并立即调用当前架构编译器编译加载 |
 | `sim_detect_toolchains` | `{}` → `Vec<ToolchainInfoDto>` | 各架构编译器可用性与版本 | 探测宿主机 `sdcc`、`arm-none-eabi-gcc` 与 `riscv32-esp-elf-gcc` / `riscv32-unknown-elf-gcc` 安装状态 |
@@ -79,10 +98,10 @@ apps/desktop/
 | `sim_gdb_server_status` | `{}` → `GdbServerStatusDto` | 当前运行与连接状态 | 查询本地 GDB RSP Server 状态 |
 | `sim_get_call_stack` | `{}` → `String` | TSV 文本 | 返回调用栈 `pc_hex\tsp_hex\tfunc\toffset\tfile\tline` |
 | `sim_get_frame_locals` | `{ frameIdx: usize }` → `String` | TSV 文本 | 返回指定调用帧局部变量/参数实时值 |
-| `sim_toggle_source_breakpoint` | `{ file, line, enabled }` → `Option<u16>` | 实际绑定的 ROM 地址 | 点击 C 源码行号设置/取消源码断点 |
-| `sim_lookup_pc` | `{ pc: u16 }` → `Option<SourceLocDto>` | C 源码位置 | PC 反查 C 源码文件与行号 |
+| `sim_toggle_source_breakpoint` | `{ file, line, enabled }` → `Option<u32>` | 实际绑定的 ROM/Flash 地址 | 点击 C 源码行号设置/取消源码断点 |
+| `sim_lookup_pc` | `{ pc: u32 }` → `Option<SourceLocDto>` | C 源码位置 | PC 反查 C 源码文件与行号 |
 | `sim_step_source` | `{ mode: String }` → `Response(ArrayBuffer)` | 二进制帧 | C 源码级单步 (into/over/out) |
-| `sim_debug_info` | `{}` → `DebugInfoDto` | 源文件全文 + 可设断点行 `[(line, addr)]` | 供前端源码视图渲染；仅读取 `.cdb` 引用且位于被编译 `.c` 同目录的文件（取基名，≤ 2 MiB） |
+| `sim_debug_info` | `{}` → `DebugInfoDto` | 源文件全文 + 可设断点行 `[(line, addr)]` | 供前端源码视图渲染；仅读取 `.cdb`/ELF 引用且位于源码同目录的文件（≤ 2 MiB） |
 
 ### 2.3 热重载 (`.hex` 文件监听)
 
@@ -121,7 +140,7 @@ apps/desktop/
 桌面端通过 `sim_compile_and_load_c` / `sim_save_and_compile_c`（实现位于 `toolchain.rs`）按当前激活 MCU 架构自动选择编译器并完成加载：
 
 1. **MCS-51 (8051/STC)**：调用 `sdcc -mmcs51 --debug --model-small -o <out>.ihx <src>.c` 生成 `.ihx` 与 `.cdb`，经 `DebugMap::parse_cdb()` 建立 PC ↔ C 行号映射。
-2. **STM32 (ARM Cortex-M0/M3)**：自动生成对应芯片 `flash_base`/`ram_base` 的 `pulse_arm.ld` 与 `pulse_arm_startup.c`（向量表 + `.data`/`.bss` 初始化），调用 `arm-none-eabi-gcc -mcpu=cortex-m0|cortex-m3 -mthumb -g -nostdlib` 输出 `.elf`，并由 `pulse-debug` 解析 ELF `.symtab` + DWARF `.debug_line`（含 DWARF v5 `.debug_line_str` / `.debug_str`）。
+2. **STM32 (ARM Cortex-M0/M3/M4F)**：自动生成对应芯片 `flash_base`/`ram_base` 的 `pulse_arm.ld` 与 `pulse_arm_startup.c`（向量表 + `.data`/`.bss` 初始化），调用 `arm-none-eabi-gcc -mcpu=cortex-m0|cortex-m3|cortex-m4 -mthumb -g -nostdlib`（`STM32F4` 自动追加 `-mfpu=fpv4-sp-d16 -mfloat-abi=hard` 并在启动代码中使能 `CPACR` FPU 访问）输出 `.elf`，并由 `pulse-debug` 解析 ELF `.symtab` + DWARF `.debug_line` / `.debug_info`（含 DWARF v5 `.debug_line_str` / `.debug_str`）。
 3. **ESP32-C3 (RV32IMC)**：自动探测 `riscv32-esp-elf-gcc` / `riscv32-unknown-elf-gcc` / `riscv64-unknown-elf-gcc`，生成 `pulse_rv32.ld` 与 `pulse_rv32_startup.S`，以 `-march=rv32imc -mabi=ilp32 -g` 输出 `.elf` 并解析 DWARF 行号映射。
 4. **经典 ESP32 / ESP32-S3 (QEMU)**：提示使用 `idf.py build` 构建后通过“加载固件”导入 `.elf` / `flasher_args` 镜像。
 
@@ -164,7 +183,10 @@ pnpm install
 # 开发模式（启动 Vite dev server + Tauri 窗口）
 pnpm dev:desktop
 
-# 生产打包（构建前端并启用 custom-protocol 内嵌静态资源）
+# 生产打包（生成 OS 安装包；若仅需 release 二进制可传 --bin-only）
+./scripts/package.sh desktop
+./scripts/package.sh desktop --bin-only
+# 或直接使用 pnpm：
 pnpm build:desktop
 # 等价于：pnpm --filter @pulse51/desktop tauri build
 
@@ -185,7 +207,7 @@ cargo build --release -p pulse51-desktop --features custom-protocol
 ### C 源码调试前置
 
 - **8051 / STC**：需安装 `sdcc`。
-- **STM32 (Cortex-M0/M3)**：需安装 `arm-none-eabi-gcc`。
+- **STM32 (Cortex-M0/M3/M4F)**：需安装 `arm-none-eabi-gcc`。
 - **ESP32-C3 (RV32IMC)**：需安装 `riscv32-esp-elf-gcc`、`riscv32-unknown-elf-gcc` 或 `riscv64-unknown-elf-gcc`。
 
 ## 6. 配置文件
@@ -195,6 +217,7 @@ cargo build --release -p pulse51-desktop --features custom-protocol
 ```json
 {
   "productName": "Pulse51",
+  "version": "0.1.0",
   "identifier": "com.pulse51.desktop",
   "build": {
     "beforeDevCommand": "pnpm dev",
@@ -205,30 +228,52 @@ cargo build --release -p pulse51-desktop --features custom-protocol
   "app": {
     "windows": [
       {
-        "title": "Pulse51 8051 仿真器",
-        "width": 1200,
-        "height": 800,
-        "resizable": true
+        "title": "Pulse51 多架构 MCU 仿真器",
+        "width": 1280,
+        "height": 840,
+        "minWidth": 960,
+        "minHeight": 640,
+        "resizable": true,
+        "fullscreen": false
       }
     ],
     "security": {
       "csp": null
     }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "category": "DeveloperTool",
+    "shortDescription": "Multi-architecture MCU simulator (8051, STM32, ESP32)",
+    "longDescription": "Pulse51 is a cycle-accurate multi-architecture MCU simulator with virtual peripherals, source-level debugging, built-in C compilation, and GDB RSP server support.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/64x64.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico",
+      "icons/icon.png"
+    ]
   }
 }
 ```
 
 - `frontendDist: "../dist"`：指向 `apps/desktop/dist`，即 `apps/desktop/vite.config.ts` 的构建输出目录。
 - `beforeDevCommand: "pnpm dev"`：开发时先启动 Vite dev server。
+- `bundle`：启用安装包打包（`./scripts/package.sh desktop` 默认执行 `tauri build` 生成当前平台安装包；加 `--bin-only` 可仅构建 `custom-protocol` 独立二进制 `target/release/pulse51-desktop`）。
 
 ### `Cargo.toml` 依赖
 
 | 依赖 | 用途 |
 |------|------|
-| `pulse51-core` | 核心仿真器库 (路径依赖) |
-| `tauri` (v2) | Tauri 框架 |
-| `notify` (v7) | `.hex` 文件变更监听（热重载） |
-| `serde` (derive) | 命令返回结果的 JSON 序列化 |
+| `pulse51-core` | 核心仿真器门面与 20 款 MCU 注册表 |
+| `pulse-qemu-bridge` | 桌面端 Espressif QEMU 进程/QMP/GDB/SLiRP/下载管理 |
+| `tauri` (v2) | Tauri 框架（含 `custom-protocol` 生产内嵌特性） |
+| `tauri-plugin-dialog` | 系统原生文件选择对话框 |
+| `notify` (v7) | 固件文件变更监听（热重载） |
+| `serde` / `serde_json` | 命令请求与响应的 JSON 序列化 |
 | `tauri-build` (build-dependency) | Tauri 构建宏 |
 
 ## 7. 设计决策

@@ -11,15 +11,41 @@
   "app": {
     "windows": [
       {
-        "title": "Pulse51 8051 仿真器",
-        "width": 1200,
-        "height": 800,
+        "title": "Pulse51 多架构 MCU 仿真器",
+        "width": 1280,
+        "height": 840,
+        "minWidth": 960,
+        "minHeight": 640,
         "resizable": true,
         "fullscreen": false
       }
     ],
     "security": {
       "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "category": "DeveloperTool",
+    "shortDescription": "Multi-architecture MCU simulator (8051, STM32, ESP32)",
+    "longDescription": "Pulse51 is a cycle-accurate multi-architecture MCU simulator with virtual peripherals, source-level debugging, built-in C compilation, and GDB RSP server support.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/64x64.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico",
+      "icons/icon.png"
+    ],
+    "linux": {
+      "deb": {
+        "depends": []
+      },
+      "appimage": {
+        "bundleMediaFramework": false
+      }
     }
   }
 }
