@@ -24,9 +24,65 @@ fn mcus_lists_all_architectures() {
         "stm32f103c8t6",
         "esp32-c3",
         "esp32-devkitc-v4",
+        "esp32-s3-devkitc",
     ] {
         assert!(stdout.contains(id), "missing profile {id} in:\n{stdout}");
     }
+    assert!(
+        stdout.contains("FLASH_BASE"),
+        "missing FLASH_BASE column:\n{stdout}"
+    );
+    assert!(stdout.contains("WIFI"), "missing WIFI column:\n{stdout}");
+    // Verify dynamic alignment: every line has identical character width
+    let line_widths: Vec<usize> = stdout.lines().map(|l| l.chars().count()).collect();
+    assert!(line_widths.len() > 2);
+    assert!(
+        line_widths.iter().all(|&w| w == line_widths[0]),
+        "table columns misaligned: {line_widths:?}\n{stdout}"
+    );
+}
+
+#[test]
+fn mcus_supports_filters_json_and_detail() {
+    let arch_out = Command::new(cli_bin())
+        .args(["mcus", "--arch", "arm-cm"])
+        .output()
+        .unwrap();
+    assert!(arch_out.status.success());
+    let arch_stdout = String::from_utf8_lossy(&arch_out.stdout);
+    assert!(arch_stdout.contains("stm32f030"));
+    assert!(arch_stdout.contains("stm32f103c8t6"));
+    assert!(!arch_stdout.contains("stc89c52rc"));
+    assert!(!arch_stdout.contains("esp32-c3"));
+
+    let eng_out = Command::new(cli_bin())
+        .args(["mcus", "--engine", "qemu", "--json"])
+        .output()
+        .unwrap();
+    assert!(eng_out.status.success());
+    let eng_stdout = String::from_utf8_lossy(&eng_out.stdout);
+    assert!(eng_stdout.trim().starts_with('['));
+    assert!(eng_stdout.trim().ends_with(']'));
+    assert!(eng_stdout.contains("\"id\":\"esp32-devkitc-v4\""));
+    assert!(eng_stdout.contains("\"supportsWifi\":true"));
+    assert!(!eng_stdout.contains("stc89c52rc"));
+
+    let detail_out = Command::new(cli_bin())
+        .args(["mcus", "esp32-c3"])
+        .output()
+        .unwrap();
+    assert!(detail_out.status.success());
+    let detail_stdout = String::from_utf8_lossy(&detail_out.stdout);
+    assert!(detail_stdout.contains("ID:             esp32-c3"));
+    assert!(detail_stdout.contains("Architecture:   riscv32"));
+    assert!(detail_stdout.contains("Flash Base:"));
+    assert!(detail_stdout.contains("Wi-Fi Support:  no"));
+
+    let unknown_out = Command::new(cli_bin())
+        .args(["mcus", "does-not-exist"])
+        .output()
+        .unwrap();
+    assert!(!unknown_out.status.success());
 }
 
 #[test]

@@ -23,7 +23,7 @@ sudo pacman -S sdcc ucsim
 | `diff` | 与参考模拟器逐指令差分比对（MCS-51） | sdcc / s51 |
 | `run` | 无头运行 `.c`/`.ihx`/`.elf`/`.bin` 固件至 `while(1)` 或周期上限（支持 `--mcu`、`--base-addr`） | 仅 `.c` 需 sdcc |
 | `disasm` | 按指定 MCU 型号反汇编 `.ihx`/`.elf`/`.bin` 固件（支持 `--mcu`、`--base-addr`、32 位起始地址） | 无 |
-| `mcus` | 列出所有已注册的多架构内置 MCU 型号（8051 / STM32 / ESP32-C3 / ESP32）与硬件参数 | 无 |
+| `mcus` | 列出或查询内置多架构 MCU 型号（支持 `[ID]`、`--arch`、`--engine`、`--json`） | 无 |
 
 ## 3. diff — 差分测试
 
