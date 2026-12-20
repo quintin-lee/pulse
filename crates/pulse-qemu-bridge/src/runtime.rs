@@ -165,48 +165,50 @@ impl QemuRuntimeManager {
         }
     }
 
-    /// 返回当前 OS/CPU 架构对应的官方 Espressif QEMU 预编译包清单
+    /// 返回当前 OS/CPU 架构对应的官方 Espressif QEMU 预编译包清单（默认 Xtensa）
     pub fn recommended_manifest() -> QemuDownloadManifest {
+        Self::recommended_manifest_for_arch(McuArch::Xtensa)
+    }
+
+    /// 返回指定目标架构在当前 OS/CPU 上的官方 Espressif QEMU 预编译包清单
+    pub fn recommended_manifest_for_arch(arch: McuArch) -> QemuDownloadManifest {
         let os = std::env::consts::OS;
-        let arch = std::env::consts::ARCH;
-        let file = match (os, arch) {
-            ("linux", "x86_64") => {
-                Some("qemu-xtensa-softmmu-esp_develop_9.2.2_20260417-x86_64-linux-gnu.tar.xz")
-            }
-            ("linux", "aarch64") => {
-                Some("qemu-xtensa-softmmu-esp_develop_9.2.2_20260417-aarch64-linux-gnu.tar.xz")
-            }
-            ("macos", "aarch64") => {
-                Some("qemu-xtensa-softmmu-esp_develop_9.2.2_20260417-aarch64-apple-darwin.tar.xz")
-            }
-            ("macos", "x86_64") => {
-                Some("qemu-xtensa-softmmu-esp_develop_9.2.2_20260417-x86_64-apple-darwin.tar.xz")
-            }
-            ("windows", "x86_64") => {
-                Some("qemu-xtensa-softmmu-esp_develop_9.2.2_20260417-x86_64-w64-mingw32.tar.xz")
-            }
+        let cpu = std::env::consts::ARCH;
+        let prefix = match arch {
+            McuArch::Riscv32 => "qemu-riscv32-softmmu",
+            _ => "qemu-xtensa-softmmu",
+        };
+        let suffix = match (os, cpu) {
+            ("linux", "x86_64") => Some("x86_64-linux-gnu.tar.xz"),
+            ("linux", "aarch64") => Some("aarch64-linux-gnu.tar.xz"),
+            ("macos", "aarch64") => Some("aarch64-apple-darwin.tar.xz"),
+            ("macos", "x86_64") => Some("x86_64-apple-darwin.tar.xz"),
+            ("windows", "x86_64") => Some("x86_64-w64-mingw32.tar.xz"),
             _ => None,
         };
         let release_page =
             format!("https://github.com/espressif/qemu/releases/tag/{DEFAULT_QEMU_TAG}");
-        match file {
-            Some(filename) => QemuDownloadManifest {
-                tag: DEFAULT_QEMU_TAG.to_string(),
-                url: format!("{DEFAULT_QEMU_RELEASE_BASE}/{filename}"),
-                sha256: String::new(),
-                filename: filename.to_string(),
-                target_os: os.to_string(),
-                target_arch: arch.to_string(),
-                supported: true,
-                release_page,
-            },
+        match suffix {
+            Some(suf) => {
+                let filename = format!("{prefix}-esp_develop_9.2.2_20260417-{suf}");
+                QemuDownloadManifest {
+                    tag: DEFAULT_QEMU_TAG.to_string(),
+                    url: format!("{DEFAULT_QEMU_RELEASE_BASE}/{filename}"),
+                    sha256: String::new(),
+                    filename,
+                    target_os: os.to_string(),
+                    target_arch: cpu.to_string(),
+                    supported: true,
+                    release_page,
+                }
+            }
             None => QemuDownloadManifest {
                 tag: DEFAULT_QEMU_TAG.to_string(),
                 url: String::new(),
                 sha256: String::new(),
                 filename: String::new(),
                 target_os: os.to_string(),
-                target_arch: arch.to_string(),
+                target_arch: cpu.to_string(),
                 supported: false,
                 release_page,
             },
@@ -311,7 +313,10 @@ impl QemuRuntimeManager {
 
         let found_bin = find_qemu_binary_recursive(&staging).ok_or_else(|| {
             let _ = std::fs::remove_dir_all(&staging);
-            QemuBridgeError::Io("解压完成但未在归档中找到 qemu-system-xtensa 可执行文件".into())
+            QemuBridgeError::Io(
+                "解压完成但未在归档中找到 qemu-system-xtensa 或 qemu-system-riscv32 可执行文件"
+                    .into(),
+            )
         })?;
         let src_bin_dir = found_bin.parent().unwrap_or(&staging).to_path_buf();
         let src_pkg_root = src_bin_dir
@@ -322,18 +327,17 @@ impl QemuRuntimeManager {
             .unwrap_or(&src_bin_dir)
             .to_path_buf();
 
+        // 合并安装而非清空目录，使 qemu-system-xtensa 与 qemu-system-riscv32 可共存
         let dst_bin_dir = runtime_root.join("bin");
-        let _ = std::fs::remove_dir_all(&dst_bin_dir);
         std::fs::create_dir_all(&dst_bin_dir)
             .map_err(|e| QemuBridgeError::Io(format!("创建 QEMU bin 目录失败: {e}")))?;
         copy_dir_contents(&src_bin_dir, &dst_bin_dir)?;
 
-        // 同步复制同级 lib / share / libexec（Espressif QEMU 动态库与 firmware rom）
+        // 同步合并同级 lib / share / libexec（Espressif QEMU 动态库与 firmware rom）
         for sub in ["lib", "libexec", "share"] {
             let s = src_pkg_root.join(sub);
             if s.is_dir() {
                 let d = runtime_root.join(sub);
-                let _ = std::fs::remove_dir_all(&d);
                 std::fs::create_dir_all(&d)
                     .map_err(|e| QemuBridgeError::Io(format!("创建 {sub} 目录失败: {e}")))?;
                 copy_dir_contents(&s, &d)?;

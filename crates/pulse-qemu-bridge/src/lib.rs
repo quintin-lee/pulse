@@ -288,4 +288,177 @@ mod tests {
         );
         assert_eq!(dec.tlvs[2].payload.len(), 16);
     }
+
+    #[test]
+    fn riscv32_manifest_and_esp_machine_selection() {
+        use pulse_core::arch::{ClockMode, McuFeatures, McuProfile, RuntimeEngine};
+        let rv_manifest = QemuRuntimeManager::recommended_manifest_for_arch(McuArch::Riscv32);
+        let xt_manifest = QemuRuntimeManager::recommended_manifest_for_arch(McuArch::Xtensa);
+        assert!(rv_manifest
+            .release_page
+            .starts_with("https://github.com/espressif/qemu/"));
+        if rv_manifest.supported {
+            assert!(rv_manifest.filename.starts_with("qemu-riscv32-softmmu-"));
+            assert!(rv_manifest.url.ends_with(&rv_manifest.filename));
+            assert!(QemuRuntimeManager::validate_download_url(&rv_manifest.url).is_ok());
+        }
+        if xt_manifest.supported {
+            assert!(xt_manifest.filename.starts_with("qemu-xtensa-softmmu-"));
+        }
+
+        const BASE_FEATURES: McuFeatures = McuFeatures {
+            has_timer2: false,
+            has_upper_iram: false,
+            has_auxr: false,
+            has_1t_timers: true,
+            has_wdt: true,
+            has_dual_dptr: false,
+        };
+        let mk = |id: &'static str, arch: McuArch| McuProfile {
+            id,
+            name: id,
+            vendor: "Espressif",
+            arch,
+            runtime_engine: RuntimeEngine::Qemu,
+            family: "ESP32",
+            description: "Test",
+            default_clock_hz: 160_000_000,
+            clock_mode: ClockMode::T1,
+            flash_base: 0x4200_0000,
+            ram_base: 0x3FC8_0000,
+            rom_size: 4 * 1024 * 1024,
+            iram_size: 400 * 1024,
+            xram_size: 0,
+            has_external_bus: false,
+            port_count: 3,
+            pin_count: 22,
+            irq_count: 32,
+            supports_wifi: true,
+            features: BASE_FEATURES,
+            extra_sfrs: &[],
+        };
+        assert_eq!(
+            session::select_esp_machine(&mk("esp32-c3", McuArch::Riscv32)),
+            "esp32c3"
+        );
+        assert_eq!(
+            session::select_esp_machine(&mk("esp32-s3-devkitc", McuArch::Xtensa)),
+            "esp32s3"
+        );
+        assert_eq!(
+            session::select_esp_machine(&mk("esp32-devkitc-v4", McuArch::Xtensa)),
+            "esp32"
+        );
+    }
+
+    #[test]
+    fn extract_and_install_archive_preserves_existing_binary() {
+        let base =
+            std::env::temp_dir().join(format!("pulse-qemu-merge-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let runtime_root = base.join("runtime");
+        let dst_bin = runtime_root.join("bin");
+        std::fs::create_dir_all(&dst_bin).unwrap();
+        std::fs::write(dst_bin.join("qemu-system-xtensa"), b"xtensa-stub").unwrap();
+
+        let src_pkg = base.join("src").join("qemu");
+        std::fs::create_dir_all(src_pkg.join("bin")).unwrap();
+        std::fs::create_dir_all(src_pkg.join("share")).unwrap();
+        std::fs::write(
+            src_pkg.join("bin").join("qemu-system-riscv32"),
+            b"riscv-stub",
+        )
+        .unwrap();
+        std::fs::write(src_pkg.join("share").join("rom.bin"), b"rom").unwrap();
+
+        let archive = base.join("rv.tar");
+        let status = std::process::Command::new("tar")
+            .args(["-cf"])
+            .arg(&archive)
+            .arg("-C")
+            .arg(base.join("src"))
+            .arg("qemu")
+            .status()
+            .expect("tar must be available");
+        assert!(status.success());
+
+        QemuRuntimeManager::extract_and_install_archive(&archive, &runtime_root).unwrap();
+        assert_eq!(
+            std::fs::read(dst_bin.join("qemu-system-xtensa")).unwrap(),
+            b"xtensa-stub"
+        );
+        assert_eq!(
+            std::fs::read(dst_bin.join("qemu-system-riscv32")).unwrap(),
+            b"riscv-stub"
+        );
+        assert_eq!(
+            std::fs::read(runtime_root.join("share").join("rom.bin")).unwrap(),
+            b"rom"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn live_esp32c3_qemu_session_boots_and_shuts_down() {
+        use pulse_core::arch::{ClockMode, McuFeatures, McuProfile, RuntimeEngine};
+        use pulse_core::firmware::FirmwareImage;
+        // 仅在宿主安装支持 esp32c3 的 Espressif qemu-system-riscv32 时运行端到端验证
+        let mgr = QemuRuntimeManager::new(None);
+        let Some(bin) = mgr.find_binary(McuArch::Riscv32) else {
+            return;
+        };
+        let Ok(out) = std::process::Command::new(&bin)
+            .args(["-machine", "help"])
+            .output()
+        else {
+            return;
+        };
+        if !String::from_utf8_lossy(&out.stdout).contains("esp32c3") {
+            return;
+        }
+
+        static TEST_ESP32_C3: McuProfile = McuProfile {
+            id: "esp32-c3",
+            name: "ESP32-C3 Test",
+            vendor: "Espressif",
+            arch: McuArch::Riscv32,
+            runtime_engine: RuntimeEngine::Qemu,
+            family: "ESP32-C3",
+            description: "Live QEMU test",
+            default_clock_hz: 160_000_000,
+            clock_mode: ClockMode::T1,
+            flash_base: 0x4200_0000,
+            ram_base: 0x3FC8_0000,
+            rom_size: 4 * 1024 * 1024,
+            iram_size: 400 * 1024,
+            xram_size: 0,
+            has_external_bus: false,
+            port_count: 3,
+            pin_count: 22,
+            irq_count: 32,
+            supports_wifi: true,
+            features: McuFeatures {
+                has_timer2: false,
+                has_upper_iram: false,
+                has_auxr: false,
+                has_1t_timers: true,
+                has_wdt: true,
+                has_dual_dptr: false,
+            },
+            extra_sfrs: &[],
+        };
+
+        let mut session = QemuSession::new(&TEST_ESP32_C3, None, Some(bin));
+        let flash = vec![0xFFu8; 4 * 1024 * 1024];
+        let loaded = session
+            .load_firmware(FirmwareImage::EspFlashImage(&flash))
+            .expect("ESP32-C3 QEMU session should boot with -machine esp32c3");
+        assert_eq!(loaded, 4 * 1024 * 1024);
+        assert_eq!(session.last_status(), 3); // Halted at -S reset point
+        let frame = session.take_frame_v2();
+        let dec = decode_wire_v2(&frame).unwrap();
+        assert_eq!(dec.header.arch_id, McuArch::Riscv32.arch_id());
+        drop(session);
+    }
 }

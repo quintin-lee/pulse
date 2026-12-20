@@ -29,6 +29,16 @@ const ESP32_GPIO_OUT_REG: u32 = 0x3FF4_4004;
 const ESP32_GPIO_ENABLE_REG: u32 = 0x3FF4_4020;
 const ESP32_GPIO_IN_REG: u32 = 0x3FF4_403C;
 
+pub(crate) fn select_esp_machine(profile: &McuProfile) -> &'static str {
+    if profile.arch == McuArch::Riscv32 || profile.id.contains("c3") {
+        "esp32c3"
+    } else if profile.id.contains("s3") {
+        "esp32s3"
+    } else {
+        "esp32"
+    }
+}
+
 struct QemuProcess {
     child: Child,
     qmp: QmpClient,
@@ -224,11 +234,7 @@ impl QemuSession {
         let uart0_port = alloc_ephemeral_port()?;
         let uart1_port = alloc_ephemeral_port()?;
 
-        let machine = if self.profile.id.contains("s3") {
-            "esp32s3"
-        } else {
-            "esp32"
-        };
+        let machine = select_esp_machine(self.profile);
 
         let mut nic_arg =
             "user,model=open_eth,id=net0,net=10.0.2.0/24,dhcpstart=10.0.2.15".to_string();
