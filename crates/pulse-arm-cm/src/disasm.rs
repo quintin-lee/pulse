@@ -282,6 +282,37 @@ pub fn disasm_thumb_at<F: Fn(u32) -> u16>(addr: u32, read16: &F) -> DisasmRow {
                 target,
             };
         }
+        // 32-bit Extend / Extend-and-Add (SXTH.W / UXTH.W / SXTB16 / UXTB16 / SXTB.W / UXTB.W and *TA*)
+        if (hw1 & 0xFF80) == 0xFA00 && (hw2 & 0xF0C0) == 0xF080 {
+            let op = ((hw1 >> 4) & 0x07) as usize;
+            if op <= 5 {
+                let rn = (hw1 & 0x0F) as usize;
+                let rd = ((hw2 >> 8) & 0x0F) as usize;
+                let rot = (((hw2 >> 4) & 0x03) as u32) << 3;
+                let rm = (hw2 & 0x0F) as usize;
+                let mnem = if rn == 15 {
+                    ["SXTH.W", "UXTH.W", "SXTB16", "UXTB16", "SXTB.W", "UXTB.W"][op]
+                } else {
+                    ["SXTAH", "UXTAH", "SXTAB16", "UXTAB16", "SXTAB", "UXTAB"][op]
+                };
+                let mut operands = if rn == 15 {
+                    format!("{}, {}", REG_NAMES[rd], REG_NAMES[rm])
+                } else {
+                    format!("{}, {}, {}", REG_NAMES[rd], REG_NAMES[rn], REG_NAMES[rm])
+                };
+                if rot != 0 {
+                    operands.push_str(&format!(", ROR #{rot}"));
+                }
+                return DisasmRow {
+                    addr,
+                    len: 4,
+                    bytes,
+                    mnemonic: mnem,
+                    operands,
+                    target: None,
+                };
+            }
+        }
         // PUSH.W / POP.W
         if hw1 == 0xE92D || hw1 == 0xE8BD {
             let mnem = if hw1 == 0xE92D { "PUSH.W" } else { "POP.W" };

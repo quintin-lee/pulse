@@ -1165,6 +1165,79 @@ fn exec_thumb32(mcu: &mut ArmCmMcu, pc: u32, hw1: u16, hw2: u16) -> u8 {
         return 2;
     }
 
+    // 32-bit Extend / Extend-and-Add (SXTH.W / UXTH.W / SXTB16 / UXTB16 / SXTB.W / UXTB.W and *TA* variants)
+    // Encoding: 1111 1010 0 op[2:0] Rn | 1111 Rd 10 rot[1:0] Rm (op = 0..=5)
+    if (hw1 & 0xFF80) == 0xFA00 && (hw2 & 0xF0C0) == 0xF080 {
+        let op = (hw1 >> 4) & 0x07;
+        if op <= 5 {
+            let rn = (hw1 & 0x0F) as usize;
+            let rd = ((hw2 >> 8) & 0x0F) as usize;
+            let rot = (((hw2 >> 4) & 0x03) as u32) << 3;
+            let rm = (hw2 & 0x0F) as usize;
+            let rotated = mcu.regs.reg(rm).rotate_right(rot);
+            let res = match op {
+                0 => {
+                    let ext = rotated as u16 as i16 as i32 as u32;
+                    if rn == 15 {
+                        ext
+                    } else {
+                        mcu.regs.reg(rn).wrapping_add(ext)
+                    }
+                }
+                1 => {
+                    let ext = rotated & 0xFFFF;
+                    if rn == 15 {
+                        ext
+                    } else {
+                        mcu.regs.reg(rn).wrapping_add(ext)
+                    }
+                }
+                2 => {
+                    let lo = (rotated as u8 as i8 as i16) as u16;
+                    let hi = ((rotated >> 16) as u8 as i8 as i16) as u16;
+                    if rn == 15 {
+                        (lo as u32) | ((hi as u32) << 16)
+                    } else {
+                        let base = mcu.regs.reg(rn);
+                        let rlo = (base as u16).wrapping_add(lo);
+                        let rhi = ((base >> 16) as u16).wrapping_add(hi);
+                        (rlo as u32) | ((rhi as u32) << 16)
+                    }
+                }
+                3 => {
+                    let lo = (rotated & 0xFF) as u16;
+                    let hi = ((rotated >> 16) & 0xFF) as u16;
+                    if rn == 15 {
+                        (lo as u32) | ((hi as u32) << 16)
+                    } else {
+                        let base = mcu.regs.reg(rn);
+                        let rlo = (base as u16).wrapping_add(lo);
+                        let rhi = ((base >> 16) as u16).wrapping_add(hi);
+                        (rlo as u32) | ((rhi as u32) << 16)
+                    }
+                }
+                4 => {
+                    let ext = rotated as u8 as i8 as i32 as u32;
+                    if rn == 15 {
+                        ext
+                    } else {
+                        mcu.regs.reg(rn).wrapping_add(ext)
+                    }
+                }
+                _ => {
+                    let ext = rotated & 0xFF;
+                    if rn == 15 {
+                        ext
+                    } else {
+                        mcu.regs.reg(rn).wrapping_add(ext)
+                    }
+                }
+            };
+            mcu.regs.set_reg(rd, res);
+            return 1;
+        }
+    }
+
     // CLZ / RBIT
     if (hw1 & 0xFFF0) == 0xFAB0 && (hw2 & 0xF0F0) == 0xF080 {
         let rd = ((hw2 >> 8) & 0x0F) as usize;

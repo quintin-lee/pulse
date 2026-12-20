@@ -988,4 +988,70 @@ mod tests {
         assert_eq!(r4.operands, "R7, R8, [PC, #8]");
         assert_eq!(r4.target, Some(0x0800_011C));
     }
+
+    #[test]
+    fn cortex_m3_thumb2_extend_instructions_and_disasm() {
+        fn push_t32(code: &mut Vec<u8>, hw1: u16, hw2: u16) {
+            code.extend_from_slice(&hw1.to_le_bytes());
+            code.extend_from_slice(&hw2.to_le_bytes());
+        }
+
+        let mut code = Vec::new();
+        // 0x00: UXTB.W R0, R12   (actual firmware encoding: fa5f f08c)
+        push_t32(&mut code, 0xFA5F, 0xF08C);
+        // 0x04: UXTB.W R10, R4   (actual firmware encoding: fa5f fa84)
+        push_t32(&mut code, 0xFA5F, 0xFA84);
+        // 0x08: SXTB.W R1, R4, ROR #8
+        push_t32(&mut code, 0xFA4F, 0xF194);
+        // 0x0C: SXTH.W R2, R4
+        push_t32(&mut code, 0xFA0F, 0xF284);
+        // 0x10: UXTH.W R3, R4, ROR #16
+        push_t32(&mut code, 0xFA1F, 0xF3A4);
+        // 0x14: UXTAB  R5, R6, R4
+        push_t32(&mut code, 0xFA56, 0xF584);
+        // 0x18: SXTB16 R7, R4
+        push_t32(&mut code, 0xFA2F, 0xF784);
+        // 0x1C: B .
+        code.extend_from_slice(&0xE7FEu16.to_le_bytes());
+
+        let image = make_image(0x0800_0100, 0x0800_0100, 0x0800_0100, 0x0800_0100, &code);
+        let mut mcu = ArmCmMcu::with_profile(&PROFILE_STM32F103C8T6);
+        mcu.load_firmware(FirmwareImage::RawBin {
+            data: &image,
+            base_addr: 0x0800_0000,
+        })
+        .unwrap();
+        mcu.regs.set_reg(12, 0x1234_56AB);
+        mcu.regs.set_reg(4, 0x8002_FFFE);
+        mcu.regs.set_reg(6, 0x0000_0100);
+
+        for _ in 0..7 {
+            mcu.step();
+        }
+
+        assert_eq!(mcu.regs.reg(0), 0x0000_00AB);
+        assert_eq!(mcu.regs.reg(10), 0x0000_00FE);
+        assert_eq!(mcu.regs.reg(1), 0xFFFF_FFFF); // (0x8002_FFFE >> 8) & 0xFF = 0xFF -> -1
+        assert_eq!(mcu.regs.reg(2), 0xFFFF_FFFE); // -2
+        assert_eq!(mcu.regs.reg(3), 0x0000_8002);
+        assert_eq!(mcu.regs.reg(5), 0x0000_01FE);
+        assert_eq!(mcu.regs.reg(7), 0x0002_FFFE); // hi=0x02->0x0002, lo=0xFE->0xFFFE
+
+        let read16 = |a: u32| {
+            let b = mcu.read_memory(0, a, 2);
+            u16::from_le_bytes([b[0], b[1]])
+        };
+        let r0 = crate::disasm::disasm_thumb_at(0x0800_0100, &read16);
+        let r1 = crate::disasm::disasm_thumb_at(0x0800_0104, &read16);
+        let r2 = crate::disasm::disasm_thumb_at(0x0800_0108, &read16);
+        let r5 = crate::disasm::disasm_thumb_at(0x0800_0114, &read16);
+        assert_eq!(r0.mnemonic, "UXTB.W");
+        assert_eq!(r0.operands, "R0, R12");
+        assert_eq!(r1.mnemonic, "UXTB.W");
+        assert_eq!(r1.operands, "R10, R4");
+        assert_eq!(r2.mnemonic, "SXTB.W");
+        assert_eq!(r2.operands, "R1, R4, ROR #8");
+        assert_eq!(r5.mnemonic, "UXTAB");
+        assert_eq!(r5.operands, "R5, R6, R4");
+    }
 }
