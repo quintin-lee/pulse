@@ -279,4 +279,36 @@ export const ESP32C3_GROUPS: readonly SvdPeripheralGroup[] = [
       },
     ],
   },
+  {
+    id: "gdma_ch0",
+    name: "GDMA (Ch0 TX)",
+    baseAddr: 0x6003_f000,
+    registers: [
+      {
+        name: "INT_RAW_CH0",
+        addr: 0x6003_f000,
+        desc: "通道 0 原始中断状态",
+        fields: [
+          { name: "OUT_DONE", lsb: 2, width: 1, desc: "单描述符发送完成" },
+          { name: "OUT_EOF", lsb: 3, width: 1, desc: "EOF 描述符完成" },
+          { name: "OUT_TOTAL_EOF", lsb: 8, width: 1, desc: "链表全部发送完成" },
+        ],
+      },
+      {
+        name: "OUT_LINK_CH0",
+        addr: 0x6003_f080,
+        desc: "TX 描述符链表地址与启动",
+        fields: [
+          { name: "OUTLINK_ADDR", lsb: 0, width: 20, desc: "SRAM 描述符低 20 位地址" },
+          { name: "OUTLINK_START", lsb: 29, width: 1, desc: "启动 DMA 链表传输" },
+        ],
+      },
+      {
+        name: "OUT_PERI_SEL_CH0",
+        addr: 0x6003_f0a0,
+        desc: "TX 外设路由选择",
+        fields: [{ name: "PERI_OUT_SEL", lsb: 0, width: 6, desc: "0=GPSPI2" }],
+      },
+    ],
+  },
 ];

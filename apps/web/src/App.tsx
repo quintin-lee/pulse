@@ -365,6 +365,7 @@ export default function App() {
             onBackToPc={() => dbg.setJumpAddrBoth(null)}
             onStepInstruction={() => handleStep(false)}
             onJumpToSource={dbg.handleJumpToSource}
+            onTriggerPause={handlePause}
           />
         </section>
 

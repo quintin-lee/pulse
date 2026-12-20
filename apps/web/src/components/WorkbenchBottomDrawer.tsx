@@ -37,6 +37,7 @@ interface Props {
   onBackToPc: () => void;
   onStepInstruction: () => void;
   onJumpToSource: (file: string, line: number) => void;
+  onTriggerPause?: () => void;
 }
 
 export default function WorkbenchBottomDrawer({
@@ -68,6 +69,7 @@ export default function WorkbenchBottomDrawer({
   onBackToPc,
   onStepInstruction,
   onJumpToSource,
+  onTriggerPause,
 }: Props) {
   return (
     <div
@@ -215,6 +217,7 @@ export default function WorkbenchBottomDrawer({
               cyclesPerMachine={cyclesPerMachine}
               boardConfig={activeBoardConfig}
               mcuProfile={mcuProfile}
+              onTriggerPause={onTriggerPause}
             />
           )}
           {activeBottomTab === "build" &&

@@ -91,6 +91,7 @@ interface Props {
   cyclesPerMachine: number;
   boardConfig: BoardConfig | null;
   mcuProfile: McuProfileInfo | null;
+  onTriggerPause?: () => void;
 }
 
 export default function LogicAnalyzerDrawer({
@@ -100,6 +101,7 @@ export default function LogicAnalyzerDrawer({
   cyclesPerMachine,
   boardConfig,
   mcuProfile,
+  onTriggerPause,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -128,6 +130,18 @@ export default function LogicAnalyzerDrawer({
   const [localTick, setLocalTick] = useState(0);
   const [protoMode, setProtoMode] = useState<"none" | "uart" | "i2c" | "spi">("none");
   const [uartBaud, setUartBaud] = useState(115200);
+  const [protoFilter, setProtoFilter] = useState("");
+  const [stopOnTrigger, setStopOnTrigger] = useState(true);
+  const prevTriggerCycleRef = useRef<number | null>(capture.triggerCycle);
+
+  useEffect(() => {
+    const prev = prevTriggerCycleRef.current;
+    const cur = capture.triggerCycle;
+    prevTriggerCycleRef.current = cur;
+    if (stopOnTrigger && prev === null && cur !== null) {
+      onTriggerPause?.();
+    }
+  }, [revision, localTick, capture.triggerCycle, stopOnTrigger, onTriggerPause]);
 
   const panRef = useRef<{ startX: number; startOffset: number; moved: boolean } | null>(null);
 
@@ -360,6 +374,25 @@ export default function LogicAnalyzerDrawer({
         >
           单次触发
         </button>
+
+        <label
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 4,
+            color: "var(--text-secondary)",
+            cursor: "pointer",
+            userSelect: "none",
+          }}
+          title="单次触发命中后自动暂停仿真"
+        >
+          <input
+            type="checkbox"
+            checked={stopOnTrigger}
+            onChange={(e) => setStopOnTrigger((e.target as HTMLInputElement).checked)}
+          />
+          <span>触发暂停</span>
+        </label>
 
         <span style={{ color: "var(--border-strong)" }}>|</span>
 
@@ -601,12 +634,42 @@ export default function LogicAnalyzerDrawer({
           <span style={{ color: "var(--text-muted)", flexShrink: 0 }}>
             {protoMode.toUpperCase()} ({decodedItems.length}):
           </span>
-          {decodedItems.length === 0 ? (
-            <span style={{ color: "var(--text-muted)" }}>
-              当前时间窗口未检测到有效 {protoMode.toUpperCase()} 帧
-            </span>
-          ) : (
-            decodedItems.map((item, idx) => (
+          <input
+            type="text"
+            value={protoFilter}
+            onInput={(e) => setProtoFilter((e.target as HTMLInputElement).value)}
+            placeholder="过滤帧 (如 0x15)"
+            style={{
+              width: 112,
+              flexShrink: 0,
+              padding: "1px 6px",
+              borderRadius: 4,
+              border: "1px solid var(--border-subtle)",
+              background: "var(--bg-elevated)",
+              color: "var(--text-primary)",
+              fontSize: 10,
+              fontFamily: "var(--font-mono)",
+            }}
+          />
+          {(() => {
+            const q = protoFilter.trim().toLowerCase();
+            const filtered = q
+              ? decodedItems.filter(
+                  (it) =>
+                    it.label.toLowerCase().includes(q) ||
+                    it.detail.toLowerCase().includes(q),
+                )
+              : decodedItems;
+            if (filtered.length === 0) {
+              return (
+                <span style={{ color: "var(--text-muted)" }}>
+                  {decodedItems.length === 0
+                    ? `当前时间窗口未检测到有效 ${protoMode.toUpperCase()} 帧`
+                    : `无匹配 "${protoFilter}" 的帧`}
+                </span>
+              );
+            }
+            return filtered.map((item, idx) => (
               <button
                 key={`${item.startCycle}-${idx}`}
                 type="button"
@@ -626,8 +689,8 @@ export default function LogicAnalyzerDrawer({
                 {item.label}
                 {item.detail === "NACK" ? " NACK" : ""}
               </button>
-            ))
-          )}
+            ));
+          })()}
         </div>
       )}
     </div>

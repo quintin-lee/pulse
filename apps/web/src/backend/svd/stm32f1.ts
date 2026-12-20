@@ -114,4 +114,76 @@ export const STM32F1_GROUPS: readonly SvdPeripheralGroup[] = [
   STM32_SHARED_GROUPS[4], // SysTick
   STM32_SHARED_GROUPS[5], // DMA1
   STM32_SHARED_GROUPS[6], // IWDG
+  {
+    id: "spi2_f1",
+    name: "SPI2",
+    baseAddr: 0x4000_3800,
+    registers: [
+      {
+        name: "CR1",
+        addr: 0x4000_3800,
+        desc: "控制寄存器 1",
+        fields: [
+          { name: "CPHA", lsb: 0, width: 1, desc: "时钟相位" },
+          { name: "CPOL", lsb: 1, width: 1, desc: "时钟极性" },
+          { name: "MSTR", lsb: 2, width: 1, desc: "主模式选择" },
+          { name: "SPE", lsb: 6, width: 1, desc: "SPI 使能" },
+          { name: "DFF", lsb: 11, width: 1, desc: "16 位数据帧格式" },
+        ],
+      },
+      {
+        name: "SR",
+        addr: 0x4000_3808,
+        desc: "状态寄存器",
+        fields: [
+          { name: "RXNE", lsb: 0, width: 1, desc: "接收缓冲非空" },
+          { name: "TXE", lsb: 1, width: 1, desc: "发送缓冲空" },
+          { name: "BSY", lsb: 7, width: 1, desc: "总线忙" },
+        ],
+      },
+      {
+        name: "DR",
+        addr: 0x4000_380c,
+        desc: "数据寄存器",
+        fields: [{ name: "DR", lsb: 0, width: 16, desc: "收发数据" }],
+      },
+    ],
+  },
+  {
+    id: "tim4_f1",
+    name: "TIM4",
+    baseAddr: 0x4000_0800,
+    registers: [
+      {
+        name: "CR1",
+        addr: 0x4000_0800,
+        desc: "控制寄存器 1",
+        fields: [{ name: "CEN", lsb: 0, width: 1, desc: "计数器使能" }],
+      },
+      {
+        name: "SR",
+        addr: 0x4000_0810,
+        desc: "状态寄存器",
+        fields: [{ name: "UIF", lsb: 0, width: 1, desc: "更新中断标志" }],
+      },
+      {
+        name: "CNT",
+        addr: 0x4000_0824,
+        desc: "计数器值",
+        fields: [{ name: "CNT", lsb: 0, width: 16, desc: "当前计数值" }],
+      },
+      {
+        name: "PSC",
+        addr: 0x4000_0828,
+        desc: "预分频器",
+        fields: [{ name: "PSC", lsb: 0, width: 16, desc: "分频系数 - 1" }],
+      },
+      {
+        name: "ARR",
+        addr: 0x4000_082c,
+        desc: "自动重载值",
+        fields: [{ name: "ARR", lsb: 0, width: 16, desc: "重装载周期" }],
+      },
+    ],
+  },
 ];
