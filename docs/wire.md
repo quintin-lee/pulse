@@ -1,8 +1,8 @@
 # Pulse51 二进制帧协议 (Wire Protocol)
 
-Pulse51 使用 **零 JSON** 的二进制帧协议在仿真器后端与 WASM / Tauri 前端之间传输状态。每帧由 **固定 404 字节 CPU 状态快照** + **可变长度事件流（每条 8 字节）** 组成，WASM 可通过 `Transferable ArrayBuffer` 零拷贝传输。
+Pulse51 使用 **零 JSON** 的二进制帧协议在仿真器后端与 WASM / Tauri 前端之间传输状态。8051 内核沿用兼容的 **Wire v1**（404 字节快照 + 8 字节事件流）；32 位多架构内核与 QEMU 会话采用自描述的 **Wire v2（`"P2"`）**（32 字节公共头 + TLV 可变段 + 12 字节 `EventV2` 流），WASM 可通过 `Transferable ArrayBuffer` 零拷贝传输。
 
-## 1. 帧总览
+## 1. Wire v1 帧总览（8051）
 
 ```
 帧 = [404B 状态快照] + [8N B 事件流]
@@ -13,7 +13,7 @@ Pulse51 使用 **零 JSON** 的二进制帧协议在仿真器后端与 WASM / Ta
 | 状态快照 | [0 .. 404) | 404 B | 固定长度 CPU 状态快照，小端序 |
 | 事件流 | [404 .. 404+8N) | 8×N B | N 条事件，每条 8 字节 |
 
-常量：`SNAPSHOT_BYTES = 404`，`MAX_FRAME_EVENTS = 4096`。
+常量：`SNAPSHOT_BYTES = 404`（`crates/pulse-mcs51/src/wire.rs`），`MAX_FRAME_EVENTS = 4096`（`crates/pulse-core/src/events.rs`）。
 
 ## 2. 状态快照布局 (404 字节，小端序)
 
@@ -66,14 +66,19 @@ Pulse51 使用 **零 JSON** 的二进制帧协议在仿真器后端与 WASM / Ta
 | [6] | value | u8 | 事件值 (引脚电平 / UART 字节) |
 | [7] | pad | u8 | 填充，固定为 0 |
 
-### EventKind 枚举 (与 Rust 端 `events.rs` 保持一致)
+### EventKind 枚举（与 Rust 端 `crates/pulse-core/src/events.rs` 保持一致）
 
-| 值 | 名称 | 说明 |
-|----|------|------|
-| 0 | `None` | 空 / 填充 |
-| 1 | `PinChange` | 引脚电平变化 (端口写导致 `read_pin()` 变化) |
-| 2 | `UartTx` | UART 发送完成 (字节发出) |
-| 3 | `BreakpointHit` | 命中断点 |
+| 值 | 名称 | 说明 | Wire v1 | Wire v2 |
+|----|------|------|---------|---------|
+| 0 | `None` | 空 / 填充 | ✓ | ✓ |
+| 1 | `PinChange` | 引脚电平变化 | ✓ | ✓ |
+| 2 | `UartTx` | UART 发送字节 | ✓ | ✓ |
+| 3 | `BreakpointHit` | 命中断点 | ✓ | ✓ |
+| 4 | `I2cTx` | I2C 发送事务（如 SSD1306） | — | ✓ |
+| 5 | `SpiXfer` | SPI 传输事件 | — | ✓ |
+| 6 | `PwmDuty` | PWM 占空比事件（WS2812/TIM/LEDC） | — | ✓ |
+| 7 | `WifiEvent` | 虚拟 Wi-Fi 状态/网络事件 | — | ✓ |
+| 8 | `Fault` | 硬件异常或 QEMU 故障 | — | ✓ |
 
 前端 TypeScript 端保持一致的枚举定义（见 `apps/web/src/backend/protocol.ts`）。
 
@@ -90,11 +95,12 @@ Pulse51 使用 **零 JSON** 的二进制帧协议在仿真器后端与 WASM / Ta
 5. 写入完整 `iram[256]` 和 `sfr[128]`。
 6. 遍历事件环形缓冲区，每条写入 8 字节：`cycle_offset`(LE) + `kind` + `port` + `value` + `0`。
 
-WASM 绑定（`pulse51-wasm/src/lib.rs`）：
+WASM 绑定（`crates/pulse51-wasm/src/lib.rs`）：
 
-- `take_snapshot()` → 返回 `frame[..404]`。
-- `take_events()` → 返回 `frame[404..]`。
-- Worker 通过 `postMessage(..., [snapshot.buffer, events.buffer])` 传输 `ArrayBuffer`，实现零拷贝。
+- `take_frame()` → 按当前激活内核返回 Wire v1（8051）或 Wire v2（32 位架构）合并帧。
+- `take_frame_v2()` → 显式按 Wire v2 格式返回当前帧。
+- `take_snapshot()` / `take_events()` → 8051 兼容分片接口（分别返回 `frame[..404]` 与 `frame[404..]`）。
+- Worker 通过 `postMessage(..., [buf.buffer])` 传输 `ArrayBuffer`，实现零拷贝。
 
 ### 4.2 TypeScript 端 (`protocol.ts`)
 
@@ -151,19 +157,20 @@ Tauri 后端通过 Tauri `invoke` 返回 `ArrayBuffer`，WASM 后端通过 Web W
 
 ## 8. Wire v2 多架构扩展协议（`"P2"`）
 
-32 位架构（STM32 ARM Cortex-M、ESP32-C3 RV32IMC、ESP32/S3 QEMU Xtensa）采用 **Wire v2** 自描述帧格式，8051 仍保留 404B Wire v1 以保证向后兼容；前端 [protocol.ts](../apps/web/src/backend/protocol.ts) 通过检查前 2 字节是否为 `0x50, 0x32`（`"P2"`）自动分流。
+32 位架构（STM32 ARM Cortex-M、ESP32-C3 RV32IMC、ESP32/S3/C3 QEMU）采用 **Wire v2** 自描述帧格式，8051 仍保留 404B Wire v1 以保证向后兼容（亦可通过 `take_frame_v2()` 输出 Wire v2）；前端 [protocol.ts](../apps/web/src/backend/protocol.ts) 通过检查前 2 字节是否为 `0x50, 0x32`（`"P2"`）自动分流。
 
-### 8.1 32B 公共头与 TLV 分段
+### 8.1 32B 公共头、TLV 分段与 12B 事件流
 
 ```
 Wire v2 帧 = [32B 公共头] + [TLV 段 × tlv_count] + [12B EventV2 × event_count]
 ```
 
+- **常量（`crates/pulse-core/src/wire.rs` & `events.rs`）**：`WIRE_V2_MAGIC = "P2"`、`WIRE_V2_VERSION = 2`、`WIRE_V2_HEADER_BYTES = 32`、`EVENT_V2_BYTES = 12`、`MAX_FRAME_EVENTS_V2 = 8192`。
 - **公共头**：`[0..2]="P2"`, `[2]=version(2)`, `[3]=arch_id` (`1=Mcs51, 2=ArmCortexM, 3=Riscv32, 4=Xtensa`), `[4..8]=pc: u32`, `[8..16]=total_cycles: u64`, `[16]=run_status`, `[17]=irq_active_mask`, `[18..20]=tlv_count: u16`, `[20..24]=events_offset: u32`, `[24..28]=event_count: u32`, `[28..32]=flags: u32`。
 - **TLV 项**：`[0]=type`, `[1]=reserved(0)`, `[2..4]=len: u16 LE`, `[4..4+len]=payload`。
   - `0x01 CoreRegsMcs51` (392B)
-  - `0x02 CoreRegsArmCm` (80B: `R0-R15, xPSR, MSP, PSP, PRIMASK`)
-  - `0x03 CoreRegsRiscv32` (144B: `x0-x31, pc, mstatus, mcause, mepc`)
+  - `0x02 CoreRegsArmCm` (80B: `R0-R15, xPSR, MSP, PSP, PRIMASK`；注：Cortex-M4F 的 `S0..S31`/`FPSCR` 暂仅在内核保存，尚未追加进 Wire v2 TLV)
+  - `0x03 CoreRegsRiscv32` (144B: `x0-x31, pc, mstatus, mcause, mepc`，自研核与 QEMU `esp32c3` 共用)
   - `0x04 CoreRegsXtensa` (76B: `a0-a15, pc, ps, sar`)
   - `0x10 GpioSnapshot` (`pin_count: u16`, `levels`, `dirs`)
   - `0x20 NetStatus` (16B: `connected, link_up, ip[4], rx_packets, tx_packets`)

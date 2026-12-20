@@ -4,7 +4,23 @@
 
 ## [Unreleased]
 
-### 功能
+### 功能（多架构、外设与调试平台）
+- **multi-arch**: 拆分 `pulse-core` / `pulse-mcs51` / `pulse-arm-cm` / `pulse-riscv` / `pulse-debug` / `pulse-qemu-bridge` 工作空间，内置 20 款 MCU 型号（14 款 MCS-51 含 8 款新增 STC 型号、3 款 STM32、ESP32-C3 与 QEMU 托管 ESP32/ESP32-S3），升级 `McuCore`/`SimSession` 与 **Wire v2 (`"P2"`)** 自描述二进制协议
+- **arm-cm**: 实现 Cortex-M0 (`stm32f030`)、Cortex-M3 (`stm32f103c8t6`) 与 Cortex-M4F (`stm32f407zet6`，512KB Flash / 128KB SRAM / 64KB CCM RAM / GPIOA–I / `BASEPRI` / FPv4-SP 单精度 FPU + `FPCCR.LSPACT` 惰性压栈与 `FPDSCR` 传播），支持 EXTI/ADC1/SPI1/DMA1/IWDG/I2C1 与 Thumb-2 移位/扩展/双字访存/位域指令与反汇编
+- **riscv**: 实现 ESP32-C3 RV32IMC、INTC、SYSTIMER、TIMG0、GPIO Matrix、UART0、USB-Serial-JTAG、I2C0、SPI2 (`GPSPI2`)、LEDC PWM 与 ADC，并共享 32 位 I2C 从机总线（`AT24C02` / `LM75`）与数据观察点
+- **debug**: 新增 ELF32 与 DWARF v2–v5（`.debug_line` / `.debug_info` / `.debug_abbrev` / `.debug_line_str` / `.debug_str`）解析、多架构 Call Stack 回溯与 SDCC/DWARF 局部变量实时查看、桌面端本地 GDB RSP Server（支持 Z2–Z4 观察点）及 32 位 SVD 外设位域无副作用面板
+- **qemu-bridge & desktop**: 集成 Espressif QEMU（Xtensa LX6/LX7 与 RISC-V32）、OpenETH + SLiRP NAT 与 `pulse_wifi_shim` 虚拟 Wi-Fi 控制，新增按架构探测与 SHA-256 校验的应用内下载引导（含进度/取消）、`sdcc`/`arm-none-eabi-gcc`（含 F4 硬浮点标志）/`riscv32-*-gcc` 在线编译，以及 Tauri v2 安装包 `bundle` 配置与应用图标
+- **web/examples**: 新增基于 Three.js 按需懒加载的 3D 开发板视图、支持全部 20 类外设的可视化板卡编辑器（含 `oled-ssd1306`/`ws2812-strip`/`adc-pot`）、14 套预设板卡、按架构提示 QEMU 状态的芯片选择弹窗、23 个按需懒加载示例固件（含 `uCos/8051` 与 `stm32f407-explorer-demo`）以及独立 `examples/stm32f407/` 裸机工程
+- **cli**: `pulse51-cli` 支持多架构 `.elf`/`.bin`/`.ihx`/`.c` 无头 `run`、`disasm`（含 ELF 函数标签与源码行注释）及 `mcus`（支持 `--arch`/`--engine`/`--json` 与详情视图）
+
+### 修复
+- **arm-cm / riscv / debug / web**: 修复 `WFI` 在被屏蔽挂起中断上的唤醒、32 位 `Watch` 空间分类与总线读、SDCC 寄存器局部变量去重、`uart_echo_keypad` / `ucos8051` 串口 IRQ 风暴与 LCD DDRAM 寻址、`pulse51-cli` 管道退出 `BrokenPipe`，以及 QEMU Xtensa/RISC-V GDB 寄存器包布局
+
+### 性能与工程化
+- **web**: 示例固件切换为 `import.meta.glob` 按需懒加载，Three.js 拆分为独立异步 chunk，降低首屏体积
+- **scripts**: 重写 `scripts/run.sh` 并新增 `scripts/{verify,lint,wasm}.sh`，默认低噪声静默摘要输出、快速失败与改动范围智能回归，显著降低 Agent 编码 token 消耗
+
+### 功能（早先 8051 源码调试与前端闭环）
 - **desktop**: C 源码视图（语法高亮、当前行高亮与自动滚动、多文件标签）、点击槽位设置源码断点、步入/步过/跳出（F11 / F10 / Shift+F11）、Ctrl+B 重新编译（源码断点按行号重新映射）、sdcc 编译日志面板
 - **desktop**: 新增 `sim_debug_info` 命令；`sim_compile_and_load_c` 返回 sdcc 日志并规范化源路径；源码单步上限提高到 200 万条指令
 - **core**: `DebugMap` 新增 `files` / `line_addrs` / `is_empty`
@@ -78,6 +94,6 @@
 ### 功能
 - 初始化 `pulse51-core` crate 骨架
 
-[Unreleased]: https://github.com/quintin-lee/pulse51/compare/v0.1.0...HEAD
-[v0.1.0]: https://github.com/quintin-lee/pulse51/releases/tag/v0.1.0
-[v0.0.1]: https://github.com/quintin-lee/pulse51/releases/tag/v0.0.1
+[Unreleased]: https://github.com/quintin-lee/pulse/compare/v0.1.0...HEAD
+[v0.1.0]: https://github.com/quintin-lee/pulse/releases/tag/v0.1.0
+[v0.0.1]: https://github.com/quintin-lee/pulse/releases/tag/v0.0.1

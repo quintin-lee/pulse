@@ -1,6 +1,6 @@
 # Pulse51 CLI 工具
 
-`pulse51-cli` 是 Pulse51 的命令行工具集，提供差分测试、无头运行与反汇编三大子命令。
+`pulse51-cli` 是 Pulse51 的命令行工具集，提供差分测试、多架构无头运行、多架构反汇编与内置型号查询四大子命令（管道下游提前关闭时如 `| head` 会自动识别 `BrokenPipe` 并以退出码 `0` 优雅退出）。
 
 ## 1. 安装依赖
 
@@ -40,7 +40,7 @@ cargo run -p pulse51-cli -- diff <firmware.c | firmware.ihx> [max_steps]
 ### 示例
 
 ```bash
-# 对 C 源码做差分测试（自动 sdcc 编译）
+# 对 C 源码做差分测试（自动 sdcc 编译；或直接运行 ./scripts/diff-test.sh tests/firmware/alu_stress.c 5000）
 cargo run -p pulse51-cli -- diff tests/firmware/alu_stress.c 5000
 
 # 对已编译的 .ihx 做差分测试
@@ -98,6 +98,9 @@ cargo run -p pulse51-cli -- run /tmp/uart_test.ihx --max-cycles 500000 --uart-rx
 # 运行 STM32F030 示例固件
 cargo run -p pulse51-cli -- run examples/firmware/stm32f030_blink_uart.bin --mcu stm32f030 --max-cycles 200000
 
+# 运行 STM32F407ZET6 示例固件
+cargo run -p pulse51-cli -- run examples/firmware/stm32f407_explorer_demo.bin --mcu stm32f407zet6 --max-cycles 20000
+
 # 运行 ESP32-C3 示例固件
 cargo run -p pulse51-cli -- run examples/firmware/esp32c3_oled_rgb_adc.bin --mcu esp32-c3 --max-cycles 200000
 ```
@@ -144,7 +147,10 @@ cargo run -p pulse51-cli -- disasm /tmp/alu_test.ihx 0000 32
 # 反汇编 STM32F103 Thumb/Thumb-2 固件
 cargo run -p pulse51-cli -- disasm examples/firmware/stm32f103_bluepill_oled_pwm.bin 08000008 16 --mcu stm32f103c8t6
 
-# 从默认入口 PC 反汇编 ESP32-C3 RV32IMC 固件
+# 反汇编 STM32F407 Cortex-M4F 固件（含 FPv4-SP 与 Thumb-2）
+cargo run -p pulse51-cli -- disasm examples/firmware/stm32f407_explorer_demo.bin 08000008 24 --mcu stm32f407zet6
+
+# 从默认入口 PC 反汇编 ESP32-C3 RV32IMC 固件（加载 .elf 时自动标注 <func>: 标签与 ; file:line 源码注释）
 cargo run -p pulse51-cli -- disasm examples/firmware/esp32c3_oled_rgb_adc.bin --mcu esp32-c3
 ```
 
@@ -159,7 +165,31 @@ ADDR    BYTES         MNEMONIC    OPERANDS          TARGET
 Instruction at 0000: LJMP 004EH
 ```
 
-## 6. 工作原理
+## 6. mcus — 查询内置 MCU 型号
+
+```bash
+cargo run -p pulse51-cli -- mcus [ID] [--arch ARCH] [--engine ENGINE] [--json]
+```
+
+| 参数 | 说明 |
+|------|------|
+| `ID` | 可选，查看指定型号（支持别名）的完整规格详情 |
+| `--arch ARCH` | 按架构筛选：`mcs51` / `arm-cm` / `riscv32` / `xtensa` |
+| `--engine ENGINE` | 按运行引擎筛选：`rust-native` / `qemu` |
+| `--json` | 输出机器可读 JSON（列表或单条详情） |
+
+```bash
+# 查看全部 20 款内置芯片摘要表
+cargo run -p pulse51-cli -- mcus
+
+# 按架构筛选并输出 JSON
+cargo run -p pulse51-cli -- mcus --arch arm-cm --json
+
+# 查看单个型号详情
+cargo run -p pulse51-cli -- mcus stm32f407zet6
+```
+
+## 7. 工作原理
 
 ### 6.1 编译 (`main.rs::compile_with_sdcc`)
 
@@ -184,7 +214,7 @@ Instruction at 0000: LJMP 004EH
 
 遇到首个分歧时立即打印完整上下文（含前一条指令的反汇编），并返回错误；全部一致则返回比对通过的指令数。
 
-## 7. TraceFrame 字段
+## 8. TraceFrame 字段
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
@@ -198,9 +228,9 @@ Instruction at 0000: LJMP 004EH
 | `regs` | `[u8; 8]` | 当前寄存器组 R0–R7 |
 | `cycles` | `u64` | 累计机器周期 |
 
-PSW 位布局：`CY=bit7, AC=bit6, F0=bit5, RS=bit3-2, OV=bit2, P=bit0`。
+PSW 位布局：`CY=bit7, AC=bit6, F0=bit5, RS=bit4-3 (RS1=bit4, RS0=bit3), OV=bit2, P=bit0`。
 
-## 8. Intel HEX 加载器
+## 9. Intel HEX 加载器
 
 `pulse51-core::loader` 支持标准 Intel HEX 格式，包括：
 
@@ -211,7 +241,7 @@ PSW 位布局：`CY=bit7, AC=bit6, F0=bit5, RS=bit3-2, OV=bit2, P=bit0`。
 
 每个数据记录写入前校验 `base + addr + count ≤ 65536`，防止越界写入。
 
-## 9. 测试固件
+## 10. 测试固件
 
 `tests/firmware/alu_stress.c` 是内置的算术压测固件，涵盖：
 
@@ -221,7 +251,7 @@ PSW 位布局：`CY=bit7, AC=bit6, F0=bit5, RS=bit3-2, OV=bit2, P=bit0`。
 - 函数调用、堆栈与查表 (LCALL / RET / MOVC)
 - `while(1)` 原地死循环（作为自动停机信号）
 
-## 10. 设计决策
+## 11. 设计决策
 
 | 决策 | 理由 |
 |------|------|
@@ -229,9 +259,10 @@ PSW 位布局：`CY=bit7, AC=bit6, F0=bit5, RS=bit3-2, OV=bit2, P=bit0`。
 | 检测 `80 FE` (SJMP -2) 自动停机 | SDCC 生成的 `while(1)` 固定机器码，无需额外符号 |
 | 比对周期数 | 循环准确仿真器的核心指标，寄存器一致且周期一致才算真正通过 |
 | `run` 分帧执行（100K 周期/帧） | 与 WASM/Tauri 前端一致的帧批处理模型，便于收集 UART TX 事件 |
-| `run` 无外部依赖 | 无需 sdcc/s51，可直接运行已编译的 `.ihx` 固件 |
+| `run` 无外部依赖 | 无需 sdcc/s51，可直接运行已编译的 `.ihx`/`.elf`/`.bin` 固件 |
+| 优雅处理 `BrokenPipe` | 配合 `\| head` 等管道截断输出时直接以状态码 `0` 退出，避免 `println!` panic |
 
-## 11. 相关文档
+## 12. 相关文档
 
 - [docs/architecture.md](./architecture.md) — 系统架构与核心模块
 - [docs/opcodes.md](./opcodes.md) — 操作码分派表与指令编码

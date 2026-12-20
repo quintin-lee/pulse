@@ -1,8 +1,10 @@
 # Pulse51 反汇编与 C 源码级调试
 
-本文档描述 Pulse51 的反汇编器、`DebugMap` 调试信息映射、以及基于 SDCC `.cdb` 的 C 源码级单步（步入 / 步过 / 跳出）。
+本文档描述 Pulse51 的多架构反汇编器、`DebugMap` 调试信息映射、基于 SDCC `.cdb` 与 ELF32/DWARF 的 C 源码级单步（步入 / 步过 / 跳出）、调用栈与局部变量解析、本地 GDB RSP Server 以及 32 位 SVD 外设寄存器视图。
 
-## 1. 反汇编器 (`disasm.rs`)
+## 1. 反汇编器 (`crates/pulse-mcs51/src/disasm.rs` 等)
+
+> 注：除 MCS-51 外，`crates/pulse-arm-cm/src/disasm.rs` 现已覆盖 ARMv6-M/ARMv7E-M Thumb-1、Thumb-2（含完整寄存器移位、位域、加载/存储寻址模式及 FPv4-SP 浮点指令解码），`crates/pulse-riscv/src/cpu.rs` 提供 RV32IMC 指令反汇编，均通过 `McuCore` 导出统一 TSV 格式。
 
 ### 1.1 核心 API
 
@@ -71,7 +73,7 @@
 | `D2 AF` | `SETB EA` | 而非 `SETB 0xAF` |
 | `B2 90` | `CPL P1.0` | 而非 `CPL 0x90.0` |
 
-## 2. C 源码级调试 (`debug_map.rs`)
+## 2. C 源码级调试 (`crates/pulse-core/src/debug_map.rs`)
 
 ### 2.1 概述
 
@@ -83,9 +85,11 @@ Pulse51 解析 SDCC `--debug` 生成的 `.cdb` 文件，在 PC（机器码地址
 |--------|------|
 | `SourceLoc { file, line }` | C 源码位置（文件名 + 行号） |
 | `SourceStepMode` | 单步模式：`Into` / `Over` / `Out` |
-| `MemSpace` | 变量存储区：`Iram` / `Xram` / `Code` |
-| `GlobalVar { name, space, addr, size }` | 全局变量地址与字节宽度（1–4B），供 Watch 窗口实时读取 |
-| `DebugMap` | `.cdb` 解析后的 PC↔源码映射表 |
+| `MemSpace` | 变量存储区：`Iram` / `Xram` / `Code` / `Sram` / `Flash` / `Mmio` |
+| `GlobalVar { name, space, addr, size }` | 全局变量 32 位地址与字节宽度（1–4B），供 Watch 窗口实时读取 |
+| `FuncSymbol { name, start, end }` | 函数符号及地址范围（供 `lookup_func` / `func_at_start` / 调用栈解析） |
+| `LocalVar` / `LocalLocation` | 局部/参数变量及其位置表达式（`Iram` / `Xram` / `Mcs51Regs` / `FrameOffset` / `Reg` / `Absolute`） |
+| `DebugMap` | `.cdb` 与 ELF/DWARF 解析后的统一 32 位 PC↔源码/符号映射表 |
 
 ### 2.3 `.cdb` 文件解析规则
 
@@ -107,10 +111,12 @@ SDCC `.cdb` 每行以 `L:` 或 `S:` 开头，`DebugMap::parse_cdb` 处理三类�
 | 方法 | 签名 | 说明 |
 |------|------|------|
 | `parse_cdb` | `parse_cdb(cdb: &str) -> Self` | 解析 SDCC `.cdb` 文本 |
-| `lookup_pc` | `lookup_pc(pc: u16) -> Option<&SourceLoc>` | PC 反查 C 源码行 (O(log N) 二分)；PC 在无源码区时返回 `None` |
-| `addr_for_line` | `addr_for_line(file, line) -> Option<u16>` | C 行号查断点地址 |
+| `lookup_pc` | `lookup_pc(pc: u32) -> Option<&SourceLoc>` | PC 反查 C 源码行 (O(log N) 二分)；PC 在无源码区时返回 `None` |
+| `addr_for_line` | `addr_for_line(file, line) -> Option<u32>` | C 行号查断点地址 |
+| `lookup_func` | `lookup_func(pc: u32) -> Option<&FuncSymbol>` | 按 PC 查找所属函数符号与偏移 |
+| `func_at_start` | `func_at_start(addr: u32) -> Option<&FuncSymbol>` | 按起始地址查函数符号（CLI 反汇编插入 `<func>:` 标签） |
 | `files` | `files() -> Vec<String>` | 行号映射中出现的全部源文件（去重、排序） |
-| `line_addrs` | `line_addrs(file) -> Vec<(u32, u16)>` | 文件内可设断点的行及其首个地址（前端源码视图槽位） |
+| `line_addrs` | `line_addrs(file) -> Vec<(u32, u32)>` | 文件内可设断点的行及其首个地址（前端源码视图槽位） |
 | `is_empty` | `is_empty() -> bool` | 是否未加载任何行号映射 |
 
 > SDCC 在 `L:C$` 记录中只写源文件**基名**（即使命令行传入绝对路径），桌面端据此在被编译 `.c` 的同目录下定位源码。
@@ -184,7 +190,7 @@ match status {
 
 ## 5. 测试用例
 
-位于 `crates/pulse51-core/src/lib.rs` `mod tests`：
+位于 `crates/pulse-mcs51/src/lib.rs`、`crates/pulse-core/src/debug_map.rs`、`crates/pulse-debug/` 与 `crates/pulse-arm-cm/src/lib.rs`：
 
 - `test_disasm_at_basic` — NOP / MOV / ADD 基础反汇编
 - `test_disasm_mov_operand_reversal` — 0x85 操作数反转
@@ -192,6 +198,8 @@ match status {
 - `test_disasm_window_tsv` — TSV 导出格式
 - `test_source_step_with_real_sdcc_cdb` — 使用 SDCC 4.5 真实产物 `tests/firmware/blink_debug.{c,ihx,cdb}` 验证步入/步过/跳出与源码断点
 - `debug_map::tests::parse_lines_files_and_lookup` — `.cdb` 解析、`files` / `line_addrs` / `lookup_pc`
+- `pulse-debug` 单测 — ELF32 解析、DWARF v2–v5 行表与 `.debug_info`/`.debug_abbrev` 局部变量提取
+- `pulse-arm-cm` 单测 — Thumb-1/2、FPv4-SP 与 `LSPACT` 惰性压栈反汇编及执行校验
 
 重新生成夹具（需 sdcc）：
 
@@ -243,7 +251,7 @@ cd tests/firmware && sdcc -mmcs51 --debug --model-small -o /tmp/bd/ blink_debug.
 
 ### 8.1 调试符号提取
 
-- **8051 (SDCC `.cdb`)**：`DebugMap::parse_cdb` 现解析 `S:L<mod>.<fn>$<var>$<scope>` 与 `L:L...` 局部变量记录，支持 `D`/`E`/`G`（IRAM）、`F`（XRAM）和 `R`（寄存器列表 `[r6,r7]`，按小端序拼接；自动跳过 `sloc*` 编译器临时变量与空 `[]`）。
+- **8051 (SDCC `.cdb`)**：`DebugMap::parse_cdb` 现解析 `S:L<mod>.<fn>$<var>$<scope>` 与 `L:L...` 局部变量记录，支持 `D`/`E`/`G`（IRAM）、`F`（XRAM）和 `R`（寄存器列表 `[r6,r7]`，按小端序拼接；自动跳过 `sloc*` 编译器临时变量、空 `[]` 并按函数作用域与变量名去重）。
 - **32 位 ELF (DWARF `.debug_info` + `.debug_abbrev`)**：`pulse_debug::dwarf::parse_debug_info_locals` 解析 DWARF v2–v5 的 `DW_TAG_subprogram`、`DW_TAG_formal_parameter` 与 `DW_TAG_variable`，解码 `DW_OP_fbreg`、`DW_OP_reg0..31` / `DW_OP_regx` 和 `DW_OP_addr`，并结合 `DW_AT_type` 获取变量字节宽度（1..=4B）。
 
 ### 8.2 多架构栈回溯与面板展示

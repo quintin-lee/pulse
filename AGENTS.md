@@ -1,10 +1,10 @@
 # Pulse51 AGENTS.md
 
-Pulse51 是 Rust 编写的**零外部依赖**、**WASM/`no_std` 友好**的 8051 循环准确仿真器。
+Pulse51 是 Rust 编写的**核心零外部依赖**、**WASM/`no_std` 友好**的多架构微控制器仿真平台（8051/STC、STM32 Cortex-M0/M3/M4F、ESP32-C3 RV32IMC 及桌面端 QEMU ESP32/S3）。
 
 ## 工作区结构
 
-- **Rust**: `crates/pulse-core`（多架构公共抽象）、`crates/pulse-mcs51`（8051 内核）、`crates/pulse-arm-cm`（STM32 Cortex-M0/M3）、`crates/pulse-riscv`（ESP32-C3 RV32IMC）、`crates/pulse-debug`（ELF/DWARF）、`crates/pulse-qemu-bridge`（QEMU 桥接）、`crates/pulse51-core`（统一门面）、`crates/pulse51-wasm`（WASM 绑定）、`crates/pulse51-cli`（多架构 CLI 与差分测试）、`apps/desktop/src-tauri`（Tauri v2 后端）
+- **Rust**: `crates/pulse-core`（多架构公共抽象）、`crates/pulse-mcs51`（8051/8052/STC89/90/12/15/8 内核）、`crates/pulse-arm-cm`（STM32 Cortex-M0/M3/M4F，含 FPv4-SP FPU + LSPACT）、`crates/pulse-riscv`（ESP32-C3 RV32IMC）、`crates/pulse-debug`（ELF/DWARF 与调用栈/局部变量）、`crates/pulse-qemu-bridge`（QEMU 桥接与下载管理）、`crates/pulse51-core`（统一门面）、`crates/pulse51-wasm`（WASM 绑定）、`crates/pulse51-cli`（多架构 CLI 与差分测试）、`apps/desktop/src-tauri`（Tauri v2 后端）
 - **pnpm**: `apps/web`（Vite + Preact + TS + Vitest）、`apps/desktop`
 - **其他**: `tests/firmware/`（SDCC C 验证用例）、`examples/`（多架构示例固件）、`docs/`（项目文档）
 
@@ -23,17 +23,17 @@ cargo run -p pulse51-cli -- diff tests/firmware/alu_stress.c 5000 # 差分测试
 ## 开发约定
 
 - **零依赖原则**：`crates/pulse51-core` 保持零外部依赖（`no_std`/WASM 友好）；新增依赖须谨慎并同步更新 `Cargo.toml` 注释。
-- **新增指令族**：遵循 `crates/pulse51-core/src/opcodes.rs` 的 `const generics` + `macro_rules!` 单态化模式（`bind_rn!`、`bind_ri!`、`bind_alu_family!`、`bind_page_ops!`），并在 `crates/pulse51-core/src/lib.rs` 的 `mod tests` 补充单元测试。
+- **新增指令族**：遵循 `crates/pulse-mcs51/src/opcodes.rs` 的 `const generics` + `macro_rules!` 单态化模式（`bind_rn!`、`bind_ri!`、`bind_alu_family!`、`bind_page_ops!`），并在 `crates/pulse-mcs51/src/lib.rs` 的 `mod tests` 补充单元测试。
 - **测试固件**：`tests/firmware/` 下的 SDCC C 用例编译为 `.ihx`，须包含 `while(1)`（机器码 `80 FE`）作为自动停机信号。
 
 ## 文档同步
 
 改动对应领域时同步更新 `docs/`：
 - 反汇编器 / `DebugMap` / `.cdb` / 源码单步 → `docs/debug.md`
-- 二进制帧协议（404B + 8B） → `docs/wire.md`
+- 二进制帧协议（Wire v1 404B+8B 与 Wire v2 `"P2"`） → `docs/wire.md`
 - 操作码分派表与指令编码 → `docs/opcodes.md`
 - 系统架构与设计决策 → `docs/architecture.md`
-- CLI 差分测试 → `docs/cli.md`
+- CLI 差分测试 / 多架构运行 / `mcus` 查询 → `docs/cli.md`
 - Web 前端与虚拟外设 → `docs/web.md`
 - Tauri 桌面应用 → `docs/desktop.md`
 - 示例代码 → `docs/examples.md`
@@ -61,7 +61,7 @@ cargo run -p pulse51-cli -- diff tests/firmware/alu_stress.c 5000 # 差分测试
 | `./scripts/format.sh [--check]` | `cargo fmt --all`（传 `--check` 仅检查不修改） |
 | `./scripts/wasm.sh [args...]` | 构建 `pulse51-wasm` 至 `apps/web/src/wasm/` |
 | `./scripts/diff-test.sh [file] [steps]` | `cargo run -p pulse51-cli -- diff <file> <steps>` |
-| `./scripts/package.sh [web\|desktop]` | 构建前端 / 桌面打包产物 |
+| `./scripts/package.sh [web\|desktop] [--bin-only\|<tauri build args>]` | 构建前端 / 桌面完整安装包或 `--bin-only` 发布二进制 |
 
 ### 低噪声模式与 Agent 工作流
 

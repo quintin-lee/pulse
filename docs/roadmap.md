@@ -1,5 +1,7 @@
 # Pulse51 可用性完善路线图与任务计划
 
+> **状态归档**：本路线图规划的 M1–M5（5 个阶段共 18 项任务）已**全部完成**。后续多架构扩展（STM32 Cortex-M0/M3/M4F + ESP32-C3 + QEMU ESP32/S3）设计与验收归档详见 [docs/multi-arch-design.md](./multi-arch-design.md)。
+
 本文档梳理了将 Pulse51 推进到“真正可用”状态的完整开发计划，共分为 **5 个阶段（M1–M5）、18 个原子任务**。
 
 ## 总览路线图
@@ -46,7 +48,7 @@
 
 ### - [x] Task 1.1：补齐剩余 105 条 8051 操作码（达到 255/255 全覆盖）
 - **依赖**：无
-- **涉及文件**：[opcodes.rs](../crates/pulse51-core/src/opcodes.rs)
+- **涉及文件**：[opcodes.rs](../crates/pulse-mcs51/src/opcodes.rs)
 - **具体内容**：
   1. 遵循现有 `const generics + macro_rules!` 单态化模式补齐缺失指令族：
      - `INC` / `DEC`（25 条）：`0x04..0x0F`、`0x14..0x1F`、`0xA3` (`INC DPTR`，2 周期)，注意 `INC/DEC direct` 需走 `read_direct_rmw`
@@ -62,7 +64,7 @@
 
 ### - [x] Task 1.2：补齐反汇编器全指令集解码
 - **依赖**：无（可与 Task 1.1 并行）
-- **涉及文件**：[disasm.rs](../crates/pulse51-core/src/disasm.rs)
+- **涉及文件**：[disasm.rs](../crates/pulse-mcs51/src/disasm.rs)
 - **具体内容**：
   1. 补全缺失的 40+ 条指令解码：`RR/RRC/RL/RLC/SWAP/CLR A/CPL A`、`XCH/XCHD`、`JMP @A+DPTR`、`MOV dir, @Ri/Rn`、`MOV @Ri/Rn, dir`、`MOVX A, @Ri`、`MOVX @Ri, A`、`MOVC A, @A+PC`、`ANL C, bit`、`ANL C, /bit`、`ORL C, bit`、`ORL C, /bit`、`MOV @Ri, #imm`。
   2. 补齐 `fmt_bit()` 中遗漏的标准位符号（`IT0/IE0/IT1/IE1`、`RB8/TB8/SM2/SM1/SM0`、`PX0/PT0/PX1/PT1/PS`、`PSW` 各标志位 `P/OV/RS0/RS1/F0/AC/CY`、`ACC.0..7`、`B.0..7`）。
@@ -71,7 +73,7 @@
 
 ### - [x] Task 1.3：修复核心硬件语义 Bug（RMW / 唤醒 / 标志位 / 外部引脚事件）
 - **依赖**：Task 1.1
-- **涉及文件**：[memory.rs](../crates/pulse51-core/src/memory.rs)、[opcodes.rs](../crates/pulse51-core/src/opcodes.rs)、[timers.rs](../crates/pulse51-core/src/timers.rs)
+- **涉及文件**：[memory.rs](../crates/pulse-mcs51/src/memory.rs)、[opcodes.rs](../crates/pulse-mcs51/src/opcodes.rs)、[timers.rs](../crates/pulse-mcs51/src/timers.rs)
 - **具体内容**：
   1. **修复位写 RMW 竞态**：`write_bit()` 在写 `TCON/SCON` 等定时器/串口相关 SFR 位前先调用 `self.sync_timers()`，避免用旧快照覆盖新置位的 `TF0/TF1/RI/TI`。
   2. **修复 `CPL bit` / `JBC` 的锁存器语义**：对 SFR 位操作改为读 `read_sfr_rmw()`（锁存器）而非 `read_pin()`（外部引脚），符合 8051 RMW 硬件规范；`read_direct_rmw()` 同样在读 `TCON/SCON` 等动态 SFR 前同步定时器。
@@ -83,7 +85,7 @@
 
 ### - [x] Task 1.4：实现外部中断 `INT0` / `INT1` 触发机制
 - **依赖**：Task 1.3
-- **涉及文件**：[interrupt.rs](../crates/pulse51-core/src/interrupt.rs)、[memory.rs](../crates/pulse51-core/src/memory.rs)、[cpu.rs](../crates/pulse51-core/src/cpu.rs)
+- **涉及文件**：[interrupt.rs](../crates/pulse-mcs51/src/interrupt.rs)、[memory.rs](../crates/pulse-mcs51/src/memory.rs)、[cpu.rs](../crates/pulse-mcs51/src/cpu.rs)
 - **具体内容**：
   1. 记录上一采样周期 `P3.2` (`INT0`) 与 `P3.3` (`INT1`) 的引脚电平。
   2. 在引脚变化与指令结束检测中断前：
@@ -95,7 +97,7 @@
 
 ### - [x] Task 1.5：建立全指令单元测试与 `pulse51-cli` 差分测试闭环
 - **依赖**：Task 1.1, Task 1.2, Task 1.3, Task 1.4
-- **涉及文件**：[lib.rs](../crates/pulse51-core/src/lib.rs)、[s51_runner.rs](../crates/pulse51-cli/src/s51_runner.rs)、[tests/firmware/](../tests/firmware/)
+- **涉及文件**：[lib.rs](../crates/pulse-mcs51/src/lib.rs)、[s51_runner.rs](../crates/pulse51-cli/src/s51_runner.rs)、[tests/firmware/](../tests/firmware/)
 - **具体内容**：
   1. 扩充 `pulse51-core` 单元测试套件（拆分为 `tests/` 集成测试文件，避免 `lib.rs` 臃肿）：
      - 全指令集覆盖（ALU 标志位边界、`DA A` BCD 修正、`MUL/DIV` 除零、`MOV dir,dir`、`MOVX/MOVC`、`XCH/XCHD`、`SWAP/RL/RLC/RR/RRC`、堆栈回绕）
@@ -238,7 +240,7 @@
 
 ### - [x] Task 4.1：实现 8052 Timer 2 及其中断与波特率模式
 - **依赖**：Task 1.3
-- **涉及文件**：[memory.rs](../crates/pulse51-core/src/memory.rs)、[timers.rs](../crates/pulse51-core/src/timers.rs)、[uart.rs](../crates/pulse51-core/src/uart.rs)、[interrupt.rs](../crates/pulse51-core/src/interrupt.rs)、[disasm.rs](../crates/pulse51-core/src/disasm.rs)
+- **涉及文件**：[memory.rs](../crates/pulse-mcs51/src/memory.rs)、[timers.rs](../crates/pulse-mcs51/src/timers.rs)、[uart.rs](../crates/pulse-mcs51/src/uart.rs)、[interrupt.rs](../crates/pulse-mcs51/src/interrupt.rs)、[disasm.rs](../crates/pulse-mcs51/src/disasm.rs)
 - **具体内容**：
   1. 添加 8052 SFR 常量与反汇编符号：`T2CON (0xC8)`、`RCAP2L (0xCA)`、`RCAP2H (0xCB)`、`TL2 (0xCC)`、`TH2 (0xCD)`，以及 `IE.ET2 (0x20)`、`IP.PT2 (0x20)`。
   2. 在 `timers.rs` 实现 Timer 2 惰性同步：16 位自动重装模式（`CP/RL2=0`）、波特率发生器模式（`RCLK=1` 或 `TCLK=1`，16 分频驱动 UART Mode 1/3）。
@@ -248,7 +250,7 @@
 
 ### - [x] Task 4.2：补齐定时器与 UART 剩余硬件模式
 - **依赖**：Task 1.3, Task 4.1
-- **涉及文件**：[timers.rs](../crates/pulse51-core/src/timers.rs)、[uart.rs](../crates/pulse51-core/src/uart.rs)
+- **涉及文件**：[timers.rs](../crates/pulse-mcs51/src/timers.rs)、[uart.rs](../crates/pulse-mcs51/src/uart.rs)
 - **具体内容**：
   1. **Timer 0 Mode 3**（双 8 位拆分：`TL0` 使用 `TR0/TF0`，`TH0` 借用 `TR1/TF1`）。
   2. **外部脉冲计数模式（`C/T = 1`）**：监听 `P3.4 (T0)` / `P3.5 (T1)` 外部引脚下降沿递增对应计数器并处理溢出置位 `TFx`。
@@ -289,7 +291,7 @@
 
 ### - [x] Task 5.1：增强 `pulse51-cli` 无头运行能力与 HEX 加载器
 - **依赖**：Task 1.5
-- **涉及文件**：[crates/pulse51-cli/src/main.rs](../crates/pulse51-cli/src/main.rs)、[loader.rs](../crates/pulse51-core/src/loader.rs)
+- **涉及文件**：[crates/pulse51-cli/src/main.rs](../crates/pulse51-cli/src/main.rs)、[firmware.rs](../crates/pulse-core/src/firmware.rs)
 - **具体内容**：
   1. `pulse51-cli` 增加两个实用子命令：
      - `pulse51-cli run <fw.c|fw.ihx> [--max-cycles N] [--uart-rx "..."]`：无头运行到 `while(1)` 或周期上限，输出串口 TX 文本、最终寄存器、`P0..P3` 电平与耗时，便于脚本化测试。

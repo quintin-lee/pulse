@@ -54,9 +54,9 @@ graph TB
     end
 
     subgraph rust_engines["fa:fa-cogs 自研纯 Rust 仿真核 (pulse-core)"]
-        core_mcs51["fa:fa-bolt pulse-mcs51 (8051/STC12)"]
-        core_stm32["fa:fa-bolt pulse-arm-cm (STM32F0/F1)"]
-        core_esp32c3["fa:fa-bolt pulse-riscv (ESP32-C3 / CH32V)"]
+        core_mcs51["fa:fa-bolt pulse-mcs51 (8051/STC89-15-8)"]
+        core_stm32["fa:fa-bolt pulse-arm-cm (STM32F0/F1/F4)"]
+        core_esp32c3["fa:fa-bolt pulse-riscv (ESP32-C3)"]
     end
 
     subgraph qemu_proc["fa:fa-hdd 外部 QEMU 沙箱进程 (仅桌面端)"]
@@ -92,8 +92,8 @@ graph TB
 
 | 目标芯片 | 指令集架构 | 仿真引擎 | 运行环境 | Wi-Fi / TCP-IP | 目标吞吐量 |
 | :--- | :--- | :--- | :--- | :---: | :--- |
-| STC89C52 / STC12 等 | MCS-51 (8-bit) | 自研 `pulse-mcs51` | Web WASM + 桌面 | 不适用 | 100% 实时（1–24 MIPS） |
-| **STM32F030 / F103C8T6** | ARM Cortex-M0/M3 (Thumb/Thumb-2) | 自研 `pulse-arm-cm` | Web WASM + 桌面 | 外接虚拟模块（可选） | WASM 15–35 MIPS / Native 60+ MIPS |
+| STC89C52 / STC15 / STC8 等（14 款） | MCS-51 (8-bit) | 自研 `pulse-mcs51` | Web WASM + 桌面 | 不适用 | 100% 实时（1–24 MIPS） |
+| **STM32F030 / F103 / F407ZET6** | ARM Cortex-M0/M3/M4F (Thumb/Thumb-2/FPv4-SP) | 自研 `pulse-arm-cm` | Web WASM + 桌面 | 外接虚拟模块（可选） | WASM 15–35 MIPS / Native 60+ MIPS |
 | **ESP32-C3** | RISC-V RV32IMC (32-bit) | 自研 `pulse-riscv`（轻量）/ QEMU（完整 Wi-Fi） | Web WASM（外设）/ 桌面（全栈） | 桌面 QEMU 模式支持 | WASM 20–40 MIPS / QEMU 100+ MIPS |
 | **经典 ESP32 / ESP32-S3** | Xtensa LX6/LX7 (双核) | **桌面 `QemuBridge`（Espressif QEMU）** | 仅 Tauri 桌面端 | **完整支持（OpenETH + 虚拟 Wi-Fi 垫片）** | QEMU TCG 80–200 MIPS |
 
@@ -146,7 +146,7 @@ graph LR
 
     subgraph engine_layer["fa:fa-bolt 仿真引擎实现层"]
         pulse_mcs51["fa:fa-bolt pulse-mcs51 (原 pulse51-core 内核)"]
-        pulse_arm_cm["fa:fa-bolt pulse-arm-cm (Cortex-M0/M3 + STM32)"]
+        pulse_arm_cm["fa:fa-bolt pulse-arm-cm (Cortex-M0/M3/M4F + STM32)"]
         pulse_riscv["fa:fa-bolt pulse-riscv (RV32IMC + ESP32-C3)"]
         pulse_debug["fa:fa-code-branch pulse-debug (ELF / DWARF / CDB)"]
         pulse_qemu["fa:fa-server pulse-qemu-bridge (仅 std/Desktop)"]
@@ -271,7 +271,7 @@ graph LR
 
 ### 4.1 设计概述
 
-自研引擎延续 Pulse51 的**零外部依赖、单态化查表分派、`next_event_cycle` 惰性外设同步**三大核心基因，覆盖浏览器 WASM 与桌面原生两端的快速仿真。首发聚焦 **STM32F103C8T6 / STM32F030（Cortex-M0/M3）** 与 **ESP32-C3（RISC-V RV32IMC）**，两者的内存总线与定时事件调度器复用自 `pulse-core`。
+自研引擎延续 Pulse51 的**零外部依赖、单态化查表分派、`next_event_cycle` 惰性外设同步**三大核心基因，覆盖浏览器 WASM 与桌面原生两端的快速仿真。覆盖 **STM32F030 / F103C8T6 / F407ZET6（Cortex-M0/M3/M4F）** 与 **ESP32-C3（RISC-V RV32IMC）**，两者的内存总线与定时事件调度器复用自 `pulse-core`。
 
 ### 4.2 自研 32-bit 核内部架构图
 
@@ -333,11 +333,11 @@ graph TB
 ### 4.3 关键子系统拆解
 
 **STM32 内核（`crates/pulse-arm-cm`）：**
-- **CPU**：实现 ARMv6-M（Cortex-M0）完整 16-bit Thumb + 少量 32-bit 指令作为 Milestone 1A，随后扩展至 ARMv7-M（Cortex-M3 Thumb-2，支持 `STM32F103C8T6`），使用 10-bit/16-bit 前缀查找表减少分支预测失败。
-- **启动与异常**：复位自动读取 `0x0800_0000`（`MSP`）与 `0x0800_0004`（`PC | 1`），完整实现异常进栈（`R0-R3, R12, LR, PC, xPSR` 8 字压栈）与 `EXC_RETURN`（`0xFFFF_FFF1/9/D`）返回，确保 FreeRTOS / RT-Thread / Rust Embassy 上下文切换正常跑通。
+- **CPU & FPU**：实现 ARMv6-M（Cortex-M0 `STM32F030`）、ARMv7-M（Cortex-M3 Thumb-2 `STM32F103C8T6`）与 ARMv7E-M（Cortex-M4F `STM32F407ZET6`，168MHz、512KB Flash、128KB SRAM + `0x1000_0000` 64KB CCM RAM），涵盖 `STRD`/`LDRD`/32 位移位/符号零扩展/位域/`CLZ`/`MUL` 与 **FPv4-SP 单精度 FPU**（含 `FPCCR.LSPACT` 惰性状态保存与 `FPDSCR` 传播）。
+- **启动与异常**：复位自动读取 `0x0800_0000`（`MSP`）与 `0x0800_0004`（`PC | 1`），完整实现异常进栈（基本 8 字与扩展 26 字浮点帧）、`BASEPRI`/`BASEPRI_MAX` 屏蔽、`WFI` 在被屏蔽挂起中断上的唤醒及 `EXC_RETURN`（`0xFFFF_FFE1/9/D` 与 `0xFFFF_FFF1/9/D`）返回。
 - **最小 HAL 可运行外设集**：
   - `RCC` + `FLASH_ACR`：**MUST** 自动置位 `HSIRDY` / `HSERDY` / `PLLRDY` / `SWS` 并响应外设时钟门控，避免 STM32Cube HAL `SystemClock_Config()` 死等；
-  - `GPIOA–E`（支持 `CRL/CRH` 与 `MODER` 双变体、`IDR`/`ODR`/`BSRR`/`BRR`）+ `EXTI`；
+  - `GPIOA–I`（支持 `CRL/CRH` 与 `MODER` 双变体、`IDR`/`ODR`/`BSRR`/`BRR`）+ `EXTI`；
   - `SysTick`、`TIM2–TIM4`（计数/重装/PWM 占空比事件）、`USART1–3`；
   - **二期外设**：`I2C1`（双向主从通道，支持 SSD1306 显示事件并直连 `crates/pulse-core/src/i2c_bus.rs` `AT24C02` @`0x50` / `LM75` @`0x48` 读写回读）、`SPI1`、`ADC1`、`DMA1`（`0x4002_0000`，支持内存↔内存及内存↔外设突发搬运与 TCIE 中断）、`IWDG`（`0x4000_3000`，40kHz LSI 分频倒计时与看门狗喂狗/超时硬件复位）。
 
@@ -535,7 +535,7 @@ sequenceDiagram
 
 - **Board Schema v2**（[schema.ts](../apps/web/src/board/schema.ts)）：
   - `version` 兼容 `"1.0"`（自动映射 `P0.0..P3.7`）与 `"2.0"`；
-  - 新增通用引脚语法：`PA0..PE15`（STM32）、`GPIO0..GPIO48`（ESP32）、`P0.0..P3.7`（8051），解析为 `{ bank: number, bit: number, pinId: number }`；
+  - 新增通用引脚语法：`PA0..PI15`（STM32）、`GPIO0..GPIO48`（ESP32）、`P0.0..P3.7`（8051），解析为 `{ bank: number, bit: number, pinId: number }`；
   - 新增板卡级 `network` 与 `buses` 字段（声明 I2C/SPI 总线挂载关系与默认虚拟 Wi-Fi SSID/端口转发规则）。
 - **动态寄存器与反汇编面板**（[RegisterPanel.tsx](../apps/web/src/components/RegisterPanel.tsx) / [DisasmPanel.tsx](../apps/web/src/components/DisasmPanel.tsx)）：
   - 不再硬编码读取 `snapshot.sfr[0xE0]`，改为按 `McuProfile.arch` 选择视图适配器：8051 视图、ARM Cortex-M 视图（`R0–R12, SP, LR, PC, xPSR, PRIMASK` + 外设寄存器分组）、RISC-V 视图（`x0–x31, pc, mstatus, mcause`）、Xtensa 视图（`A0–A15, PC, PS, SAR`）。
@@ -667,6 +667,6 @@ sequenceDiagram
 1. **Milestone 实施顺序 — 选项 A（已采纳）**：`Milestone 0 → Milestone 1 (STM32) → Milestone 2 (桌面 QEMU ESP32+Wi-Fi) → Milestone 3 (ESP32-C3 RV32IMC + 高级外设)`。
 2. **STM32 首发型号策略 — 选项 A（已采纳）**：先实现 `STM32F030`（Cortex-M0）跑通全链路闭环，再扩展 Thumb-2 至 `STM32F103C8T6`（Blue Pill）。
 3. **当前已实现模块**：
-   - 零外部依赖核心工作区：`crates/pulse-core`、`crates/pulse-mcs51`、`crates/pulse-debug`（含 DWARF v2–v5 `.debug_line_str` / `.debug_str` 与 32 位 ELF 全局符号空间识别）、`crates/pulse-arm-cm`（含 EXTI、12-bit SAR ADC1、SPI1、DMA1 与 IWDG）、`crates/pulse-riscv`（含 INTC 优先级仲裁、TIMG0 报警定时器、SPI2 GPSPI2 与 GPIO 边沿中断）、`crates/pulse51-core`；
-   - 桌面端多架构工具链与 QEMU 桥接：`crates/pulse-qemu-bridge` + `apps/desktop/src-tauri`（含 `toolchain.rs` 支持 `sdcc` / `arm-none-eabi-gcc` / `riscv32-gcc` 一键编译） + `examples/esp32/pulse_wifi_shim`；
-   - 前端 32-bit 调试工作台与虚拟外设：`Wire v2` 解码、架构感知面板、`WifiNetworkPanel`、`oled-ssd1306`、`ws2812-strip`、`adc-pot` 与 `stm32f030-lab` / `stm32f103-bluepill` / `esp32-devkitc` / `esp32-c3-supermini` 板卡预设。
+   - **零外部依赖核心工作区**：`crates/pulse-core`（含 32 位 I2C 从机总线、共享 `DebugMap` 与 `Wire v2`）、`crates/pulse-mcs51`（14 款型号：STC89/90/12/15/8 + AT89 + generic-8052）、`crates/pulse-debug`（ELF32 + DWARF v2–v5 `.debug_line`/`.debug_info`/`.debug_abbrev` 与 32 位符号空间识别）、`crates/pulse-arm-cm`（`STM32F030`/`F103`/`F407ZET6`，含 FPv4-SP 单精度 FPU + `FPCCR.LSPACT` 惰性压栈、`BASEPRI`、`GPIOA–I`、`EXTI`、`ADC1`、`SPI1`、`DMA1`、`IWDG`、`I2C1`）、`crates/pulse-riscv`（`ESP32-C3` RV32IMC + INTC/SYSTIMER/TIMG0/SPI2/I2C0/LEDC/ADC/USB-JTAG）、`crates/pulse51-core`（20 款 MCU 注册表）；
+   - **桌面端多架构工具链与调试/QEMU 桥接**：`crates/pulse-qemu-bridge` + `apps/desktop/src-tauri`（含 `toolchain.rs` 支持 `sdcc`/`arm-none-eabi-gcc`（含 F4 硬浮点）/`riscv32-gcc` 一键编译、`gdb_server.rs` 支持 Z2–Z4 观察点、按架构 QEMU 状态探测与 SHA-256 应用内下载、Tauri bundle 安装包配置）+ `examples/esp32/pulse_wifi_shim` + `examples/stm32f407/`；
+   - **前端 2D/3D 调试工作台与虚拟外设**：`Wire v2` 解码、架构感知寄存器/反汇编/内存/SVD 面板、多架构 Call Stack 与局部变量视图、按需懒加载 Three.js 3D 视图（20 类外设）、`WifiNetworkPanel`、`oled-ssd1306`/`ws2812-strip`/`adc-pot`、`McuPickerModal`（桌面按架构引导下载 QEMU）、14 套预设板卡（含 `stm32f030-lab`/`stm32f103-bluepill`/`stm32f103-oled-lab`/`stm32f407zet6-lab`/`stm32f407zet6-oled-lab`/`esp32-devkitc`/`esp32-s3-iot`/`esp32-c3-supermini`）与 23 个按需懒加载示例固件（含 `uCos/8051` 与 `stm32f407-explorer-demo`）。

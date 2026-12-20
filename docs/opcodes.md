@@ -141,16 +141,24 @@ AJMP addr11   ACALL addr11
 - `CLR C` 而非 `CLR 0xD0.7`
 - `SETB P1.0` 而非 `SETB 0x90.0`
 
-## 7. 死码注意事项
+## 7. 保留操作码与指令覆盖说明
 
-`op_cpl_bit` 目前被标记为 `dead_code` (未被任何指令族引用)，是位取反操作的底层实现，预留用于未来 `CPL bit` 指令族的完整支持。
+`OPCODE_TABLE` 中 256 个槽位里除 **0xA5**（8051 架构规范唯一的保留未定义操作码，分派到 `op_unimplemented`）外，其余 **255 条**操作码均已完成单态化绑定。
 
-## 8. 示例
+## 8. 8051 示例与测试
 
-完整的 255 条操作码分派表可在 `crates/pulse51-core/src/opcodes.rs` 中查看，测试用例在 `crates/pulse51-core/src/lib.rs` 的 `mod tests` 中：
+完整的 255 条操作码分派表可在 `crates/pulse-mcs51/src/opcodes.rs` 中查看，单元测试位于 `crates/pulse-mcs51/src/lib.rs` 的 `mod tests`：
 
 - `test_hex_load_and_execute` — MOV/ADD 执行验证
 - `test_disasm_at_basic` — NOP/MOV/ADD 反汇编
 - `test_disasm_mov_operand_reversal` — 0x85 操作数反转
 - `test_disasm_jump_targets` — LJMP/SJMP/JC/AJMP 目标计算
 - `test_disasm_window_tsv` — TSV 导出格式
+
+## 9. 32 位多架构指令实现索引
+
+- **ARM Cortex-M (`crates/pulse-arm-cm/src/`)**：
+  - `thumb.rs`：Thumb-1（ARMv6-M）与 Thumb-2 32 位扩展（`STRD`/`LDRD`、寄存器移位、符号/零扩展、位域、`CLZ`/`MUL`/DP 家族、`BASEPRI`/`WFI`、异常压出栈与 `FPCCR.LSPACT` 惰性保存）。
+  - `fpu.rs`：Cortex-M4F `FPv4-SP` 单精度浮点单元（`VLDR`/`VSTR`/`VLDM`/`VSTM`/`VPUSH`/`VPOP`/`VMOV`/`VMRS`/`VMSR`/`VADD`/`VSUB`/`VMUL`/`VDIV`/`VMLA`/`VFMA`/`VSQRT`/`VCMP`/`VCVT`）。
+  - `disasm.rs`：16/32 位 Thumb、Thumb-2 寻址模式与 VFP 浮点指令反汇编。
+- **RISC-V (`crates/pulse-riscv/src/cpu.rs`)**：RV32IMC（基础整数、`M` 乘除、`C` 压缩指令、CSR、`WFI` 快进与反汇编）。

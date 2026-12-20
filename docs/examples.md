@@ -79,17 +79,17 @@ Web 与桌面应用工具栏的“选择示例固件 (23)”分组下拉菜单�
 |------|---------|---------|---------|
 | `stm32f030-blink-uart` | ARMv6-M (Cortex-M0) | `stm32f030-lab` | `USART1` 打印欢迎语 + `PA0..PA7` 循环流水灯 |
 | `stm32f103-bluepill-oled-pwm` | ARMv7-M (Cortex-M3) | `stm32f103-oled-lab` | `USART1` + `I2C1` SSD1306 显示 `STM32` + `TIM2` PWM 呼吸灯 + `PA` LED |
-| `stm32f407-explorer-demo` | ARMv7-M (Cortex-M4) | `stm32f407zet6-oled-lab` | `CPUID`/64KB CCM RAM 自检 + `USART1` + `I2C1` SSD1306 显示 `F407 M4` + `ADC1_IN0` (`SWSTART` bit 30) 调节 `TIM2` PWM + `GPIOF` 低电平流水灯 |
+| `stm32f407-explorer-demo` | ARMv7E-M (Cortex-M4F) | `stm32f407zet6-oled-lab` | `CPUID`/FPv4-SP FPU/64KB CCM RAM 自检 + `USART1` + `I2C1` SSD1306 显示 `F407 M4` + `ADC1_IN0` (`SWSTART` bit 30) 调节 `TIM2` PWM + `GPIOF` 低电平流水灯 |
 | `esp32c3-oled-rgb-adc` | RISC-V RV32IMC | `esp32-c3-supermini` | `UART0` & `USB-JTAG` 输出 + `I2C0` SSD1306 + `ADC0` 滑块实时调节 `LEDC` RGB 亮度 |
 
 ## 多架构内核与桌面 QEMU Wi-Fi 示例
 
-- **`examples/stm32f407/`**：独立可编译的 `arm-none-eabi-gcc` STM32F407ZET6 裸机工程（含 `stm32f407zet6.ld`、`main.c`、`Makefile`、`README.md`），演示 `.ccmram` 段、`CPUID`、`USART1`、`I2C1` SSD1306、`ADC1 -> TIM2` PWM 与 `GPIOF` 低电平流水灯。
+- **`examples/stm32f407/`**（详见 [README.md](../examples/stm32f407/README.md)）：独立可编译的 `arm-none-eabi-gcc` STM32F407ZET6 裸机工程（含 `stm32f407zet6.ld`、`main.c`、`Makefile`、`README.md`），演示 `.ccmram` 段、`CPUID`、FPv4-SP FPU、`USART1`、`I2C1` SSD1306、`ADC1 -> TIM2` PWM 与 `GPIOF` 低电平流水灯。
 - **`crates/pulse51-core/examples/multi_arch_demo.rs`**：无头运行 STM32F030 / STM32F103 / STM32F407 / ESP32-C3 示例固件并解析 Wire v2 帧，运行方式：
   ```bash
   cargo run -p pulse51-core --example multi_arch_demo
   ```
-- **`examples/esp32/wifi_http_demo/`**：完整 ESP-IDF 虚拟 Wi-Fi HTTP Server 示例项目（集成 `examples/esp32/pulse_wifi_shim` + `OpenETH` + `hostfwd 127.0.0.1:8080 -> 80`），配合预设板卡 **`esp32-devkitc`** 或 **`esp32-s3-iot`** 在桌面端运行。
+- **`examples/esp32/wifi_http_demo/`**（详见 [README.md](../examples/esp32/wifi_http_demo/README.md) 与 [pulse_wifi_shim/README.md](../examples/esp32/pulse_wifi_shim/README.md)）：完整 ESP-IDF 虚拟 Wi-Fi HTTP Server 示例项目（集成 `examples/esp32/pulse_wifi_shim` + `OpenETH` + `hostfwd 127.0.0.1:8080 -> 80`），配合预设板卡 **`esp32-devkitc`** 或 **`esp32-s3-iot`** 在桌面端运行。
 
 ## 编写新示例
 

@@ -1,6 +1,6 @@
 # Pulse51 贡献指南
 
-欢迎为 Pulse51 贡献代码！本项目是一个零外部依赖、WASM/no_std 友好的 8051 循环准确仿真器。
+欢迎为 Pulse51 贡献代码！本项目是一个核心零外部依赖、WASM/`no_std` 友好的多架构微控制器仿真平台（支持 8051/STC、STM32 Cortex-M、ESP32-C3 与桌面端 QEMU ESP32）。
 
 ## 1. 行为准则
 
@@ -15,8 +15,10 @@
 | Rust 稳定版 | 核心库、CLI、Tauri 后端 |
 | `wasm32-unknown-unknown` | Web 前端 WASM 编译 |
 | Node.js 18+ / pnpm 9.15.0 | 前端依赖与构建 |
-| sdcc | C 固件编译、差分测试参考 |
-| s51 / ucsim_51 | CLI 差分测试的参考模拟器 |
+| sdcc | C 固件编译、差分测试参考（可选） |
+| s51 / ucsim_51 | CLI 差分测试的参考模拟器（可选） |
+| `arm-none-eabi-gcc` | STM32 C 固件编译（可选） |
+| `riscv32-esp-elf-gcc` / `riscv32-unknown-elf-gcc` | ESP32-C3 C 固件编译（可选） |
 | Tauri CLI 2.x | 桌面应用构建/运行 |
 
 安装 Rust WASM target：
@@ -28,26 +30,27 @@ rustup target add wasm32-unknown-unknown
 ## 3. 常用命令
 
 ```bash
-# 工作空间全部检查
-cargo check
+# 智能验证 / 全空间检查 / 格式化 / Lint
+./scripts/verify.sh
+./scripts/check.sh
+./scripts/format.sh --check
+./scripts/lint.sh
 
-# 核心库单元测试
+# 核心与前端单元测试
+./scripts/test.sh all
 cargo test -p pulse51-core
 
-# 编译桌面后端
-cd apps/desktop/src-tauri
-cargo build --release
-
-# 前端开发服务器（根目录）
+# 前端开发服务器与桌面构建（根目录）
 pnpm install
 pnpm dev:web
 pnpm dev:desktop
+./scripts/package.sh desktop --bin-only
 
 # WASM 构建（需 wasm32-unknown-unknown）
-pnpm build:wasm
+./scripts/wasm.sh
 
 # CLI 差分测试（需 sdcc + s51/ucsim_51）
-cargo run -p pulse51-cli -- diff tests/firmware/alu_stress.c 5000
+./scripts/diff-test.sh tests/firmware/alu_stress.c 5000
 ```
 
 ## 4. 提交规范
@@ -55,12 +58,6 @@ cargo run -p pulse51-cli -- diff tests/firmware/alu_stress.c 5000
 - 提交消息使用 **英文**
 - 格式：`<type>(<scope>): <subject>`，例如 `feat(core): add UART Mode 1 support`
 - 正文可用项目符号列出具体变更
-- 当仓库远程 URL 归属于 GitHub 时，提交消息末尾须附加官方 JeikCode 协作者 trailer：
-
-```
-Co-Authored-By: jeikcode <code@jeikcode.top>
-```
-
 - 每次提交仅包含本次会话触碰的文件，避免暂存其他会话的未关联改动
 
 ## 5. 代码约定
@@ -71,10 +68,10 @@ Co-Authored-By: jeikcode <code@jeikcode.top>
 
 ### 新增指令族
 
-遵循 `crates/pulse51-core/src/opcodes.rs` 已有模式：
+遵循 `crates/pulse-mcs51/src/opcodes.rs` 已有模式：
 - 使用 `const generics` + `macro_rules!` 单态化，无运行时开销
 - 绑定宏：`bind_rn!`、`bind_ri!`、`bind_alu_family!`、`bind_page_ops!`
-- 新增指令族请补充单元测试（位于 `crates/pulse51-core/src/lib.rs` `mod tests`）
+- 新增指令族请补充单元测试（位于 `crates/pulse-mcs51/src/lib.rs` `mod tests`）
 
 ### 调试相关变更
 
@@ -103,13 +100,14 @@ Co-Authored-By: jeikcode <code@jeikcode.top>
 
 | 变更领域 | 对应文档 |
 |----------|----------|
-| 反汇编器 / `.cdb` / 源码单步 | `docs/debug.md` |
-| 二进制帧协议 (404B + 8B) | `docs/wire.md` |
-| CLI 差分测试 | `docs/cli.md` |
-| Web 前端与虚拟外设 | `docs/web.md` |
-| Tauri 桌面应用 | `docs/desktop.md` |
+| 反汇编器 / `.cdb` / ELF DWARF / 调用栈 / GDB RSP | `docs/debug.md` |
+| 二进制帧协议（Wire v1 + Wire v2） | `docs/wire.md` |
+| CLI 差分测试 / 无头运行 / `mcus` | `docs/cli.md` |
+| Web 前端、2D/3D 视图与虚拟外设 | `docs/web.md` |
+| Tauri 桌面应用、多工具链与 QEMU 托管 | `docs/desktop.md` |
 | 系统架构与设计决策 | `docs/architecture.md` |
 | 操作码分派表与指令编码 | `docs/opcodes.md` |
 | 示例代码 | `docs/examples.md` |
+| 多架构扩展与 ADR 归档 | `docs/multi-arch-design.md` |
 
 感谢您的贡献！

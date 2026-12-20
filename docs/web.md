@@ -1,6 +1,6 @@
 # Pulse51 Web 前端集成与虚拟外设
 
-Pulse51 Web 前端基于 **Vite + Preact + TypeScript**，运行在浏览器中，通过 **WASM + Web Worker** 作为仿真后端。前端与后端共用二进制 Wire 协议（404B 快照 + 8B 事件），实现零拷贝帧传输和循环准确的虚拟外设渲染。
+Pulse51 Web 前端基于 **Vite + Preact + TypeScript**，运行在浏览器中，通过 **WASM + Web Worker** 作为纯 Rust 多架构仿真后端（8051/STC、STM32 ARM Cortex-M、ESP32-C3 RV32IMC）。前端与后端共用二进制 Wire 协议（8051 Wire v1 404B+8B 与多架构 Wire v2 `"P2"`），实现零拷贝帧传输和循环准确的 2D/3D 虚拟外设渲染。
 
 ## 1. 项目结构
 
@@ -22,25 +22,29 @@ apps/web/
     │   ├── index.ts      # 后端工厂 (Wasm vs Tauri 自动选择) + SimulatorBackend 统一接口
     │   ├── mcu.ts        # McuProfileInfo / McuFeatures / 内存格式工具
     │   ├── sfrBits.ts    # 核心与扩展 SFR 位域定义与人类可读解码器
-    │   ├── protocol.ts   # 二进制协议 TS 类型 + 解码器
+    │   ├── svdCatalog.ts # STM32F0/F1/F4 与 ESP32-C3 外设寄存器位域 SVD 目录
+    │   ├── protocol.ts   # Wire v1 / v2 二进制协议 TS 类型 + 解码器
     │   ├── wasmBackend.ts # WASM 后端实现 (Web Worker)
     │   ├── tauriBackend.ts # Tauri 后端实现 (桌面共用代码)
     │   └── sim.worker.ts  # Web Worker：承载 WasmSimulator，处理帧循环与 fetchFrame 请求
-    ├── board/              # board.json 声明式板卡（schema / loader / presets / pinMap）
+    ├── board/              # board.json v1/v2 声明式板卡（schema / loader / presets / pinMap）
     ├── components/
     │   ├── Icons.tsx        # 统一内联 SVG 图标库
-    │   ├── cSyntax.ts       # C89/8051 词法高亮与 SDCC 诊断解析
+    │   ├── DarkSelect.tsx   # 深色主题自定义下拉控件
+    │   ├── cSyntax.ts       # C 词法高亮、8051/STM32/ESP32 关键词与 SDCC/GCC 诊断解析
     │   ├── TopToolbar.tsx   # 分组顶栏（固件加载 / 板卡与编辑 / MCU / 晶振 / 仿真控制）
-    │   ├── StatusBar.tsx    # 底部状态栏（运行态 / PC / 周期与单步增量 / FPS / 芯片入口）
-    │   ├── McuPickerModal.tsx # 按厂商分组的 MCU 选择与硬件规格对比弹窗
-    │   ├── BoardBuilderModal.tsx # 可视化板卡编辑器（拖拽摆放、引脚配置与 JSON 导入导出）
+    │   ├── StatusBar.tsx    # 底部状态栏（运行态 / PC / 周期与单步增量 / FPS / 本地 GDB 开关 / 芯片入口）
+    │   ├── McuPickerModal.tsx # 按厂商分组的 MCU 选择（含桌面端按架构 QEMU 状态与下载引导）
+    │   ├── BoardBuilderModal.tsx # 可视化板卡编辑器（20 类外设拖拽摆放、引脚配置与 JSON 导入导出）
     │   ├── LogicAnalyzerDrawer.tsx # 底部可缩放多通道逻辑分析仪抽屉（跨端口通道/A-B游标/触发）
-    │   ├── PinoutPanel.tsx  # 交互式 DIP-40 引脚实时电平与板卡外设连线检查器
-    │   ├── RegisterPanel.tsx # 寄存器/PSW/SFR/端口监视 + SFR 位域解码器 + 双击改值
+    │   ├── PinoutPanel.tsx  # 交互式引脚实时电平与板卡外设连线检查器
+    │   ├── RegisterPanel.tsx # 多架构寄存器/PSW/SFR/端口监视 + SFR 位域解码 + 32 位 SVD 面板
+    │   ├── PeripheralSvdPanel.tsx # 32 位无副作用 SVD 外设寄存器位域视图
     │   ├── DisasmPanel.tsx  # 反汇编 + 断点管理 + 跳转定位 + 源码行联动
-    │   ├── MemoryPanel.tsx  # IRAM/SFR/XRAM/ROM 4 空间查看器 + 暂停态编辑
+    │   ├── MemoryPanel.tsx  # IRAM/SFR/XRAM/ROM 或 Flash/SRAM/MMIO 查看器 + 暂停态编辑
     │   ├── UartPanel.tsx    # 串口终端：实时收发监视 + 波特率推断 + 双向交互
-    │   ├── SourceDebugPanel.tsx # C 源码语法高亮、内置编辑器、行断点与 Watch 全局变量实时监视
+    │   ├── WifiNetworkPanel.tsx # 桌面端 QEMU 虚拟 Wi-Fi AP、延迟模拟与端口转发面板
+    │   ├── SourceDebugPanel.tsx # C 源码高亮/编辑器、行断点、Watch 与多架构 Call Stack/局部变量面板
     │   └── Board3DCanvas.tsx # 按需懒加载 Three.js 3D 视图容器（斜视/俯视视角切换、WebGL 异常兜底）
     ├── scene3d/            # Three.js 3D 场景引擎（仅在切入 3D 模式时动态加载为独立 chunk）
     │   ├── types.ts        # 2D 逻辑坐标→3D 世界坐标映射、Interactable3D / Device3DWidget 接口
@@ -68,7 +72,10 @@ apps/web/
     │   ├── rgbLed.ts       # RGB LED（三通道 PWM 混色）
     │   ├── dcMotor.ts      # 直流电机（PWM 调速 + 一阶惯性）
     │   ├── rotaryEncoder.ts # EC11 旋转编码器（A/B 正交 + 按压开关）
-    │   └── busDevices.ts   # DS18B20 / AT24C02 / DS1302 显示与交互（协议在核心内执行）
+    │   ├── busDevices.ts   # DS18B20 / AT24C02 / DS1302 显示与交互（协议在核心内执行）
+    │   ├── oledSsd1306.ts  # SSD1306 I2C 128×64 OLED 显示屏
+    │   ├── ws2812Strip.ts  # WS2812 可寻址 RGB LED 灯带
+    │   └── adcPot.ts       # ADC 模拟电压输入滑块（0–3300 mV）
     └── wasm/               # wasm-pack 生成的 WASM 绑定（pnpm build:wasm 生成，不入库）
 ```
 
@@ -106,29 +113,26 @@ WASM 后端运行在专属 Web Worker 中，避免阻塞主线程渲染：
 
 | 方法 / 回调 | 说明 |
 |------|------|
-| `loadHex(hex)` | 加载 Intel HEX 文本，返回加载完成的 Promise（解析失败则 reject） |
+| `loadHex(hex)` / `loadFirmwareBytes?(fmt, data, baseAddr)` | 加载 Intel HEX 文本或 `.ihx`/`.elf`/`.bin` 原始二进制固件 |
 | `play()` / `pause()` / `isRunning()` | 播放 / 暂停仿真帧循环 |
 | `step()` | 单步执行一条指令（调试用） |
 | `reset()` | 复位仿真器 |
-| `setBreakpoint(addr, enabled)` | 设置/清除 PC 断点 |
-| `setPortIn(port, value)` | 设置端口外部输入电平 |
+| `setBreakpoint(addr, enabled)` | 设置/清除 32 位 PC 断点 |
+| `setPortIn(port, value)` / `setPinInput?(pinId, level, analogMv)` | 设置 8051 端口或 32 位通用引脚数字/模拟输入电平 |
 | `setPortKeypadMask(port, mask)` | 设置矩阵键盘按键掩码 |
-| `sendUartText(text)` | 向串口 RX FIFO 注入文本 |
-| `sendUartBytes(bytes)` | 向串口 RX FIFO 注入原始字节流（HEX 发送模式） |
-| `loadCdb?(cdb)` | 加载 .cdb 调试信息（Tauri 端由 `sim_compile_and_load_c` 自动完成） |
-| `lookupPc(pc)` | 查询 PC 对应的 C 源码位置 `file\tline`（无映射则空串） |
-| `toggleSourceBreakpoint(file, line, enabled)` | C 源码行设/取消断点，返回绑定 ROM 地址（0xFFFF 表示无映射） |
-| `stepSource(mode)` | C 源码级单步：0 into / 1 over / 2 out |
-| `getGlobals()` | 获取 .cdb 全局变量表 TSV：`name\tspace\taddr\tsize` |
+| `sendUartText(text)` / `sendUartBytes(bytes)` | 向串口 RX 注入文本或原始字节流（HEX 发送模式） |
+| `readMemory(space, addr, len)` / `writeRegisterOrMem(...)` | 读取 `0=ROM/Flash`、`1=XRAM/SRAM`、`2=物理总线/MMIO` 或暂停态修改状态 |
+| `loadCdb?(cdb)` | 加载 `.cdb` 调试信息（Tauri 端由 `sim_compile_and_load_c` 自动完成） |
+| `lookupPc(pc)` / `toggleSourceBreakpoint(file, line, enabled)` / `stepSource(mode)` | PC 反查源码、设置源码断点与步入/步过/跳出（0/1/2） |
+| `getGlobals()` / `getCallStack()` / `getFrameLocals(frameIdx)` | 获取全局 Watch 表、多架构 Call Stack 与指定栈帧局部变量 TSV |
 | `disassemble(startPc, count)` | 反汇编指定范围指令，返回 TSV |
-| `fetchSnapshot()` | 按需拉取最新 404B 快照（零周期推进），用于双击改值后局部刷新 |
-| `listMcuProfiles()` | 获取核心注册表内置 MCU 型号列表（`McuProfileInfo[]`） |
-| `getMcuProfile()` | 获取当前激活内核的 `McuProfileInfo` |
-| `setMcuModel(modelId)` | 切换当前仿真内核 MCU 型号（保留已加载固件并复位） |
+| `fetchSnapshot()` | 按需拉取最新快照（零周期推进），用于双击改值后局部刷新 |
+| `listMcuProfiles()` / `getMcuProfile()` / `setMcuModel(modelId)` | 查询内置 20 款 MCU 档案或热切换当前仿真内核型号 |
+| `setBusDevices(spec)` / `setBusDeviceParam(...)` / `getBusDeviceState(idx)` | 挂载核心总线器件（DS18B20/AT24C02/DS1302）并读写参数/状态 |
 | `dispose()` | 释放 Worker / 后端资源 |
-| `onReady` / `onFrame` / `onUartTx` / `onBreakpoint` / `onError` / `onHexLoaded` / `onRunStateChange` | 事件回调 |
+| `onReady` / `onFrame` / `onUartTx` / `onBreakpoint` / `onHexReloaded` / `onError` | 事件回调 |
 
-`TauriSimulatorBackend` 另有桌面专属方法：`loadHexFile(path, autoReload)`、`compileAndLoadC(cPath)`、`readBoardJson(path)`。
+`TauriSimulatorBackend` 另有桌面专属方法：`pickFile`、`loadHexFile`、`loadFirmwareFile`、`compileAndLoadC`、`saveAndCompileC`、`detectToolchains`、`getDebugInfo`、`readBoardJson`、`startGdbServer`/`stopGdbServer`/`getGdbServerStatus`、`wifiControl`、`getQemuStatus`/`setQemuPath`/`getQemuManifest`/`downloadQemuRuntime`/`cancelQemuDownload`。
 
 ### 2.4 帧循环与时序
 
@@ -147,11 +151,11 @@ send runFrame(budget) → 收到二进制帧 → 解码 → 渲染
 
 ## 3. 二进制协议 (Wire)
 
-前后端共用 `apps/web/src/backend/protocol.ts` 定义的 TS 类型与解码器，与 Rust 端 `wire.rs` 布局完全一致：
+前后端共用 `apps/web/src/backend/protocol.ts` 定义的 TS 类型与解码器，同时兼容 **Wire v1（404B + 8B）** 与 **Wire v2（`"P2"` 32B + TLV + 12B EventV2）**：
 
-- **CpuSnapshot**：404 字节，包含 pc、totalCycles、pins(4)、latches(4)、status、irqActiveMask、iram(256)、sfr(128)。
-- **SimEvent**：8 字节，包含 cycleOffset、kind、port、value。
-- `decodeSnapshot(buf)` / `decodeEvents(buf)`：从 `Uint8Array` 解码为 TS 对象。
+- **CpuSnapshot**：8051 返回 404B 快照（含 `pc`, `totalCycles`, `pins(4)`, `latches(4)`, `status`, `irqActiveMask`, `iram(256)`, `sfr(128)`）；32 位架构附带 `wireVersion=2`, `archId`, `armCm`/`riscv32`/`xtensa`, `gpio`, `netStatus`。
+- **SimEvent**：Wire v1 为 8B，Wire v2 为 12B（含 `cycleOffset`, `kind`, `port/channel`, `pinOrSub`, `value`）。
+- `decodeFrame(buf)` / `decodeSnapshot(buf)` / `decodeEvents(buf)`：从 `Uint8Array` 解码为 TS 对象。
 
 详细布局见 [docs/wire.md](./wire.md)。
 
@@ -163,6 +167,11 @@ send runFrame(budget) → 收到二进制帧 → 解码 → 渲染
 | 1 | `PinChange` | 引脚电平变化 |
 | 2 | `UartTx` | UART 发送字节 |
 | 3 | `BreakpointHit` | 命中断点 |
+| 4 | `I2cTx` | I2C 发送事务（SSD1306） |
+| 5 | `SpiXfer` | SPI 传输事件 |
+| 6 | `PwmDuty` | PWM 占空比事件（WS2812/TIM/LEDC） |
+| 7 | `WifiEvent` | 虚拟 Wi-Fi 状态/网络事件 |
+| 8 | `Fault` | 硬件异常或 QEMU 故障 |
 
 前端根据 `snapshot.status === 1` 判断命中断点并自动暂停；根据 `EventKind.UartTx` 事件提取发送字节并桥接到串口终端。
 
@@ -223,7 +232,7 @@ export interface VirtualDevice {
 
 - `ledArray.ts`：LED 阵列，根据端口引脚电平点亮/熄灭。
 - `sevenSeg4.ts`：4 位七段数码管，显示端口数值（支持暂停态手动修改引脚即时刷新）。
-- 内置预设板卡（`board/presets.ts`）：`minimal-led`、`classic-stc89c52`（经典 51 学习板）、`stc12-1t-lab`（STC12C5A60S2 24MHz 1T 高速实验板）、`display-lab`（点阵 + 74HC595）、`motor-lab`（步进电机 + 直流电机 + RGB + 编码器 + 数码管）与 `sensor-lab`（LCD1602 + DS18B20 + AT24C02 + DS1302）。
+- 内置 **14 套**预设板卡（`board/presets.ts`）：8051/STC 系列 6 套（`minimal-led`、`classic-stc89c52`、`stc12-1t-lab`、`display-lab`、`motor-lab`、`sensor-lab`），32 位 STM32/ESP32 系列 8 套（`stm32f030-lab`、`stm32f103-bluepill`、`stm32f103-oled-lab`、`stm32f407zet6-lab`、`stm32f407zet6-oled-lab`、`esp32-devkitc`、`esp32-s3-iot`、`esp32-c3-supermini`）。
 
 ### 4.8 引脚时间线工具 (`pinTimeline.ts`)
 
@@ -274,7 +283,7 @@ export interface VirtualDevice {
 - **2D / 3D 一键切换与共享状态**：舞台右下角悬浮控制栏支持在 `2D`（默认，适配 / 1:1 缩放）与 `3D`（`斜视` / `俯视` 视角预设）之间切换并持久化到 `localStorage`（`pulse51.layout.viewMode`）。切入 3D 时设置 `BoardRenderer.skip2dPaint = true` 跳过主 2D 画布绘制，3D Widget 直接从各 `VirtualDevice` 实例的 `getSnapshot()` / `renderScreenTo()` 读取实时状态并在 60fps WebGL 循环中同步发光、指针旋转、叶片动画及 LCD/分析仪实时纹理。
 - **立体建模与直接交互**：
   - **底板与主控区**：`pcbBuilder.ts` 为每块板卡生成带铜箔走线与板卡名称丝印的绿油阻焊 PCB、FR-4 边层、四角黄铜铜柱与 M3 螺丝，并在后方独立条带预留 **DIP-40 8051 MCU 芯片**（激光丝印型号名）、HC-49S 晶振、USB-C 接口与电源指示灯。
-  - **全部 17 种外设**：涵盖 3D 穹顶 LED 与辉光、立体七段码、LCD1602 实时背光屏与电位器、可按压的 4×4 键帽/微动开关/红壳拨码滑块、发声波纹蜂鸣器、8×8 1088AS 点阵、DIP-16 74HC595、28BYJ-48 步进电机及 3D 指针臂、10mm 磨砂混色 RGB LED、三叶直流风扇、EC11 滚花旋转编码器、TO-92 封装 DS18B20、DIP-8 AT24C02、带 CR2032 纽扣电池座的 DS1302 及桌面示波仪造型的逻辑分析仪。
+  - **全部 20 种外设**：涵盖 3D 穹顶 LED 与辉光、立体七段码、LCD1602 实时背光屏与电位器、可按压的 4×4 键帽/微动开关/红壳拨码滑块、发声波纹蜂鸣器、8×8 1088AS 点阵、DIP-16 74HC595、28BYJ-48 步进电机及 3D 指针臂、10mm 磨砂混色 RGB LED、三叶直流风扇、EC11 滚花旋转编码器、TO-92 封装 DS18B20、DIP-8 AT24C02、带 CR2032 纽扣电池座的 DS1302、桌面示波仪造型的逻辑分析仪，以及 `oled-ssd1306`（SSD1306 OLED 屏）、`ws2812-strip`（RGB 灯带）与 `adc-pot`（可旋转电位器）。
   - **3D 交互**：通过 `Raycaster` 实现左键直接点击 3D 按键/拨码/矩阵键盘/蜂鸣器/编码器旋钮/总线器件控制按钮及逻辑分析仪屏幕（按下器件时自动锁定 `OrbitControls` 避免误转视角）；在编码器、DS18B20 或逻辑分析仪上滚动滚轮会在 capture 阶段拦截事件，直接调节数值或缩放波形而不缩放相机。
 
 ## 5. 工作台布局与主应用 (`App.tsx`)
@@ -284,7 +293,7 @@ export interface VirtualDevice {
 1. 在挂载时**仅创建一次**后端（`useEffect(..., [])`），板卡 / 后端实例存放在 `ref` 中，帧回调始终读取最新板卡，切换板卡或 MCU 型号不会重建 Worker。
 2. **顶部工具栏 (`TopToolbar.tsx`)**：分为三组——「示例固件 / 加载固件 / 桌面端编译 .c」、「板卡预设 / 编辑板卡 / MCU 型号弹窗按钮 / 晶振频率下拉」、「运行 / 暂停 / 单步 / 复位 / 全局倍速下拉（`0.1x..5x`）」。按 `matchMedia` 分三档密度保持单行：`≤ 1380px` 进入 compact（按钮仅图标，文字保留在 `title` 提示中），`≤ 1100px` 进入 tight（进一步收窄下拉框，MCU 按钮只保留 1T/6T/12T 标签）。
 3. **左侧主视口与底部抽屉**：上方在 PCB 网格舞台中**居中**展示虚拟开发板画布（支持 `board.json` / `.hex` / `.ihx` / `.cdb` / `.c` 全窗口拖放导入），右下角缩放控件可在 **适应**（`ResizeObserver` 随舞台尺寸自动缩放，范围 50%–200%）与 **1:1** 间切换并持久化。缩放由 `BoardRenderer.setDisplayScale()` 按 `dpr × scale` 重建后备缓冲，放大后依然清晰；外设绘制与点击命中仍使用 `board.json` 逻辑坐标。下方底部抽屉支持上下拖拽调高和一键收起/展开，标签为 **反汇编** ⇄ **逻辑分析仪** ⇄ **编译输出**（桌面端常驻；Web 端仅在有日志时出现；SDCC 编译失败时自动展开并切换到该标签）。
-4. **右侧多标签检查区**：包含 **寄存器**、**芯片引脚**、**源码**、**串口**、**说明** 五个标签页，切页时保持组件挂载，以保留串口日志、Watch、内存页码和引脚选中状态。右侧区和底部抽屉共用同一套下划线式标签栏样式（`.tab-bar` / `.tab-btn`）。
+4. **右侧多标签检查区**：包含 **寄存器**（含 32 位 SVD 外设视图）、**芯片引脚**、**源码**（含 Watch、Call Stack 与局部变量）、**串口**、**网络**（虚拟 Wi-Fi 与本机端口转发）、**说明** 六个标签页，切页时保持组件挂载，以保留串口日志、Watch、内存页码和引脚选中状态。右侧区和底部抽屉共用同一套下划线式标签栏样式（`.tab-bar` / `.tab-btn`）。
 5. **分栏比例自适应**：右侧宽度和底部抽屉高度都按比例保存到 `localStorage`（`pulse51.layout.rightRatio` 范围 0.2–0.6，默认 0.32；`pulse51.layout.bottomRatio` 范围 0.12–0.7，默认 0.3），窗口缩放时按比例跟随。另由 CSS 的 `min-width` / `max-width` / `max-height` 兜底，保证右侧区不窄于 340px、左侧保留至少 380px、板卡舞台至少 140px。
 6. **底部状态栏 (`StatusBar.tsx`)**：常驻显示运行状态指示点、最近事件文本、当前 `PC`、累计周期、**单步周期与微秒增量（`+N cyc (X μs)`）**、等效真实时间、实时 FPS、快捷 MCU 规格按钮及当前后端类型（Tauri / WASM），关键操作与异常通过右下角 Toast 自动提醒。
 
@@ -298,14 +307,14 @@ export interface VirtualDevice {
 ### 5.4 可视化板卡编辑器 (`components/BoardBuilderModal.tsx`)
 
 点击顶栏 **编辑板卡** 打开可视化板卡编排弹窗：
-- **拖拽编排**：左侧面板点击添加 8 类虚拟外设（LED、数码管、LCD1602、矩阵键盘、按键组、拨码开关、蜂鸣器、板载逻辑分析仪），中心网格预览区拖拽调整坐标（8px 网格对齐，支持跨画布拖拽不丢失焦点）。
+- **拖拽编排**：左侧面板支持添加全部 **20 类**虚拟外设（LED、数码管、LCD1602、矩阵键盘、按键组、拨码开关、蜂鸣器、板载逻辑分析仪、8×8 点阵、74HC595、步进电机、RGB LED、直流电机、旋转编码器、DS18B20、AT24C02、DS1302、SSD1306 OLED、WS2812 灯带、ADC 电位器），中心网格预览区拖拽调整坐标（8px 网格对齐，支持跨画布拖拽不丢失焦点）。
 - **引脚映射、属性与校验**：右侧属性检查器修改设备 ID、端口/信号引脚及极性/类型/尺寸等常用属性，支持一键 **复制外设** 与删除；底部实时调用 `validateBoardConfig()` 提示共享引脚警告或配置/JSON 解析错误。
 - **双视图与导入导出**：支持可视化模式与 JSON 源码模式互切、本地 `.json` 导入导出以及一键应用到当前工作台。
 
 ### 5.1 MCU 型号与规格弹窗 (`components/McuPickerModal.tsx`)
 
 点击顶部芯片按钮或底栏 MCU 标签打开全屏居中的 MCU 选择与规格对比弹窗：
-- 支持关键字搜索与按厂商分组浏览（STC / Atmel / Generic），展示 `12T`/`6T`/`1T` 与容量/外设特性徽标。
+- 支持关键字搜索与按厂商分组浏览（STC / Atmel / Generic / STMicroelectronics / Espressif 共 20 款），展示 `12T`/`6T`/`1T`、运行引擎与容量/外设特性徽标；桌面端针对需 QEMU 的 ESP32/ESP32-S3（以及按架构提示 `xtensa`/`riscv32`）直接显示运行时安装状态并引导一键下载或手动绑定路径。
 - 右侧详细面板展示 ROM/IRAM/XRAM 容量、端口与中断数量、指令周期模式、硬件特性清单、关键扩展 SFR 列表，以及可选的晶振频率预设覆盖。
 - 确认切换后保留当前已加载固件与 `.cdb` 调试符号，并按新芯片规格复位仿真核。
 
@@ -434,8 +443,8 @@ export interface VirtualDevice {
 - 编译出错或产生警告时，使用 `parseSdccDiagnostics()` 解析行号并在源码行标红/标黄，点击错误提示栏可直接跳转到出错行。
 
 **数据来源与入口**：
-- **C 源码文本**：内置 5 个示例固件自带源码与 `.cdb` 映射；Web 端支持拖入 `.c` + `.cdb` + `.ihx`；Tauri 端通过工具栏 **⚙ 编译 .c** 按钮或直接拖入 `.c` 文件触发 `sim_compile_and_load_c` 并自动读取关联的多个 `.c` 源码文件。
-- **Watch 全局变量**：拉取 `name\tspace\tADDR\tsize`（随固件/示例重载版本号实时刷新，支持 1–4 字节小端拼值）；暂停/单步时即时更新 XRAM/ROM 变量。
+- **C 源码文本**：23 个内置示例固件均自带 C 源码全文（8051 示例附带 `.cdb` 映射）；Web 端支持拖入 `.c` + `.cdb` + `.ihx` 或 `.elf`；Tauri 端通过工具栏 **⚙ 编译 .c** 按钮或直接拖入 `.c` 文件触发 `sim_compile_and_load_c`（支持 `sdcc` / `arm-none-eabi-gcc` / `riscv32-gcc`）并自动读取关联的源码文件。
+- **Watch 全局变量与 Call Stack / 局部变量**：拉取 `name\tspace\tADDR\tsize`（支持 1–4 字节小端拼值；暂停/单步时即时更新 IRAM/XRAM/ROM/SRAM/MMIO 全局变量）；暂停态下同步显示多架构 **调用栈**（点击栈帧跳转源码/反汇编）与当前选中帧的 **局部变量/参数** 实时值。
 - **`.cdb` 映射**：`backend.loadCdb()` 已加载（内置示例自动加载、Web 端拖入 `.cdb`、Tauri 端 `sim_compile_and_load_c` 自动完成）；`cdbLoaded` 标记驱动行号高亮与可设断点行提示（`validLines`）。
 - **当前 C 行**：`backend.lookupPc(pc)` 返回 `file\tline`，属于当前 `.c` 文件时高亮并自动 `scrollIntoView`。
 
@@ -503,21 +512,39 @@ pnpm --filter @pulse51/web build    # 生产构建 → apps/web/dist
 | 进阶硬件 | Timer 2 串口 + PCON 空闲唤醒 | Timer 2 9600bps 波特率发生器 + `PCON.IDL` 省电休眠，定时/串口中断唤醒 | classic-stc89c52 |
 | 进阶硬件 | STC12 1T 呼吸灯 PWM + 看门狗 | `AUXR.T0x12` 1T 4 路呼吸灯 PWM + `WDT_CONTR` 喂狗（按住 K1 模拟死机复位） | stc12-1t-lab |
 
-重新生成 `.ihx` 并更新 `firmware.ts`：
+**进阶硬件 & 传感器（续表）**：
+
+| 分类 | 示例 | 说明 | 推荐板卡 |
+|------|------|------|----------|
+| 显示与电机 | 8×8 点阵滚动字幕 + 心跳动画 (`led_matrix_scroll.c`) | 1ms 逐行动态扫描“8051♥”，K1 切心跳动画、K2 调速 | display-lab |
+| 显示与电机 | 74HC595 三线扩展流水灯 (`hc595_marquee.c`) | `SER/SRCLK/RCLK` 扩展 8 路 LED，4 种花样 + 3 档速度 | display-lab |
+| 显示与电机 | 步进电机正反转与调速 (`stepper_control.c`) | 28BYJ-48 8 拍半步驱动，数码管显示方向与步距 | motor-lab |
+| 显示与电机 | 软件 PWM：RGB 色环 + 直流电机调速 (`rgb_motor_pwm.c`) | Timer0 100µs 中断 32 级 PWM，数码管显示占空比 | motor-lab |
+| 显示与电机 | 旋转编码器计数器 (`encoder_counter.c`) | INT0 正交鉴相 + INT1 按压清零 | motor-lab |
+| 总线传感器 | DS18B20 单总线温度计 (`ds18b20_thermometer.c`) | 64 位 ROM + CRC8，LCD/串口输出摄氏温度 | sensor-lab |
+| 总线传感器 | AT24C02 I2C EEPROM 开机计数与页写 (`at24c02_boot_counter.c`) | 0x00 开机计数持久化 + 0x10 8 字节页写校验 | sensor-lab |
+| 总线传感器 | DS1302 实时时钟与 12/24 小时制 (`ds1302_clock.c`) | 三线突发读时钟 + RAM[0] 复位计数 | sensor-lab |
+| 进阶硬件 | uCos/8051 微型操作系统 (`ucos8051.c`) | Timer0 100ms 节拍 + 任务轮转调度 + 字符邮箱 + PCON.IDL 休眠 | classic-stc89c52 |
+| STM32 (ARM) | STM32F030 Cortex-M0 流水灯 + 串口 (`stm32f030_blink_uart.c`) | GPIOA PA0..7 推挽流水灯 + USART1 欢迎语 | stm32f030-lab |
+| STM32 (ARM) | STM32F103 Blue Pill OLED + PWM (`stm32f103_bluepill_oled_pwm.c`) | USART1 + I2C1 SSD1306 + TIM2 PWM 调节 RGB 灯带 | stm32f103-oled-lab |
+| STM32 (ARM) | STM32F407ZET6 Explorer 自检 + OLED + ADC (`stm32f407_explorer_demo.c`) | CPUID/CCM RAM 自检 + USART1 + SSD1306 `F407 M4` + ADC1→TIM2 PWM + GPIOF | stm32f407zet6-oled-lab |
+| ESP32 (RISC-V) | ESP32-C3 RV32IMC OLED + ADC 调光 (`esp32c3_oled_rgb_adc.c`) | UART0/USB-JTAG 日志 + I2C0 SSD1306 + ADC0→LEDC RGB 灯带 | esp32-c3-supermini |
+
+重新生成 `.ihx` 与 `.cdb`（详见 [docs/debug.md](./debug.md) 与 `examples/firmware/gen_multi_arch_examples.py`）：
 
 ```bash
 cd apps/web/src/examples
 for f in src/*.c; do
+  case "$f" in *stm32*|*esp32c3*) continue ;; esac
   name=$(basename "$f" .c)
-  sdcc -mmcs51 --model-small --out-fmt-ihx -o "bin/$name.$name" "$f"
-  mv "bin/$name.$name" "bin/$name.ihx"
+  sdcc -mmcs51 --debug --model-small --out-fmt-ihx -o "bin/$name.ihx" "$f"
 done
-# 更新 firmware.ts 中的内嵌 hex 数组（参考文件头注释）
+python3 ../../../examples/firmware/gen_multi_arch_examples.py
 ```
 
 ## 10. 多架构 32 位前端支持
 
-- **Board Schema v2 与通用引脚解析 (`board/schema.ts`)**：兼容 `"1.0"` 与 `"2.0"`，新增 `PA0..PI15`（STM32）与 `GPIO0..GPIO48`（ESP32/ESP32-C3）通用语法及板卡级 `buses` / `network` 配置，内置 `stm32f030-lab`、`stm32f103-bluepill`、`stm32f407zet6-lab`、`stm32f407zet6-oled-lab`、`esp32-devkitc` 与 `esp32-c3-supermini` 预设。
+- **Board Schema v2 与通用引脚解析 (`board/schema.ts`)**：兼容 `"1.0"` 与 `"2.0"`，新增 `PA0..PI15`（STM32）与 `GPIO0..GPIO48`（ESP32/ESP32-C3）通用语法及板卡级 `buses` / `network` 配置，内置 `stm32f030-lab`、`stm32f103-bluepill`、`stm32f103-oled-lab`、`stm32f407zet6-lab`、`stm32f407zet6-oled-lab`、`esp32-devkitc`、`esp32-s3-iot` 与 `esp32-c3-supermini` 预设。
 - **架构感知调试视图**：`RegisterPanel`、`DisasmPanel`、`MemoryPanel` 根据 `McuProfile.arch` 自动切换 8051、ARM Cortex-M、RISC-V RV32 与 Xtensa 视图及 8 位 32-bit 十六进制地址。
 - **新增 32-bit 虚拟外设**：`oled-ssd1306`（128×64 I2C OLED，消费 `EventKind.I2cTx`）、`ws2812-strip`（RGB 灯带，消费 `PwmDuty` / `SpiXfer`）、`adc-pot`（0–3300 mV 交互式滑块，通过 `PinLevel::Analog` 注入模拟电压）与 `WifiNetworkPanel`（虚拟 AP/断网延迟/本机 `hostfwd` 管理）。
 
