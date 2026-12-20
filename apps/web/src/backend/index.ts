@@ -171,9 +171,12 @@ export interface SimulatorBackend {
   /** 手动指定本地 QEMU 可执行文件路径 */
   setQemuPath?(path: string): Promise<QemuRuntimeStatus>;
   /** 查询当前平台推荐的官方 QEMU 下载清单 */
-  getQemuManifest?(): Promise<QemuDownloadManifest>;
+  getQemuManifest?(arch?: string): Promise<QemuDownloadManifest>;
   /** 应用内下载并安装 QEMU 运行时（可通过回调接收进度事件） */
-  downloadQemuRuntime?(onProgress?: (p: QemuDownloadProgress) => void): Promise<QemuRuntimeStatus>;
+  downloadQemuRuntime?(
+    onProgress?: (p: QemuDownloadProgress) => void,
+    arch?: string,
+  ): Promise<QemuRuntimeStatus>;
   /** 取消正在进行的 QEMU 下载任务 */
   cancelQemuDownload?(): Promise<void>;
 

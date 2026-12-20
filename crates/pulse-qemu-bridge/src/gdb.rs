@@ -54,6 +54,60 @@ impl XtensaRegsSnapshot {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Riscv32RegsSnapshot {
+    pub x: [u32; 32],
+    pub pc: u32,
+    pub mstatus: u32,
+    pub mcause: u32,
+    pub mepc: u32,
+}
+
+impl Riscv32RegsSnapshot {
+    /// 编码为 144B `TlvType::CoreRegsRiscv32` 负载（与 apps/web/src/backend/protocol.ts 对齐）
+    pub fn encode_tlv(&self) -> [u8; 144] {
+        let mut out = [0u8; 144];
+        for (i, &val) in self.x.iter().enumerate() {
+            out[i * 4..i * 4 + 4].copy_from_slice(&val.to_le_bytes());
+        }
+        out[128..132].copy_from_slice(&self.pc.to_le_bytes());
+        out[132..136].copy_from_slice(&self.mstatus.to_le_bytes());
+        out[136..140].copy_from_slice(&self.mcause.to_le_bytes());
+        out[140..144].copy_from_slice(&self.mepc.to_le_bytes());
+        out
+    }
+
+    /// 解析 RISC-V GDB `g` 包：前 32 字为 `x0..x31`，第 33 字为 `pc`，可选后续 CSR
+    pub fn from_gdb_g_bytes(bytes: &[u8]) -> Self {
+        let mut snap = Self::default();
+        let word_count = bytes.len() / 4;
+        let read_word = |idx: usize| -> u32 {
+            let off = idx * 4;
+            if off + 4 <= bytes.len() {
+                u32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]])
+            } else {
+                0
+            }
+        };
+        for (i, slot) in snap.x.iter_mut().take(word_count).enumerate() {
+            *slot = read_word(i);
+        }
+        if word_count > 32 {
+            snap.pc = read_word(32);
+        }
+        if word_count > 33 {
+            snap.mstatus = read_word(33);
+        }
+        if word_count > 34 {
+            snap.mcause = read_word(34);
+        }
+        if word_count > 35 {
+            snap.mepc = read_word(35);
+        }
+        snap
+    }
+}
+
 pub struct GdbRspClient {
     stream: TcpStream,
 }
@@ -184,6 +238,11 @@ impl GdbRspClient {
     pub fn read_xtensa_regs(&mut self) -> Result<XtensaRegsSnapshot, QemuBridgeError> {
         let bytes = self.read_registers_bytes()?;
         Ok(XtensaRegsSnapshot::from_gdb_g_bytes(&bytes))
+    }
+
+    pub fn read_riscv32_regs(&mut self) -> Result<Riscv32RegsSnapshot, QemuBridgeError> {
+        let bytes = self.read_registers_bytes()?;
+        Ok(Riscv32RegsSnapshot::from_gdb_g_bytes(&bytes))
     }
 
     pub fn read_memory(&mut self, addr: u32, len: u32) -> Result<Vec<u8>, QemuBridgeError> {

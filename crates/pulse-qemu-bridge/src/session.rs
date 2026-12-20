@@ -16,7 +16,7 @@ use pulse_core::wire::{TlvType, WireV2Builder};
 
 use crate::error::QemuBridgeError;
 use crate::flash::{FlashImageBuilder, FlashPrepared};
-use crate::gdb::{GdbRspClient, XtensaRegsSnapshot};
+use crate::gdb::{GdbRspClient, Riscv32RegsSnapshot, XtensaRegsSnapshot};
 use crate::qmp::QmpClient;
 use crate::runtime::{QemuRuntimeManager, QemuRuntimeStatus};
 use crate::wifi::{QemuOptions, VirtualWifiController, WifiControlRequest, WifiControlResponse};
@@ -29,6 +29,11 @@ const ESP32_GPIO_OUT_REG: u32 = 0x3FF4_4004;
 const ESP32_GPIO_ENABLE_REG: u32 = 0x3FF4_4020;
 const ESP32_GPIO_IN_REG: u32 = 0x3FF4_403C;
 
+// ESP32-C3 (RISC-V) GPIO 外设基址寄存器偏移
+const ESP32C3_GPIO_OUT_REG: u32 = 0x6000_4004;
+const ESP32C3_GPIO_ENABLE_REG: u32 = 0x6000_4020;
+const ESP32C3_GPIO_IN_REG: u32 = 0x6000_403C;
+
 pub(crate) fn select_esp_machine(profile: &McuProfile) -> &'static str {
     if profile.arch == McuArch::Riscv32 || profile.id.contains("c3") {
         "esp32c3"
@@ -36,6 +41,33 @@ pub(crate) fn select_esp_machine(profile: &McuProfile) -> &'static str {
         "esp32s3"
     } else {
         "esp32"
+    }
+}
+
+pub(crate) fn gpio_regs_for_profile(profile: &McuProfile) -> (u32, u32, u32) {
+    if profile.arch == McuArch::Riscv32 || profile.id.contains("c3") {
+        (
+            ESP32C3_GPIO_OUT_REG,
+            ESP32C3_GPIO_ENABLE_REG,
+            ESP32C3_GPIO_IN_REG,
+        )
+    } else {
+        (ESP32_GPIO_OUT_REG, ESP32_GPIO_ENABLE_REG, ESP32_GPIO_IN_REG)
+    }
+}
+
+fn sync_regs_from_gdb(
+    arch: McuArch,
+    gdb: &mut GdbRspClient,
+    last_xt: &mut XtensaRegsSnapshot,
+    last_rv: &mut Riscv32RegsSnapshot,
+) {
+    if arch == McuArch::Riscv32 {
+        if let Ok(regs) = gdb.read_riscv32_regs() {
+            *last_rv = regs;
+        }
+    } else if let Ok(regs) = gdb.read_xtensa_regs() {
+        *last_xt = regs;
     }
 }
 
@@ -70,6 +102,7 @@ pub struct QemuSession {
     events: Arc<Mutex<Vec<EventV2>>>,
     process: Option<QemuProcess>,
     last_regs: XtensaRegsSnapshot,
+    last_rv_regs: Riscv32RegsSnapshot,
     gpio_levels: [u8; 8],
     gpio_dirs: [u8; 8],
     gpio_inputs: [u8; 8],
@@ -99,6 +132,7 @@ impl QemuSession {
             events: Arc::new(Mutex::new(Vec::new())),
             process: None,
             last_regs: XtensaRegsSnapshot::default(),
+            last_rv_regs: Riscv32RegsSnapshot::default(),
             gpio_levels: [0; 8],
             gpio_dirs: [0; 8],
             gpio_inputs: [0xFF; 8],
@@ -351,9 +385,12 @@ impl QemuSession {
             );
         }
 
-        if let Ok(regs) = gdb.read_xtensa_regs() {
-            self.last_regs = regs;
-        }
+        sync_regs_from_gdb(
+            self.profile.arch,
+            &mut gdb,
+            &mut self.last_regs,
+            &mut self.last_rv_regs,
+        );
         for &bp in &self.breakpoints {
             let _ = gdb.set_sw_breakpoint(bp, true);
         }
@@ -373,18 +410,30 @@ impl QemuSession {
         Ok(loaded_len)
     }
 
+    fn current_pc(&self) -> u32 {
+        if self.profile.arch == McuArch::Riscv32 {
+            self.last_rv_regs.pc
+        } else {
+            self.last_regs.pc
+        }
+    }
+
     fn sync_paused_state(&mut self) {
         let Some(proc) = self.process.as_mut() else {
             return;
         };
-        if let Ok(regs) = proc.gdb.read_xtensa_regs() {
-            self.last_regs = regs;
-        }
+        sync_regs_from_gdb(
+            self.profile.arch,
+            &mut proc.gdb,
+            &mut self.last_regs,
+            &mut self.last_rv_regs,
+        );
         // Level-1 GPIO MMIO 轮询（仅在暂停态通过 GDB 读寄存器，避免高频中断 TCG）
+        let (out_reg, en_reg, in_reg) = gpio_regs_for_profile(self.profile);
         if let (Ok(out_b), Ok(en_b), Ok(in_b)) = (
-            proc.gdb.read_memory(ESP32_GPIO_OUT_REG, 4),
-            proc.gdb.read_memory(ESP32_GPIO_ENABLE_REG, 4),
-            proc.gdb.read_memory(ESP32_GPIO_IN_REG, 4),
+            proc.gdb.read_memory(out_reg, 4),
+            proc.gdb.read_memory(en_reg, 4),
+            proc.gdb.read_memory(in_reg, 4),
         ) {
             if out_b.len() == 4 && en_b.len() == 4 && in_b.len() == 4 {
                 let out_w = u32::from_le_bytes([out_b[0], out_b[1], out_b[2], out_b[3]]);
@@ -509,13 +558,17 @@ impl SimSession for QemuSession {
     fn take_frame_v2(&mut self) -> Vec<u8> {
         let mut builder = WireV2Builder::new(
             self.profile.arch,
-            self.last_regs.pc,
+            self.current_pc(),
             self.total_cycles,
             self.last_status,
             0,
             0,
         );
-        builder.push_tlv(TlvType::CoreRegsXtensa, &self.last_regs.encode_tlv());
+        if self.profile.arch == McuArch::Riscv32 {
+            builder.push_tlv(TlvType::CoreRegsRiscv32, &self.last_rv_regs.encode_tlv());
+        } else {
+            builder.push_tlv(TlvType::CoreRegsXtensa, &self.last_regs.encode_tlv());
+        }
         let bank_bytes = (self.profile.pin_count as usize).div_ceil(8).min(8);
         builder.push_gpio_snapshot(
             self.profile.pin_count,
@@ -554,7 +607,12 @@ impl SimSession for QemuSession {
     }
 
     fn disassemble(&self, _start_pc: u32, _count: usize) -> String {
-        format!("{:08X}\tQEMU JIT (Xtensa)\t", self.last_regs.pc)
+        let label = if self.profile.arch == McuArch::Riscv32 {
+            "RISC-V"
+        } else {
+            "Xtensa"
+        };
+        format!("{:08X}\tQEMU JIT ({label})\t", self.current_pc())
     }
 
     fn load_cdb(&mut self, _cdb: &str) {}
@@ -627,7 +685,7 @@ impl SimSession for QemuSession {
     }
 
     fn pc(&self) -> u32 {
-        self.last_regs.pc
+        self.current_pc()
     }
 
     fn total_cycles(&self) -> u64 {

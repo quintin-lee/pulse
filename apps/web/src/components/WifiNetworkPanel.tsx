@@ -58,17 +58,25 @@ export default function WifiNetworkPanel({
     }
   }, [backend]);
 
+  const isQemuMcu = mcuProfile?.runtimeEngine === "qemu";
+  const isRiscvQemu = mcuProfile?.arch === "riscv32";
+  const targetArch = isRiscvQemu ? "riscv32" : "xtensa";
+  const expectedBin = isRiscvQemu ? "qemu-system-riscv32" : "qemu-system-xtensa";
+  const targetBinPath = isRiscvQemu ? qemuStatus?.riscvPath : qemuStatus?.xtensaPath;
+  const archInstalled = isQemuMcu
+    ? Boolean(targetBinPath)
+    : Boolean(qemuStatus?.installed);
+
   useEffect(() => {
     void refreshQemuStatus();
     if (desktopMode && backend.getQemuManifest) {
       backend
-        .getQemuManifest()
+        .getQemuManifest(targetArch)
         .then((m) => setQemuManifest(m))
         .catch(() => {});
     }
-  }, [refreshQemuStatus, mcuProfile?.id, desktopMode, backend]);
+  }, [refreshQemuStatus, mcuProfile?.id, targetArch, desktopMode, backend]);
 
-  const isQemuMcu = mcuProfile?.runtimeEngine === "qemu";
   const net = snapshot?.netStatus;
   const guestIp = ctrlState?.guestIp ?? net?.ip ?? "10.0.2.15";
   const connected = ctrlState?.connected ?? net?.connected ?? false;
@@ -77,7 +85,7 @@ export default function WifiNetworkPanel({
 
   const handlePickQemuBinary = async () => {
     if (!backend.pickFile || !backend.setQemuPath) return;
-    const picked = await backend.pickFile("选择 qemu-system-xtensa 可执行文件", "QEMU", ["exe", "*"]);
+    const picked = await backend.pickFile(`选择 ${expectedBin} 可执行文件`, "QEMU", ["exe", "*"]);
     if (!picked) return;
     try {
       const st = await backend.setQemuPath(picked);
@@ -100,9 +108,9 @@ export default function WifiNetworkPanel({
       message: "正在初始化 QEMU 运行时下载…",
     });
     try {
-      const st = await backend.downloadQemuRuntime((p) => setDlProgress(p));
+      const st = await backend.downloadQemuRuntime((p) => setDlProgress(p), targetArch);
       setQemuStatus(st);
-      setMessage(`QEMU 运行时已安装就绪: ${st.xtensaPath ?? st.riscvPath ?? st.managedBinDir ?? ""}`);
+      setMessage(`QEMU 运行时已安装就绪: ${st.riscvPath ?? st.xtensaPath ?? st.managedBinDir ?? ""}`);
     } catch (err) {
       setMessage(err instanceof Error ? err.message : String(err));
     } finally {
@@ -248,13 +256,13 @@ export default function WifiNetworkPanel({
           }}
         >
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            <span style={{ color: qemuStatus.installed ? "var(--success)" : "#fbbf24" }}>
-              {qemuStatus.installed
-                ? `QEMU 就绪: ${qemuStatus.xtensaPath ?? qemuStatus.riscvPath}`
-                : "[4041] 未检测到 qemu-system-xtensa，可一键下载官方运行时或手动指定路径"}
+            <span style={{ color: archInstalled ? "var(--success)" : "#fbbf24" }}>
+              {archInstalled
+                ? `QEMU 就绪: ${targetBinPath ?? qemuStatus.xtensaPath ?? qemuStatus.riscvPath}`
+                : `[4041] 未检测到 ${expectedBin}，可一键下载官方运行时或手动指定路径`}
             </span>
             <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-              {!qemuStatus.installed && backend.downloadQemuRuntime && qemuManifest?.supported && !downloading && (
+              {!archInstalled && backend.downloadQemuRuntime && qemuManifest?.supported && !downloading && (
                 <button type="button" className="btn-secondary" onClick={() => void handleDownloadQemu()}>
                   一键下载 ({qemuManifest.tag})
                 </button>
@@ -269,7 +277,7 @@ export default function WifiNetworkPanel({
               </button>
             </div>
           </div>
-          {!qemuStatus.installed && qemuManifest && (
+          {!archInstalled && qemuManifest && (
             <div style={{ fontSize: 10, color: "var(--text-muted)", display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
               <span>
                 目标平台: {qemuManifest.targetOs}/{qemuManifest.targetArch}

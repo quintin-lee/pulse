@@ -249,7 +249,7 @@ cargo build --release -p pulse51-desktop --features custom-protocol
 - **`sim_load_firmware` / `sim_load_firmware_bytes`**：统一支持 `.hex` / `.ihx` / `.elf` / `.bin` / `esp-flash`，切换型号并广播 `pulse://session-meta` 事件。
 - **`sim_wifi_control`**：仅在 `engine="qemu"` 会话生效，管理虚拟 AP（`configure_ap`）、断网/弱网延迟（`toggle_link`）及 `127.0.0.1` 回环端口转发（`add_hostfwd` / `remove_hostfwd`），AP 密码仅存于内存、严禁明文落盘。
 - **`sim_qemu_status` / `sim_set_qemu_path`**：探测（含 Tauri `app_data_dir/runtimes/qemu/bin` 托管目录）或手动绑定本地 `qemu-system-xtensa` / `qemu-system-riscv32`，并在 Tauri `RunEvent::Exit` 时清理全部 QEMU 进程组。
-- **`sim_qemu_manifest` / `sim_qemu_download` / `sim_qemu_download_cancel`**：提供按当前 OS/架构匹配的官方 Espressif QEMU 下载清单，通过 `curl` + `tar` 零新增依赖流式下载、校验归档 SHA-256 与路径安全性（拒绝绝对路径及 `..`），并通过 `pulse51://qemu-download-progress` 事件推送实时进度与取消支持。
+- **`sim_qemu_manifest` / `sim_qemu_download` / `sim_qemu_download_cancel`**：支持可选 `arch` 参数（`xtensa` / `riscv32`）提供按目标架构与当前 OS/CPU 匹配的官方 Espressif QEMU 下载清单，通过 `curl` + `tar` 零新增依赖流式下载、校验归档 SHA-256 与路径安全性（拒绝绝对路径及 `..`），合并安装以保留已安装的另一架构二进制，并通过 `pulse51://qemu-download-progress` 事件推送实时进度与取消支持。
 
 ## 9. 相关文档
 

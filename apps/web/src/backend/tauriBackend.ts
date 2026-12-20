@@ -377,12 +377,13 @@ export class TauriSimulatorBackend {
     return invoke<QemuRuntimeStatus>("sim_set_qemu_path", { path });
   }
 
-  public getQemuManifest(): Promise<QemuDownloadManifest> {
-    return invoke<QemuDownloadManifest>("sim_qemu_manifest");
+  public getQemuManifest(arch?: string): Promise<QemuDownloadManifest> {
+    return invoke<QemuDownloadManifest>("sim_qemu_manifest", arch ? { arch } : {});
   }
 
   public async downloadQemuRuntime(
     onProgress?: (p: QemuDownloadProgress) => void,
+    arch?: string,
   ): Promise<QemuRuntimeStatus> {
     const unlisten = onProgress
       ? await listen<QemuDownloadProgress>("pulse51://qemu-download-progress", (ev) => {
@@ -390,7 +391,7 @@ export class TauriSimulatorBackend {
         })
       : undefined;
     try {
-      return await invoke<QemuRuntimeStatus>("sim_qemu_download");
+      return await invoke<QemuRuntimeStatus>("sim_qemu_download", arch ? { arch } : {});
     } finally {
       unlisten?.();
     }

@@ -9,7 +9,7 @@ pub mod wifi;
 
 pub use error::QemuBridgeError;
 pub use flash::{FlashImageBuilder, FlashPrepared};
-pub use gdb::{GdbRspClient, XtensaRegsSnapshot};
+pub use gdb::{GdbRspClient, Riscv32RegsSnapshot, XtensaRegsSnapshot};
 pub use qmp::QmpClient;
 pub use runtime::{
     QemuDownloadManifest, QemuDownloadProgress, QemuRuntimeManager, QemuRuntimeStatus,
@@ -349,6 +349,38 @@ mod tests {
             session::select_esp_machine(&mk("esp32-devkitc-v4", McuArch::Xtensa)),
             "esp32"
         );
+        assert_eq!(
+            session::gpio_regs_for_profile(&mk("esp32-c3", McuArch::Riscv32)),
+            (0x6000_4004, 0x6000_4020, 0x6000_403C)
+        );
+        assert_eq!(
+            session::gpio_regs_for_profile(&mk("esp32-devkitc-v4", McuArch::Xtensa)),
+            (0x3FF4_4004, 0x3FF4_4020, 0x3FF4_403C)
+        );
+    }
+
+    #[test]
+    fn riscv32_regs_snapshot_parses_and_encodes_tlv() {
+        let mut g_bytes = vec![0u8; 33 * 4];
+        g_bytes[4..8].copy_from_slice(&0x1234_5678u32.to_le_bytes()); // x1 (ra)
+        g_bytes[8..12].copy_from_slice(&0x3FCE_0000u32.to_le_bytes()); // x2 (sp)
+        g_bytes[32 * 4..33 * 4].copy_from_slice(&0x4000_0000u32.to_le_bytes()); // pc
+
+        let snap = Riscv32RegsSnapshot::from_gdb_g_bytes(&g_bytes);
+        assert_eq!(snap.x[1], 0x1234_5678);
+        assert_eq!(snap.x[2], 0x3FCE_0000);
+        assert_eq!(snap.pc, 0x4000_0000);
+
+        let tlv = snap.encode_tlv();
+        assert_eq!(tlv.len(), 144);
+        assert_eq!(
+            u32::from_le_bytes(tlv[4..8].try_into().unwrap()),
+            0x1234_5678
+        );
+        assert_eq!(
+            u32::from_le_bytes(tlv[128..132].try_into().unwrap()),
+            0x4000_0000
+        );
     }
 
     #[test]
@@ -456,9 +488,20 @@ mod tests {
             .expect("ESP32-C3 QEMU session should boot with -machine esp32c3");
         assert_eq!(loaded, 4 * 1024 * 1024);
         assert_eq!(session.last_status(), 3); // Halted at -S reset point
+        assert_eq!(session.pc(), 0x4000_0000); // ESP32-C3 ROM reset vector
         let frame = session.take_frame_v2();
         let dec = decode_wire_v2(&frame).unwrap();
         assert_eq!(dec.header.arch_id, McuArch::Riscv32.arch_id());
+        assert_eq!(dec.header.pc, 0x4000_0000);
+        assert_eq!(
+            dec.tlvs[0].raw_type,
+            pulse_core::wire::TlvType::CoreRegsRiscv32 as u8
+        );
+        assert_eq!(dec.tlvs[0].payload.len(), 144);
+        assert_eq!(
+            u32::from_le_bytes(dec.tlvs[0].payload[128..132].try_into().unwrap()),
+            0x4000_0000
+        );
         drop(session);
     }
 }

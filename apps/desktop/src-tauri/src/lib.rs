@@ -506,15 +506,23 @@ fn sim_qemu_status(app: AppHandle, state: State<'_, SimState>) -> QemuRuntimeSta
     }
 }
 
+fn parse_qemu_arch(arch: Option<&str>) -> McuArch {
+    match arch.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("riscv32" | "riscv" | "esp32c3" | "esp32-c3") => McuArch::Riscv32,
+        _ => McuArch::Xtensa,
+    }
+}
+
 /// 返回当前平台推荐的官方 Espressif QEMU 预编译包清单
 #[tauri::command]
-fn sim_qemu_manifest() -> QemuDownloadManifest {
-    QemuRuntimeManager::recommended_manifest()
+fn sim_qemu_manifest(arch: Option<String>) -> QemuDownloadManifest {
+    QemuRuntimeManager::recommended_manifest_for_arch(parse_qemu_arch(arch.as_deref()))
 }
 
 /// 在应用内下载、校验并安装 QEMU 运行时至 app_data_dir/runtimes/qemu
 #[tauri::command]
 async fn sim_qemu_download(
+    arch: Option<String>,
     app: AppHandle,
     state: State<'_, SimState>,
 ) -> Result<QemuRuntimeStatus, String> {
@@ -536,7 +544,8 @@ async fn sim_qemu_download(
         guard.qemu_app_data_dir = Some(app_data_dir.clone());
     }
 
-    let manifest = QemuRuntimeManager::recommended_manifest();
+    let manifest =
+        QemuRuntimeManager::recommended_manifest_for_arch(parse_qemu_arch(arch.as_deref()));
     let cancel_flag = Arc::clone(&state.qemu_download_cancel);
     let downloading_flag = Arc::clone(&state.qemu_downloading);
     let app_handle = app.clone();
