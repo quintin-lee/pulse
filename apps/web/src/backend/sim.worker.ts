@@ -20,16 +20,6 @@ function dispatchCommand(cmd: WorkerCommand) {
   if (!sim) return;
   try {
     switch (cmd.type) {
-      case "loadHex": {
-        try {
-          const bytes = sim.load_hex(cmd.hex);
-          post({ type: "loaded", reqId: cmd.reqId, bytes });
-          sendFrame(0);
-        } catch (err) {
-          post({ type: "loadError", reqId: cmd.reqId, message: String(err) });
-        }
-        break;
-      }
       case "loadFirmware": {
         try {
           const bytes = sim.load_firmware_bytes(cmd.format, cmd.data, cmd.baseAddr);

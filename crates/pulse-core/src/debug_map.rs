@@ -503,6 +503,46 @@ impl DebugMap {
         v.sort_unstable();
         v
     }
+
+    /// 导出与桌面端 `DebugInfoDto` 同构的调试信息 JSON（零外部依赖）
+    pub fn to_debug_info_json(&self) -> String {
+        use core::fmt::Write as _;
+
+        fn push_escaped(out: &mut String, s: &str) {
+            for ch in s.chars() {
+                match ch {
+                    '\\' => out.push_str("\\\\"),
+                    '"' => out.push_str("\\\""),
+                    '\n' => out.push_str("\\n"),
+                    '\r' => out.push_str("\\r"),
+                    '\t' => out.push_str("\\t"),
+                    c if (c as u32) < 0x20 => {
+                        let _ = write!(out, "\\u{:04x}", c as u32);
+                    }
+                    c => out.push(c),
+                }
+            }
+        }
+
+        let mut out = String::from("{\"source\":null,\"files\":[");
+        for (idx, name) in self.files().into_iter().enumerate() {
+            if idx > 0 {
+                out.push(',');
+            }
+            out.push_str("{\"name\":\"");
+            push_escaped(&mut out, &name);
+            out.push_str("\",\"path\":null,\"text\":null,\"lines\":[");
+            for (li, (line, addr)) in self.line_addrs(&name).into_iter().enumerate() {
+                if li > 0 {
+                    out.push(',');
+                }
+                let _ = write!(out, "[{line},{addr}]");
+            }
+            out.push_str("]}");
+        }
+        out.push_str("]}");
+        out
+    }
 }
 
 #[cfg(test)]
@@ -653,5 +693,17 @@ L:Ldemo.page_test$tmp$1_0$40:100
             },
         ));
         assert!(m.has_line_info());
+    }
+
+    #[test]
+    fn exports_debug_info_json_with_escaped_names() {
+        let mut m = DebugMap::default();
+        m.add_line(0x100, "dir\\a\"b.c".into(), 10);
+        m.add_line(0x104, "dir\\a\"b.c".into(), 12);
+        let json = m.to_debug_info_json();
+        assert_eq!(
+            json,
+            "{\"source\":null,\"files\":[{\"name\":\"dir\\\\a\\\"b.c\",\"path\":null,\"text\":null,\"lines\":[[10,256],[12,260]]}]}"
+        );
     }
 }

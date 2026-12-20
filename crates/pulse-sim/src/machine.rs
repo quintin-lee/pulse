@@ -211,6 +211,10 @@ impl Simulator {
         &mut self.debug_map
     }
 
+    pub fn debug_info_json(&self) -> String {
+        self.debug_map.to_debug_info_json()
+    }
+
     pub fn lookup_pc(&self, pc: u32) -> Option<&SourceLoc> {
         self.debug_map.lookup_pc(pc)
     }

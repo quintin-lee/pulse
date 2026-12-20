@@ -238,48 +238,20 @@ async fn sim_pick_file(
     rx.recv().await.flatten()
 }
 
-/// 加载本地 .hex 文件，并可选开启文件变更自动热重载
-#[tauri::command]
-fn sim_load_hex_file(
-    path: String,
-    auto_reload: bool,
+fn start_hex_watcher(
+    target: PathBuf,
     app: AppHandle,
-    state: State<'_, SimState>,
-) -> Result<Response, String> {
-    let target = PathBuf::from(&path)
-        .canonicalize()
-        .map_err(|e| format!("无法定位固件路径: {e}"))?;
+    shared_inner: Arc<Mutex<SimInner>>,
+) -> Result<RecommendedWatcher, String> {
+    let watch_dir = target
+        .parent()
+        .ok_or_else(|| "无法获取固件所在目录".to_string())?
+        .to_path_buf();
+    let target_file = target;
+    let mut last_reload = Instant::now() - Duration::from_secs(1);
 
-    let hex_text = std::fs::read_to_string(&target).map_err(|e| format!("读取 .hex 失败: {e}"))?;
-
-    let frame = {
-        let mut guard = state.inner.lock().unwrap();
-        let _ = guard
-            .sim
-            .load_hex(&hex_text)
-            .map_err(|e| format!("Intel HEX 解析失败: {e:?}"))?;
-        guard.sim.clear_debug_map();
-        guard.c_source = None;
-        guard.source_root = None;
-        load_companion_debug_info(&mut guard, &target);
-        guard.sim.take_frame()
-    };
-
-    // 重置或启动父目录文件监听（兼容编译器原子重命名写入）
-    let mut watcher_slot = state.watcher.lock().unwrap();
-    *watcher_slot = None;
-
-    if auto_reload {
-        let watch_dir = target
-            .parent()
-            .ok_or_else(|| "无法获取固件所在目录".to_string())?
-            .to_path_buf();
-        let target_file = target.clone();
-        let shared_inner = Arc::clone(&state.inner);
-        let app_handle = app.clone();
-        let mut last_reload = Instant::now() - Duration::from_secs(1);
-
-        let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+    let mut watcher =
+        notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
             let Ok(event) = res else { return };
             if !matches!(event.kind, NotifyKind::Modify(_) | NotifyKind::Create(_)) {
                 return;
@@ -304,7 +276,7 @@ fn sim_load_hex_file(
                     guard.sim.clear_debug_map();
                     guard.c_source = None;
                     load_companion_debug_info(&mut guard, &target_file);
-                    let _ = app_handle.emit(
+                    let _ = app.emit(
                         "pulse://hex-reloaded",
                         HexReloadedPayload {
                             path: target_file.to_string_lossy().into_owned(),
@@ -316,13 +288,10 @@ fn sim_load_hex_file(
         })
         .map_err(|e| format!("创建文件监听器失败: {e}"))?;
 
-        watcher
-            .watch(&watch_dir, RecursiveMode::NonRecursive)
-            .map_err(|e| format!("监听目录失败: {e}"))?;
-        *watcher_slot = Some(watcher);
-    }
-
-    Ok(Response::new(frame))
+    watcher
+        .watch(&watch_dir, RecursiveMode::NonRecursive)
+        .map_err(|e| format!("监听目录失败: {e}"))?;
+    Ok(watcher)
 }
 
 #[derive(Clone, Serialize)]
@@ -359,21 +328,6 @@ fn load_firmware_by_format(
     }
 }
 
-/// 加载前端传入的 Intel HEX 文本（浏览器文件选择 / 拖拽），停止旧的文件热重载监听
-#[tauri::command]
-fn sim_load_hex_text(hex: String, state: State<'_, SimState>) -> Result<Response, String> {
-    *state.watcher.lock().unwrap() = None;
-    let mut guard = state.inner.lock().unwrap();
-    guard
-        .sim
-        .load_hex(&hex)
-        .map_err(|e| format!("Intel HEX 解析失败: {e:?}"))?;
-    guard.sim.clear_debug_map();
-    guard.c_source = None;
-    guard.source_root = None;
-    Ok(Response::new(guard.sim.take_frame()))
-}
-
 /// 加载前端传入的多格式二进制固件（.hex / .ihx / .elf / .bin / .esp-flash）
 #[tauri::command]
 fn sim_load_firmware_bytes(
@@ -391,21 +345,24 @@ fn sim_load_firmware_bytes(
     Ok(Response::new(guard.sim.take_frame()))
 }
 
-/// 统一多架构本地路径固件加载契约（支持 modelId 切换并推送 `pulse://session-meta`）
+/// 统一多架构本地路径固件加载契约（支持 modelId 切换、HEX 热重载与 `pulse://session-meta`）
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn sim_load_firmware(
     model_id: Option<String>,
     format: String,
     path: String,
     base_addr: Option<u32>,
+    auto_reload: Option<bool>,
     qemu_options: Option<QemuOptions>,
     app: AppHandle,
     state: State<'_, SimState>,
 ) -> Result<Response, String> {
     *state.watcher.lock().unwrap() = None;
     let inner = Arc::clone(&state.inner);
+    let is_hex = format.eq_ignore_ascii_case("ihx") || format.eq_ignore_ascii_case("hex");
 
-    let (frame, meta) = tauri::async_runtime::spawn_blocking(move || {
+    let (target, frame, meta) = tauri::async_runtime::spawn_blocking(move || {
         let target = PathBuf::from(&path)
             .canonicalize()
             .map_err(|e| format!("无法定位固件路径: {e}"))?;
@@ -442,7 +399,7 @@ async fn sim_load_firmware(
         } else {
             load_firmware_by_format(&mut *guard.sim, &format, &bytes, base)?
         };
-        if format.eq_ignore_ascii_case("ihx") || format.eq_ignore_ascii_case("hex") {
+        if is_hex {
             load_companion_debug_info(&mut guard, &target);
         } else if format.eq_ignore_ascii_case("elf") {
             guard.source_root = target.parent().map(|d| d.to_path_buf());
@@ -475,10 +432,15 @@ async fn sim_load_firmware(
             debug_format,
             guest_ip,
         };
-        Ok::<_, String>((guard.sim.take_frame(), meta))
+        Ok::<_, String>((target, guard.sim.take_frame(), meta))
     })
     .await
     .map_err(|e| format!("固件加载任务异常中止: {e}"))??;
+
+    if is_hex && auto_reload.unwrap_or(false) {
+        let watcher = start_hex_watcher(target, app.clone(), Arc::clone(&state.inner))?;
+        *state.watcher.lock().unwrap() = Some(watcher);
+    }
 
     let _ = app.emit("pulse://session-meta", meta);
     Ok(Response::new(frame))
@@ -1062,8 +1024,6 @@ pub fn run() {
         .manage(SimState::new())
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
-            sim_load_hex_file,
-            sim_load_hex_text,
             sim_load_firmware_bytes,
             sim_load_firmware,
             sim_pick_file,

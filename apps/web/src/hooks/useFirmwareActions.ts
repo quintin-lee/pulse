@@ -120,10 +120,10 @@ export function useFirmwareActions({
   const loadDesktopHexPath = useCallback(
     async (path: string) => {
       const sim = simRef.current;
-      if (!sim?.loadHexFile) return;
+      if (!sim || !desktopMode) return;
       try {
         setRunning(false);
-        await sim.loadHexFile(path, true);
+        await sim.loadFirmware({ kind: "file", path, format: "ihx", autoReload: true });
         boardRef.current?.renderer.reset();
         boardRef.current?.syncInputs();
         clearAllBpsOnReload();
@@ -300,13 +300,19 @@ export function useFirmwareActions({
   const loadDesktopBinaryPath = useCallback(
     async (path: string) => {
       const sim = simRef.current;
-      if (!sim?.loadFirmwareFile) return;
+      if (!sim || !desktopMode) return;
       const lower = path.toLowerCase();
       const fmt = lower.endsWith(".elf") ? "elf" : "bin";
       const fileName = path.split(/[\\/]/).pop() ?? path;
       try {
         setRunning(false);
-        await sim.loadFirmwareFile(path, fmt, mcuProfile?.id, mcuProfile?.flashBase);
+        await sim.loadFirmware({
+          kind: "file",
+          path,
+          format: fmt,
+          modelId: mcuProfile?.id,
+          baseAddr: mcuProfile?.flashBase,
+        });
         boardRef.current?.renderer.reset();
         boardRef.current?.syncInputs();
         clearAllBpsOnReload();
@@ -357,7 +363,7 @@ export function useFirmwareActions({
         );
         if (path) {
           const lower = path.toLowerCase();
-          if ((lower.endsWith(".elf") || lower.endsWith(".bin")) && sim.loadFirmwareFile) {
+          if (lower.endsWith(".elf") || lower.endsWith(".bin")) {
             await loadDesktopBinaryPath(path);
           } else {
             await loadDesktopHexPath(path);
@@ -417,9 +423,6 @@ export function useFirmwareActions({
           setRunning(false);
           let hasDebug = false;
           if (name.endsWith(".elf") || name.endsWith(".bin")) {
-            if (!sim.loadFirmwareBytes) {
-              throw new Error("当前后端不支持加载二进制固件");
-            }
             const bytes = new Uint8Array(await file.arrayBuffer());
             const isElf =
               name.endsWith(".elf") ||
@@ -428,7 +431,12 @@ export function useFirmwareActions({
                 bytes[1] === 0x45 &&
                 bytes[2] === 0x4c &&
                 bytes[3] === 0x46);
-            await sim.loadFirmwareBytes(isElf ? "elf" : "bin", bytes, mcuProfile?.flashBase ?? 0);
+            await sim.loadFirmware({
+              kind: "bytes",
+              format: isElf ? "elf" : "bin",
+              data: bytes,
+              baseAddr: mcuProfile?.flashBase ?? 0,
+            });
             boardRef.current?.renderer.reset();
             boardRef.current?.syncInputs();
             clearAllBpsOnReload();
@@ -438,7 +446,7 @@ export function useFirmwareActions({
             }
           } else {
             const hexText = await file.text();
-            await sim.loadHex(hexText);
+            await sim.loadFirmware({ kind: "bytes", format: "ihx", data: hexText });
             boardRef.current?.renderer.reset();
             boardRef.current?.syncInputs();
             clearAllBpsOnReload();
@@ -551,13 +559,15 @@ export function useFirmwareActions({
         setRunning(false);
         const payload = await loadExamplePayload(ex);
         if (ex.format === "bin" && payload.binHex) {
-          if (!sim.loadFirmwareBytes) {
-            throw new Error("当前后端不支持加载二进制固件");
-          }
           const bytes = decodeExampleBinHex(payload.binHex);
-          await sim.loadFirmwareBytes("bin", bytes, ex.baseAddr ?? 0);
+          await sim.loadFirmware({
+            kind: "bytes",
+            format: "bin",
+            data: bytes,
+            baseAddr: ex.baseAddr ?? 0,
+          });
         } else {
-          await sim.loadHex(payload.hexText);
+          await sim.loadFirmware({ kind: "bytes", format: "ihx", data: payload.hexText });
         }
         boardRef.current?.renderer.reset();
         boardRef.current?.syncInputs();
@@ -659,7 +669,7 @@ export function useFirmwareActions({
               await compileDesktopCPath(path);
             } else if (lower.endsWith(".hex") || lower.endsWith(".ihx")) {
               await loadDesktopHexPath(path);
-            } else if ((lower.endsWith(".elf") || lower.endsWith(".bin")) && sim?.loadFirmwareFile) {
+            } else if (lower.endsWith(".elf") || lower.endsWith(".bin")) {
               await loadDesktopBinaryPath(path);
             } else if (lower.endsWith(".json") && sim?.readBoardJson) {
               try {

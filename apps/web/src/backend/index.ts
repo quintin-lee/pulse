@@ -92,6 +92,24 @@ export interface QemuDownloadProgress {
   message: string;
 }
 
+export type FirmwareFormat = "ihx" | "hex" | "elf" | "bin" | "esp-flash";
+
+export type FirmwareLoadRequest =
+  | {
+      kind: "bytes";
+      format: FirmwareFormat;
+      data: Uint8Array | string;
+      baseAddr?: number;
+    }
+  | {
+      kind: "file";
+      path: string;
+      format: FirmwareFormat;
+      modelId?: string;
+      baseAddr?: number;
+      autoReload?: boolean;
+    };
+
 /** 统一前后端调试接口（WASM Worker 与 Tauri invoke 双实现，方法签名完全一致） */
 export interface SimulatorBackend {
   clockHz: number;
@@ -116,12 +134,9 @@ export interface SimulatorBackend {
   sendUartText(text: string): void;
   /** 注入原始字节流到 8051 串口 RX FIFO（HEX 发送模式） */
   sendUartBytes(bytes: Uint8Array): void;
-  loadHex(hex: string): void | Promise<void>;
-  loadFirmwareBytes?(format: "ihx" | "elf" | "bin" | "esp-flash", data: Uint8Array, baseAddr?: number): Promise<void>;
-  loadFirmwareFile?(path: string, format: string, modelId?: string, baseAddr?: number): Promise<void>;
+  loadFirmware(req: FirmwareLoadRequest): Promise<void>;
   /** 桌面端原生能力（仅 Tauri 后端实现） */
   pickFile?(title: string, filterName: string, extensions: string[]): Promise<string | null>;
-  loadHexFile?(path: string, autoReload?: boolean): Promise<void>;
   compileAndLoadC?(cPath: string): Promise<CompileResult>;
   saveAndCompileC?(fileName: string, content: string, filePath?: string | null): Promise<CompileResult>;
   detectToolchains?(): Promise<ToolchainInfo[]>;

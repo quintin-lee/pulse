@@ -1,6 +1,7 @@
 import type { McuProfileInfo } from "./mcu";
 import type {
   DebugInfo,
+  FirmwareLoadRequest,
   QemuRuntimeStatus,
   SimulatorBackend,
   WifiControlRequest,
@@ -23,7 +24,7 @@ export interface FramePayload {
 }
 
 type PendingReq =
-  | { kind: "loadHex"; resolve: () => void; reject: (err: Error) => void }
+  | { kind: "loadFirmware"; resolve: () => void; reject: (err: Error) => void }
   | { kind: "disasm"; resolve: (v: string) => void; reject?: (err: Error) => void }
   | { kind: "readMemory"; resolve: (v: Uint8Array) => void; reject?: (err: Error) => void }
   | { kind: "lookupPc"; resolve: (v: string) => void; reject?: (err: Error) => void }
@@ -122,7 +123,7 @@ export class WasmSimulatorBackend implements SimulatorBackend {
         break;
       case "loaded": {
         const req = this.pendingReqs.get(msg.reqId);
-        if (req && req.kind === "loadHex") {
+        if (req && req.kind === "loadFirmware") {
           req.resolve();
           this.pendingReqs.delete(msg.reqId);
         }
@@ -130,7 +131,7 @@ export class WasmSimulatorBackend implements SimulatorBackend {
       }
       case "loadError": {
         const req = this.pendingReqs.get(msg.reqId);
-        if (req && req.kind === "loadHex") {
+        if (req && req.kind === "loadFirmware") {
           req.reject?.(new Error(msg.message));
           this.pendingReqs.delete(msg.reqId);
         }
@@ -292,24 +293,17 @@ export class WasmSimulatorBackend implements SimulatorBackend {
     }
   }
 
-  public loadHex(hex: string): Promise<void> {
+  public loadFirmware(req: FirmwareLoadRequest): Promise<void> {
+    if (req.kind === "file") {
+      return Promise.reject(new Error("Web/WASM 后端不支持直接按本地路径加载固件"));
+    }
     this.pause();
     this.prevTotalCycles = 0n;
-    return this.withReq(
-      "loadHex",
-      (reqId) => ({ type: "loadHex", hex, reqId }),
-      () => undefined,
-    );
-  }
-
-  public loadFirmwareBytes(
-    format: "ihx" | "elf" | "bin" | "esp-flash",
-    data: Uint8Array,
-    baseAddr = 0,
-  ): Promise<void> {
-    this.pause();
-    this.prevTotalCycles = 0n;
-    const copy = new Uint8Array(data);
+    const raw =
+      typeof req.data === "string"
+        ? new TextEncoder().encode(req.data)
+        : new Uint8Array(req.data);
+    const baseAddr = req.baseAddr ?? 0;
     return new Promise<void>((resolve, reject) => {
       const reqId = ++this.reqCounter;
       const timer = setTimeout(() => {
@@ -319,7 +313,7 @@ export class WasmSimulatorBackend implements SimulatorBackend {
         }
       }, 5000);
       this.pendingReqs.set(reqId, {
-        kind: "loadHex",
+        kind: "loadFirmware",
         resolve: () => {
           clearTimeout(timer);
           resolve();
@@ -329,7 +323,9 @@ export class WasmSimulatorBackend implements SimulatorBackend {
           reject(err);
         },
       });
-      this.send({ type: "loadFirmware", format, data: copy, baseAddr, reqId }, [copy.buffer]);
+      this.send({ type: "loadFirmware", format: req.format, data: raw, baseAddr, reqId }, [
+        raw.buffer,
+      ]);
     });
   }
 

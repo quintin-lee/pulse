@@ -57,10 +57,8 @@ apps/desktop/
 | 命令 | 参数 | 返回 | 说明 |
 |------|------|------|------|
 | `sim_pick_file` | `{ title, filterName, extensions }` → `Option<String>` | 选中文件路径 | 弹出系统原生文件选择对话框 |
-| `sim_load_hex_file` | `{ path, autoReload }` → `Response(ArrayBuffer)` | 二进制帧 | 加载本地 `.hex`/`.ihx` 固件（自动加载同目录伴随 `.cdb`/`.c`），可选开启热重载 |
-| `sim_load_hex_text` | `{ hex: String }` → `Response(ArrayBuffer)` | 二进制帧 | 加载前端传入的 HEX 文本，停止旧的热重载监听 |
-| `sim_load_firmware_bytes` | `{ format, data, baseAddr }` → `Response(ArrayBuffer)` | 二进制帧 | 从内存字节加载 `.ihx`/`.elf`/`.bin` 多架构固件 |
-| `sim_load_firmware` | `{ modelId, format, path, baseAddr, autoReload, qemuOptions }` → `Response(ArrayBuffer)` | 二进制帧 | 按型号加载本地多架构固件并切换至 Native 或 QEMU 会话，发送 `pulse://session-meta` |
+| `sim_load_firmware_bytes` | `{ format, data, baseAddr }` → `Response(ArrayBuffer)` | 二进制帧 | 从内存字节加载 `.ihx`/`.hex`/`.elf`/`.bin`/`.esp-flash` 多架构固件（停止旧的热重载监听） |
+| `sim_load_firmware` | `{ modelId, format, path, baseAddr, autoReload, qemuOptions }` → `Response(ArrayBuffer)` | 二进制帧 | 统一本地固件加载入口：按型号切换 Native/QEMU 会话，`.hex`/`.ihx` 自动载入伴随 `.cdb`/`.c` 并可选热重载，发送 `pulse://session-meta` |
 | `sim_fetch_snapshot` | `{}` → `Response(ArrayBuffer)` | 二进制帧 | 无副作用读取最新完整快照，不清除事件状态 |
 | `sim_rom_bytes` | `{}` → `usize` | 字节数 | 最近一次加载写入 ROM/Flash 的字节数 |
 | `sim_list_mcu_profiles` | `{}` → `String` | JSON 数组 | 获取内置 20 款 MCU 型号档案 |
@@ -105,7 +103,7 @@ apps/desktop/
 
 ### 2.3 热重载 (`.hex` 文件监听)
 
-`sim_load_hex_file` 可开启 `auto_reload = true`，使用 `notify` crate 监听固件所在目录（非递归）：
+`sim_load_firmware` 在加载 `.hex`/`.ihx` 时可开启 `auto_reload = true`，使用 `notify` crate 监听固件所在目录（非递归）：
 
 - 编译器（SDCC）重新生成 `.hex` 时，通过原子重命名写入文件，`notify` 捕获 `Modify` / `Create` 事件（同时匹配规范化完整路径与文件名兜底，兼容符号链接差异）。
 - 加入 **150ms 防抖**，避免编译器连续写盘触发多次重载。
@@ -121,13 +119,12 @@ apps/desktop/
 | 后端类 | `WasmSimulatorBackend` | `TauriSimulatorBackend` |
 | 传输方式 | Web Worker `postMessage` + Transferable ArrayBuffer | Tauri `invoke<ArrayBuffer>` |
 | 帧解码 | 共用 `protocol.ts` `decodeSnapshot` / `decodeEvents` | 完全相同 |
-| `.hex` 加载 | 文件选择框 / HTML5 拖拽（`loadHexText`） | 文件选择框，或原生拖拽 / 路径输入（`loadHexFile`，自动热重载） |
+| `.hex` 加载 | 文件选择框 / HTML5 拖拽（`loadFirmware({ kind: "bytes", ... })`） | 文件选择框，或原生拖拽（`loadFirmware({ kind: "file", autoReload: true, ... })`） |
 | C 源码编译 | 不支持（无本地文件系统） | 拖入 `.c` 或输入路径 → `sdcc --debug` 编译并加载 `.ihx` + `.cdb` |
 
 `TauriSimulatorBackend`（`apps/web/src/backend/tauriBackend.ts`，与 Web 端共用文件）实现：
 
-- `loadHexText(hex, source)` → `invoke("sim_load_hex_text", ...)`
-- `loadHexFile(path, autoReload)` → `invoke("sim_load_hex_file", ...)`
+- `loadFirmware(req)` → `kind: "bytes"` 调 `invoke("sim_load_firmware_bytes", ...)`，`kind: "file"` 调 `invoke("sim_load_firmware", ...)`
 - `compileAndLoadC(cPath)` → `invoke("sim_compile_and_load_c", ...)`
 - `saveAndCompileC(fileName, content, filePath)` → `invoke("sim_save_and_compile_c", ...)`
 - `play()` / `pause()` / `step()` / `reset()` → 对应 Tauri 命令

@@ -113,6 +113,7 @@ SDCC `.cdb` 每行以 `L:` 或 `S:` 开头，`DebugMap::parse_cdb` 处理三类�
 | `parse_cdb` | `parse_cdb(cdb: &str) -> Self` | 解析 SDCC `.cdb` 文本 |
 | `lookup_pc` | `lookup_pc(pc: u32) -> Option<&SourceLoc>` | PC 反查 C 源码行 (O(log N) 二分)；PC 在无源码区时返回 `None` |
 | `addr_for_line` | `addr_for_line(file, line) -> Option<u32>` | C 行号查断点地址 |
+| `to_debug_info_json` | `to_debug_info_json(&self) -> String` | 零依赖导出与 `DebugInfoDto` 同构的 JSON（`pulse-wasm` 直接复用） |
 | `lookup_func` | `lookup_func(pc: u32) -> Option<&FuncSymbol>` | 按 PC 查找所属函数符号与偏移 |
 | `func_at_start` | `func_at_start(addr: u32) -> Option<&FuncSymbol>` | 按起始地址查函数符号（CLI 反汇编插入 `<func>:` 标签） |
 | `files` | `files() -> Vec<String>` | 行号映射中出现的全部源文件（去重、排序） |

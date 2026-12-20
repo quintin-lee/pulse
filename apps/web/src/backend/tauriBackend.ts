@@ -11,6 +11,7 @@ import type { FramePayload } from "./wasmBackend";
 import type {
   CompileResult,
   DebugInfo,
+  FirmwareLoadRequest,
   GdbServerStatus,
   QemuDownloadManifest,
   QemuDownloadProgress,
@@ -114,14 +115,7 @@ export class TauriSimulatorBackend implements SimulatorBackend {
     return invoke<string | null>("sim_pick_file", { title, filterName, extensions });
   }
 
-  /** 桌面端专属：加载本地 .hex 并自动监听编译器重新生成 */
-  public async loadHexFile(path: string, autoReload = true) {
-    this.pause();
-    this.prevTotalCycles = 0n;
-    await this.pullFrame("sim_load_hex_file", { path, autoReload });
-  }
-
-  /** 桌面端专属：调用本地 sdcc --debug 编译 .c 并自动加载 .ihx / .cdb */
+  /** 桌面端专属：调用本地编译器编译 .c 并自动加载产物与调试符号 */
   public async compileAndLoadC(cPath: string): Promise<CompileResult> {
     this.pause();
     this.prevTotalCycles = 0n;
@@ -219,44 +213,28 @@ export class TauriSimulatorBackend implements SimulatorBackend {
     void invoke("sim_uart_rx", { bytes: Array.from(bytes) });
   }
 
-  /** 加载 hex 文本（Web 端 loadHex 对齐；Tauri 桌面端通常走 loadHexFile） */
-  public async loadHex(hex: string) {
+  public async loadFirmware(req: FirmwareLoadRequest) {
     this.pause();
     this.prevTotalCycles = 0n;
-    // 将 hex 字符串通过 Tauri 写入临时文件再走 loadHexFile 路径
-    const buf = await invoke<ArrayBuffer>("sim_load_hex_text", { hex });
-    this.handleBinaryFrame(buf);
-  }
-
-  public async loadFirmwareBytes(
-    format: "ihx" | "elf" | "bin" | "esp-flash",
-    data: Uint8Array,
-    baseAddr = 0,
-  ) {
-    this.pause();
-    this.prevTotalCycles = 0n;
+    if (req.kind === "file") {
+      const buf = await invoke<ArrayBuffer>("sim_load_firmware", {
+        modelId: req.modelId ?? null,
+        format: req.format,
+        path: req.path,
+        baseAddr: req.baseAddr ?? null,
+        autoReload: req.autoReload ?? false,
+      });
+      this.handleBinaryFrame(buf);
+      return;
+    }
+    const bytes =
+      typeof req.data === "string"
+        ? Array.from(this.textEncoder.encode(req.data))
+        : Array.from(req.data);
     const buf = await invoke<ArrayBuffer>("sim_load_firmware_bytes", {
-      format,
-      data: Array.from(data),
-      baseAddr,
-    });
-    this.handleBinaryFrame(buf);
-  }
-
-  /** 桌面端专属：加载本地 .elf / .bin / .hex 固件路径 */
-  public async loadFirmwareFile(
-    path: string,
-    format: string,
-    modelId?: string,
-    baseAddr?: number,
-  ) {
-    this.pause();
-    this.prevTotalCycles = 0n;
-    const buf = await invoke<ArrayBuffer>("sim_load_firmware", {
-      modelId: modelId ?? null,
-      format,
-      path,
-      baseAddr: baseAddr ?? null,
+      format: req.format,
+      data: bytes,
+      baseAddr: req.baseAddr ?? 0,
     });
     this.handleBinaryFrame(buf);
   }

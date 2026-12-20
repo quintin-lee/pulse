@@ -106,8 +106,7 @@ export interface CpuSnapshot {
 }
 
 export type WorkerCommand =
-  | { type: "loadHex"; hex: string; reqId: number }
-  | { type: "loadFirmware"; format: "ihx" | "elf" | "bin" | "esp-flash"; data: Uint8Array; baseAddr: number; reqId: number }
+  | { type: "loadFirmware"; format: "ihx" | "hex" | "elf" | "bin" | "esp-flash"; data: Uint8Array; baseAddr: number; reqId: number }
   | { type: "reset" }
   | { type: "step" }
   | { type: "runFrame"; budget: number }

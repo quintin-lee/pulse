@@ -159,41 +159,7 @@ impl WasmSimulator {
 
     /// 导出与桌面端 DebugInfoDto 同构的调试信息 JSON（供 Web/WASM ELF/DWARF 源码调试使用）
     pub fn get_debug_info_json(&self) -> String {
-        fn escape_json(s: &str) -> String {
-            let mut out = String::with_capacity(s.len());
-            for ch in s.chars() {
-                match ch {
-                    '\\' => out.push_str("\\\\"),
-                    '"' => out.push_str("\\\""),
-                    '\n' => out.push_str("\\n"),
-                    '\r' => out.push_str("\\r"),
-                    '\t' => out.push_str("\\t"),
-                    c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-                    c => out.push(c),
-                }
-            }
-            out
-        }
-
-        let dm = self.sim.debug_map();
-        let mut out = String::from("{\"source\":null,\"files\":[");
-        for (idx, name) in dm.files().into_iter().enumerate() {
-            if idx > 0 {
-                out.push(',');
-            }
-            out.push_str("{\"name\":\"");
-            out.push_str(&escape_json(&name));
-            out.push_str("\",\"path\":null,\"text\":null,\"lines\":[");
-            for (li, (line, addr)) in dm.line_addrs(&name).into_iter().enumerate() {
-                if li > 0 {
-                    out.push(',');
-                }
-                out.push_str(&format!("[{line},{addr}]"));
-            }
-            out.push_str("]}");
-        }
-        out.push_str("]}");
-        out
+        self.sim.debug_info_json()
     }
 
     /// 返回当前调用栈（TSV：pc_hex\tsp_hex\tfunc\toffset\tfile\tline）
