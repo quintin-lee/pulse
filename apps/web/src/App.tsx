@@ -16,21 +16,15 @@ import type { BoardConfig } from "./board/schema";
 import Board3DCanvas from "./components/Board3DCanvas";
 import type { ComponentType } from "preact";
 import type { BoardBuilderModalProps } from "./components/boardBuilder/BoardBuilderModal";
-import DisasmPanel from "./components/DisasmPanel";
-import { IconChevronDown, IconChevronUp, IconClose } from "./components/Icons";
-import LogicAnalyzerDrawer from "./components/LogicAnalyzerDrawer";
+import { IconClose } from "./components/Icons";
 import McuPickerModal from "./components/McuPickerModal";
-import MemoryPanel from "./components/MemoryPanel";
-import PinoutPanel from "./components/PinoutPanel";
-import RegisterPanel from "./components/RegisterPanel";
-import SourceDebugPanel from "./components/SourceDebugPanel";
 import StatusBar from "./components/StatusBar";
 import TopToolbar, { formatClockMHz } from "./components/TopToolbar";
-import UartPanel from "./components/UartPanel";
-import WifiNetworkPanel, { type WifiEventLogItem } from "./components/WifiNetworkPanel";
+import type { WifiEventLogItem } from "./components/WifiNetworkPanel";
+import WorkbenchBottomDrawer from "./components/WorkbenchBottomDrawer";
+import WorkbenchRightPane from "./components/WorkbenchRightPane";
 import { LogicCaptureBuffer } from "./devices/logicCapture";
 import {
-  DRAWER_COLLAPSED_H,
   STORAGE_KEYS,
   readStoredNumber,
   writeStored,
@@ -746,168 +740,36 @@ export default function App() {
             />
           )}
 
-          <div
-            className={`bottom-drawer${layout.bottomCollapsed ? "" : " expanded"}`}
-            style={{
-              height: layout.bottomCollapsed ? DRAWER_COLLAPSED_H : `${layout.bottomRatio * 100}%`,
-            }}
-          >
-            <div className="bottom-drawer-header">
-              <div className="tab-bar">
-                {(
-                  [
-                    { id: "disasm", label: "反汇编" },
-                    { id: "logic", label: "逻辑分析仪" },
-                    ...(showBuildTab ? [{ id: "build", label: "编译输出" }] : []),
-                  ] as Array<{ id: BottomTab; label: string }>
-                ).map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    className={`tab-btn${activeBottomTab === tab.id && !layout.bottomCollapsed ? " active" : ""}`}
-                    onClick={() => {
-                      layout.setBottomTab(tab.id);
-                      if (layout.bottomCollapsed) layout.toggleBottomCollapsed();
-                    }}
-                  >
-                    <span>{tab.label}</span>
-                    {tab.id === "build" && dbg.compileLog && (
-                      <span
-                        className="tab-dot"
-                        style={{
-                          background: dbg.compileLog.ok ? "var(--warning)" : "var(--danger)",
-                        }}
-                      />
-                    )}
-                  </button>
-                ))}
-              </div>
-              <div className="drawer-meta">
-                {activeBottomTab === "disasm" && (
-                  <>
-                    <span
-                      style={{
-                        fontFamily: "var(--font-mono)",
-                        fontSize: 11,
-                        color: dbg.jumpAddr !== null ? "#fbbf24" : "var(--text-secondary)",
-                      }}
-                    >
-                      {dbg.jumpAddr !== null ? `查看 0x${activePcHex}` : `PC 0x${activePcHex}`}
-                    </span>
-                    {dbg.breakpoints.size > 0 && (
-                      <span
-                        style={{
-                          padding: "0 6px",
-                          borderRadius: 9,
-                          background: "rgba(239,68,68,0.18)",
-                          color: "#f87171",
-                          fontSize: 10,
-                        }}
-                      >
-                        {dbg.breakpoints.size} 断点
-                      </span>
-                    )}
-                  </>
-                )}
-                {activeBottomTab === "logic" && (
-                  <span
-                    style={{
-                      fontSize: 11,
-                      color: "var(--text-muted)",
-                      whiteSpace: "nowrap",
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                    }}
-                  >
-                    {mcuProfile?.arch === "arm-cm"
-                      ? "PA–PI GPIO 边沿采样"
-                      : mcuProfile?.arch === "riscv32" || mcuProfile?.arch === "xtensa"
-                        ? "GPIO 全引脚边沿采样"
-                        : "P0–P3 全端口边沿采样"}{" "}
-                    · 滚轮缩放 · 左键设 A/B 游标测频
-                  </span>
-                )}
-                {activeBottomTab === "build" && dbg.compileLog && (
-                  <strong
-                    style={{
-                      fontSize: 11,
-                      color: dbg.compileLog.ok ? "#fbbf24" : "#f87171",
-                      whiteSpace: "nowrap",
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                    }}
-                  >
-                    {dbg.compileLog.title}
-                  </strong>
-                )}
-              </div>
-              <div className="drawer-actions">
-                {activeBottomTab === "build" && dbg.compileLog && !layout.bottomCollapsed && (
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm"
-                    onClick={() => dbg.setCompileLog(null)}
-                    title="清除编译输出"
-                  >
-                    清除
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  onClick={layout.toggleBottomCollapsed}
-                  title={layout.bottomCollapsed ? "展开底部面板" : "收起底部面板"}
-                >
-                  {layout.bottomCollapsed ? (
-                    <IconChevronUp size={12} />
-                  ) : (
-                    <IconChevronDown size={12} />
-                  )}
-                  <span>{layout.bottomCollapsed ? "展开" : "收起"}</span>
-                </button>
-              </div>
-            </div>
-
-            {!layout.bottomCollapsed && backend && (
-              <div className="bottom-drawer-body">
-                {activeBottomTab === "disasm" && (
-                  <DisasmPanel
-                    backend={backend}
-                    snapshot={lastSnapshot}
-                    running={running}
-                    revision={firmwareRev}
-                    breakpoints={dbg.breakpoints}
-                    onToggleBreakpoint={dbg.toggleBreakpoint}
-                    onClearBreakpoints={dbg.clearBreakpoints}
-                    onJumpTo={dbg.handleJumpTo}
-                    onBackToPc={() => dbg.setJumpAddrBoth(null)}
-                    onStepInstruction={() => handleStep(false)}
-                    jumpAddr={dbg.jumpAddr}
-                    addrToLoc={dbg.addrToLoc}
-                    onJumpToSource={dbg.handleJumpToSource}
-                  />
-                )}
-                {activeBottomTab === "logic" && (
-                  <LogicAnalyzerDrawer
-                    capture={logicCaptureRef.current}
-                    revision={logicRev}
-                    clockHz={clockHz}
-                    cyclesPerMachine={cyclesPerMachine}
-                    boardConfig={activeBoardConfig}
-                    mcuProfile={mcuProfile}
-                  />
-                )}
-                {activeBottomTab === "build" &&
-                  (dbg.compileLog ? (
-                    <pre className="build-log">{dbg.compileLog.text}</pre>
-                  ) : (
-                    <div style={{ fontSize: 12, color: "var(--text-muted)", padding: "6px 2px" }}>
-                      暂无编译输出。使用顶部“编译 .c”或在源码页 Ctrl+S 保存编译后，编译器日志会显示在这里。
-                    </div>
-                  ))}
-              </div>
-            )}
-          </div>
+          <WorkbenchBottomDrawer
+            backend={backend}
+            lastSnapshot={lastSnapshot}
+            running={running}
+            firmwareRev={firmwareRev}
+            logicRev={logicRev}
+            clockHz={clockHz}
+            cyclesPerMachine={cyclesPerMachine}
+            mcuProfile={mcuProfile}
+            activeBoardConfig={activeBoardConfig}
+            logicCapture={logicCaptureRef.current}
+            activeBottomTab={activeBottomTab}
+            showBuildTab={showBuildTab}
+            bottomCollapsed={layout.bottomCollapsed}
+            bottomRatio={layout.bottomRatio}
+            activePcHex={activePcHex}
+            jumpAddr={dbg.jumpAddr}
+            breakpoints={dbg.breakpoints}
+            addrToLoc={dbg.addrToLoc}
+            compileLog={dbg.compileLog}
+            onSetBottomTab={layout.setBottomTab}
+            onToggleBottomCollapsed={layout.toggleBottomCollapsed}
+            onClearCompileLog={() => dbg.setCompileLog(null)}
+            onToggleBreakpoint={dbg.toggleBreakpoint}
+            onClearBreakpoints={dbg.clearBreakpoints}
+            onJumpTo={dbg.handleJumpTo}
+            onBackToPc={() => dbg.setJumpAddrBoth(null)}
+            onStepInstruction={() => handleStep(false)}
+            onJumpToSource={dbg.handleJumpToSource}
+          />
         </section>
 
         {/* 左右分栏拖拽条 */}
@@ -918,226 +780,41 @@ export default function App() {
         />
 
         {/* 右侧检查工作区 */}
-        <aside className="pane-right" style={{ width: `${layout.rightRatio * 100}%` }}>
-          <div className="tab-bar tab-bar-top tab-bar-fill">
-            {(
-              [
-                { id: "regs", label: "寄存器" },
-                { id: "pinout", label: "芯片引脚" },
-                { id: "source", label: "源码", dot: dbg.cdbLoaded },
-                { id: "uart", label: "串口", badge: layout.unreadUart },
-                ...(mcuProfile?.supportsWifi || mcuProfile?.runtimeEngine === "qemu"
-                  ? ([{ id: "wifi", label: "网络" }] as const)
-                  : []),
-                { id: "help", label: "说明" },
-              ] as const
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                className={`tab-btn${layout.rightTab === tab.id ? " active" : ""}`}
-                onClick={() => layout.selectRightTab(tab.id)}
-              >
-                <span>{tab.label}</span>
-                {"dot" in tab && tab.dot && (
-                  <span
-                    className="tab-dot"
-                    style={{ background: "var(--success)" }}
-                    title="已加载源码调试信息 (.cdb / DWARF)"
-                  />
-                )}
-                {"badge" in tab && tab.badge > 0 && (
-                  <span className="tab-badge">{tab.badge > 99 ? "99+" : tab.badge}</span>
-                )}
-              </button>
-            ))}
-          </div>
-
-          <div className="right-tab-body">
-            {/* 寄存器 + 内存（常驻挂载保持状态） */}
-            <div
-              style={{
-                display: layout.rightTab === "regs" ? "flex" : "none",
-                flexDirection: "column",
-                gap: 14,
-              }}
-            >
-              {backend && (
-                <RegisterPanel
-                  backend={backend}
-                  snapshot={lastSnapshot}
-                  running={running}
-                  mcuProfile={mcuProfile}
-                  onSnapshotRefresh={handleManualSnapshotRefresh}
-                />
-              )}
-              <div style={{ borderTop: "1px solid var(--border-subtle)", paddingTop: 12 }}>
-                <h2 style={{ fontSize: 14, margin: "0 0 8px", color: "var(--cyan)" }}>
-                  内存查看器
-                </h2>
-                {backend && (
-                  <MemoryPanel
-                    backend={backend}
-                    snapshot={lastSnapshot}
-                    running={running}
-                    mcuProfile={mcuProfile}
-                    revision={firmwareRev}
-                    onSnapshotRefresh={handleManualSnapshotRefresh}
-                  />
-                )}
-              </div>
-            </div>
-
-            {/* 芯片引脚图 + 板卡连线检查 (P1) */}
-            <div
-              style={{
-                display: layout.rightTab === "pinout" ? "flex" : "none",
-                flexDirection: "column",
-                gap: 10,
-              }}
-            >
-              {backend && (
-                <PinoutPanel
-                  backend={backend}
-                  snapshot={lastSnapshot}
-                  running={running}
-                  mcuProfile={mcuProfile}
-                  boardConfig={activeBoardConfig}
-                  clockHz={clockHz}
-                  onOpenMcuPicker={() => setMcuModalOpen(true)}
-                  onSnapshotRefresh={handleManualSnapshotRefresh}
-                />
-              )}
-            </div>
-
-            {/* 源码调试 + Watch */}
-            <div
-              style={{
-                display: layout.rightTab === "source" ? "flex" : "none",
-                flexDirection: "column",
-                gap: 10,
-              }}
-            >
-              {backend && (
-                <SourceDebugPanel
-                  backend={backend}
-                  snapshot={lastSnapshot}
-                  running={running}
-                  revision={firmwareRev}
-                  cSource={dbg.cSource}
-                  cFile={dbg.cFile}
-                  sourceFiles={dbg.sourceFiles}
-                  onSelectFile={dbg.handleSelectSourceFile}
-                  cdbLoaded={dbg.cdbLoaded}
-                  validLines={dbg.validSourceLines.get(dbg.cFile)}
-                  lineToAddr={dbg.lineToAddrMap.get(dbg.cFile)}
-                  breakpoints={dbg.breakpoints}
-                  focusRequest={dbg.sourceFocusReq}
-                  diagnostics={dbg.diagnostics}
-                  desktopMode={desktopMode}
-                  mcuProfile={mcuProfile}
-                  compiling={dbg.compiling}
-                  bpResetRev={dbg.bpResetRev}
-                  onSyncBreakpoint={dbg.syncBreakpointSet}
-                  onJumpToDisasm={dbg.handleJumpTo}
-                  onStepSource={handleStepSource}
-                  onSaveAndCompile={fw.handleSaveAndCompileC}
-                  onSourceChange={dbg.handleSourceChange}
-                />
-              )}
-            </div>
-
-            {/* 串口终端 */}
-            <div
-              style={{
-                display: layout.rightTab === "uart" ? "flex" : "none",
-                flexDirection: "column",
-                gap: 10,
-              }}
-            >
-              {backend && (
-                <UartPanel
-                  backend={backend}
-                  snapshot={lastSnapshot}
-                  clockHz={clockHz}
-                  mcuProfile={mcuProfile}
-                  onTxBytes={layout.handleUartTxBytes}
-                />
-              )}
-            </div>
-
-            {/* Wi-Fi 与虚拟网络（ESP32 QEMU / Wi-Fi MCU） */}
-            <div
-              style={{
-                display: layout.rightTab === "wifi" ? "flex" : "none",
-                flexDirection: "column",
-                gap: 10,
-              }}
-            >
-              {backend && (
-                <WifiNetworkPanel
-                  backend={backend}
-                  snapshot={lastSnapshot}
-                  mcuProfile={mcuProfile}
-                  desktopMode={desktopMode}
-                  defaultSsid={activeBoardConfig?.network?.defaultSsid}
-                  wifiEvents={wifiEvents}
-                />
-              )}
-            </div>
-
-            {/* 说明 */}
-            <div
-              style={{
-                display: layout.rightTab === "help" ? "flex" : "none",
-                flexDirection: "column",
-                gap: 10,
-              }}
-            >
-              <h2 style={{ fontSize: 14, margin: 0, color: "var(--cyan)" }}>使用说明</h2>
-              <ul
-                style={{
-                  fontSize: 12,
-                  color: "var(--text-primary)",
-                  lineHeight: "1.65",
-                  margin: 0,
-                  paddingLeft: 16,
-                }}
-              >
-                <li>
-                  <strong>工作台布局：</strong> 左右/上下分割线可拖拽，尺寸按窗口比例自动保存；板卡舞台右下角支持在 2D（适应 / 1:1）与 3D 交互开发板（斜视 / 俯视、自由旋转缩放、直接点击器件）之间一键切换；顶部工具栏集中管理固件、MCU、晶振频率与全局仿真倍速，窄屏时按钮只显示图标
-                </li>
-                <li>
-                  <strong>MCU 与晶振配置：</strong> 点击顶部芯片按钮（或底栏型号标签）打开 MCU 规格弹窗，默认展示 6 款推荐主力芯片，其余变体折叠在“更多兼容型号”中；支持搜索全部 20 款型号与在线调整晶振频率
-                </li>
-                <li>
-                  <strong>SFR 位域解码：</strong> 在“寄存器”标签页单击核心 SFR（如 TMOD、IE、SCON、T2CON、AUXR、WDT_CONTR），可查看每位功能及配置摘要，暂停态可直接点击翻转位
-                </li>
-                <li>
-                  <strong>芯片引脚与连线：</strong> 在“芯片引脚”标签页查看实时引脚电平与板卡外设连线映射（8051 DIP-40 / STM32 / ESP32），支持悬停外设高亮引脚及暂停态翻转输出位
-                </li>
-                <li>
-                  <strong>C 源码编辑与双向联动：</strong> “源码”页支持语法高亮、内置编辑器（桌面端 Ctrl+S 保存并调用对应架构工具链编译重载、Web 端应用/导出 .c），点击行末地址可跳反汇编，点击反汇编行源码标签可跳回 C 行
-                </li>
-                <li>
-                  <strong>多通道逻辑分析仪与板卡编辑器：</strong> 底部抽屉是统一主逻辑分析仪入口（支持多架构跨端口波形采集、边沿触发与 A/B 游标测频），也可在反汇编与编译器输出间切换；顶部“编辑板卡”按需懒加载，支持拖拽编排外设并导出 board.json
-                </li>
-                <li>
-                  <strong>虚拟外设：</strong> 共 20 类外设由 <code>deviceRegistry</code> 单源注册，3D 视图对未定制器件自动提供通用封装占位；全架构统一采用 Wire v2 (<code>"P2"</code>) 二进制帧通信
-                </li>
-                <li>
-                  <strong>本地与桌面编译：</strong> 拖拽 .hex/.ihx/.elf/.bin/.cdb/.c/.json 到窗口即可导入；桌面端支持多架构工具链（sdcc / arm-none-eabi-gcc / riscv32-gcc / idf.py）编译及固件变更热重载
-                </li>
-                <li>
-                  <strong>快捷键：</strong> F5 运行/暂停 · Shift+F5 复位 · F10 单步/步过 · F11 步入 · Shift+F11 跳出
-                </li>
-              </ul>
-              <p style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
-                当前运行后端：{desktopMode ? "Tauri 原生桌面后端" : "WebAssembly (Worker) 后端"}
-              </p>
-            </div>
-          </div>
-        </aside>
+        <WorkbenchRightPane
+          backend={backend}
+          lastSnapshot={lastSnapshot}
+          running={running}
+          desktopMode={desktopMode}
+          rightTab={layout.rightTab}
+          rightRatio={layout.rightRatio}
+          unreadUart={layout.unreadUart}
+          firmwareRev={firmwareRev}
+          clockHz={clockHz}
+          mcuProfile={mcuProfile}
+          activeBoardConfig={activeBoardConfig}
+          wifiEvents={wifiEvents}
+          cSource={dbg.cSource}
+          cFile={dbg.cFile}
+          sourceFiles={dbg.sourceFiles}
+          cdbLoaded={dbg.cdbLoaded}
+          validLines={dbg.validSourceLines.get(dbg.cFile)}
+          lineToAddr={dbg.lineToAddrMap.get(dbg.cFile)}
+          breakpoints={dbg.breakpoints}
+          focusRequest={dbg.sourceFocusReq}
+          diagnostics={dbg.diagnostics}
+          compiling={dbg.compiling}
+          bpResetRev={dbg.bpResetRev}
+          onSelectRightTab={layout.selectRightTab}
+          onManualSnapshotRefresh={handleManualSnapshotRefresh}
+          onOpenMcuPicker={() => setMcuModalOpen(true)}
+          onSelectSourceFile={dbg.handleSelectSourceFile}
+          onSyncBreakpoint={dbg.syncBreakpointSet}
+          onJumpToDisasm={dbg.handleJumpTo}
+          onStepSource={handleStepSource}
+          onSaveAndCompile={fw.handleSaveAndCompileC}
+          onSourceChange={dbg.handleSourceChange}
+          onUartTxBytes={layout.handleUartTxBytes}
+        />
       </main>
 
       <StatusBar

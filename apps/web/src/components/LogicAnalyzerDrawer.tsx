@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { McuProfileInfo } from "../backend/index";
+import { buildPinGroups, fallbackPinsForArch } from "../board/pinCatalog";
 import { extractBoardPinMap } from "../board/pinMap";
 import { parsePin, type BoardConfig } from "../board/schema";
 import type { LogicCaptureBuffer } from "../devices/logicCapture";
@@ -25,10 +26,6 @@ const CHANNEL_PALETTE = [
   "#f472b6",
 ];
 
-const FALLBACK_PINS_MCS51 = ["P1.0", "P1.1", "P1.2", "P1.3", "P3.1", "P3.2"] as const;
-const FALLBACK_PINS_ARM = ["PA0", "PA1", "PA2", "PA3", "PA9", "PA10"] as const;
-const FALLBACK_PINS_ESP = ["GPIO2", "GPIO4", "GPIO5", "GPIO6", "GPIO7", "GPIO8"] as const;
-
 const GUTTER_W = 128;
 const RULER_H = 22;
 
@@ -39,54 +36,6 @@ function parsePinSafe(id: string): { pinId: number; byteIdx: number; bit: number
   } catch {
     return null;
   }
-}
-
-function buildPinGroups(
-  mcuProfile: McuProfileInfo | null,
-): Array<{ label: string; pins: Array<{ id: string; shortLabel: string }> }> {
-  const arch = mcuProfile?.arch ?? "mcs51";
-  if (arch === "arm-cm") {
-    const portCount = Math.min(9, Math.max(1, mcuProfile?.portCount ?? 3));
-    return Array.from({ length: portCount }, (_, p) => {
-      const prefix = `P${String.fromCharCode(65 + p)}`;
-      return {
-        label: prefix,
-        pins: Array.from({ length: 16 }, (_, b) => ({
-          id: `${prefix}${b}`,
-          shortLabel: `${b}`,
-        })),
-      };
-    });
-  }
-  if (arch === "riscv32" || arch === "xtensa") {
-    const pinCount = Math.min(48, Math.max(8, mcuProfile?.pinCount ?? 22));
-    const groups: Array<{ label: string; pins: Array<{ id: string; shortLabel: string }> }> = [];
-    for (let start = 0; start < pinCount; start += 8) {
-      const end = Math.min(pinCount, start + 8);
-      groups.push({
-        label: `G${start}`,
-        pins: Array.from({ length: end - start }, (_, i) => {
-          const n = start + i;
-          return { id: `GPIO${n}`, shortLabel: `${n}` };
-        }),
-      });
-    }
-    return groups;
-  }
-  const portCount = Math.min(4, Math.max(1, mcuProfile?.portCount ?? 4));
-  return Array.from({ length: portCount }, (_, p) => ({
-    label: `P${p}`,
-    pins: Array.from({ length: 8 }, (_, b) => ({
-      id: `P${p}.${b}`,
-      shortLabel: `.${b}`,
-    })),
-  }));
-}
-
-function fallbackPinsForArch(arch: string | undefined): readonly string[] {
-  if (arch === "arm-cm") return FALLBACK_PINS_ARM;
-  if (arch === "riscv32" || arch === "xtensa") return FALLBACK_PINS_ESP;
-  return FALLBACK_PINS_MCS51;
 }
 
 function seedDefaultChannels(
