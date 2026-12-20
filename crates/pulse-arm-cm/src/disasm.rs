@@ -206,6 +206,7 @@ pub fn disasm_thumb_at<F: Fn(u32) -> u16>(addr: u32, read16: &F) -> DisasmRow {
             let size = (hw1 >> 5) & 3;
             let is_load = (hw1 & 0x0010) != 0;
             let is_signed = (hw1 & 0x0100) != 0;
+            let is_imm12 = (hw1 & 0x0080) != 0;
             let rn = (hw1 & 0x0F) as usize;
             let rt = ((hw2 >> 12) & 0x0F) as usize;
             let mnem = match (is_load, size, is_signed) {
@@ -218,13 +219,74 @@ pub fn disasm_thumb_at<F: Fn(u32) -> u16>(addr: u32, read16: &F) -> DisasmRow {
                 (false, 1, _) => "STRH.W",
                 _ => "STR.W",
             };
+            let (operands, target) = if rn == 15 {
+                let imm12 = (hw2 & 0x0FFF) as u32;
+                let base = addr.wrapping_add(4) & !3;
+                let lit_addr = if is_imm12 {
+                    base.wrapping_add(imm12)
+                } else {
+                    base.wrapping_sub(imm12)
+                };
+                let sign = if is_imm12 { "" } else { "-" };
+                (
+                    format!("{}, [PC, #{sign}0x{imm12:X}]", REG_NAMES[rt]),
+                    Some(lit_addr),
+                )
+            } else if is_imm12 {
+                let imm12 = (hw2 & 0x0FFF) as u32;
+                if imm12 == 0 {
+                    (format!("{}, [{}]", REG_NAMES[rt], REG_NAMES[rn]), None)
+                } else {
+                    (
+                        format!("{}, [{}, #0x{imm12:X}]", REG_NAMES[rt], REG_NAMES[rn]),
+                        None,
+                    )
+                }
+            } else if (hw2 & 0x0FC0) == 0 {
+                let rm = (hw2 & 0x0F) as usize;
+                let sh = (hw2 >> 4) & 3;
+                if sh == 0 {
+                    (
+                        format!("{}, [{}, {}]", REG_NAMES[rt], REG_NAMES[rn], REG_NAMES[rm]),
+                        None,
+                    )
+                } else {
+                    (
+                        format!(
+                            "{}, [{}, {}, LSL #{sh}]",
+                            REG_NAMES[rt], REG_NAMES[rn], REG_NAMES[rm]
+                        ),
+                        None,
+                    )
+                }
+            } else {
+                let p = (hw2 & 0x0400) != 0;
+                let u = (hw2 & 0x0200) != 0;
+                let w = (hw2 & 0x0100) != 0;
+                let imm8 = (hw2 & 0xFF) as u32;
+                let sign = if u { "" } else { "-" };
+                let ops = if p {
+                    let wb = if w { "!" } else { "" };
+                    if imm8 == 0 && !w {
+                        format!("{}, [{}]", REG_NAMES[rt], REG_NAMES[rn])
+                    } else {
+                        format!(
+                            "{}, [{}, #{sign}0x{imm8:X}]{wb}",
+                            REG_NAMES[rt], REG_NAMES[rn]
+                        )
+                    }
+                } else {
+                    format!("{}, [{}], #{sign}0x{imm8:X}", REG_NAMES[rt], REG_NAMES[rn])
+                };
+                (ops, None)
+            };
             return DisasmRow {
                 addr,
                 len: 4,
                 bytes,
                 mnemonic: mnem,
-                operands: format!("{}, [{}]", REG_NAMES[rt], REG_NAMES[rn]),
-                target: None,
+                operands,
+                target,
             };
         }
         // STRD / LDRD (immediate & literal)

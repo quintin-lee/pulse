@@ -1144,4 +1144,63 @@ mod tests {
         assert_eq!(r3.mnemonic, "RORS.W");
         assert_eq!(r3.operands, "R3, R8, R9");
     }
+
+    #[test]
+    fn thumb2_load_store_disasm_includes_addressing_modes() {
+        let mut bytes = Vec::new();
+        // LDR.W R3, [R2, #0x800]     -> F8D2 3800
+        bytes.extend_from_slice(&0xF8D2u16.to_le_bytes());
+        bytes.extend_from_slice(&0x3800u16.to_le_bytes());
+        // LDRB.W R1, [R0, #0x1]!     -> F810 1F01
+        bytes.extend_from_slice(&0xF810u16.to_le_bytes());
+        bytes.extend_from_slice(&0x1F01u16.to_le_bytes());
+        // LDR.W R0, [R3], #0x4       -> F853 0B04
+        bytes.extend_from_slice(&0xF853u16.to_le_bytes());
+        bytes.extend_from_slice(&0x0B04u16.to_le_bytes());
+        // LDRB.W R0, [R12, R3]       -> F81C 0003
+        bytes.extend_from_slice(&0xF81Cu16.to_le_bytes());
+        bytes.extend_from_slice(&0x0003u16.to_le_bytes());
+        // LDR.W R12, [PC, #0x24]     -> F8DF C024
+        bytes.extend_from_slice(&0xF8DFu16.to_le_bytes());
+        bytes.extend_from_slice(&0xC024u16.to_le_bytes());
+        // STR.W R4, [R2, R1, LSL #2] -> F842 4021
+        bytes.extend_from_slice(&0xF842u16.to_le_bytes());
+        bytes.extend_from_slice(&0x4021u16.to_le_bytes());
+
+        let base = 0x0800_0040u32;
+        let read16 = |a: u32| {
+            let off = (a - base) as usize;
+            u16::from_le_bytes([bytes[off], bytes[off + 1]])
+        };
+        let d0 = crate::disasm::disasm_thumb_at(base, &read16);
+        let d1 = crate::disasm::disasm_thumb_at(base + 4, &read16);
+        let d2 = crate::disasm::disasm_thumb_at(base + 8, &read16);
+        let d3 = crate::disasm::disasm_thumb_at(base + 12, &read16);
+        let d4 = crate::disasm::disasm_thumb_at(base + 16, &read16);
+        let d5 = crate::disasm::disasm_thumb_at(base + 20, &read16);
+
+        assert_eq!(
+            (d0.mnemonic, d0.operands.as_str()),
+            ("LDR.W", "R3, [R2, #0x800]")
+        );
+        assert_eq!(
+            (d1.mnemonic, d1.operands.as_str()),
+            ("LDRB.W", "R1, [R0, #0x1]!")
+        );
+        assert_eq!(
+            (d2.mnemonic, d2.operands.as_str()),
+            ("LDR.W", "R0, [R3], #0x4")
+        );
+        assert_eq!(
+            (d3.mnemonic, d3.operands.as_str()),
+            ("LDRB.W", "R0, [R12, R3]")
+        );
+        assert_eq!(d4.mnemonic, "LDR.W");
+        assert_eq!(d4.operands, "R12, [PC, #0x24]");
+        assert_eq!(d4.target, Some((base + 16 + 4 + 0x24) & !3));
+        assert_eq!(
+            (d5.mnemonic, d5.operands.as_str()),
+            ("STR.W", "R4, [R2, R1, LSL #2]")
+        );
+    }
 }
