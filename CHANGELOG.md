@@ -4,11 +4,12 @@
 
 ## [Unreleased]
 
-### 功能（彩屏 TFT LCD、DMA/GDMA、触摸、协议解码与 BoardBuilder v2）
+### 功能（彩屏 TFT LCD、DMA/GDMA、触摸、协议解码、工程打包、CLI 截图与外设扩展）
 - **core / display**: 新增零外部依赖 MIPI-DCS 彩色 TFT LCD 控制器 `MipiDcsDisplay`，支持 `ST7789`、`ILI9341`、`ST7735`、`GC9A01`（含 RGB565/RGB666、MADCTL 旋转/镜像/BGR、反色、硬件垂直滚动 `VSCRDEF`/`VSCRSADD`/`NORON` 与脏矩形增量导出）；共享 32 位 `I2cSlaveBus` 新增 `CST816S`（`0x15`）电容触摸屏控制器
-- **arm-cm**: 新增 STM32 `SPI2`（`0x4000_3800`）、`TIM4`（`0x4000_0800`）、STM32F407 `FSMC` Bank1 NE4 16-bit 8080 彩屏并口（`0x6C00_0000`/`0x6C00_0080`）与 8-Stream `DMA2`（`0x4002_6400`，支持 Mem2Periph/Mem2Mem 高速刷屏）；支持 `SPI1`/`SPI2`/`DMA1`/`DMA2`/`FSMC` 驱动彩屏
-- **riscv**: 新增 ESP32-C3 `GPSPI2` 与 `GDMA` 通道 0（`0x6003_F000`）`lldesc_t` 描述符链表刷屏支持，并确保外设（I2C 从机、TFT 显示）在 `reset()` 期间保持挂载
-- **web / 2D & 3D**: 新增 2D/3D `tft-lcd` 外设（30 FPS 脏矩形同步、2D 像素坐标与 `RGB565` 取色器、一键 PNG 截图、2D 触摸输入与涟漪反馈、3D 脏帧版本号按需贴图）；逻辑分析仪新增 **UART / I2C / SPI** 协议解码器与 **IEEE 1364 VCD** 导出；BoardBuilder 新增多架构引脚冲突检测、TFT 控制器下拉自动联动分辨率与选中外设 SVG 飞线预览；新增 4 套彩屏预设板卡与 4 个内置彩屏演示（总计 18 套预设、27 个示例）
+- **arm-cm**: 新增 STM32 `SPI2`（`0x4000_3800`）、`TIM4`（`0x4000_0800`）、`USART3`（`0x4000_4800`）、`RTC`（`0x4000_2800`，支持 F1 秒计数与 F4 BCD `TR`/`DR`）、STM32F407 `FSMC` Bank1 NE4 16-bit 8080 彩屏并口（`0x6C00_0000`/`0x6C00_0080`）与 8-Stream `DMA2`（`0x4002_6400`，支持 Mem2Periph/Mem2Mem 高速刷屏）；支持 `SPI1`/`SPI2`/`DMA1`/`DMA2`/`FSMC` 驱动彩屏
+- **riscv**: 新增 ESP32-C3 `GPSPI2`、`GDMA` 通道 0（`0x6003_F000`）`lldesc_t` 描述符链表刷屏、`UART1`（`0x6001_0000`）与 `RMT` 通道 0（`0x6001_6000`）WS2812 脉冲解码支持，并确保外设（I2C 从机、TFT 显示）在 `reset()` 期间保持挂载
+- **web / 2D & 3D**: 新增 2D/3D `tft-lcd` 外设（30 FPS 脏矩形同步、2D 像素坐标与 `RGB565` 取色器、PNG 截图、**2D/3D 统一 `CST816S` 触摸输入**与 3D 脏帧按需贴图）；逻辑分析仪新增 **UART / I2C / SPI** 协议解码器、**触发后自动暂停**、**解码帧过滤**与 **IEEE 1364 VCD** 导出；新增 **`.pulseproj` 工程一键导出/导入**；SVD 面板补全 `SPI2`/`TIM4`/`DMA2`/`GDMA`；BoardBuilder 新增多架构引脚冲突检测、TFT 控制器下拉联动与选中外设 SVG 飞线预览；新增 4 套彩屏预设与 5 个彩屏/触控演示（总计 18 套预设、28 个示例）
+- **cli**: `pulse-cli run` 新增 `--tft <st7789|ili9341|st7735|gc9a01>` 与 `--screenshot <out.ppm>`，支持无头执行彩屏固件并导出零依赖 P6 PPM 帧缓冲图像用于 CI 视觉回归
 
 ### 修复与稳固
 - **desktop / qemu-bridge**: 消除全部生产代码 `.lock().unwrap()`（改用防中毒恢复锁），加固 GDB RSP 粘包回退、EOF 退出与 64KB 包体上限，为 QEMU UART 后台泵增加退出标志与读超时，为 ARM/RISC-V 裸机编译追加 `-lgcc`
