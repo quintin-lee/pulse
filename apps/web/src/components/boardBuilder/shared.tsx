@@ -5,6 +5,13 @@ export const QUICK_COLORS = ["#22c55e", "#38bdf8", "#ef4444", "#f59e0b", "#a855f
 
 export interface GenericForm {
   pins: Array<{ key: string; label: string; kind: "pin" | "port"; optional?: boolean }>;
+  selects?: Array<{
+    key: string;
+    label: string;
+    def: string;
+    options: Array<{ value: string; label: string }>;
+    patchProps?: (value: string) => Record<string, unknown>;
+  }>;
   flags?: Array<{ key: string; label: string; def: boolean }>;
   numbers?: Array<{ key: string; label: string; def: number; min: number; max: number; step: number }>;
   texts?: Array<{ key: string; label: string; placeholder?: string }>;
@@ -101,7 +108,31 @@ export const GENERIC_FORMS: Partial<Record<DeviceConfig["type"], GenericForm>> =
       { key: "rst", label: "RST 复位（可选）", kind: "pin", optional: true },
       { key: "bl", label: "BL 背光（可选）", kind: "pin", optional: true },
     ],
-    texts: [{ key: "controller", label: "控制器 (st7789/ili9341/st7735/gc9a01)", placeholder: "st7789" }],
+    selects: [
+      {
+        key: "controller",
+        label: "TFT 控制器型号",
+        def: "st7789",
+        options: [
+          { value: "st7789", label: "ST7789 (240×240)" },
+          { value: "ili9341", label: "ILI9341 (240×320)" },
+          { value: "st7735", label: "ST7735 (128×160)" },
+          { value: "gc9a01", label: "GC9A01 (240×240 圆形表盘)" },
+        ],
+        patchProps: (v) => {
+          switch (v) {
+            case "ili9341":
+              return { width: 240, height: 320, round: false };
+            case "st7735":
+              return { width: 128, height: 160, round: false };
+            case "gc9a01":
+              return { width: 240, height: 240, round: true };
+            default:
+              return { width: 240, height: 240, round: false };
+          }
+        },
+      },
+    ],
     numbers: [
       { key: "width", label: "面板宽度 (px)", def: 240, min: 16, max: 480, step: 1 },
       { key: "height", label: "面板高度 (px)", def: 240, min: 16, max: 480, step: 1 },

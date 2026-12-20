@@ -622,6 +622,19 @@ function GenericDeviceFields({
           />
         </FieldRow>
       ))}
+      {form.selects?.map((s) => (
+        <FieldRow key={s.key} label={s.label}>
+          <DarkSelect
+            width="100%"
+            value={typeof props[s.key] === "string" ? (props[s.key] as string) : s.def}
+            onChange={(v) => {
+              const extra = s.patchProps ? s.patchProps(v) : {};
+              onChange({ ...dev, props: { ...props, [s.key]: v, ...extra } } as DeviceConfig);
+            }}
+            options={s.options}
+          />
+        </FieldRow>
+      ))}
       {form.texts?.map((t) => (
         <FieldRow key={t.key} label={t.label}>
           <input

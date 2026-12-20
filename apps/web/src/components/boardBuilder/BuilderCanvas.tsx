@@ -1,7 +1,37 @@
 import type { RefObject } from "preact";
+import { useState } from "preact/hooks";
 import { getDeviceDescriptor, getDeviceSize, summarizeDevicePins } from "../../board/deviceRegistry";
 import { autoArrangeDevices } from "../../board/editorUtils";
-import type { BoardConfig } from "../../board/schema";
+import { namedDevicePins, type BoardConfig, type DeviceConfig } from "../../board/schema";
+
+const WIRE_PALETTE = ["#38bdf8", "#22c55e", "#f59e0b", "#a855f7", "#ec4899", "#14b8a6", "#f97316"];
+
+function collectWirePins(dev: DeviceConfig): Array<[string, string]> {
+  const out: Array<[string, string]> = [];
+  if (dev.type === "led-array" || dev.type === "matrix-keypad") {
+    out.push(["PORT", dev.pins.port]);
+  } else if (dev.type === "seven-seg-4") {
+    out.push(["SEG", dev.pins.segments], ["DIG", dev.pins.digits]);
+  } else if (dev.type === "lcd1602") {
+    out.push(["DATA", dev.pins.data], ["RS", dev.pins.rs], ["RW", dev.pins.rw], ["E", dev.pins.e]);
+  } else if (dev.type === "led-matrix-8x8") {
+    out.push(["ROW", dev.pins.rows], ["COL", dev.pins.cols]);
+  } else if (dev.type === "push-buttons") {
+    dev.pins.buttons.forEach((p, i) => out.push([`K${i + 1}`, p]));
+  } else if (dev.type === "dip-switch") {
+    dev.pins.switches.forEach((p, i) => out.push([`SW${i + 1}`, p]));
+  } else if (dev.type === "tft-lcd") {
+    if (dev.pins.sck) out.push(["SCK", dev.pins.sck]);
+    if (dev.pins.mosi) out.push(["MOSI", dev.pins.mosi]);
+    if (dev.pins.dc) out.push(["DC", dev.pins.dc]);
+    if (dev.pins.cs) out.push(["CS", dev.pins.cs]);
+    if (dev.pins.rst) out.push(["RST", dev.pins.rst]);
+    if (dev.pins.bl) out.push(["BL", dev.pins.bl]);
+  } else {
+    for (const [k, p] of namedDevicePins(dev)) out.push([k.toUpperCase(), p]);
+  }
+  return out;
+}
 
 interface Props {
   draft: BoardConfig;
@@ -50,6 +80,9 @@ export default function BuilderCanvas({
   onClearDone,
   onStartDrag,
 }: Props) {
+  const [showWires, setShowWires] = useState(true);
+  const selectedDev = draft.devices[selectedIdx] ?? null;
+  const selectedWires = showWires && selectedDev ? collectWirePins(selectedDev) : [];
   return (
     <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", background: "var(--bg-inset)" }}>
       <div
@@ -74,6 +107,10 @@ export default function BuilderCanvas({
         <label style={{ display: "flex", alignItems: "center", gap: 4, cursor: "pointer", color: "var(--text-secondary)" }}>
           <input type="checkbox" checked={snapGrid} onChange={(e) => onSnapGridChange(e.currentTarget.checked)} />
           <span>8px 网格吸附</span>
+        </label>
+        <label style={{ display: "flex", alignItems: "center", gap: 4, cursor: "pointer", color: "var(--text-secondary)" }}>
+          <input type="checkbox" checked={showWires} onChange={(e) => setShowWires(e.currentTarget.checked)} />
+          <span>选中飞线</span>
         </label>
         <span style={{ color: "var(--border-strong)" }}>|</span>
         <button type="button" className="btn btn-ghost btn-sm" onClick={() => onZoomChange(Math.max(0.4, +(scale - 0.1).toFixed(2)))} title="缩小">
@@ -193,6 +230,65 @@ export default function BuilderCanvas({
               </div>
             );
           })}
+          {selectedDev && selectedWires.length > 0 && (() => {
+            const { w, h } = getDeviceSize(selectedDev);
+            const dx = Math.round(selectedDev.x * scale);
+            const dy = Math.round(selectedDev.y * scale);
+            const dw = Math.max(48, Math.round(w * scale));
+            const dh = Math.max(28, Math.round(h * scale));
+            const count = selectedWires.length;
+            const span = Math.min(previewW - 24, count * 64);
+            const startX = (previewW - span) / 2;
+            return (
+              <svg
+                width={previewW}
+                height={previewH}
+                style={{ position: "absolute", inset: 0, pointerEvents: "none", zIndex: 10 }}
+              >
+                {selectedWires.map(([role, pin], i) => {
+                  const color = WIRE_PALETTE[i % WIRE_PALETTE.length];
+                  const sx = count === 1 ? previewW / 2 : startX + (i / (count - 1)) * span;
+                  const sy = 14;
+                  const tx = dx + ((i + 1) / (count + 1)) * dw;
+                  const ty = dy > 32 ? dy : dy + dh;
+                  const midY = (sy + ty) / 2;
+                  return (
+                    <g key={`${role}-${pin}-${i}`}>
+                      <path
+                        d={`M ${sx} ${sy} C ${sx} ${midY}, ${tx} ${midY}, ${tx} ${ty}`}
+                        fill="none"
+                        stroke={color}
+                        strokeWidth={1.5}
+                        strokeDasharray="4 2"
+                        opacity={0.85}
+                      />
+                      <circle cx={tx} cy={ty} r={3} fill={color} />
+                      <rect
+                        x={sx - 28}
+                        y={2}
+                        width={56}
+                        height={14}
+                        rx={3}
+                        fill="#0f172a"
+                        stroke={color}
+                        strokeWidth={1}
+                      />
+                      <text
+                        x={sx}
+                        y={12}
+                        textAnchor="middle"
+                        fill={color}
+                        fontSize={8}
+                        fontFamily="ui-monospace, monospace"
+                      >
+                        {`${role}:${pin}`}
+                      </text>
+                    </g>
+                  );
+                })}
+              </svg>
+            );
+          })()}
         </div>
         <div style={{ marginTop: 8, fontSize: 11, color: "var(--text-muted)" }}>
           拖拽调整位置 · 方向键微调 (Shift+8px) · Ctrl+D 复制 · Delete 删除 · Ctrl+Z/Y 撤销重做
