@@ -1,5 +1,12 @@
 import { useEffect, useMemo, useState } from "preact/hooks";
-import { isTauriEnv, type McuProfileInfo } from "../backend/index";
+import {
+  isTauriEnv,
+  type McuProfileInfo,
+  type QemuDownloadManifest,
+  type QemuDownloadProgress,
+  type QemuRuntimeStatus,
+  type SimulatorBackend,
+} from "../backend/index";
 import { formatMemorySize } from "../backend/mcu";
 import DarkSelect from "./DarkSelect";
 import { IconCheck, IconChip, IconClose, IconSearch } from "./Icons";
@@ -10,6 +17,7 @@ interface Props {
   profiles: McuProfileInfo[];
   currentProfile: McuProfileInfo | null;
   currentClockHz: number;
+  backend?: SimulatorBackend | null;
   onClose: () => void;
   onApply: (modelId: string, customClockHz?: number) => void;
 }
@@ -19,12 +27,19 @@ export default function McuPickerModal({
   profiles,
   currentProfile,
   currentClockHz,
+  backend,
   onClose,
   onApply,
 }: Props) {
   const [query, setQuery] = useState("");
   const [previewId, setPreviewId] = useState<string>(currentProfile?.id ?? "");
   const [selectedClockHz, setSelectedClockHz] = useState<number>(currentClockHz);
+  const [qemuStatus, setQemuStatus] = useState<QemuRuntimeStatus | null>(null);
+  const [qemuManifest, setQemuManifest] = useState<QemuDownloadManifest | null>(null);
+  const [dlProgress, setDlProgress] = useState<QemuDownloadProgress | null>(null);
+  const [dlError, setDlError] = useState<string | null>(null);
+  const [downloading, setDownloading] = useState(false);
+  const desktopMode = isTauriEnv();
 
   useEffect(() => {
     if (!open) return;
@@ -73,6 +88,71 @@ export default function McuPickerModal({
       null,
     [profiles, filtered, previewId, currentProfile],
   );
+
+  const isPreviewQemu = preview?.runtimeEngine === "qemu";
+  const isRiscvQemu = preview?.arch === "riscv32";
+  const targetArch = isRiscvQemu ? "riscv32" : "xtensa";
+  const expectedBin = isRiscvQemu ? "qemu-system-riscv32" : "qemu-system-xtensa";
+  const requiredMachine = isRiscvQemu ? "esp32c3" : "esp32";
+  const targetBinPath = isRiscvQemu ? qemuStatus?.riscvPath : qemuStatus?.xtensaPath;
+  const qemuArchInstalled = Boolean(targetBinPath);
+
+  useEffect(() => {
+    if (!open || !desktopMode || !backend?.getQemuStatus) return;
+    let cancelled = false;
+    backend
+      .getQemuStatus()
+      .then((st) => {
+        if (!cancelled) setQemuStatus(st);
+      })
+      .catch(() => {
+        // 忽略探测异常，避免阻断 MCU 切换弹窗
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, desktopMode, backend]);
+
+  useEffect(() => {
+    if (!open || !desktopMode || !isPreviewQemu || !backend?.getQemuManifest) {
+      setQemuManifest(null);
+      return;
+    }
+    let cancelled = false;
+    setDlError(null);
+    backend
+      .getQemuManifest(targetArch)
+      .then((m) => {
+        if (!cancelled) setQemuManifest(m);
+      })
+      .catch(() => {
+        if (!cancelled) setQemuManifest(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, desktopMode, isPreviewQemu, targetArch, backend]);
+
+  const handleDownloadQemu = async () => {
+    if (!backend?.downloadQemuRuntime || downloading) return;
+    setDownloading(true);
+    setDlError(null);
+    setDlProgress({
+      stage: "prepare",
+      downloadedBytes: 0,
+      totalBytes: null,
+      percent: 0,
+      message: `正在准备下载 ${expectedBin}…`,
+    });
+    try {
+      const st = await backend.downloadQemuRuntime((p) => setDlProgress(p), targetArch);
+      setQemuStatus(st);
+    } catch (err) {
+      setDlError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDownloading(false);
+    }
+  };
 
   if (!open) return null;
 
@@ -323,6 +403,75 @@ export default function McuPickerModal({
                   </div>
                 </div>
 
+                {/* QEMU Runtime Prompt */}
+                {isPreviewQemu && desktopMode && qemuStatus && (
+                  <div
+                    style={{
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 6,
+                      padding: "10px 12px",
+                      borderRadius: 6,
+                      background: qemuArchInstalled ? "rgba(34,197,94,0.08)" : "rgba(245,158,11,0.1)",
+                      border: `1px solid ${qemuArchInstalled ? "rgba(34,197,94,0.28)" : "rgba(245,158,11,0.38)"}`,
+                      fontSize: 12,
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 8,
+                        flexWrap: "wrap",
+                      }}
+                    >
+                      <span style={{ color: qemuArchInstalled ? "#4ade80" : "#fbbf24" }}>
+                        {qemuArchInstalled
+                          ? `Espressif QEMU 就绪: ${targetBinPath}`
+                          : `未检测到支持 ${requiredMachine} 的 Espressif 定制版 ${expectedBin}`}
+                      </span>
+                      {!qemuArchInstalled &&
+                        backend?.downloadQemuRuntime &&
+                        qemuManifest?.supported &&
+                        !downloading && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-primary"
+                            onClick={() => void handleDownloadQemu()}
+                          >
+                            下载安装 {expectedBin}
+                          </button>
+                        )}
+                      {downloading && backend?.cancelQemuDownload && (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-ghost"
+                          onClick={() => void backend.cancelQemuDownload?.()}
+                        >
+                          取消下载
+                        </button>
+                      )}
+                    </div>
+                    {!qemuArchInstalled && qemuManifest && !downloading && (
+                      <div style={{ fontSize: 11, color: "var(--text-secondary)" }}>
+                        目标平台: {qemuManifest.targetOs}/{qemuManifest.targetArch}
+                        {qemuStatus.managedBinDir ? ` · 安装目录: ${qemuStatus.managedBinDir}` : ""}
+                        {!qemuManifest.supported ? " · 当前平台暂不支持一键下载，请手动指定路径" : ""}
+                      </div>
+                    )}
+                    {downloading && dlProgress && (
+                      <div style={{ fontSize: 11, color: "var(--text-secondary)" }}>
+                        {dlProgress.message}
+                        {typeof dlProgress.percent === "number" ? ` (${dlProgress.percent}%)` : ""}
+                      </div>
+                    )}
+                    {dlError && (
+                      <div style={{ fontSize: 11, color: "#f87171" }}>下载失败: {dlError}</div>
+                    )}
+                  </div>
+                )}
+
                 {/* Clock Override */}
                 <div
                   style={{
@@ -395,9 +544,11 @@ export default function McuPickerModal({
           }}
         >
           <span style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-            {preview?.runtimeEngine === "qemu" && !isTauriEnv()
+            {preview?.runtimeEngine === "qemu" && !desktopMode
               ? "⚠️ 该型号需通过 Tauri 桌面端集成 QEMU 运行（网页 WASM 端不可用）"
-              : "切换 MCU 将保留当前同架构固件与调试符号，并按新芯片规格复位硬件状态"}
+              : preview?.runtimeEngine === "qemu" && desktopMode && qemuStatus && !qemuArchInstalled
+                ? `⚠️ 尚未检测到支持 ${requiredMachine} 的 ${expectedBin}，可先在上方或 Wi-Fi 面板一键下载`
+                : "切换 MCU 将保留当前同架构固件与调试符号，并按新芯片规格复位硬件状态"}
           </span>
           <div style={{ display: "flex", gap: 8 }}>
             <button type="button" className="btn btn-ghost" onClick={onClose}>

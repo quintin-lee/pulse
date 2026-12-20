@@ -1119,6 +1119,7 @@ export default function App() {
         profiles={mcuProfiles}
         currentProfile={mcuProfile}
         currentClockHz={clockHz}
+        backend={backend}
         onClose={() => setMcuModalOpen(false)}
         onApply={(modelId, customClockHz) => void handleSelectMcu(modelId, customClockHz)}
       />
