@@ -22,6 +22,15 @@ interface Props {
   onApply: (modelId: string, customClockHz?: number) => void;
 }
 
+const FLAGSHIP_MCU_IDS = new Set([
+  "stc89c52rc",
+  "stc12c5a60s2",
+  "stm32f103c8t6",
+  "stm32f407zet6",
+  "esp32-c3",
+  "esp32-s3-devkitc",
+]);
+
 export default function McuPickerModal({
   open,
   profiles,
@@ -39,6 +48,7 @@ export default function McuPickerModal({
   const [dlProgress, setDlProgress] = useState<QemuDownloadProgress | null>(null);
   const [dlError, setDlError] = useState<string | null>(null);
   const [downloading, setDownloading] = useState(false);
+  const [showVariants, setShowVariants] = useState(false);
   const desktopMode = isTauriEnv();
 
   useEffect(() => {
@@ -47,6 +57,7 @@ export default function McuPickerModal({
     setPreviewId(initId);
     setSelectedClockHz(currentClockHz || currentProfile?.defaultClockHz || 11_059_200);
     setQuery("");
+    setShowVariants(Boolean(initId && !FLAGSHIP_MCU_IDS.has(initId)));
   }, [open, currentProfile, currentClockHz, profiles]);
 
   useEffect(() => {
@@ -69,6 +80,15 @@ export default function McuPickerModal({
     );
   }, [profiles, query]);
 
+  const hasQuery = query.trim().length > 0;
+  const flagshipList = useMemo(
+    () => profiles.filter((p) => FLAGSHIP_MCU_IDS.has(p.id)),
+    [profiles],
+  );
+  const variantList = useMemo(
+    () => profiles.filter((p) => !FLAGSHIP_MCU_IDS.has(p.id)),
+    [profiles],
+  );
   const groupedByVendor = useMemo(() => {
     const map = new Map<string, McuProfileInfo[]>();
     for (const p of filtered) {
@@ -259,130 +279,162 @@ export default function McuPickerModal({
             </div>
 
             <div style={{ flex: 1, overflowY: "auto", padding: 10, display: "flex", flexDirection: "column", gap: 12 }}>
-              {groupedByVendor.length === 0 ? (
-                <div style={{ fontSize: 12, color: "var(--text-muted)", padding: 12, textAlign: "center" }}>
-                  无匹配 MCU 型号
-                </div>
-              ) : (
-                groupedByVendor.map(([vendor, items]) => (
-                  <div key={vendor} style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                    <div
+              {(() => {
+                const renderChipButton = (p: McuProfileInfo) => {
+                  const isCurrent = p.id === currentProfile?.id;
+                  const isPreview = p.id === preview?.id;
+                  const badgeColor =
+                    p.clockMode === "1T"
+                      ? "#38bdf8"
+                      : p.clockMode === "6T"
+                      ? "#f59e0b"
+                      : "#94a3b8";
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => selectPreview(p)}
+                      onDblClick={() => onApply(p.id, p.defaultClockHz)}
                       style={{
-                        fontSize: 11,
-                        fontWeight: 600,
-                        color: "var(--text-muted)",
-                        textTransform: "uppercase",
-                        letterSpacing: 0.8,
-                        paddingLeft: 4,
+                        textAlign: "left",
+                        padding: "8px 10px",
+                        borderRadius: 6,
+                        border: `1px solid ${isPreview ? "var(--accent)" : "var(--border-subtle)"}`,
+                        background: isPreview ? "rgba(59,130,246,0.12)" : "var(--bg-panel)",
+                        color: "var(--text-primary)",
+                        cursor: "pointer",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 4,
                       }}
                     >
-                      {vendor}
-                    </div>
-                    {items.map((p) => {
-                      const isCurrent = p.id === currentProfile?.id;
-                      const isPreview = p.id === preview?.id;
-                      const badgeColor =
-                        p.clockMode === "1T"
-                          ? "#38bdf8"
-                          : p.clockMode === "6T"
-                          ? "#f59e0b"
-                          : "#94a3b8";
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+                        <span style={{ fontWeight: 600, fontSize: 13 }}>{p.name}</span>
+                        <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
+                          {isCurrent && (
+                            <span
+                              style={{
+                                fontSize: 10,
+                                padding: "1px 5px",
+                                borderRadius: 4,
+                                background: "rgba(34,197,94,0.16)",
+                                color: "#4ade80",
+                              }}
+                            >
+                              当前
+                            </span>
+                          )}
+                          {p.arch === "mcs51" && (
+                            <span
+                              style={{
+                                fontSize: 10,
+                                fontWeight: 600,
+                                padding: "1px 5px",
+                                borderRadius: 4,
+                                background: "var(--bg-elevated)",
+                                color: badgeColor,
+                              }}
+                            >
+                              {p.clockMode}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <div style={{ fontSize: 11, color: "var(--text-secondary)", fontFamily: "var(--font-mono)" }}>
+                        Flash {formatMemorySize(p.romSize)} · {p.arch === "mcs51" ? "RAM" : "SRAM"} {formatMemorySize(p.iramSize)}
+                        {p.xramSize > 0 ? ` · XRAM ${formatMemorySize(p.xramSize)}` : ""}
+                      </div>
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+                        <FeatureTag label={p.arch.toUpperCase()} accent />
+                        {p.runtimeEngine === "qemu" && <FeatureTag label="仅桌面 QEMU" />}
+                        {p.supportsWifi && <FeatureTag label="Wi-Fi" accent />}
+                        {p.features.arch === "mcs51" && (
+                          <>
+                            {p.features.hasTimer2 && <FeatureTag label="Timer2" />}
+                            {p.features.hasDualDptr && <FeatureTag label="Dual DPTR" />}
+                            {p.features.has1tTimers && <FeatureTag label="1T Timers" accent />}
+                            {p.features.hasWdt && <FeatureTag label="WDT" />}
+                          </>
+                        )}
+                        {p.features.arch === "arm-cm" && (
+                          <>
+                            {p.features.hasFpu && <FeatureTag label="FPv4-SP FPU" accent />}
+                            {p.features.hasCcmRam && <FeatureTag label="CCM RAM" />}
+                            {p.features.hasDma && <FeatureTag label="DMA" />}
+                          </>
+                        )}
+                        {p.features.arch === "riscv32" && (
+                          <>
+                            {p.features.hasUsbJtag && <FeatureTag label="USB-JTAG" />}
+                            {p.features.hasLedc && <FeatureTag label="LEDC PWM" />}
+                            {p.features.hasSarAdc && <FeatureTag label="SAR ADC" />}
+                          </>
+                        )}
+                        {p.features.arch === "xtensa" && (
+                          <>
+                            {p.features.dualCore && <FeatureTag label="Dual Core" />}
+                            {p.features.hasOpeneth && <FeatureTag label="OpenETH" />}
+                            {p.features.hasPsram && <FeatureTag label="PSRAM" />}
+                          </>
+                        )}
+                      </div>
+                    </button>
+                  );
+                };
 
-                      return (
+                if (hasQuery) {
+                  if (groupedByVendor.length === 0) {
+                    return (
+                      <div style={{ fontSize: 12, color: "var(--text-muted)", padding: 12, textAlign: "center" }}>
+                        无匹配 MCU 型号
+                      </div>
+                    );
+                  }
+                  return groupedByVendor.map(([vendor, items]) => (
+                    <div key={vendor} style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                      <div style={{ fontSize: 11, fontWeight: 600, color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: 0.8, paddingLeft: 4 }}>
+                        {vendor}
+                      </div>
+                      {items.map(renderChipButton)}
+                    </div>
+                  ));
+                }
+
+                return (
+                  <>
+                    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                      <div style={{ fontSize: 11, fontWeight: 600, color: "var(--cyan)", letterSpacing: 0.6, paddingLeft: 4 }}>
+                        推荐主力芯片 ({flagshipList.length})
+                      </div>
+                      {flagshipList.map(renderChipButton)}
+                    </div>
+                    {variantList.length > 0 && (
+                      <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                         <button
-                          key={p.id}
                           type="button"
-                          onClick={() => selectPreview(p)}
-                          onDblClick={() => onApply(p.id, p.defaultClockHz)}
+                          onClick={() => setShowVariants((v) => !v)}
                           style={{
-                            textAlign: "left",
-                            padding: "8px 10px",
-                            borderRadius: 6,
-                            border: `1px solid ${isPreview ? "var(--accent)" : "var(--border-subtle)"}`,
-                            background: isPreview ? "rgba(59,130,246,0.12)" : "var(--bg-panel)",
-                            color: "var(--text-primary)",
-                            cursor: "pointer",
                             display: "flex",
-                            flexDirection: "column",
-                            gap: 4,
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            padding: "6px 8px",
+                            borderRadius: 5,
+                            border: "1px solid var(--border-subtle)",
+                            background: "var(--bg-panel)",
+                            color: "var(--text-secondary)",
+                            fontSize: 11,
+                            cursor: "pointer",
                           }}
                         >
-                          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-                            <span style={{ fontWeight: 600, fontSize: 13 }}>{p.name}</span>
-                            <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
-                              {isCurrent && (
-                                <span
-                                  style={{
-                                    fontSize: 10,
-                                    padding: "1px 5px",
-                                    borderRadius: 4,
-                                    background: "rgba(34,197,94,0.16)",
-                                    color: "#4ade80",
-                                  }}
-                                >
-                                  当前
-                                </span>
-                              )}
-                              {p.arch === "mcs51" && (
-                                <span
-                                  style={{
-                                    fontSize: 10,
-                                    fontWeight: 600,
-                                    padding: "1px 5px",
-                                    borderRadius: 4,
-                                    background: "var(--bg-elevated)",
-                                    color: badgeColor,
-                                  }}
-                                >
-                                  {p.clockMode}
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                          <div style={{ fontSize: 11, color: "var(--text-secondary)", fontFamily: "var(--font-mono)" }}>
-                            Flash {formatMemorySize(p.romSize)} · {p.arch === "mcs51" ? "RAM" : "SRAM"} {formatMemorySize(p.iramSize)}
-                            {p.xramSize > 0 ? ` · XRAM ${formatMemorySize(p.xramSize)}` : ""}
-                          </div>
-                          <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
-                            <FeatureTag label={p.arch.toUpperCase()} accent />
-                            {p.runtimeEngine === "qemu" && <FeatureTag label="仅桌面 QEMU" />}
-                            {p.supportsWifi && <FeatureTag label="Wi-Fi" accent />}
-                            {p.features.arch === "mcs51" && (
-                              <>
-                                {p.features.hasTimer2 && <FeatureTag label="Timer2" />}
-                                {p.features.hasDualDptr && <FeatureTag label="Dual DPTR" />}
-                                {p.features.has1tTimers && <FeatureTag label="1T Timers" accent />}
-                                {p.features.hasWdt && <FeatureTag label="WDT" />}
-                              </>
-                            )}
-                            {p.features.arch === "arm-cm" && (
-                              <>
-                                {p.features.hasFpu && <FeatureTag label="FPv4-SP FPU" accent />}
-                                {p.features.hasCcmRam && <FeatureTag label="CCM RAM" />}
-                                {p.features.hasDma && <FeatureTag label="DMA" />}
-                              </>
-                            )}
-                            {p.features.arch === "riscv32" && (
-                              <>
-                                {p.features.hasUsbJtag && <FeatureTag label="USB-JTAG" />}
-                                {p.features.hasLedc && <FeatureTag label="LEDC PWM" />}
-                                {p.features.hasSarAdc && <FeatureTag label="SAR ADC" />}
-                              </>
-                            )}
-                            {p.features.arch === "xtensa" && (
-                              <>
-                                {p.features.dualCore && <FeatureTag label="Dual Core" />}
-                                {p.features.hasOpeneth && <FeatureTag label="OpenETH" />}
-                                {p.features.hasPsram && <FeatureTag label="PSRAM" />}
-                              </>
-                            )}
-                          </div>
+                          <span>更多兼容型号（{variantList.length} 款变体）</span>
+                          <span>{showVariants ? "▾" : "▸"}</span>
                         </button>
-                      );
-                    })}
-                  </div>
-                ))
-              )}
+                        {showVariants && variantList.map(renderChipButton)}
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
             </div>
           </div>
 

@@ -177,9 +177,9 @@ export default function TopToolbar({
           onChange={onSelectExample}
           disabled={!backendReady}
           width={tight ? 140 : compact ? 176 : 204}
-          title="加载内置经典 C 示例固件（含源码与 .cdb）"
+          title="选择示例模板（自动匹配推荐板卡、芯片与示例固件）"
           options={[
-            { value: "", label: `选择示例固件 (${EXAMPLE_FIRMWARE.length})…` },
+            { value: "", label: `示例模板 (${EXAMPLE_FIRMWARE.length})…` },
             ...EXAMPLE_FIRMWARE.map((ex) => ({
               value: ex.id,
               label: ex.name,

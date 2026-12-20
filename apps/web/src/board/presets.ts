@@ -19,7 +19,7 @@ export const BOARD_PRESETS: Record<string, BoardConfig> = {
     id: "stc12-1t-lab",
     name: "STC12 1T 高速实验板 (24MHz)",
     mcu: { model: "stc12c5a60s2", clockHz: 24_000_000, clockMode: "1T" },
-    canvas: { width: 560, height: 390 },
+    canvas: { width: 560, height: 264 },
     devices: [
       {
         id: "led",
@@ -60,14 +60,6 @@ export const BOARD_PRESETS: Record<string, BoardConfig> = {
         pins: { pin: "P1.5" },
         props: { type: "passive", muted: true, maxFreq: 5000 },
       },
-      {
-        id: "la-p1",
-        type: "logic-analyzer",
-        x: 16,
-        y: 238,
-        pins: { port: "P1" },
-        props: { width: 528, height: 136, windowCycles: 20000 },
-      },
     ],
   },
   "display-lab": {
@@ -75,7 +67,7 @@ export const BOARD_PRESETS: Record<string, BoardConfig> = {
     id: "display-lab",
     name: "点阵 + 74HC595 显示实验板",
     mcu: { model: "stc89c52rc", clockHz: 11_059_200, clockMode: "12T" },
-    canvas: { width: 560, height: 400 },
+    canvas: { width: 560, height: 248 },
     devices: [
       { id: "matrix", type: "led-matrix-8x8", x: 16, y: 16, pins: { rows: "P2", cols: "P0" } },
       { id: "hc595", type: "shift-595", x: 208, y: 16, pins: { ser: "P3.4", sck: "P3.6", rck: "P3.5" } },
@@ -87,14 +79,6 @@ export const BOARD_PRESETS: Record<string, BoardConfig> = {
         pins: { buttons: ["P3.2", "P3.3"] },
         props: { labels: ["K1", "K2"], activeLow: true },
       },
-      {
-        id: "la-p3",
-        type: "logic-analyzer",
-        x: 16,
-        y: 232,
-        pins: { port: "P3" },
-        props: { width: 528, height: 152, windowCycles: 4000 },
-      },
     ],
   },
   "motor-lab": {
@@ -102,7 +86,7 @@ export const BOARD_PRESETS: Record<string, BoardConfig> = {
     id: "motor-lab",
     name: "电机 + 编码器 + RGB 实验板",
     mcu: { model: "stc89c52rc", clockHz: 11_059_200, clockMode: "12T" },
-    canvas: { width: 600, height: 470 },
+    canvas: { width: 600, height: 320 },
     devices: [
       { id: "stepper", type: "stepper", x: 16, y: 16, pins: { a: "P1.0", b: "P1.1", c: "P1.2", d: "P1.3" } },
       { id: "motor", type: "dc-motor", x: 232, y: 16, pins: { pwm: "P1.7", dir: "P3.7" } },
@@ -130,14 +114,6 @@ export const BOARD_PRESETS: Record<string, BoardConfig> = {
         y: 182,
         pins: { segments: "P0", digits: "P2.0..3" },
         props: { segActiveHigh: true, digActiveLow: true },
-      },
-      {
-        id: "la-p1",
-        type: "logic-analyzer",
-        x: 16,
-        y: 304,
-        pins: { port: "P1" },
-        props: { width: 568, height: 150, windowCycles: 8000 },
       },
     ],
   },
@@ -174,7 +150,7 @@ export const BOARD_PRESETS: Record<string, BoardConfig> = {
     id: "stm32f030-lab",
     name: "STM32F030 Cortex-M0 实验板",
     mcu: { model: "stm32f030", clockHz: 48_000_000, clockMode: "1T" },
-    canvas: { width: 560, height: 340 },
+    canvas: { width: 560, height: 140 },
     devices: [
       {
         id: "pa-leds",
@@ -192,14 +168,6 @@ export const BOARD_PRESETS: Record<string, BoardConfig> = {
         pins: { buttons: ["PB0", "PB1"] },
         props: { labels: ["BTN0(PB0)", "BTN1(PB1)"], activeLow: true },
       },
-      {
-        id: "la-pa",
-        type: "logic-analyzer",
-        x: 16,
-        y: 108,
-        pins: { port: "PA" },
-        props: { width: 528, height: 210, windowCycles: 5000 },
-      },
     ],
   },
   "stm32f103-bluepill": {
@@ -207,7 +175,7 @@ export const BOARD_PRESETS: Record<string, BoardConfig> = {
     id: "stm32f103-bluepill",
     name: "STM32F103C8T6 Blue Pill (72MHz)",
     mcu: { model: "stm32f103c8t6", clockHz: 72_000_000, clockMode: "1T" },
-    canvas: { width: 560, height: 340 },
+    canvas: { width: 560, height: 140 },
     devices: [
       {
         id: "pa-leds",
@@ -225,14 +193,6 @@ export const BOARD_PRESETS: Record<string, BoardConfig> = {
         pins: { buttons: ["PB0", "PB1", "PC13"] },
         props: { labels: ["KEY0(PB0)", "KEY1(PB1)", "PC13"], activeLow: true },
       },
-      {
-        id: "la-pa",
-        type: "logic-analyzer",
-        x: 16,
-        y: 108,
-        pins: { port: "PA" },
-        props: { width: 528, height: 210, windowCycles: 8000 },
-      },
     ],
   },
   "stm32f407zet6-lab": {
@@ -240,7 +200,7 @@ export const BOARD_PRESETS: Record<string, BoardConfig> = {
     id: "stm32f407zet6-lab",
     name: "STM32F407ZET6 Cortex-M4 实验板 (168MHz)",
     mcu: { model: "stm32f407zet6", clockHz: 168_000_000, clockMode: "1T" },
-    canvas: { width: 560, height: 340 },
+    canvas: { width: 560, height: 140 },
     devices: [
       {
         id: "pf-leds",
@@ -257,14 +217,6 @@ export const BOARD_PRESETS: Record<string, BoardConfig> = {
         y: 16,
         pins: { buttons: ["PE2", "PE3", "PE4", "PA0"] },
         props: { labels: ["KEY2(PE2)", "KEY1(PE3)", "KEY0(PE4)", "WKUP(PA0)"], activeLow: true },
-      },
-      {
-        id: "la-pf",
-        type: "logic-analyzer",
-        x: 16,
-        y: 108,
-        pins: { port: "PF" },
-        props: { width: 528, height: 210, windowCycles: 12000 },
       },
     ],
   },

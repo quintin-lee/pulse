@@ -9,7 +9,7 @@
   },
   "canvas": {
     "width": 560,
-    "height": 572
+    "height": 368
   },
   "devices": [
     {
@@ -66,14 +66,6 @@
       "y": 296,
       "pins": { "switches": ["P1.4", "P1.5", "P1.6", "P1.7"] },
       "props": { "initialState": [1, 1, 1, 1] }
-    },
-    {
-      "id": "la-p1",
-      "type": "logic-analyzer",
-      "x": 16,
-      "y": 360,
-      "pins": { "port": "P1" },
-      "props": { "width": 520, "height": 192, "windowCycles": 10000 }
     }
   ]
 }

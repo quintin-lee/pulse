@@ -2,7 +2,7 @@
 
 [![Rust](https://img.shields.io/badge/language-Rust-orange.svg)](https://www.rust-lang.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-275%20passed-brightgreen.svg)](.)
+[![Tests](https://img.shields.io/badge/tests-293%20passed-brightgreen.svg)](.)
 
 Pulse 是用 Rust 编写的 **核心零外部依赖**、**WASM/`no_std` 友好** 的多架构微控制器仿真平台，支持 **8051/STC**（14 款型号循环准确内核）、**STM32 ARM Cortex-M0/M3/M4F**（含 FPv4-SP 单精度 FPU 与 `FPCCR.LSPACT` 惰性压栈）、**ESP32-C3**（RV32IMC），以及桌面端通过 **Espressif QEMU 桥接** 运行的 **经典 ESP32 / ESP32-S3**（含 OpenETH + 虚拟 Wi-Fi）。提供 2D/3D 虚拟开发板、ELF32/DWARF 与 SDCC `.cdb` 源码级调试、调用栈与局部变量查看、本地 GDB RSP Server、32 位 SVD 外设寄存器视图及 `s51` 差分测试。
 
@@ -43,7 +43,7 @@ Pulse/
 | **STM32 Cortex-M4F** | Thumb-1/Thumb-2、NVIC、`BASEPRI`/`BASEPRI_MAX`、FPv4-SP 单精度 FPU + `FPCCR.LSPACT` 惰性压栈、128KB SRAM + 64KB CCM RAM、GPIOA–I/EXTI/TIM/USART/I2C/SPI/ADC/DMA/IWDG |
 | **ESP32-C3 & QEMU Wi-Fi** | 纯 Rust RV32IMC（SYSTIMER/TIMG0/UART0/USB-JTAG/I2C0/SPI2/LEDC/ADC）浏览器直跑；桌面端支持 QEMU Xtensa/RISC-V 下载引导与虚拟 Wi-Fi/SLiRP NAT |
 | **多格式 CLI** | `pulse-cli` 支持 `diff`（s51 差分）、`run`、`disasm`（含 ELF 函数标签与源码注释）与 `mcus`（筛选/JSON/详情） |
-| **Wire v1 / v2 协议** | 8051 404B+8B（Wire v1）与多架构 32B+TLV+12B（Wire v2 `"P2"`）零 JSON 二进制帧，WASM 与 Tauri 共用解码 |
+| **Wire v2 协议** | 全架构统一 32B+TLV+12B（Wire v2 `"P2"`）零 JSON 二进制帧，WASM 与 Tauri 共用解码 |
 | **源码调试与调用栈** | 解析 SDCC `.cdb` 与 ELF32/DWARF v2–v5，支持 PC↔C 源码双向定位、步入/步过/跳出、多架构 Call Stack 与局部变量查看 |
 | **GDB RSP 与 SVD 视图** | 桌面端内置本地 GDB RSP Server（支持 Z2–Z4 硬件观察点）与 32 位 SVD 外设位域无副作用面板 |
 | **2D/3D 虚拟开发板** | 14 套预设板卡、20 种可交互 2D/3D 外设（含按需懒加载 Three.js 场景与可视化板卡编辑器）、23 个内置示例固件与 8 通道逻辑分析仪 |
@@ -76,7 +76,7 @@ rustup target add wasm32-unknown-unknown
 ### 1. 运行核心库与前端单元测试
 
 ```bash
-./scripts/test.sh all    # 全部 Rust 工作空间 (252) 与 Web Vitest (23) 测试
+./scripts/test.sh all    # 全部 Rust 工作空间 (262) 与 Web Vitest (31) 测试
 ./scripts/verify.sh      # 按 Git 改动范围智能执行格式化、检查与对应测试
 cargo test --workspace   # 原生 Cargo 全量 Rust 测试
 pnpm test:web            # Web 前端 Vitest 单元测试
@@ -145,7 +145,7 @@ cargo build --release -p pulse-desktop --features custom-protocol
 | [docs/architecture.md](docs/architecture.md) | 系统架构与设计决策 |
 | [docs/opcodes.md](docs/opcodes.md) | 操作码分派表与指令编码 |
 | [docs/debug.md](docs/debug.md) | 多架构反汇编、SDCC `.cdb` / ELF32 DWARF、调用栈、GDB RSP 与 SVD |
-| [docs/wire.md](docs/wire.md) | 二进制帧协议（Wire v1 404B+8B 与 Wire v2 `"P2"`） |
+| [docs/wire.md](docs/wire.md) | 统一 Wire v2 (`"P2"`) 二进制帧协议 |
 | [docs/cli.md](docs/cli.md) | `pulse-cli` 差分测试 / 无头运行 / 反汇编 / `mcus` 查询 |
 | [docs/web.md](docs/web.md) | Web 前端集成、2D/3D 视图与虚拟外设 |
 | [docs/desktop.md](docs/desktop.md) | Tauri 桌面应用集成、多工具链编译与 QEMU 托管 |

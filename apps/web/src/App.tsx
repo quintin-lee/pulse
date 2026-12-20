@@ -1108,7 +1108,7 @@ export default function App() {
                   <strong>工作台布局：</strong> 左右/上下分割线可拖拽，尺寸按窗口比例自动保存；板卡舞台右下角支持在 2D（适应 / 1:1）与 3D 交互开发板（斜视 / 俯视、自由旋转缩放、直接点击器件）之间一键切换；顶部工具栏集中管理固件、MCU、晶振频率与全局仿真倍速，窄屏时按钮只显示图标
                 </li>
                 <li>
-                  <strong>MCU 与晶振配置：</strong> 点击顶部芯片按钮（或底栏型号标签）打开 MCU 规格弹窗；支持在线调整晶振频率并保留已加载固件
+                  <strong>MCU 与晶振配置：</strong> 点击顶部芯片按钮（或底栏型号标签）打开 MCU 规格弹窗，默认展示 6 款推荐主力芯片，其余变体折叠在“更多兼容型号”中；支持搜索全部 20 款型号与在线调整晶振频率
                 </li>
                 <li>
                   <strong>SFR 位域解码：</strong> 在“寄存器”标签页单击核心 SFR（如 TMOD、IE、SCON、T2CON、AUXR、WDT_CONTR），可查看每位功能及配置摘要，暂停态可直接点击翻转位
@@ -1120,10 +1120,10 @@ export default function App() {
                   <strong>C 源码编辑与双向联动：</strong> “源码”页支持语法高亮、内置编辑器（桌面端 Ctrl+S 保存并调用对应架构工具链编译重载、Web 端应用/导出 .c），点击行末地址可跳反汇编，点击反汇编行源码标签可跳回 C 行
                 </li>
                 <li>
-                  <strong>多通道逻辑分析仪与板卡编辑器：</strong> 底部抽屉可在反汇编、多架构多通道波形采集（支持边沿触发与 A/B 游标测频）与编译器输出之间切换；顶部“编辑板卡”支持可视化拖拽编排外设并导出 board.json
+                  <strong>多通道逻辑分析仪与板卡编辑器：</strong> 底部抽屉是统一主逻辑分析仪入口（支持多架构跨端口波形采集、边沿触发与 A/B 游标测频），也可在反汇编与编译器输出间切换；顶部“编辑板卡”按需懒加载，支持拖拽编排外设并导出 board.json
                 </li>
                 <li>
-                  <strong>虚拟外设：</strong> led-array、seven-seg-4、lcd1602、matrix-keypad、push-buttons、dip-switch、buzzer、logic-analyzer（滚轮缩放时间轴）、led-matrix-8x8、shift-595、stepper、rgb-led、dc-motor、rotary-encoder、ds18b20、at24c02、ds1302、oled-ssd1306、ws2812-strip、adc-pot
+                  <strong>虚拟外设：</strong> 共 20 类外设由 <code>deviceRegistry</code> 单源注册，3D 视图对未定制器件自动提供通用封装占位；全架构统一采用 Wire v2 (<code>"P2"</code>) 二进制帧通信
                 </li>
                 <li>
                   <strong>本地与桌面编译：</strong> 拖拽 .hex/.ihx/.elf/.bin/.cdb/.c/.json 到窗口即可导入；桌面端支持多架构工具链（sdcc / arm-none-eabi-gcc / riscv32-gcc / idf.py）编译及固件变更热重载

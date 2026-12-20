@@ -1,6 +1,6 @@
 # Pulse Web 前端集成与虚拟外设
 
-Pulse Web 前端基于 **Vite + Preact + TypeScript**，运行在浏览器中，通过 **WASM + Web Worker** 作为纯 Rust 多架构仿真后端（8051/STC、STM32 ARM Cortex-M、ESP32-C3 RV32IMC）。前端与后端共用二进制 Wire 协议（8051 Wire v1 404B+8B 与多架构 Wire v2 `"P2"`），实现零拷贝帧传输和循环准确的 2D/3D 虚拟外设渲染。
+Pulse Web 前端基于 **Vite + Preact + TypeScript**，运行在浏览器中，通过 **WASM + Web Worker** 作为纯 Rust 多架构仿真后端（8051/STC、STM32 ARM Cortex-M、ESP32-C3 RV32IMC）。前端与后端共用统一的 **Wire v2 (`"P2"`)** 二进制帧协议，实现零拷贝帧传输和循环准确的 2D/3D 虚拟外设渲染。
 
 ## 1. 项目结构
 
@@ -35,7 +35,7 @@ apps/web/
     │   ├── cSyntax.ts       # C 词法高亮、8051/STM32/ESP32 关键词与 SDCC/GCC 诊断解析
     │   ├── TopToolbar.tsx   # 分组顶栏（固件加载 / 板卡与编辑 / MCU / 晶振 / 仿真控制）
     │   ├── StatusBar.tsx    # 底部状态栏（运行态 / PC / 周期与单步增量 / FPS / 本地 GDB 开关 / 芯片入口）
-    │   ├── McuPickerModal.tsx # 按厂商分组的 MCU 选择（含桌面端按架构 QEMU 状态与下载引导）
+    │   ├── McuPickerModal.tsx # 6 款推荐主力芯片 + 14 款折叠兼容变体（含按架构特性与 QEMU 下载引导）
     │   ├── boardBuilder/    # 按需懒加载可视化板卡编辑器子模块（BoardBuilderModal / Palette / Canvas / Inspector / SystemEditor / shared）
     │   ├── LogicAnalyzerDrawer.tsx # 底部可缩放多通道逻辑分析仪抽屉（跨端口通道/A-B游标/触发）
     │   ├── PinoutPanel.tsx  # 交互式引脚实时电平与板卡外设连线检查器
