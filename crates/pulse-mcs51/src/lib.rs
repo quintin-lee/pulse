@@ -258,8 +258,8 @@ impl McuCore for Mcu {
         out
     }
 
-    fn pack_frame_v2(&mut self, last_status: u8) -> Vec<u8> {
-        wire::pack_frame_v2(self, last_status)
+    fn pack_frame(&mut self, last_status: u8) -> Vec<u8> {
+        wire::pack_frame(self, last_status)
     }
 
     fn set_clock_hz(&mut self, hz: u32) {
@@ -1165,7 +1165,7 @@ mod tests {
         mcu.set_pin_input(8, PinLevel::High);
         assert_eq!(mcu.ports[1].read_pin() & 0x01, 1);
 
-        let raw = McuCore::pack_frame_v2(&mut mcu, 0);
+        let raw = McuCore::pack_frame(&mut mcu, 0);
         let dec = decode_wire_v2(&raw).expect("Wire v2 解码应成功");
         assert_eq!(dec.header.arch_id, 1);
         assert_eq!(dec.tlvs.len(), 2);

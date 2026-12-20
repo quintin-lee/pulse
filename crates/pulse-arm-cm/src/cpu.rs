@@ -764,8 +764,6 @@ impl McuCore for ArmCmMcu {
         }
     }
 
-    fn set_port_keypad_mask(&mut self, _port: u8, _mask: u16) {}
-
     fn set_pin_input(&mut self, pin_id: u16, level: PinLevel) {
         let bank = (pin_id / 16) as usize;
         let bit = (pin_id % 16) as u8;
@@ -944,7 +942,7 @@ impl McuCore for ArmCmMcu {
         out
     }
 
-    fn pack_frame_v2(&mut self, last_status: u8) -> Vec<u8> {
+    fn pack_frame(&mut self, last_status: u8) -> Vec<u8> {
         self.periph.sync_all(self.total_cycles);
         self.refresh_scheduler();
 

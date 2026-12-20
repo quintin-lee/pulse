@@ -80,7 +80,7 @@ mod tests {
         assert!(dis.contains("ADDI\ta0, zero, 100"));
         assert!(dis.contains("MUL\ta2, a0, a1"));
 
-        let frame = mcu.pack_frame_v2(1);
+        let frame = mcu.pack_frame(1);
         let dec = decode_wire_v2(&frame).unwrap();
         assert_eq!(dec.header.arch_id, McuArch::Riscv32.arch_id());
         assert_eq!(dec.tlvs[0].raw_type, TlvType::CoreRegsRiscv32 as u8);

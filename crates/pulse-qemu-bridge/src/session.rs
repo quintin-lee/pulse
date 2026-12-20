@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use pulse_core::arch::{McuArch, McuProfile, PinLevel};
 use pulse_core::debug_map::{DebugMap, MemSpace, SourceLoc, SourceStepMode};
 use pulse_core::events::{EventKind, EventV2, MAX_FRAME_EVENTS_V2};
-use pulse_core::firmware::{FirmwareError, FirmwareImage, HexError};
+use pulse_core::firmware::{FirmwareError, FirmwareImage};
 use pulse_core::machine::SimSession;
 use pulse_core::wire::{TlvType, WireV2Builder};
 
@@ -544,10 +544,6 @@ impl SimSession for QemuSession {
             .map_err(|e| FirmwareError::InvalidFormat(e.to_string()))
     }
 
-    fn load_hex(&mut self, _hex: &str) -> Result<usize, HexError> {
-        Err(HexError::InvalidFormat(1))
-    }
-
     fn reset(&mut self) {
         if let Some(proc) = self.process.as_mut() {
             let _ = proc.qmp.system_reset();
@@ -761,8 +757,6 @@ impl SimSession for QemuSession {
             *slot = value;
         }
     }
-
-    fn set_port_keypad_mask(&mut self, _port: u8, _mask: u16) {}
 
     fn set_pin_input(&mut self, pin_id: u16, level: PinLevel) {
         let bank = (pin_id / 8) as usize;

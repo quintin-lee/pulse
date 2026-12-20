@@ -4,7 +4,7 @@ use pulse_core::wire::{TlvType, WireV2Builder};
 use crate::cpu::Mcu;
 
 /// 打包 Wire v2 单帧数据（32B 公共头 + CoreRegsMcs51/GpioSnapshot TLV + 12B EventV2 流）
-pub fn pack_frame_v2(mcu: &mut Mcu, last_status: u8) -> Vec<u8> {
+pub fn pack_frame(mcu: &mut Mcu, last_status: u8) -> Vec<u8> {
     mcu.sync_timers();
 
     let pins = [

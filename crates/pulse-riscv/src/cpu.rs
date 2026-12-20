@@ -602,8 +602,6 @@ impl McuCore for Esp32C3Mcu {
         }
     }
 
-    fn set_port_keypad_mask(&mut self, _port: u8, _mask: u16) {}
-
     fn set_pin_input(&mut self, pin_id: u16, level: PinLevel) {
         self.periph.set_pin_input(pin_id, level);
     }
@@ -834,7 +832,7 @@ impl McuCore for Esp32C3Mcu {
         out
     }
 
-    fn pack_frame_v2(&mut self, last_status: u8) -> Vec<u8> {
+    fn pack_frame(&mut self, last_status: u8) -> Vec<u8> {
         self.periph
             .sync_to_cycle(self.total_cycles, self.frame_start_cycles);
         let mut builder = WireV2Builder::new(

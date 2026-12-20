@@ -96,8 +96,8 @@ pub trait McuCore: Send {
     }
 
     /// 兼容 8051 端口式外部电平输入；32 位核可使用 `set_pin_input`
-    fn set_port_external_in(&mut self, port: u8, value: u8);
-    fn set_port_keypad_mask(&mut self, port: u8, mask: u16);
+    fn set_port_external_in(&mut self, _port: u8, _value: u8) {}
+    fn set_port_keypad_mask(&mut self, _port: u8, _mask: u16) {}
 
     /// 通用单引脚电平/模拟电压输入（适用于 8051 P0..P3 / STM32 PA..PE / ESP32 GPIO0..48）
     fn set_pin_input(&mut self, _pin_id: u16, _level: PinLevel) {}
@@ -133,13 +133,8 @@ pub trait McuCore: Send {
         Vec::new()
     }
 
-    /// 导出 Wire v2 二进制帧
-    fn pack_frame_v2(&mut self, last_status: u8) -> Vec<u8>;
-
-    /// 导出前端统一帧（全架构均为 Wire v2 `"P2"`）
-    fn pack_frame(&mut self, last_status: u8) -> Vec<u8> {
-        self.pack_frame_v2(last_status)
-    }
+    /// 导出前端统一二进制帧（全架构均为 Wire v2 `"P2"`）
+    fn pack_frame(&mut self, last_status: u8) -> Vec<u8>;
 
     /// 晶振/主频（Hz），供外设微秒时序换算
     fn set_clock_hz(&mut self, hz: u32);
@@ -160,7 +155,13 @@ pub trait SimSession: Send {
     fn profile_json(&self) -> String;
     fn select_mcu(&mut self, model_id: &str) -> Result<&'static McuProfile, String>;
     fn load_firmware(&mut self, image: FirmwareImage<'_>) -> Result<usize, FirmwareError>;
-    fn load_hex(&mut self, hex: &str) -> Result<usize, HexError>;
+    fn load_hex(&mut self, hex: &str) -> Result<usize, HexError> {
+        match self.load_firmware(FirmwareImage::IntelHex(hex)) {
+            Ok(n) => Ok(n),
+            Err(FirmwareError::Hex(e)) => Err(e),
+            Err(_) => Err(HexError::InvalidFormat(1)),
+        }
+    }
     fn reset(&mut self);
     fn step(&mut self) -> u8;
     fn run_frame(&mut self, budget: u64) -> u8;
@@ -201,8 +202,8 @@ pub trait SimSession: Send {
     fn take_watchpoint_hit(&mut self) -> Option<WatchpointHit> {
         None
     }
-    fn set_port_external_in(&mut self, port: u8, value: u8);
-    fn set_port_keypad_mask(&mut self, port: u8, mask: u16);
+    fn set_port_external_in(&mut self, _port: u8, _value: u8) {}
+    fn set_port_keypad_mask(&mut self, _port: u8, _mask: u16) {}
     fn set_pin_input(&mut self, pin_id: u16, level: PinLevel);
     fn uart_rx_bytes(&mut self, bytes: &[u8]) -> usize;
     fn rom_bytes(&self) -> usize;

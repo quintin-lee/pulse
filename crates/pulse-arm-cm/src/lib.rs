@@ -382,7 +382,7 @@ mod tests {
 
         let status = mcu.run_cycles(20);
         assert_eq!(status, RunStatus::BreakpointHit(0x0800_000A));
-        let frame = mcu.pack_frame_v2(1);
+        let frame = mcu.pack_frame(1);
         let dec = decode_wire_v2(&frame).unwrap();
         assert_eq!(dec.header.arch_id, McuArch::ArmCortexM.arch_id());
         assert_eq!(dec.header.pc, 0x0800_000A);
@@ -1312,7 +1312,7 @@ mod tests {
         assert_ne!(mcu.periph.nvic.ispr[0] & (1 << 6), 0); // EXTI0 IRQ 6
 
         // Wire v2 GPIO snapshot encodes 144 pins (18B levels + 18B dirs)
-        let frame = mcu.pack_frame_v2(0);
+        let frame = mcu.pack_frame(0);
         let dec = decode_wire_v2(&frame).unwrap();
         let gpio_tlv = dec
             .tlvs
@@ -1737,7 +1737,7 @@ mod tests {
         let mut f0 = ArmCmMcu::with_profile(&PROFILE_STM32F030);
         f0.write_register_or_mem(0, 32, 1.5f32.to_bits());
         assert_eq!(f0.regs.s[0], 0);
-        let f0_raw = f0.pack_frame_v2(0);
+        let f0_raw = f0.pack_frame(0);
         let f0_dec = decode_wire_v2(&f0_raw).expect("f0 frame");
         assert!(!f0_dec
             .tlvs
@@ -1751,7 +1751,7 @@ mod tests {
         f4.write_register_or_mem(0, 64, 0x8040_0001);
         assert_eq!(f4.regs.basepri, 0x60);
 
-        let f4_raw = f4.pack_frame_v2(0);
+        let f4_raw = f4.pack_frame(0);
         let f4_dec = decode_wire_v2(&f4_raw).expect("f4 frame");
         let fpu_tlv = f4_dec
             .tlvs
