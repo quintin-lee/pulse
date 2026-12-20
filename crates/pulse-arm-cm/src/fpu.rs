@@ -116,6 +116,11 @@ pub fn try_exec_vfp(mcu: &mut ArmCmMcu, pc: u32, hw1: u16, hw2: u16) -> Option<u
         return Some(1);
     }
 
+    // ARMv7-M Lazy State Preservation: flush deferred S0..S15 + FPSCR to FPCAR before any FP op.
+    if (mcu.periph.scb.fpccr & 1) != 0 {
+        crate::thumb::flush_lazy_fp_state(mcu);
+    }
+
     // Mark FP context active so exception entry stacks extended S0..S15 + FPSCR frame.
     if (mcu.periph.scb.fpccr & (1 << 31)) != 0 {
         mcu.regs.control |= 0x04; // CONTROL.FPCA

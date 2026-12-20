@@ -1553,7 +1553,7 @@ mod tests {
         // Install IRQ 0 handler at 0x0800_0200: clobber S0 and return via BX LR (EXC_RETURN 0xFFFF_FFE9)
         bin[16 * 4..16 * 4 + 4].copy_from_slice(&0x0800_0201u32.to_le_bytes());
         let isr = [
-            0xEEF7u16, 0x0A08, // VMOV.F32 S0, #1.5 (clobber main thread's S0)
+            0xEEB7u16, 0x0A08, // VMOV.F32 S0, #1.5 (clobber main thread's S0)
             0x4770, // BX LR
         ];
         for (i, hw) in isr.iter().enumerate() {
@@ -1599,18 +1599,133 @@ mod tests {
         assert_eq!(dis(0xED8D, 0x2A00).mnemonic, "VSTR");
         assert_eq!(dis(0xEEF1, 0xFA10).mnemonic, "VMRS");
 
-        // Trigger IRQ 0 while FPCA == 1 -> must push 104-byte extended frame and restore S0 on return
+        // Trigger IRQ 0 while FPCA == 1 -> LSPACT defers FP frame write until ISR touches FPU
         let sp_before = mcu.regs.sp();
+        let expected_fpcar = (sp_before.wrapping_sub(104) & !0x07).wrapping_add(32);
+        mcu.bus_write32(expected_fpcar, 0xDEAD_BEEF);
         mcu.regs.s[0] = 42.25f32.to_bits();
         mcu.bus_write32(0xE000_E100, 1); // ISER0
         mcu.bus_write32(0xE000_E200, 1); // ISPR0
         mcu.run_cycles(1);
         assert_eq!(mcu.regs.r[14], 0xFFFF_FFE9); // EXC_RETURN with FP bit cleared
         assert_eq!(mcu.regs.sp(), sp_before.wrapping_sub(104) & !0x07);
-        assert_eq!(mcu.periph.scb.fpcar, mcu.regs.sp().wrapping_add(32));
+        assert_eq!(mcu.periph.scb.fpcar, expected_fpcar);
+        assert_eq!(mcu.periph.scb.fpccr & 0x09, 0x09); // LSPACT | THREAD
+        assert_eq!(mcu.bus_read32(expected_fpcar), 0xDEAD_BEEF); // not written yet
         mcu.run_cycles(10);
+        assert_eq!(mcu.periph.scb.fpccr & 0x09, 0); // flushed & cleared on return
+        assert_eq!(mcu.bus_read32(expected_fpcar), 42.25f32.to_bits());
         assert_eq!(f32::from_bits(mcu.regs.s[0]), 42.25);
         assert_eq!(mcu.regs.sp(), sp_before);
         assert_ne!(mcu.regs.control & 0x04, 0);
+    }
+
+    #[test]
+    fn cortex_m4f_lazy_stacking_skip_nested_and_eager_modes() {
+        let profile = find_arm_cm_profile("stm32f407zet6").unwrap();
+        let mut mcu = ArmCmMcu::with_profile(profile);
+
+        let mut code = Vec::new();
+        emit16(&mut code, 0xE7FE); // loop forever in Thread mode
+        let mut bin = make_image(0x0800_0100, 0x0800_0100, 0x0800_0100, 0x0800_0100, &code);
+        // IRQ 0 at 0x0800_0200: NOP; BX LR (no FPU ops; NOP gives a safe window for nested IRQ preemption)
+        bin[16 * 4..16 * 4 + 4].copy_from_slice(&0x0800_0201u32.to_le_bytes());
+        bin[0x200..0x202].copy_from_slice(&0xBF00u16.to_le_bytes());
+        bin[0x202..0x204].copy_from_slice(&0x4770u16.to_le_bytes());
+        // IRQ 1 at 0x0800_0240: no FPU ops, just BX LR
+        bin[17 * 4..17 * 4 + 4].copy_from_slice(&0x0800_0241u32.to_le_bytes());
+        bin[0x240..0x242].copy_from_slice(&0x4770u16.to_le_bytes());
+        // IRQ 2 at 0x0800_0280: executes VMOV.F32 S0, #1.5 then BX LR
+        bin[18 * 4..18 * 4 + 4].copy_from_slice(&0x0800_0281u32.to_le_bytes());
+        let isr_fp = [0xEEB7u16, 0x0A08, 0x4770];
+        for (i, hw) in isr_fp.iter().enumerate() {
+            bin[0x280 + i * 2..0x280 + i * 2 + 2].copy_from_slice(&hw.to_le_bytes());
+        }
+
+        mcu.load_firmware(FirmwareImage::RawBin {
+            data: &bin,
+            base_addr: 0x0800_0000,
+        })
+        .unwrap();
+        mcu.bus_write32(0xE000_ED88, 0x00F0_0000); // CP10/CP11
+        mcu.bus_write32(0xE000_E100, 0b111); // enable IRQ0, IRQ1, IRQ2
+                                             // Priorities: IRQ0 = 0x80 (low), IRQ1/IRQ2 = 0x40 (high)
+        mcu.bus_write8(0xE000_E400, 0x80);
+        mcu.bus_write8(0xE000_E401, 0x40);
+        mcu.bus_write8(0xE000_E402, 0x40);
+
+        // 1) Lazy mode (LSPEN=1), handler never uses FPU -> never writes or reads FP slot.
+        mcu.regs.control |= 0x04; // FPCA=1
+        mcu.regs.s[0] = 12.5f32.to_bits();
+        mcu.regs.fpscr = 0x6000_0000;
+        let sp0 = mcu.regs.sp();
+        let fpcar0 = (sp0.wrapping_sub(104) & !0x07).wrapping_add(32);
+        mcu.bus_write32(fpcar0, 0xCAFE_BABE);
+        mcu.bus_write32(fpcar0.wrapping_add(64), 0x1234_5678);
+        mcu.bus_write32(0xE000_E200, 1); // pend IRQ0
+        mcu.run_cycles(1);
+        assert_eq!(mcu.periph.scb.fpccr & 0x09, 0x09); // LSPACT | THREAD
+        assert_eq!(mcu.periph.scb.fpcar, fpcar0);
+        assert_eq!(mcu.bus_read32(fpcar0), 0xCAFE_BABE);
+        assert_eq!(mcu.bus_read32(fpcar0.wrapping_add(64)), 0x1234_5678);
+        // Nest IRQ1 (no FPU) inside IRQ0 -> must preserve LSPACT and FPCAR.
+        mcu.bus_write32(0xE000_E200, 1 << 1); // pend IRQ1
+        mcu.run_cycles(1);
+        assert_eq!(mcu.regs.current_exception(), 17);
+        assert_eq!(mcu.regs.r[14], 0xFFFF_FFF1); // standard 32B frame
+        assert_eq!(mcu.periph.scb.fpccr & 0x09, 0x09);
+        assert_eq!(mcu.periph.scb.fpcar, fpcar0);
+        // Return from IRQ1 and IRQ0 -> live S0/FPSCR stay untouched despite sentinel memory.
+        mcu.run_cycles(4);
+        assert_eq!(mcu.regs.current_exception(), 0);
+        assert_eq!(mcu.periph.scb.fpccr & 0x09, 0);
+        assert_eq!(mcu.bus_read32(fpcar0), 0xCAFE_BABE);
+        assert_eq!(f32::from_bits(mcu.regs.s[0]), 12.5);
+        assert_eq!(mcu.regs.fpscr, 0x6000_0000);
+        assert_eq!(mcu.regs.sp(), sp0);
+        assert_ne!(mcu.regs.control & 0x04, 0);
+
+        // 2) Nested preemption where inner IRQ2 uses FPU -> flushes Thread state to IRQ0's FPCAR
+        //    and loads FPDSCR into ISR's FPSCR, then IRQ0 return restores Thread's S0 & FPSCR.
+        mcu.bus_write32(0xE000_EF3C, 0x01C0_0000); // FPDSCR: FZ | RMode=RZ
+        mcu.regs.s[0] = 99.0f32.to_bits();
+        mcu.regs.fpscr = 0x4000_0000;
+        mcu.bus_write32(fpcar0, 0xDEAD_C0DE);
+        mcu.bus_write32(0xE000_E200, 1); // pend IRQ0
+        mcu.run_cycles(1);
+        assert_eq!(mcu.periph.scb.fpccr & 0x09, 0x09);
+        assert_eq!(mcu.bus_read32(fpcar0), 0xDEAD_C0DE);
+        mcu.bus_write32(0xE000_E200, 1 << 2); // pend IRQ2 (uses FPU)
+        mcu.run_cycles(1); // enter IRQ2
+        assert_eq!(mcu.regs.current_exception(), 18);
+        assert_eq!(mcu.periph.scb.fpccr & 1, 1); // still deferred until FP insn
+        mcu.run_cycles(1); // execute VMOV.F32 S0, #1.5 -> triggers flush
+        assert_eq!(mcu.periph.scb.fpccr & 0x09, 0);
+        assert_eq!(mcu.bus_read32(fpcar0), 99.0f32.to_bits());
+        assert_eq!(mcu.bus_read32(fpcar0.wrapping_add(64)), 0x4000_0000);
+        assert_eq!(mcu.regs.fpscr, 0x01C0_0000); // FPDSCR applied to ISR
+        assert_eq!(f32::from_bits(mcu.regs.s[0]), 1.5);
+        mcu.run_cycles(4); // return IRQ2 -> IRQ0 -> Thread
+        assert_eq!(mcu.regs.current_exception(), 0);
+        assert_eq!(f32::from_bits(mcu.regs.s[0]), 99.0);
+        assert_eq!(mcu.regs.fpscr, 0x4000_0000);
+        assert_eq!(mcu.regs.sp(), sp0);
+
+        // 3) Eager mode (LSPEN=0) -> writes FP frame and applies FPDSCR immediately on entry.
+        mcu.bus_write32(0xE000_EF34, 0x8000_0000); // ASPEN only (LSPEN=0)
+        mcu.regs.s[0] = 7.25f32.to_bits();
+        mcu.regs.fpscr = 0x2000_0000;
+        mcu.bus_write32(fpcar0, 0x1111_2222);
+        mcu.bus_write32(0xE000_E200, 1); // pend IRQ0 (no FPU ops)
+        mcu.run_cycles(1);
+        assert_eq!(mcu.periph.scb.fpccr & 1, 0);
+        assert_eq!(mcu.bus_read32(fpcar0), 7.25f32.to_bits());
+        assert_eq!(mcu.bus_read32(fpcar0.wrapping_add(64)), 0x2000_0000);
+        assert_eq!(mcu.regs.fpscr, 0x01C0_0000);
+        mcu.run_cycles(2); // return IRQ0 -> restores S0 and FPSCR from stack
+        assert_eq!(mcu.regs.current_exception(), 0);
+        assert_eq!(f32::from_bits(mcu.regs.s[0]), 7.25);
+        assert_eq!(mcu.regs.fpscr, 0x2000_0000);
+        assert_eq!(mcu.regs.sp(), sp0);
     }
 }

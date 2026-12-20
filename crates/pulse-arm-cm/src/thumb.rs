@@ -2,6 +2,31 @@ use crate::cpu::ArmCmMcu;
 use crate::regs::{add_with_carry, XPSR_T};
 
 const EXC_BASE_RETURN: u32 = 0xFFFF_FFE0;
+const FPCCR_LSPACT: u32 = 1 << 0;
+const FPCCR_USER: u32 = 1 << 1;
+const FPCCR_THREAD: u32 = 1 << 3;
+const FPCCR_STATE_MASK: u32 = FPCCR_LSPACT | FPCCR_USER | FPCCR_THREAD;
+const FPCCR_LSPEN: u32 = 1 << 30;
+const FPDSCR_MASK: u32 = 0x07C0_0000;
+
+fn write_fp_state(mcu: &mut ArmCmMcu, fp_base: u32) {
+    for i in 0..16u32 {
+        mcu.bus_write32(fp_base.wrapping_add(i * 4), mcu.regs.s[i as usize]);
+    }
+    mcu.bus_write32(fp_base.wrapping_add(64), mcu.regs.fpscr);
+    mcu.bus_write32(fp_base.wrapping_add(68), 0);
+    mcu.regs.fpscr = mcu.periph.scb.fpdscr & FPDSCR_MASK;
+}
+
+/// ARMv7-M Lazy State Preservation: flush deferred S0..S15 and FPSCR to FPCAR.
+pub(crate) fn flush_lazy_fp_state(mcu: &mut ArmCmMcu) {
+    if (mcu.periph.scb.fpccr & FPCCR_LSPACT) == 0 {
+        return;
+    }
+    let fp_base = mcu.periph.scb.fpcar;
+    write_fp_state(mcu, fp_base);
+    mcu.periph.scb.fpccr &= !FPCCR_STATE_MASK;
+}
 
 pub fn check_and_enter_exception(mcu: &mut ArmCmMcu) -> bool {
     let icsr = mcu.periph.scb.icsr;
@@ -126,13 +151,29 @@ pub fn enter_exception(mcu: &mut ArmCmMcu, exc: u16) {
     mcu.bus_write32(frame_sp.wrapping_add(24), ret_pc);
     mcu.bus_write32(frame_sp.wrapping_add(28), xpsr);
     if has_fp_frame {
-        let fp_base = frame_sp.wrapping_add(32);
-        for i in 0..16u32 {
-            mcu.bus_write32(fp_base.wrapping_add(i * 4), mcu.regs.s[i as usize]);
+        // Defensive flush if a deferred frame is still active (e.g., manual MSR CONTROL.FPCA).
+        if (mcu.periph.scb.fpccr & FPCCR_LSPACT) != 0 {
+            flush_lazy_fp_state(mcu);
         }
-        mcu.bus_write32(fp_base.wrapping_add(64), mcu.regs.fpscr);
-        mcu.bus_write32(fp_base.wrapping_add(68), 0);
-        mcu.periph.scb.fpcar = fp_base;
+        let fp_base = frame_sp.wrapping_add(32);
+        if (mcu.periph.scb.fpccr & FPCCR_LSPEN) != 0 {
+            // Lazy stacking: defer S0..S15 and FPSCR writeback until first FP instruction.
+            mcu.periph.scb.fpcar = fp_base;
+            let thread_bit = if !mcu.regs.in_handler {
+                FPCCR_THREAD
+            } else {
+                0
+            };
+            let user_bit = if !mcu.regs.in_handler && (mcu.regs.control & 1) != 0 {
+                FPCCR_USER
+            } else {
+                0
+            };
+            mcu.periph.scb.fpccr =
+                (mcu.periph.scb.fpccr & !FPCCR_STATE_MASK) | thread_bit | user_bit | FPCCR_LSPACT;
+        } else {
+            write_fp_state(mcu, fp_base);
+        }
         mcu.regs.control &= !0x04;
     }
 
@@ -174,11 +215,16 @@ fn return_from_exception(mcu: &mut ArmCmMcu, exc_return: u32) {
     let ret_pc = mcu.bus_read32(frame_sp.wrapping_add(24));
     let xpsr = mcu.bus_read32(frame_sp.wrapping_add(28));
     if has_fp_frame {
-        let fp_base = frame_sp.wrapping_add(32);
-        for i in 0..16u32 {
-            mcu.regs.s[i as usize] = mcu.bus_read32(fp_base.wrapping_add(i * 4));
+        if (mcu.periph.scb.fpccr & FPCCR_LSPACT) != 0 {
+            // Handler never touched the FPU: live S0..S15 and FPSCR are still intact.
+            mcu.periph.scb.fpccr &= !FPCCR_STATE_MASK;
+        } else {
+            let fp_base = frame_sp.wrapping_add(32);
+            for i in 0..16u32 {
+                mcu.regs.s[i as usize] = mcu.bus_read32(fp_base.wrapping_add(i * 4));
+            }
+            mcu.regs.fpscr = mcu.bus_read32(fp_base.wrapping_add(64));
         }
-        mcu.regs.fpscr = mcu.bus_read32(fp_base.wrapping_add(64));
         mcu.regs.control |= 0x04;
         mcu.regs.set_sp(frame_sp.wrapping_add(104));
     } else {
