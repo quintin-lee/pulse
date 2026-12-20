@@ -1,4 +1,5 @@
-import { EventKind, type CpuSnapshot, type SimEvent } from "../backend/protocol";
+import { ArchId, EventKind, type CpuSnapshot, type SimEvent } from "../backend/protocol";
+import { applyPinChangeToBitmap } from "./pinTimeline";
 import type { VirtualDevice } from "./types";
 
 interface EdgeSample {
@@ -8,7 +9,8 @@ interface EdgeSample {
 
 export interface LogicAnalyzerConfig {
   id?: string;
-  port: number; // 监测端口 0..3（如 P1 或 P3）
+  port: number; // 监测端口 0..3 (8051) 或 0..8 (STM32 PA..PI)
+  portLabel?: string;
   x: number;
   y: number;
   width?: number;
@@ -44,9 +46,11 @@ function getBtnCtx(): CanvasRenderingContext2D {
 
 export class LogicAnalyzerDevice implements VirtualDevice {
   public readonly id: string;
-  private cfg: Required<LogicAnalyzerConfig>;
+  private cfg: Required<Omit<LogicAnalyzerConfig, "portLabel">> & { portLabel?: string };
   private history: EdgeSample[] = [];
   private latestCycle = 0;
+  private archId: number = ArchId.Mcs51;
+  private groupCount = 4;
 
   public frozen = false;
   public windowCycles: number;
@@ -56,7 +60,6 @@ export class LogicAnalyzerDevice implements VirtualDevice {
   // 悬停十字光标状态（canvas 像素坐标）
   private hoverX = -1;
   private hoverY = -1;
-  private canvasWidth = 0;
 
   constructor(config: LogicAnalyzerConfig) {
     this.cfg = {
@@ -87,9 +90,37 @@ export class LogicAnalyzerDevice implements VirtualDevice {
     this.cfg.cyclesPerMachine = cyclesPerMachine;
   }
 
-  /** 动态切换采集端口（0..3 对应 P0..P3） */
+  private currentByteIndex(): number {
+    return this.archId === ArchId.ArmCm ? this.cfg.port * 2 : this.cfg.port;
+  }
+
+  private currentPortLabel(): string {
+    if (this.archId === ArchId.ArmCm) {
+      return `P${String.fromCharCode(65 + Math.min(8, this.cfg.port))}`;
+    }
+    if (this.archId === ArchId.Riscv32 || this.archId === ArchId.Xtensa) {
+      const start = this.cfg.port * 8;
+      return `G${start}-${start + 7}`;
+    }
+    return this.cfg.portLabel && /^P[A-I]$/.test(this.cfg.portLabel)
+      ? this.cfg.portLabel
+      : `P${this.cfg.port}`;
+  }
+
+  private formatChannelLabel(ch: number): string {
+    if (this.archId === ArchId.ArmCm) {
+      return `${this.currentPortLabel()}${ch}`;
+    }
+    if (this.archId === ArchId.Riscv32 || this.archId === ArchId.Xtensa) {
+      return `IO${this.cfg.port * 8 + ch}`;
+    }
+    return `${this.currentPortLabel()}.${ch}`;
+  }
+
+  /** 动态切换采集端口 */
   public setPort(port: number) {
-    this.cfg.port = port & 3;
+    this.cfg.port = ((port % this.groupCount) + this.groupCount) % this.groupCount;
+    this.cfg.portLabel = this.currentPortLabel();
     this.history = [];
     this.latestCycle = 0;
     this.triggerChannel = null;
@@ -147,10 +178,11 @@ export class LogicAnalyzerDevice implements VirtualDevice {
       return rect;
     };
 
-    const portBtn = pushBox(`P${this.cfg.port}`, 10);
+    const pLabel = this.currentPortLabel();
+    const portBtn = pushBox(pLabel, 10);
 
     const trigLabel = this.triggerChannel !== null
-      ? `TRIG P${this.cfg.port}.${this.triggerChannel}`
+      ? `TRIG ${this.formatChannelLabel(this.triggerChannel)}`
       : this.frozen ? "FROZEN" : "ARMED";
     const trigPos = { x: bx, y: cy, label: trigLabel };
     bx += ctx.measureText(trigLabel).width + gap;
@@ -194,7 +226,7 @@ export class LogicAnalyzerDevice implements VirtualDevice {
     const hit = (r: CtrlBtnRect) => cx >= r.x && cx <= r.x + r.w && cy >= r.y && cy <= r.y + r.h;
 
     if (hit(layout.portBtn)) {
-      this.setPort((this.cfg.port + 1) & 3);
+      this.setPort((this.cfg.port + 1) % this.groupCount);
       return true;
     }
     if (hit(layout.armBtn)) {
@@ -232,26 +264,45 @@ export class LogicAnalyzerDevice implements VirtualDevice {
     snapshot: CpuSnapshot,
     frameCycles: number,
   ) {
+    if (snapshot.archId !== undefined) {
+      this.archId = snapshot.archId;
+      if (snapshot.archId === ArchId.ArmCm && snapshot.gpio) {
+        this.groupCount = Math.max(1, Math.floor(snapshot.gpio.levels.length / 2));
+      } else if ((snapshot.archId === ArchId.Riscv32 || snapshot.archId === ArchId.Xtensa) && snapshot.gpio) {
+        this.groupCount = Math.max(1, snapshot.gpio.levels.length);
+      } else {
+        this.groupCount = 4;
+      }
+      if (this.cfg.port >= this.groupCount) {
+        this.cfg.port = 0;
+      }
+    }
     if (this.frozen || frameCycles <= 0) return;
 
     const frameEnd = Number(snapshot.totalCycles);
     const frameStart = frameEnd - frameCycles;
-    let prevVal = prevPins[this.cfg.port];
+    const byteIdx = this.currentByteIndex();
+    const workPins = new Uint8Array(Math.max(byteIdx + 1, prevPins.length));
+    workPins.set(prevPins.subarray(0, workPins.length));
+    let prevVal = workPins[byteIdx] ?? 0;
 
     if (this.history.length === 0) {
       this.history.push({ cycle: frameStart, value: prevVal });
     }
 
     for (const ev of events) {
-      if (ev.kind !== EventKind.PinChange || ev.port !== this.cfg.port) continue;
+      if (ev.kind !== EventKind.PinChange) continue;
+      const diff = applyPinChangeToBitmap(workPins, ev, this.archId);
+      if (!diff || diff.byteIdx !== byteIdx) continue;
+      const nextVal = diff.newVal;
       const absCycle = frameStart + ev.cycleOffset;
-      this.history.push({ cycle: absCycle, value: ev.value });
+      this.history.push({ cycle: absCycle, value: nextVal });
 
       // 边沿触发检测：命中后自动冻结方便观察 UART 帧或 PWM 脉宽
       if (this.triggerChannel !== null) {
         const mask = 1 << this.triggerChannel;
         const wasHigh = (prevVal & mask) !== 0;
-        const isHigh = (ev.value & mask) !== 0;
+        const isHigh = (nextVal & mask) !== 0;
         const hit =
           (this.triggerEdge === "rising" && !wasHigh && isHigh) ||
           (this.triggerEdge === "falling" && wasHigh && !isHigh);
@@ -262,7 +313,7 @@ export class LogicAnalyzerDevice implements VirtualDevice {
           return;
         }
       }
-      prevVal = ev.value;
+      prevVal = nextVal;
     }
 
     this.latestCycle = frameEnd;
@@ -286,7 +337,7 @@ export class LogicAnalyzerDevice implements VirtualDevice {
   }
 
   public render(ctx: CanvasRenderingContext2D) {
-    const { x, y, width, height, port } = this.cfg;
+    const { x, y, width, height } = this.cfg;
     const labelW = 46;
     const plotX = x + labelW;
     const plotW = width - labelW - 10;
@@ -387,7 +438,7 @@ export class LogicAnalyzerDevice implements VirtualDevice {
     ctx.textBaseline = "middle";
     for (let ch = 0; ch < 8; ch++) {
       ctx.fillStyle = CHANNEL_COLORS[ch];
-      ctx.fillText(`P${port}.${ch}`, plotX - 8, waveY + 10 + ch * rowH + rowH / 2 - 1);
+      ctx.fillText(this.formatChannelLabel(ch), plotX - 8, waveY + 10 + ch * rowH + rowH / 2 - 1);
     }
     ctx.restore();
   }

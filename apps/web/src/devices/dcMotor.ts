@@ -1,5 +1,6 @@
 import type { CpuSnapshot, SimEvent } from "../backend/protocol";
-import { drawDevicePanel, parsePinName, walkPinTimeline } from "./pinTimeline";
+import { drawDevicePanel, parsePinName, pinLevelById, walkPinTimeline } from "./pinTimeline";
+import type { ParsedPin } from "../board/schema";
 import type { VirtualDevice } from "./types";
 
 export interface DcMotorConfig {
@@ -29,8 +30,8 @@ const MOTOR_TAU = 0.35;
 export class DcMotorDevice implements VirtualDevice {
   public readonly id: string;
   private cfg: Required<Omit<DcMotorConfig, "dir">> & { dir?: string };
-  private pwmPin: { port: number; bit: number };
-  private dirPin: { port: number; bit: number } | null;
+  private pwmPin: ParsedPin;
+  private dirPin: ParsedPin | null;
   private duty = 0;
   private rpm = 0;
   private angle = 0;
@@ -84,20 +85,27 @@ export class DcMotorDevice implements VirtualDevice {
     snapshot: CpuSnapshot,
     frameCycles: number,
   ) {
-    const { port, bit } = this.pwmPin;
-    const active = (pins: ArrayLike<number>) => (((pins[port] >> bit) & 1) === 1) === this.cfg.activeHigh;
+    const active = (pins: ArrayLike<number>) => (pinLevelById(pins, this.pwmPin.pinId) === 1) === this.cfg.activeHigh;
+    const curPins = snapshot.gpio?.levels ?? snapshot.pins;
     if (this.dirPin) {
-      this.forward = ((snapshot.pins[this.dirPin.port] >> this.dirPin.bit) & 1) === 1;
+      this.forward = pinLevelById(curPins, this.dirPin.pinId) === 1;
     }
     if (frameCycles <= 0) {
-      this.duty = active(snapshot.pins) ? 1 : 0;
+      this.duty = active(curPins) ? 1 : 0;
       return;
     }
 
     let on = 0;
-    walkPinTimeline(events, prevPins, frameCycles, (dt, pins) => {
-      if (active(pins)) on += dt;
-    });
+    walkPinTimeline(
+      events,
+      prevPins,
+      frameCycles,
+      (dt, pins) => {
+        if (active(pins)) on += dt;
+      },
+      undefined,
+      snapshot.archId,
+    );
     this.duty = Math.min(1, on / frameCycles);
 
     const seconds = frameCycles / (this.cfg.clockHz / this.cfg.cyclesPerMachine);

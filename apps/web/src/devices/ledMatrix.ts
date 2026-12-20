@@ -85,16 +85,23 @@ export class LedMatrixDevice implements VirtualDevice {
 
     const on = this.onCycles;
     on.fill(0);
-    walkPinTimeline(events, prevPins, frameCycles, (dt, pins) => {
-      const { rows, cols } = this.activeMask(pins);
-      if (rows === 0 || cols === 0) return;
-      for (let r = 0; r < 8; r++) {
-        if (((rows >> r) & 1) === 0) continue;
-        for (let c = 0; c < 8; c++) {
-          if ((cols >> c) & 1) on[r * 8 + c] += dt;
+    walkPinTimeline(
+      events,
+      prevPins,
+      frameCycles,
+      (dt, pins) => {
+        const { rows, cols } = this.activeMask(pins);
+        if (rows === 0 || cols === 0) return;
+        for (let r = 0; r < 8; r++) {
+          if (((rows >> r) & 1) === 0) continue;
+          for (let c = 0; c < 8; c++) {
+            if ((cols >> c) & 1) on[r * 8 + c] += dt;
+          }
         }
-      }
-    });
+      },
+      undefined,
+      snapshot.archId,
+    );
 
     // 动态扫描时单像素占空比约 1/8，按 8 倍增益映射，使逐行扫描的满亮度接近静态点亮
     for (let i = 0; i < 64; i++) {

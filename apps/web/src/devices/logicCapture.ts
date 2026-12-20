@@ -1,5 +1,6 @@
-import { EventKind } from "../backend/protocol";
+import { ArchId, EventKind } from "../backend/protocol";
 import type { FramePayload } from "../backend/wasmBackend";
+import { MAX_GPIO_BYTES } from "./pinTimeline";
 
 export interface PortEdgeSample {
   cycle: number;
@@ -9,7 +10,7 @@ export interface PortEdgeSample {
 const MAX_SAMPLES_PER_PORT = 40_000;
 
 export class LogicCaptureBuffer {
-  private ports: Array<PortEdgeSample[]> = [[], [], [], []];
+  private ports: Array<PortEdgeSample[]> = Array.from({ length: MAX_GPIO_BYTES }, () => []);
   public latestCycle = 0;
   public frozen = false;
   public triggerArmed = false;
@@ -26,7 +27,7 @@ export class LogicCaptureBuffer {
   }
 
   public clear(): void {
-    for (let p = 0; p < 4; p++) this.ports[p] = [];
+    for (let p = 0; p < MAX_GPIO_BYTES; p++) this.ports[p] = [];
     this.latestCycle = 0;
     this.triggerCycle = null;
   }
@@ -43,11 +44,16 @@ export class LogicCaptureBuffer {
   }
 
   public armTrigger(port: number, bit: number, edge: "rising" | "falling"): void {
-    this.triggerPin = { port: port & 3, bit: bit & 7 };
+    const byteIdx = Math.max(0, Math.min(MAX_GPIO_BYTES - 1, port));
+    this.triggerPin = { port: byteIdx, bit: bit & 7 };
     this.triggerEdge = edge;
     this.triggerArmed = true;
     this.frozen = false;
     this.triggerCycle = null;
+  }
+
+  public armTriggerPin(pinId: number, edge: "rising" | "falling"): void {
+    this.armTrigger(pinId >> 3, pinId & 7, edge);
   }
 
   public pushFrame(payload: FramePayload): void {
@@ -55,25 +61,45 @@ export class LogicCaptureBuffer {
 
     const endCycle = Number(payload.snapshot.totalCycles);
     const frameStart = Math.max(0, endCycle - Math.max(0, payload.frameCycles));
+    const snapLevels = payload.snapshot.gpio?.levels ?? payload.snapshot.pins;
+    const isWireV2SinglePin =
+      payload.snapshot.archId !== undefined && payload.snapshot.archId !== ArchId.Mcs51;
 
     // 首帧或刚清空后，用当前引脚快照建立初始水平线
-    for (let p = 0; p < 4; p++) {
+    const initCount = Math.min(MAX_GPIO_BYTES, Math.max(4, snapLevels.length));
+    for (let p = 0; p < initCount; p++) {
       if (this.ports[p].length === 0) {
-        this.ports[p].push({ cycle: frameStart, value: payload.snapshot.pins[p] });
+        this.ports[p].push({ cycle: frameStart, value: snapLevels[p] ?? 0 });
       }
     }
 
     for (const ev of payload.events) {
-      if (ev.kind !== EventKind.PinChange || ev.port > 3) continue;
-      const buf = this.ports[ev.port];
-      const prevVal = buf.length > 0 ? buf[buf.length - 1].value : payload.snapshot.pins[ev.port];
-      const absCycle = frameStart + ev.cycleOffset;
-      buf.push({ cycle: absCycle, value: ev.value });
+      if (ev.kind !== EventKind.PinChange) continue;
+      let byteIdx: number;
+      let nextVal: number;
+      if (isWireV2SinglePin && ev.pinOrSub !== undefined) {
+        const pinId = ev.pinOrSub;
+        byteIdx = pinId >> 3;
+        if (byteIdx >= MAX_GPIO_BYTES) continue;
+        const buf = this.ports[byteIdx];
+        const prevVal = buf.length > 0 ? buf[buf.length - 1].value : (snapLevels[byteIdx] ?? 0);
+        const mask = 1 << (pinId & 7);
+        nextVal = ev.value ? (prevVal | mask) : (prevVal & ~mask);
+      } else {
+        byteIdx = ev.port;
+        if (byteIdx >= MAX_GPIO_BYTES) continue;
+        nextVal = ev.value & 0xff;
+      }
 
-      if (this.triggerArmed && ev.port === this.triggerPin.port) {
+      const buf = this.ports[byteIdx];
+      const prevVal = buf.length > 0 ? buf[buf.length - 1].value : (snapLevels[byteIdx] ?? 0);
+      const absCycle = frameStart + ev.cycleOffset;
+      buf.push({ cycle: absCycle, value: nextVal });
+
+      if (this.triggerArmed && byteIdx === this.triggerPin.port) {
         const mask = 1 << this.triggerPin.bit;
         const oldBit = (prevVal & mask) !== 0;
-        const newBit = (ev.value & mask) !== 0;
+        const newBit = (nextVal & mask) !== 0;
         const hit =
           this.triggerEdge === "rising" ? !oldBit && newBit : oldBit && !newBit;
         if (hit) {
@@ -93,7 +119,7 @@ export class LogicCaptureBuffer {
   }
 
   private trim(): void {
-    for (let p = 0; p < 4; p++) {
+    for (let p = 0; p < MAX_GPIO_BYTES; p++) {
       const buf = this.ports[p];
       if (buf.length > MAX_SAMPLES_PER_PORT) {
         this.ports[p] = buf.slice(buf.length - MAX_SAMPLES_PER_PORT);
@@ -101,22 +127,21 @@ export class LogicCaptureBuffer {
     }
   }
 
-  public getPortSamples(port: number): readonly PortEdgeSample[] {
-    return this.ports[port & 3] ?? [];
+  public getPortSamples(byteIdx: number): readonly PortEdgeSample[] {
+    if (byteIdx < 0 || byteIdx >= MAX_GPIO_BYTES) return [];
+    return this.ports[byteIdx];
   }
 
   public getTotalEdges(): number {
-    return (
-      this.ports[0].length +
-      this.ports[1].length +
-      this.ports[2].length +
-      this.ports[3].length
-    );
+    let total = 0;
+    for (let p = 0; p < MAX_GPIO_BYTES; p++) total += this.ports[p].length;
+    return total;
   }
 
-  /** 二分查找指定端口与位在 cycle 时刻的电平 */
-  public sampleBitAt(port: number, bit: number, cycle: number): number {
-    const buf = this.ports[port & 3];
+  /** 二分查找指定字节组与位在 cycle 时刻的电平 */
+  public sampleBitAt(byteIdx: number, bit: number, cycle: number): number {
+    if (byteIdx < 0 || byteIdx >= MAX_GPIO_BYTES) return 0;
+    const buf = this.ports[byteIdx];
     if (!buf || buf.length === 0) return 1;
     let lo = 0;
     let hi = buf.length - 1;
@@ -131,5 +156,10 @@ export class LogicCaptureBuffer {
       }
     }
     return (buf[ans].value >> (bit & 7)) & 1;
+  }
+
+  /** 二分查找全局 pinId 在 cycle 时刻的电平 */
+  public samplePinAt(pinId: number, cycle: number): number {
+    return this.sampleBitAt(pinId >> 3, pinId & 7, cycle);
   }
 }

@@ -1,4 +1,5 @@
 import type { VirtualDevice } from "./types";
+import type { ParsedPin } from "../board/schema";
 import { drawDevicePanel, parsePinName } from "./pinTimeline";
 
 export interface RotaryEncoderConfig {
@@ -30,9 +31,9 @@ const MAX_QUEUE = 4 * 16;
 export class RotaryEncoderDevice implements VirtualDevice {
   public readonly id: string;
   private cfg: RotaryEncoderConfig;
-  private pinA: { port: number; bit: number };
-  private pinB: { port: number; bit: number };
-  private pinSw: { port: number; bit: number };
+  private pinA: ParsedPin;
+  private pinB: ParsedPin;
+  private pinSw: ParsedPin;
   private a = 1;
   private b = 1;
   private swPressed = false;
@@ -86,7 +87,28 @@ export class RotaryEncoderDevice implements VirtualDevice {
   }
 
   public ownedPorts(): number[] {
-    return Array.from(new Set([this.pinA.port, this.pinB.port, this.pinSw.port]));
+    return Array.from(
+      new Set(
+        [this.pinA, this.pinB, this.pinSw]
+          .filter((p) => p.arch === "mcs51")
+          .map((p) => p.port),
+      ),
+    );
+  }
+
+  /** 返回非 8051 通用引脚电平列表（供 setPinInput 同步 STM32/ESP32 编码器） */
+  public universalPinLevels(): Array<{ pinId: number; high: boolean }> {
+    const out: Array<{ pinId: number; high: boolean }> = [];
+    const entries: Array<[ParsedPin, boolean]> = [
+      [this.pinA, this.a !== 0],
+      [this.pinB, this.b !== 0],
+      [this.pinSw, !this.swPressed],
+    ];
+    for (const [pin, high] of entries) {
+      if (pin.arch === "mcs51") continue;
+      out.push({ pinId: pin.pinId, high });
+    }
+    return out;
   }
 
   public portContribution(port: number): number {

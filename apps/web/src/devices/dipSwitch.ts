@@ -1,3 +1,4 @@
+import { parsePin } from "../board/schema";
 import type { VirtualDevice } from "./types";
 
 export interface DipSwitchConfig {
@@ -51,6 +52,22 @@ export class DipSwitchDevice implements VirtualDevice {
       if (m) ports.add(Number(m[1]));
     }
     return Array.from(ports);
+  }
+
+  /** 返回非 8051 通用引脚电平列表（供 setPinInput 同步 STM32/ESP32 拨码开关） */
+  public universalPinLevels(): Array<{ pinId: number; high: boolean }> {
+    const out: Array<{ pinId: number; high: boolean }> = [];
+    for (let i = 0; i < this.cfg.pins.length; i++) {
+      const pin = this.cfg.pins[i];
+      if (/^P[0-3]\.[0-7]$/.test(pin)) continue;
+      try {
+        const parsed = parsePin(pin);
+        out.push({ pinId: parsed.pinId, high: this.state[i] });
+      } catch {
+        // ignore invalid pin strings
+      }
+    }
+    return out;
   }
 
   /**

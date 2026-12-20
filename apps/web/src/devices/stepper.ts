@@ -1,5 +1,6 @@
 import type { CpuSnapshot, SimEvent } from "../backend/protocol";
-import { drawDevicePanel, parsePinName, walkPinTimeline } from "./pinTimeline";
+import { drawDevicePanel, MAX_GPIO_BYTES, parsePinName, pinLevelById, walkPinTimeline } from "./pinTimeline";
+import type { ParsedPin } from "../board/schema";
 import type { VirtualDevice } from "./types";
 
 export interface StepperConfig {
@@ -28,7 +29,7 @@ const HALF_STEP_PATTERNS = [0b0001, 0b0011, 0b0010, 0b0110, 0b0100, 0b1100, 0b10
 export class StepperDevice implements VirtualDevice {
   public readonly id: string;
   private cfg: Required<StepperConfig>;
-  private coils: Array<{ port: number; bit: number }>;
+  private coils: ParsedPin[];
   /** 当前相位（0..7，-1 表示未知 / 非法模式） */
   private phase = -1;
   /** 累计半步数（正为顺时针） */
@@ -80,8 +81,7 @@ export class StepperDevice implements VirtualDevice {
   private readMask(pins: ArrayLike<number>): number {
     let m = 0;
     for (let i = 0; i < 4; i++) {
-      const { port, bit } = this.coils[i];
-      const level = (pins[port] >> bit) & 1;
+      const level = pinLevelById(pins, this.coils[i].pinId);
       if ((level === 1) === this.cfg.activeHigh) m |= 1 << i;
     }
     return m;
@@ -113,18 +113,27 @@ export class StepperDevice implements VirtualDevice {
     snapshot: CpuSnapshot,
     frameCycles: number,
   ) {
+    const curPins = snapshot.gpio?.levels ?? snapshot.pins;
     if (frameCycles <= 0) {
-      this.applyMask(this.readMask(snapshot.pins));
+      this.applyMask(this.readMask(curPins));
       return;
     }
     if (this.phase < 0) this.applyMask(this.readMask(prevPins));
-    this.portLevels.set(prevPins.subarray(0, 4));
+    this.portLevels.fill(0);
+    this.portLevels.set(prevPins.subarray(0, this.portLevels.length));
 
     let frameSteps = 0;
-    walkPinTimeline(events, prevPins, frameCycles, undefined, (port, _old, newVal) => {
-      if (!this.coils.some((c) => c.port === port)) return;
-      frameSteps += this.applyMaskFromPort(port, newVal);
-    });
+    walkPinTimeline(
+      events,
+      prevPins,
+      frameCycles,
+      undefined,
+      (byteIdx, _old, newVal) => {
+        if (!this.coils.some((c) => (c.pinId >> 3) === byteIdx)) return;
+        frameSteps += this.applyMaskFromPort(byteIdx, newVal);
+      },
+      snapshot.archId,
+    );
 
     const machineHz = this.cfg.clockHz / this.cfg.cyclesPerMachine;
     const seconds = frameCycles / machineHz;
@@ -135,9 +144,9 @@ export class StepperDevice implements VirtualDevice {
   }
 
   /** 跟踪各端口最新电平，组合后解码 */
-  private portLevels = new Uint8Array([0xff, 0xff, 0xff, 0xff]);
-  private applyMaskFromPort(port: number, value: number): number {
-    this.portLevels[port] = value;
+  private portLevels = new Uint8Array(MAX_GPIO_BYTES);
+  private applyMaskFromPort(byteIdx: number, value: number): number {
+    if (byteIdx < this.portLevels.length) this.portLevels[byteIdx] = value;
     return this.applyMask(this.readMask(this.portLevels));
   }
 

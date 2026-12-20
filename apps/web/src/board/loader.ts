@@ -121,6 +121,7 @@ export function loadBoardFromConfig(
           new LedArrayDevice({
             id: dev.id,
             port: parsePort(dev.pins.port),
+            portLabel: dev.pins.port,
             x: dev.x,
             y: dev.y,
             activeLow: dev.props?.activeLow,
@@ -187,6 +188,7 @@ export function loadBoardFromConfig(
         const la = new LogicAnalyzerDevice({
           id: dev.id,
           port: parsePort(dev.pins.port),
+          portLabel: dev.pins.port,
           x: dev.x,
           y: dev.y,
           width: dev.props?.width,
@@ -543,10 +545,18 @@ export function loadBoardFromConfig(
       backend.setPortIn(port, merged);
     }
     if (backend.setPinInput) {
-      for (const pb of pushButtons) {
-        for (const { pinId, high } of pb.universalPinLevels()) {
-          backend.setPinInput(pinId, high ? 1 : 0);
+      const mergedPins = new Map<number, boolean>();
+      const pushLevels = (levels: Array<{ pinId: number; high: boolean }>) => {
+        for (const { pinId, high } of levels) {
+          const prev = mergedPins.get(pinId) ?? true;
+          mergedPins.set(pinId, prev && high);
         }
+      };
+      for (const pb of pushButtons) pushLevels(pb.universalPinLevels());
+      for (const ds of dipSwitches) pushLevels(ds.universalPinLevels());
+      for (const enc of encoders) pushLevels(enc.universalPinLevels());
+      for (const [pinId, high] of mergedPins) {
+        backend.setPinInput(pinId, high ? 1 : 0);
       }
       for (const pot of adcPots) {
         backend.setPinInput(pot.pinId, 3, pot.getMillivolts());

@@ -1,5 +1,6 @@
 import type { CpuSnapshot, SimEvent } from "../backend/protocol";
-import { drawDevicePanel, parsePinName, walkPinTimeline } from "./pinTimeline";
+import { drawDevicePanel, parsePinName, pinLevelById, walkPinTimeline } from "./pinTimeline";
+import type { ParsedPin } from "../board/schema";
 import type { VirtualDevice } from "./types";
 
 export interface RgbLedConfig {
@@ -21,7 +22,7 @@ export const RGB_LED_SIZE = { w: 150, h: 96 } as const;
 export class RgbLedDevice implements VirtualDevice {
   public readonly id: string;
   private cfg: Required<RgbLedConfig>;
-  private pins: Array<{ port: number; bit: number }>;
+  private pins: ParsedPin[];
   /** R/G/B 平滑后的占空比 0..1 */
   private duty = new Float32Array(3);
 
@@ -40,8 +41,7 @@ export class RgbLedDevice implements VirtualDevice {
   }
 
   private lit(pins: ArrayLike<number>, ch: number): boolean {
-    const { port, bit } = this.pins[ch];
-    const level = (pins[port] >> bit) & 1;
+    const level = pinLevelById(pins, this.pins[ch].pinId);
     return this.cfg.commonAnode ? level === 0 : level === 1;
   }
 
@@ -51,14 +51,22 @@ export class RgbLedDevice implements VirtualDevice {
     snapshot: CpuSnapshot,
     frameCycles: number,
   ) {
+    const curPins = snapshot.gpio?.levels ?? snapshot.pins;
     if (frameCycles <= 0) {
-      for (let ch = 0; ch < 3; ch++) this.duty[ch] = this.lit(snapshot.pins, ch) ? 1 : 0;
+      for (let ch = 0; ch < 3; ch++) this.duty[ch] = this.lit(curPins, ch) ? 1 : 0;
       return;
     }
     const on = [0, 0, 0];
-    walkPinTimeline(events, prevPins, frameCycles, (dt, pins) => {
-      for (let ch = 0; ch < 3; ch++) if (this.lit(pins, ch)) on[ch] += dt;
-    });
+    walkPinTimeline(
+      events,
+      prevPins,
+      frameCycles,
+      (dt, pins) => {
+        for (let ch = 0; ch < 3; ch++) if (this.lit(pins, ch)) on[ch] += dt;
+      },
+      undefined,
+      snapshot.archId,
+    );
     for (let ch = 0; ch < 3; ch++) {
       this.duty[ch] = this.duty[ch] * 0.3 + Math.min(1, on[ch] / frameCycles) * 0.7;
     }

@@ -1,14 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { McuProfileInfo } from "../backend/index";
 import { extractBoardPinMap } from "../board/pinMap";
-import type { BoardConfig } from "../board/schema";
+import { parsePin, type BoardConfig } from "../board/schema";
 import type { LogicCaptureBuffer } from "../devices/logicCapture";
 import DarkSelect from "./DarkSelect";
 import { IconClose } from "./Icons";
 
 interface ChannelSpec {
-  id: string; // e.g. "P1.0"
-  port: number;
+  id: string; // e.g. "P1.0" / "PA0" / "GPIO18"
+  pinId: number;
+  byteIdx: number;
   bit: number;
   color: string;
 }
@@ -24,42 +25,105 @@ const CHANNEL_PALETTE = [
   "#f472b6",
 ];
 
-const DEFAULT_FALLBACK_PINS = ["P1.0", "P1.1", "P1.2", "P1.3", "P3.1", "P3.2"] as const;
+const FALLBACK_PINS_MCS51 = ["P1.0", "P1.1", "P1.2", "P1.3", "P3.1", "P3.2"] as const;
+const FALLBACK_PINS_ARM = ["PA0", "PA1", "PA2", "PA3", "PA9", "PA10"] as const;
+const FALLBACK_PINS_ESP = ["GPIO2", "GPIO4", "GPIO5", "GPIO6", "GPIO7", "GPIO8"] as const;
 
 const GUTTER_W = 128;
 const RULER_H = 22;
 
-function parsePinId(id: string): { port: number; bit: number } | null {
-  const m = /^P([0-3])\.([0-7])$/.exec(id);
-  if (!m) return null;
-  return { port: Number(m[1]), bit: Number(m[2]) };
+function parsePinSafe(id: string): { pinId: number; byteIdx: number; bit: number } | null {
+  try {
+    const p = parsePin(id);
+    return { pinId: p.pinId, byteIdx: p.pinId >> 3, bit: p.pinId & 7 };
+  } catch {
+    return null;
+  }
 }
 
-function seedDefaultChannels(boardConfig: BoardConfig | null): ChannelSpec[] {
+function buildPinGroups(
+  mcuProfile: McuProfileInfo | null,
+): Array<{ label: string; pins: Array<{ id: string; shortLabel: string }> }> {
+  const arch = mcuProfile?.arch ?? "mcs51";
+  if (arch === "arm-cm") {
+    const portCount = Math.min(9, Math.max(1, mcuProfile?.portCount ?? 3));
+    return Array.from({ length: portCount }, (_, p) => {
+      const prefix = `P${String.fromCharCode(65 + p)}`;
+      return {
+        label: prefix,
+        pins: Array.from({ length: 16 }, (_, b) => ({
+          id: `${prefix}${b}`,
+          shortLabel: `${b}`,
+        })),
+      };
+    });
+  }
+  if (arch === "riscv32" || arch === "xtensa") {
+    const pinCount = Math.min(48, Math.max(8, mcuProfile?.pinCount ?? 22));
+    const groups: Array<{ label: string; pins: Array<{ id: string; shortLabel: string }> }> = [];
+    for (let start = 0; start < pinCount; start += 8) {
+      const end = Math.min(pinCount, start + 8);
+      groups.push({
+        label: `G${start}`,
+        pins: Array.from({ length: end - start }, (_, i) => {
+          const n = start + i;
+          return { id: `GPIO${n}`, shortLabel: `${n}` };
+        }),
+      });
+    }
+    return groups;
+  }
+  const portCount = Math.min(4, Math.max(1, mcuProfile?.portCount ?? 4));
+  return Array.from({ length: portCount }, (_, p) => ({
+    label: `P${p}`,
+    pins: Array.from({ length: 8 }, (_, b) => ({
+      id: `P${p}.${b}`,
+      shortLabel: `.${b}`,
+    })),
+  }));
+}
+
+function fallbackPinsForArch(arch: string | undefined): readonly string[] {
+  if (arch === "arm-cm") return FALLBACK_PINS_ARM;
+  if (arch === "riscv32" || arch === "xtensa") return FALLBACK_PINS_ESP;
+  return FALLBACK_PINS_MCS51;
+}
+
+function seedDefaultChannels(
+  boardConfig: BoardConfig | null,
+  mcuProfile: McuProfileInfo | null,
+): ChannelSpec[] {
   const pinMap = extractBoardPinMap(boardConfig);
+  const arch = mcuProfile?.arch ?? "mcs51";
   const picked: string[] = [];
 
   for (const dev of pinMap.devices) {
     if (dev.deviceType === "logic-analyzer") continue;
     for (const pin of dev.pins) {
+      const parsed = parsePinSafe(pin);
+      if (!parsed) continue;
+      if (arch === "mcs51" && !/^P[0-3]\.[0-7]$/.test(pin)) continue;
+      if (arch === "arm-cm" && !/^P[A-I]\d+$/.test(pin)) continue;
+      if ((arch === "riscv32" || arch === "xtensa") && !/^GPIO\d+$/.test(pin)) continue;
       if (!picked.includes(pin)) picked.push(pin);
       if (picked.length >= 6) break;
     }
     if (picked.length >= 6) break;
   }
 
-  for (const fallback of DEFAULT_FALLBACK_PINS) {
+  for (const fallback of fallbackPinsForArch(arch)) {
     if (picked.length >= 6) break;
     if (!picked.includes(fallback)) picked.push(fallback);
   }
 
   return picked
     .map((id, idx) => {
-      const parsed = parsePinId(id);
+      const parsed = parsePinSafe(id);
       if (!parsed) return null;
       return {
         id,
-        port: parsed.port,
+        pinId: parsed.pinId,
+        byteIdx: parsed.byteIdx,
         bit: parsed.bit,
         color: CHANNEL_PALETTE[idx % CHANNEL_PALETTE.length],
       };
@@ -102,14 +166,20 @@ export default function LogicAnalyzerDrawer({
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
+  const pinGroups = useMemo(() => buildPinGroups(mcuProfile), [mcuProfile]);
+  const allCandidatePins = useMemo(
+    () => pinGroups.flatMap((g) => g.pins.map((p) => p.id)),
+    [pinGroups],
+  );
+
   const [channels, setChannels] = useState<ChannelSpec[]>(() =>
-    seedDefaultChannels(boardConfig),
+    seedDefaultChannels(boardConfig, mcuProfile),
   );
   const [windowCycles, setWindowCycles] = useState(12_000);
   const [viewEndOffset, setViewEndOffset] = useState(0); // 0 = 紧跟 latestCycle；>0 表示左移回看历史
   const [pickerOpen, setPickerOpen] = useState(false);
 
-  const [trigPinId, setTrigPinId] = useState<string>("P1.0");
+  const [trigPinId, setTrigPinId] = useState<string>(() => fallbackPinsForArch(mcuProfile?.arch)[0] ?? "P1.0");
   const [trigEdge, setTrigEdge] = useState<"rising" | "falling">("falling");
 
   const [cursorMode, setCursorMode] = useState<"A" | "B">("A");
@@ -123,15 +193,15 @@ export default function LogicAnalyzerDrawer({
 
   const pinMap = useMemo(() => extractBoardPinMap(boardConfig), [boardConfig]);
 
-  // 板卡变更时重置默认观测通道
+  // 板卡或 MCU 变更时重置默认观测通道与触发引脚
   useEffect(() => {
-    const seeded = seedDefaultChannels(boardConfig);
+    const seeded = seedDefaultChannels(boardConfig, mcuProfile);
     setChannels(seeded);
     if (seeded.length > 0) setTrigPinId(seeded[0].id);
     setViewEndOffset(0);
     setCursorA(null);
     setCursorB(null);
-  }, [boardConfig]);
+  }, [boardConfig, mcuProfile?.id]);
 
   // 容器尺寸自适应
   useEffect(() => {
@@ -153,13 +223,14 @@ export default function LogicAnalyzerDrawer({
       if (prev.some((c) => c.id === id)) {
         return prev.filter((c) => c.id !== id);
       }
-      const parsed = parsePinId(id);
+      const parsed = parsePinSafe(id);
       if (!parsed) return prev;
       return [
         ...prev,
         {
           id,
-          port: parsed.port,
+          pinId: parsed.pinId,
+          byteIdx: parsed.byteIdx,
           bit: parsed.bit,
           color: CHANNEL_PALETTE[prev.length % CHANNEL_PALETTE.length],
         },
@@ -260,7 +331,7 @@ export default function LogicAnalyzerDrawer({
       }
 
       // 当前右侧末端电平与移除按钮 ×
-      const curBit = capture.sampleBitAt(ch.port, ch.bit, endCycle);
+      const curBit = capture.samplePinAt(ch.pinId, endCycle);
       ctx.fillStyle = curBit ? "#4ade80" : "#64748b";
       ctx.font = "bold 10px ui-monospace, monospace";
       ctx.fillText(String(curBit), channels.length > 1 ? GUTTER_W - 28 : GUTTER_W - 16, midY);
@@ -271,9 +342,9 @@ export default function LogicAnalyzerDrawer({
       }
 
       // 波形轨迹
-      const samples = capture.getPortSamples(ch.port);
+      const samples = capture.getPortSamples(ch.byteIdx);
       const mask = 1 << ch.bit;
-      let level = capture.sampleBitAt(ch.port, ch.bit, startCycle);
+      let level = capture.samplePinAt(ch.pinId, startCycle);
 
       ctx.strokeStyle = ch.color;
       ctx.lineWidth = 1.5;
@@ -395,7 +466,6 @@ export default function LogicAnalyzerDrawer({
     hoverX,
   ]);
 
-  const portCount = mcuProfile?.portCount ?? 4;
   const deltaCycles =
     cursorA !== null && cursorB !== null ? Math.abs(cursorB - cursorA) : null;
 
@@ -467,15 +537,10 @@ export default function LogicAnalyzerDrawer({
 
         <DarkSelect
           compact
-          width={76}
-          value={trigPinId}
+          width={84}
+          value={allCandidatePins.includes(trigPinId) ? trigPinId : (allCandidatePins[0] ?? trigPinId)}
           onChange={setTrigPinId}
-          options={Array.from({ length: portCount * 8 }, (_, i) => {
-            const p = i >> 3;
-            const b = i & 7;
-            const id = `P${p}.${b}`;
-            return { value: id, label: id };
-          })}
+          options={allCandidatePins.map((id) => ({ value: id, label: id }))}
         />
         <button
           type="button"
@@ -489,9 +554,9 @@ export default function LogicAnalyzerDrawer({
           type="button"
           className="btn btn-primary btn-sm"
           onClick={() => {
-            const parsed = parsePinId(trigPinId);
+            const parsed = parsePinSafe(trigPinId);
             if (parsed) {
-              capture.armTrigger(parsed.port, parsed.bit, trigEdge);
+              capture.armTriggerPin(parsed.pinId, trigEdge);
               setViewEndOffset(0);
               setLocalTick((t) => t + 1);
             }
@@ -582,11 +647,10 @@ export default function LogicAnalyzerDrawer({
               <IconClose size={11} />
             </button>
           </div>
-          {Array.from({ length: portCount }, (_, p) => (
-            <div key={p} style={{ display: "flex", flexWrap: "wrap", gap: 4, alignItems: "center" }}>
-              <span style={{ width: 24, fontSize: 11, fontWeight: 600, color: "var(--cyan)" }}>P{p}</span>
-              {Array.from({ length: 8 }, (_, b) => {
-                const id = `P${p}.${b}`;
+          {pinGroups.map((group) => (
+            <div key={group.label} style={{ display: "flex", flexWrap: "wrap", gap: 4, alignItems: "center" }}>
+              <span style={{ width: 28, fontSize: 11, fontWeight: 600, color: "var(--cyan)" }}>{group.label}</span>
+              {group.pins.map(({ id, shortLabel }) => {
                 const checked = channels.some((c) => c.id === id);
                 const att = pinMap.byPin.get(id)?.[0];
                 return (
@@ -606,7 +670,7 @@ export default function LogicAnalyzerDrawer({
                       color: checked ? "#93c5fd" : "var(--text-secondary)",
                     }}
                   >
-                    .{b}
+                    {shortLabel}
                     {att ? `(${att.shortTag})` : ""}
                   </button>
                 );

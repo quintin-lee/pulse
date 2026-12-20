@@ -1,9 +1,10 @@
-import { EventKind, type CpuSnapshot, type SimEvent } from "../backend/protocol";
+import { ArchId, EventKind, type CpuSnapshot, type SimEvent } from "../backend/protocol";
 import type { VirtualDevice } from "./types";
 
 export interface LedArrayConfig {
   id?: string;
-  port: number;       // 0..3 对应 P0..P3（常见开发板为 P1）
+  port: number;       // 0..3 对应 P0..P3；STM32 对应 PA..PI（0..8）
+  portLabel?: string; // 可选端口丝印名（如 "PA" / "PF" / "P1"）
   activeLow?: boolean;// 51 开发板多为共阳接法，低电平点亮
   x: number;
   y: number;
@@ -12,7 +13,7 @@ export interface LedArrayConfig {
 
 export class LedArrayDevice implements VirtualDevice {
   public readonly id: string;
-  private cfg: Required<LedArrayConfig>;
+  private cfg: Required<Omit<LedArrayConfig, "portLabel">> & { portLabel?: string };
   private brightness = new Float32Array(8); // 0.0 .. 1.0
 
   constructor(config: LedArrayConfig) {
@@ -34,12 +35,9 @@ export class LedArrayDevice implements VirtualDevice {
     return { brightness: this.brightness, color: this.cfg.color, port: this.cfg.port };
   }
 
-  private readPortByte(snapshot: CpuSnapshot, fallback: Uint8Array): number {
-    if (snapshot.wireVersion === 2 && snapshot.gpio) {
-      const idx = snapshot.archId === 2 ? this.cfg.port * 2 : this.cfg.port;
-      return snapshot.gpio.levels[idx] ?? 0;
-    }
-    return fallback[this.cfg.port] ?? 0;
+  private readPortByteFrom(src: Uint8Array, archId?: number): number {
+    const idx = archId === ArchId.ArmCm ? this.cfg.port * 2 : this.cfg.port;
+    return src[idx] ?? 0;
   }
 
   public update(
@@ -49,7 +47,8 @@ export class LedArrayDevice implements VirtualDevice {
     frameCycles: number,
   ) {
     if (frameCycles <= 0) {
-      const cur = this.readPortByte(snapshot, snapshot.pins);
+      const curSrc = snapshot.gpio?.levels ?? snapshot.pins;
+      const cur = this.readPortByteFrom(curSrc, snapshot.archId);
       for (let i = 0; i < 8; i++) {
         const isOn = (((cur >> i) & 1) === 0) === this.cfg.activeLow;
         this.brightness[i] = isOn ? 1 : 0;
@@ -58,7 +57,7 @@ export class LedArrayDevice implements VirtualDevice {
     }
 
     const onCycles = new Float64Array(8);
-    let curVal = this.readPortByte(snapshot, prevPins);
+    let curVal = this.readPortByteFrom(prevPins, snapshot.archId);
     let lastCycle = 0;
 
     const accumulate = (dt: number, val: number) => {
@@ -137,7 +136,11 @@ export class LedArrayDevice implements VirtualDevice {
       // 引脚标签
       ctx.globalAlpha = 1;
       ctx.fillStyle = "#9aa0a6";
-      ctx.fillText(`P${port}.${bit}`, cx, y + 47);
+      const lbl =
+        this.cfg.portLabel && /^P[A-I]$/.test(this.cfg.portLabel)
+          ? `${this.cfg.portLabel}${bit}`
+          : `P${port}.${bit}`;
+      ctx.fillText(lbl, cx, y + 47);
     }
     ctx.restore();
   }

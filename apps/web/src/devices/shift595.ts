@@ -1,5 +1,6 @@
 import type { CpuSnapshot, SimEvent } from "../backend/protocol";
-import { drawDevicePanel, parsePinName, walkPinTimeline } from "./pinTimeline";
+import { drawDevicePanel, parsePinName, pinLevelById, walkPinTimeline } from "./pinTimeline";
+import type { ParsedPin } from "../board/schema";
 import type { VirtualDevice } from "./types";
 
 export interface Shift595Config {
@@ -26,9 +27,9 @@ export const SHIFT_595_SIZE = { w: 300, h: 92 } as const;
 export class Shift595Device implements VirtualDevice {
   public readonly id: string;
   private cfg: Required<Shift595Config>;
-  private ser: { port: number; bit: number };
-  private sck: { port: number; bit: number };
-  private rck: { port: number; bit: number };
+  private ser: ParsedPin;
+  private sck: ParsedPin;
+  private rck: ParsedPin;
   /** 移位寄存器：bit7 = QH（最先移入的位），bit0 = QA */
   private shiftReg = 0;
   /** 输出锁存器 */
@@ -80,13 +81,19 @@ export class Shift595Device implements VirtualDevice {
   public update(
     events: readonly SimEvent[],
     prevPins: Uint8Array,
-    _snapshot: CpuSnapshot,
+    snapshot: CpuSnapshot,
     frameCycles: number,
   ) {
     if (frameCycles <= 0) return;
     const on = new Float64Array(8);
     const { ser, sck, rck } = this;
-    let serLevel = (prevPins[ser.port] >> ser.bit) & 1;
+    const serByte = ser.pinId >> 3;
+    const serBit = ser.pinId & 7;
+    const sckByte = sck.pinId >> 3;
+    const sckBit = sck.pinId & 7;
+    const rckByte = rck.pinId >> 3;
+    const rckBit = rck.pinId & 7;
+    let serLevel = pinLevelById(prevPins, ser.pinId);
 
     walkPinTimeline(
       events,
@@ -95,26 +102,27 @@ export class Shift595Device implements VirtualDevice {
       (dt) => {
         for (let i = 0; i < 8; i++) if (this.isLit(this.latch, i)) on[i] += dt;
       },
-      (port, oldVal, newVal) => {
+      (byteIdx, oldVal, newVal) => {
         // 同一事件内若 SER 与时钟同时变化，按“数据先建立”处理（与常见 C 写法一致）
-        if (port === ser.port) serLevel = (newVal >> ser.bit) & 1;
-        if (port === sck.port) {
-          const was = (oldVal >> sck.bit) & 1;
-          const now = (newVal >> sck.bit) & 1;
+        if (byteIdx === serByte) serLevel = (newVal >> serBit) & 1;
+        if (byteIdx === sckByte) {
+          const was = (oldVal >> sckBit) & 1;
+          const now = (newVal >> sckBit) & 1;
           if (!was && now) {
             this.shiftReg = ((this.shiftReg << 1) | serLevel) & 0xff;
             this.bitsShifted++;
           }
         }
-        if (port === rck.port) {
-          const was = (oldVal >> rck.bit) & 1;
-          const now = (newVal >> rck.bit) & 1;
+        if (byteIdx === rckByte) {
+          const was = (oldVal >> rckBit) & 1;
+          const now = (newVal >> rckBit) & 1;
           if (!was && now) {
             this.latch = this.shiftReg;
             this.latchCount++;
           }
         }
       },
+      snapshot.archId,
     );
 
     for (let i = 0; i < 8; i++) {

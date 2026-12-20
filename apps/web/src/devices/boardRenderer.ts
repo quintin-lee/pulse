@@ -1,9 +1,10 @@
 import type { FramePayload } from "../backend/wasmBackend";
+import { MAX_GPIO_BYTES } from "./pinTimeline";
 import type { VirtualDevice } from "./types";
 export class BoardRenderer {
   private ctx: CanvasRenderingContext2D;
   private devices: VirtualDevice[] = [];
-  private prevPins = new Uint8Array([0xFF, 0xFF, 0xFF, 0xFF]);
+  private prevPins = new Uint8Array(MAX_GPIO_BYTES);
   public onFramePayload?: (payload: FramePayload) => void;
 
   private displayScale = 1;
@@ -20,6 +21,7 @@ export class BoardRenderer {
     if (!ctx) throw new Error("Canvas 2D 上下文初始化失败");
     this.ctx = ctx;
     this.applyBackingStore();
+    this.prevPins.fill(0xFF, 0, 4);
   }
 
   /** 板卡逻辑尺寸（外设坐标系，与显示缩放无关） */
@@ -55,7 +57,8 @@ export class BoardRenderer {
   }
 
   public reset() {
-    this.prevPins.fill(0xFF);
+    this.prevPins.fill(0);
+    this.prevPins.fill(0xFF, 0, 4);
     for (const dev of this.devices) dev.reset();
     // 复位后主动重绘初始态，避免切换板卡或复位后画布留白
     this.renderOnly();
@@ -85,8 +88,10 @@ export class BoardRenderer {
     for (const dev of this.devices) {
       dev.update(events, this.prevPins, snapshot, frameCycles);
     }
-    // 2. 保存本帧末尾引脚电平作为下一帧起点
-    this.prevPins.set(snapshot.pins);
+    // 2. 保存本帧末尾全量扁平引脚电平作为下一帧起点
+    const src = snapshot.gpio?.levels ?? snapshot.pins;
+    this.prevPins.fill(0);
+    this.prevPins.set(src.subarray(0, this.prevPins.length));
 
     // 3. 绘制虚拟开发板画布
     if (!this.skip2dPaint) {

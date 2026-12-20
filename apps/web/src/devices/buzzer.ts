@@ -1,4 +1,6 @@
 import { EventKind, type SimEvent, type CpuSnapshot } from "../backend/protocol";
+import { parsePin, type ParsedPin } from "../board/schema";
+import { applyPinChangeToBitmap, MAX_GPIO_BYTES, pinLevelById } from "./pinTimeline";
 import type { VirtualDevice } from "./types";
 
 export interface BuzzerConfig {
@@ -71,10 +73,12 @@ export class BuzzerDevice implements VirtualDevice {
     this.stopTone();
   }
 
-  private parsePin(): { port: number; bit: number } {
-    const m = /^P([0-3])\.([0-7])$/.exec(this.cfg.pin);
-    if (!m) return { port: 0, bit: 0 };
-    return { port: Number(m[1]), bit: Number(m[2]) };
+  private parsePinSafe(): ParsedPin {
+    try {
+      return parsePin(this.cfg.pin);
+    } catch {
+      return { arch: "mcs51", bank: 0, port: 0, bit: 0, pinId: 0, canonical: "P0.0" };
+    }
   }
 
   public update(
@@ -87,17 +91,20 @@ export class BuzzerDevice implements VirtualDevice {
       this.stopTone();
       return;
     }
-    const { port, bit } = this.parsePin();
+    const pin = this.parsePinSafe();
     const frameEnd = Number(snapshot.totalCycles);
     const frameStart = frameEnd - frameCycles;
 
-    let curVal = prevPins[port];
+    const curPins = new Uint8Array(Math.max(MAX_GPIO_BYTES, prevPins.length));
+    curPins.set(prevPins.subarray(0, curPins.length));
     let hadEdge = false;
 
     for (const ev of events) {
-      if (ev.kind !== EventKind.PinChange || ev.port !== port) continue;
-      const prevBit = (curVal >> bit) & 1;
-      const newBit = (ev.value >> bit) & 1;
+      if (ev.kind !== EventKind.PinChange) continue;
+      const prevBit = pinLevelById(curPins, pin.pinId);
+      const diff = applyPinChangeToBitmap(curPins, ev, snapshot.archId);
+      if (!diff) continue;
+      const newBit = pinLevelById(curPins, pin.pinId);
 
       if (newBit !== prevBit) {
         hadEdge = true;
@@ -112,12 +119,12 @@ export class BuzzerDevice implements VirtualDevice {
           this.highCycles = absCycle - this.lastRisingAbs;
         }
       }
-      curVal = ev.value;
     }
 
     // 有源蜂鸣器：当前引脚位决定响/不响
     if (this.cfg.type === "active") {
-      const high = ((snapshot.pins[port] >> bit) & 1) !== 0;
+      const snapPins = snapshot.gpio?.levels ?? snapshot.pins;
+      const high = pinLevelById(snapPins, pin.pinId) !== 0;
       if (high) this.startTone(2000, 0.4);
       else this.stopTone();
       return;
