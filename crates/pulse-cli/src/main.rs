@@ -29,13 +29,14 @@ macro_rules! outln {
     };
 }
 
-use pulse_sim::disasm::{disasm_at_for_profile, disasm_window_for_profile};
 use pulse_sim::mcu_profile::PROFILE_GENERIC_8052;
-use pulse_sim::memory::{ACC, B, DPH, DPL, IE, IP, IPH, PCON, PSW, SP};
+use pulse_sim::memory::{
+    ACC, B, DPH, DPL, IE, IP, IPH, PCON, PSW, SP, WDT_CONTR_STC12, WDT_CONTR_STC89,
+};
 use pulse_sim::wire_v2::{decode_wire_v2, TlvType};
 use pulse_sim::{
-    find_mcu_profile, EventKind, FirmwareImage, Mcu, McuArch, McuCore, McuProfile, RunStatus,
-    RuntimeEngine, Simulator, MCU_PROFILES,
+    find_mcu_profile, EventKind, FirmwareImage, McuArch, McuProfile, RuntimeEngine, Simulator,
+    MCU_PROFILES,
 };
 
 fn main() {
@@ -417,6 +418,88 @@ fn cmd_diff(firmware: &str, max_steps: usize) -> ! {
 // run sub-command
 // ---------------------------------------------------------------------------
 
+fn is_halt_spin_loop(sim: &Simulator, arch: McuArch) -> bool {
+    let pc = sim.pc();
+    match arch {
+        McuArch::Mcs51 => pc < 0xFFFE && sim.read_memory(0, pc, 2).as_slice() == [0x80, 0xFE],
+        McuArch::ArmCortexM => sim.read_memory(2, pc & !1, 2).as_slice() == [0xFE, 0xE7],
+        McuArch::Riscv32 => {
+            let ins = sim.read_memory(2, pc, 4);
+            (ins.len() >= 2 && ins[0..2] == [0x01, 0xA0])
+                || (ins.len() >= 4 && ins[0..4] == [0x6F, 0x00, 0x00, 0x00])
+        }
+        _ => false,
+    }
+}
+
+fn format_mcs51_final_state(payload: &[u8], pc: u32, profile: &McuProfile) -> Vec<String> {
+    let mut lines = Vec::new();
+    if payload.len() < 4 + 4 + 256 + 128 {
+        lines.push(format!("PC={pc:04X}"));
+        return lines;
+    }
+    let pins = &payload[0..4];
+    let latches = &payload[4..8];
+    let sfr = &payload[264..392];
+
+    let psw = sfr[(PSW - 0x80) as usize];
+    let cy = (psw & 0x80) != 0;
+    let ac = (psw & 0x40) != 0;
+    let ov = (psw & 0x04) != 0;
+    let par = (psw & 0x01) != 0;
+    lines.push(format!(
+        "PC={:04X}  CY={} AC={} OV={} P={}  A={:02X}  B={:02X}",
+        pc,
+        cy as u8,
+        ac as u8,
+        ov as u8,
+        par as u8,
+        sfr[(ACC - 0x80) as usize],
+        sfr[(B - 0x80) as usize]
+    ));
+    let dptr = ((sfr[(DPH - 0x80) as usize] as u16) << 8) | (sfr[(DPL - 0x80) as usize] as u16);
+    lines.push(format!(
+        "SP={:02X}  DPL={:02X}  DPH={:02X}  DPTR={:04X}",
+        sfr[(SP - 0x80) as usize],
+        sfr[(DPL - 0x80) as usize],
+        sfr[(DPH - 0x80) as usize],
+        dptr
+    ));
+    lines.push(format!(
+        "IE={:02X}  IP={:02X}  PCON={:02X}",
+        sfr[(IE - 0x80) as usize],
+        sfr[(IP - 0x80) as usize],
+        sfr[(PCON - 0x80) as usize]
+    ));
+    let mcs = profile.features.mcs51_or_default();
+    if mcs.has_auxr {
+        lines.push(format!("IPH={:02X}", sfr[(IPH - 0x80) as usize]));
+    }
+    if mcs.has_wdt {
+        let wdt_addr = if mcs.has_1t_timers {
+            WDT_CONTR_STC12
+        } else {
+            WDT_CONTR_STC89
+        };
+        lines.push(format!(
+            "WDT_CONTR={:02X} (@ {wdt_addr:#04X})",
+            sfr[(wdt_addr - 0x80) as usize]
+        ));
+    }
+
+    lines.push(String::new());
+    lines.push("=== Port Levels ===".into());
+    for p in 0..4u8 {
+        lines.push(format!(
+            "P{p}={:02X}  latch={:02X}  (SFR @ {:#04X})",
+            pins[p as usize],
+            latches[p as usize],
+            0x80 + p * 0x10
+        ));
+    }
+    lines
+}
+
 fn cmd_run(args: &[String]) {
     let mut firmware: Option<String> = None;
     let mut mcu_id: Option<String> = None;
@@ -483,19 +566,10 @@ fn cmd_run(args: &[String]) {
     };
 
     let profile = resolve_profile_or_exit(mcu_id.as_deref());
-    if profile.arch != McuArch::Mcs51 {
-        cmd_run_multi_arch(
-            Path::new(&fw_path),
-            profile,
-            max_cycles,
-            uart_rx.as_deref(),
-            base_addr,
-        );
-        return;
-    }
-
     let input_path = PathBuf::from(&fw_path);
-    let ihx_path = if input_path.extension().and_then(|e| e.to_str()) == Some("c") {
+    let resolved_path = if profile.arch == McuArch::Mcs51
+        && input_path.extension().and_then(|e| e.to_str()) == Some("c")
+    {
         match compile_with_sdcc(&input_path) {
             Ok(p) => p,
             Err(e) => {
@@ -507,187 +581,8 @@ fn cmd_run(args: &[String]) {
         input_path
     };
 
-    let mut mcu = if let Some(id) = mcu_id.as_deref() {
-        match find_mcu_profile(id) {
-            Some(profile) => Mcu::with_profile(profile),
-            None => {
-                eprintln!("Unknown MCU model: {id} (run `pulse-cli mcus` to list models)");
-                process::exit(1);
-            }
-        }
-    } else {
-        Mcu::new()
-    };
-    let is_bin = ihx_path
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("bin"));
-    let loaded = if is_bin {
-        let bytes = match fs::read(&ihx_path) {
-            Ok(b) => b,
-            Err(e) => {
-                eprintln!("Error: cannot read {}: {e}", ihx_path.display());
-                process::exit(1);
-            }
-        };
-        match mcu.load_firmware(FirmwareImage::RawBin {
-            data: &bytes,
-            base_addr: base_addr.unwrap_or(0),
-        }) {
-            Ok(n) => n,
-            Err(e) => {
-                eprintln!("Error: failed to load BIN: {e}");
-                process::exit(1);
-            }
-        }
-    } else {
-        let hex_text = match fs::read_to_string(&ihx_path) {
-            Ok(t) => t,
-            Err(e) => {
-                eprintln!("Error: cannot read {}: {e}", ihx_path.display());
-                process::exit(1);
-            }
-        };
-        match mcu.load_hex(&hex_text) {
-            Ok(n) => n,
-            Err(e) => {
-                eprintln!("Error: failed to load HEX: {e:?}");
-                process::exit(1);
-            }
-        }
-    };
-
-    // Inject UART RX bytes if requested
-    if let Some(rx_str) = &uart_rx {
-        for byte in rx_str.bytes() {
-            mcu.uart_inject_rx(byte);
-        }
-    }
-
-    let start = std::time::Instant::now();
-
-    // Collect UART TX bytes across the entire run
-    let mut tx_bytes: Vec<u8> = Vec::new();
-
-    // Run to while(1) or cycle limit
-    let mut cycles_executed = 0u64;
-    let frame_budget: u64 = 100_000;
-    loop {
-        let remaining = max_cycles.saturating_sub(cycles_executed);
-        if remaining == 0 {
-            break;
-        }
-        let budget = cmp::min(frame_budget, remaining);
-        let status = mcu.run_cycles(budget);
-
-        // Collect UART TX events before the next frame clears the buffer
-        for ev in mcu.events.as_slice() {
-            if ev.kind == EventKind::UartTx {
-                tx_bytes.push((ev.value & 0xFF) as u8);
-            }
-        }
-        cycles_executed += budget;
-
-        match status {
-            RunStatus::BudgetReached => {
-                // Check if PC is stuck at while(1) loop (SJMP -2 = 0x80 0xFE)
-                let pc = mcu.pc;
-                if pc < 0xFFFE {
-                    let b0 = mcu.rom[pc as usize];
-                    let b1 = mcu.rom[(pc + 1) as usize];
-                    if b0 == 0x80 && b1 == 0xFE {
-                        break;
-                    }
-                }
-            }
-            RunStatus::BreakpointHit(_) | RunStatus::Fault(_) | RunStatus::Halted => break,
-        }
-    }
-
-    let elapsed = start.elapsed();
-
-    if !tx_bytes.is_empty() {
-        outln!("UART TX ({} bytes):", tx_bytes.len());
-        outln!("{}", String::from_utf8_lossy(&tx_bytes));
-    } else {
-        outln!("UART TX: (no data)");
-    }
-
-    // Final registers
-    outln!();
-    outln!("=== Final State ===");
-    let psw = mcu.sfr[(PSW - 0x80) as usize];
-    let cy = (psw & 0x80) != 0;
-    let ac = (psw & 0x40) != 0;
-    let ov = (psw & 0x04) != 0;
-    let par = (psw & 0x01) != 0;
-    outln!(
-        "PC={:04X}  CY={} AC={} OV={} P={}  A={:02X}  B={:02X}",
-        mcu.pc,
-        cy as u8,
-        ac as u8,
-        ov as u8,
-        par as u8,
-        mcu.sfr[(ACC - 0x80) as usize],
-        mcu.sfr[(B - 0x80) as usize]
-    );
-    let dptr =
-        ((mcu.sfr[(DPH - 0x80) as usize] as u16) << 8) | (mcu.sfr[(DPL - 0x80) as usize] as u16);
-    outln!(
-        "SP={:02X}  DPL={:02X}  DPH={:02X}  DPTR={:04X}",
-        mcu.sfr[(SP - 0x80) as usize],
-        mcu.sfr[(DPL - 0x80) as usize],
-        mcu.sfr[(DPH - 0x80) as usize],
-        dptr
-    );
-    outln!(
-        "IE={:02X}  IP={:02X}  PCON={:02X}",
-        mcu.sfr[(IE - 0x80) as usize],
-        mcu.sfr[(IP - 0x80) as usize],
-        mcu.sfr[(PCON - 0x80) as usize]
-    );
-    if mcu.profile.features.mcs51_or_default().has_auxr {
-        outln!("IPH={:02X}", mcu.sfr[(IPH - 0x80) as usize]);
-    }
-    if let Some(wdt_addr) = mcu.wdt_sfr_addr() {
-        outln!(
-            "WDT_CONTR={:02X} (@ {wdt_addr:#04X})",
-            mcu.sfr[(wdt_addr - 0x80) as usize]
-        );
-    }
-
-    // Port levels
-    outln!();
-    outln!("=== Port Levels ===");
-    for p in 0..4u8 {
-        let pin = mcu.ports[p as usize].read_pin();
-        let latch = mcu.ports[p as usize].latch;
-        outln!(
-            "P{p}={pin:02X}  latch={latch:02X}  (SFR @ {:#04X})",
-            0x80 + p * 0x10
-        );
-    }
-
-    outln!();
-    outln!(
-        "MCU: {} ({}, {}) · Loaded {loaded} bytes, executed {} cycles in {} ms",
-        mcu.profile.name,
-        mcu.profile.id,
-        mcu.profile.clock_mode.as_str(),
-        mcu.total_cycles,
-        elapsed.as_millis()
-    );
-}
-
-fn cmd_run_multi_arch(
-    fw_path: &Path,
-    profile: &'static McuProfile,
-    max_cycles: u64,
-    uart_rx: Option<&str>,
-    base_addr: Option<u32>,
-) {
     let mut sim = Simulator::with_profile(profile);
-    let loaded = match load_firmware_into_sim(&mut sim, fw_path, profile, base_addr) {
+    let loaded = match load_firmware_into_sim(&mut sim, &resolved_path, profile, base_addr) {
         Ok(n) => n,
         Err(e) => {
             eprintln!("Error: {e}");
@@ -695,7 +590,7 @@ fn cmd_run_multi_arch(
         }
     };
 
-    if let Some(rx_str) = uart_rx {
+    if let Some(rx_str) = uart_rx.as_deref() {
         sim.uart_rx_bytes(rx_str.as_bytes());
     }
 
@@ -734,29 +629,8 @@ fn cmd_run_multi_arch(
         last_frame = frame;
         cycles_executed += budget;
 
-        if status != 0 {
+        if status != 0 || is_halt_spin_loop(&sim, profile.arch) {
             break;
-        }
-
-        // Detect tight while(1) self-branch halt loops across Flash/SRAM/IRAM
-        let pc = sim.pc();
-        match profile.arch {
-            McuArch::ArmCortexM => {
-                let ins = sim.read_memory(2, pc & !1, 2);
-                if ins.as_slice() == [0xFE, 0xE7] {
-                    break;
-                }
-            }
-            McuArch::Riscv32 => {
-                let ins = sim.read_memory(2, pc, 4);
-                if ins.len() >= 2 && ins[0..2] == [0x01, 0xA0] {
-                    break;
-                }
-                if ins.len() >= 4 && ins[0..4] == [0x6F, 0x00, 0x00, 0x00] {
-                    break;
-                }
-            }
-            _ => {}
         }
     }
 
@@ -781,6 +655,11 @@ fn cmd_run_multi_arch(
         let mut gpio_payload: Option<&[u8]> = None;
         for tlv in &dec.tlvs {
             match TlvType::from_u8(tlv.raw_type) {
+                Some(TlvType::CoreRegsMcs51) => {
+                    for line in format_mcs51_final_state(tlv.payload, dec.header.pc, profile) {
+                        outln!("{line}");
+                    }
+                }
                 Some(TlvType::CoreRegsArmCm) if tlv.payload.len() >= 80 => {
                     let sp = read_u32(tlv.payload, 13 * 4);
                     let lr = read_u32(tlv.payload, 14 * 4);
@@ -904,19 +783,21 @@ fn cmd_run_multi_arch(
         }
 
         if let Some(gp) = gpio_payload {
-            let pin_count = u16::from_le_bytes([gp[0], gp[1]]) as usize;
-            let bank_bytes = pin_count.div_ceil(8);
-            if gp.len() >= 4 + bank_bytes * 2 {
-                outln!();
-                outln!("=== GPIO Levels ({pin_count} pins) ===");
-                let levels = &gp[4..4 + bank_bytes];
-                let dirs = &gp[4 + bank_bytes..4 + bank_bytes * 2];
-                for bank in 0..bank_bytes {
-                    outln!(
-                        "BANK{bank}: levels=0x{:02X}  dirs=0x{:02X}",
-                        levels[bank],
-                        dirs[bank]
-                    );
+            if profile.arch != McuArch::Mcs51 {
+                let pin_count = u16::from_le_bytes([gp[0], gp[1]]) as usize;
+                let bank_bytes = pin_count.div_ceil(8);
+                if gp.len() >= 4 + bank_bytes * 2 {
+                    outln!();
+                    outln!("=== GPIO Levels ({pin_count} pins) ===");
+                    let levels = &gp[4..4 + bank_bytes];
+                    let dirs = &gp[4 + bank_bytes..4 + bank_bytes * 2];
+                    for bank in 0..bank_bytes {
+                        outln!(
+                            "BANK{bank}: levels=0x{:02X}  dirs=0x{:02X}",
+                            levels[bank],
+                            dirs[bank]
+                        );
+                    }
                 }
             }
         }
@@ -1020,110 +901,34 @@ fn cmd_disasm(args: &[String]) {
         }
     };
 
-    if profile.arch != McuArch::Mcs51 {
-        let mut sim = Simulator::with_profile(profile);
-        if let Err(e) = load_firmware_into_sim(&mut sim, Path::new(&path_str), profile, base_addr) {
-            eprintln!("Error: {e}");
-            process::exit(1);
-        }
-        let start_pc = if start_specified { start } else { sim.pc() };
-        let tsv = sim.disassemble(start_pc, count);
-        outln!(
-            "Profile: {} ({}, {})",
-            profile.name,
-            profile.id,
-            profile.arch.as_str()
-        );
-        outln!(
-            "{:<10}  {:<12}  {:<12}  {:<22}  TARGET",
-            "ADDR",
-            "BYTES",
-            "MNEMONIC",
-            "OPERANDS"
-        );
-        for out_line in format_disasm_tsv_lines(&tsv, sim.debug_map()) {
-            outln!("{out_line}");
-        }
-        return;
-    }
-
-    if start > 0xFFFF {
+    if profile.arch == McuArch::Mcs51 && start > 0xFFFF {
         eprintln!("Invalid 8051 start address: {start:#X} (expected 0000..=FFFF)");
         process::exit(1);
     }
-    let start = start as u16;
 
-    let mut rom = [0u8; 65536];
-    let is_bin = Path::new(&path_str)
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("bin"));
-    if is_bin {
-        let bytes = match fs::read(&path_str) {
-            Ok(b) => b,
-            Err(e) => {
-                eprintln!("Error: cannot read {path_str}: {e}");
-                process::exit(1);
-            }
-        };
-        let base = base_addr.unwrap_or(0) as usize;
-        if base >= rom.len() {
-            eprintln!("Error: base address {base:#X} out of 64KB ROM range");
-            process::exit(1);
-        }
-        let n = bytes.len().min(rom.len() - base);
-        rom[base..base + n].copy_from_slice(&bytes[..n]);
-    } else {
-        let hex_text = match fs::read_to_string(&path_str) {
-            Ok(t) => t,
-            Err(e) => {
-                eprintln!("Error: cannot read {path_str}: {e}");
-                process::exit(1);
-            }
-        };
-        match pulse_sim::loader::load_intel_hex(&hex_text, &mut rom) {
-            Ok(_) => {}
-            Err(e) => {
-                eprintln!("Error: failed to parse HEX: {e:?}");
-                process::exit(1);
-            }
-        }
+    let mut sim = Simulator::with_profile(profile);
+    if let Err(e) = load_firmware_into_sim(&mut sim, Path::new(&path_str), profile, base_addr) {
+        eprintln!("Error: {e}");
+        process::exit(1);
     }
-
-    outln!("Profile: {} ({})", profile.name, profile.id);
+    let start_pc = if start_specified { start } else { sim.pc() };
+    let tsv = sim.disassemble(start_pc, count);
     outln!(
-        "{:<6}  {:<12}  {:<10}  {:<16}  TARGET",
+        "Profile: {} ({}, {})",
+        profile.name,
+        profile.id,
+        profile.arch.as_str()
+    );
+    outln!(
+        "{:<10}  {:<12}  {:<12}  {:<22}  TARGET",
         "ADDR",
         "BYTES",
         "MNEMONIC",
         "OPERANDS"
     );
-    for line in disasm_window_for_profile(&rom, start, count, profile) {
-        let mut hex_bytes = String::with_capacity(8);
-        for (i, &byte) in line.bytes.iter().take(line.len as usize).enumerate() {
-            if i > 0 {
-                hex_bytes.push(' ');
-            }
-            hex_bytes.push_str(&format!("{:02X}", byte));
-        }
-        let tgt = line.target.map(|t| format!("{t:04X}")).unwrap_or_default();
-        outln!(
-            "{:04X}    {:<12}  {:<10}  {:<16}  {}",
-            line.addr,
-            hex_bytes,
-            line.mnemonic,
-            line.operands,
-            tgt
-        );
+    for out_line in format_disasm_tsv_lines(&tsv, sim.debug_map()) {
+        outln!("{out_line}");
     }
-
-    let detail = disasm_at_for_profile(&rom, start, profile);
-    outln!();
-    outln!(
-        "Instruction at {start:04X}: {} {}",
-        detail.mnemonic,
-        detail.operands
-    );
 }
 
 fn format_disasm_tsv_lines(tsv: &str, debug_map: &pulse_sim::DebugMap) -> Vec<String> {
@@ -1163,8 +968,10 @@ fn format_disasm_tsv_lines(tsv: &str, debug_map: &pulse_sim::DebugMap) -> Vec<St
 
 #[cfg(test)]
 mod tests {
-    use super::format_disasm_tsv_lines;
-    use pulse_sim::DebugMap;
+    use super::{format_disasm_tsv_lines, format_mcs51_final_state, is_halt_spin_loop};
+    use pulse_sim::mcu_profile::PROFILE_GENERIC_8052;
+    use pulse_sim::memory::{ACC, B, DPH, DPL, PSW, SP};
+    use pulse_sim::{DebugMap, FirmwareImage, McuArch, Simulator};
 
     #[test]
     fn formats_disasm_with_function_labels_and_source_comments() {
@@ -1180,5 +987,34 @@ mod tests {
         assert!(lines[1].ends_with("; src/main.c:12"));
         assert!(!lines[2].contains("; "));
         assert!(lines[3].ends_with("; src/main.c:13"));
+    }
+
+    #[test]
+    fn detects_mcs51_halt_spin_loop_and_formats_core_regs() {
+        let mut sim = Simulator::with_profile(&PROFILE_GENERIC_8052);
+        sim.load_firmware(FirmwareImage::RawBin {
+            data: &[0x80, 0xFE],
+            base_addr: 0,
+        })
+        .unwrap();
+        assert!(is_halt_spin_loop(&sim, McuArch::Mcs51));
+
+        let mut payload = vec![0u8; 4 + 4 + 256 + 128];
+        payload[0] = 0xAA;
+        payload[4] = 0x55;
+        let sfr = &mut payload[264..392];
+        sfr[(PSW - 0x80) as usize] = 0x81;
+        sfr[(ACC - 0x80) as usize] = 0x12;
+        sfr[(B - 0x80) as usize] = 0x34;
+        sfr[(SP - 0x80) as usize] = 0x07;
+        sfr[(DPL - 0x80) as usize] = 0x78;
+        sfr[(DPH - 0x80) as usize] = 0x56;
+
+        let lines = format_mcs51_final_state(&payload, 0x0042, &PROFILE_GENERIC_8052);
+        assert!(lines[0].contains("PC=0042"));
+        assert!(lines[0].contains("CY=1"));
+        assert!(lines[0].contains("A=12"));
+        assert!(lines[1].contains("DPTR=5678"));
+        assert!(lines.iter().any(|l| l.starts_with("P0=AA  latch=55")));
     }
 }

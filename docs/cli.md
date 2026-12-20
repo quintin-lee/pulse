@@ -157,12 +157,10 @@ cargo run -p pulse-cli -- disasm examples/firmware/esp32c3_oled_rgb_adc.bin --mc
 ### 输出示例
 
 ```
-ADDR    BYTES         MNEMONIC    OPERANDS          TARGET
-0000    02 00 4E      LJMP        004EH             004E
-0003    00            NOP
-...
-
-Instruction at 0000: LJMP 004EH
+Profile: Generic 8052 (64KB) (generic-8052, mcs51)
+ADDR        BYTES         MNEMONIC      OPERANDS                TARGET
+0000        02 00 4E      LJMP          004EH                   004E
+0003        00            NOP
 ```
 
 ## 6. mcus — 查询内置 MCU 型号
