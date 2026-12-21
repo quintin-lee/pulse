@@ -125,8 +125,8 @@ MDIO 读写路径（`MACMIIR/DR` → `phy_regs[reg]`）不变。
 
 ### 4.5 P2P DMA（F407，`CAP_P2P`）
 
-- `periph/dma.rs` `Dma2`（F4 的 DMA1 即 `dma1_f4`）增加 `p2pmd: [u32; 8]` 字段；`read32/write32` 增加偏移 `0x74..=0x7B`（真实 F407 DMA1 P2PMD0..7 偏移）映射。仅在 `CAP_P2P` 时解码（`Dma1F4` 的 P2P 偏移 arm 按 cap 门控）。
-- 值布局（简化模型，文档声明）：`p2pmd[i]` 的 `bits[3:0]` = 目标流号（0-15）、`bit4` = EN。语义：流 i 到达 TC 时，若 `p2pmd[i]` 的 EN=1 且目标流 t = `p2pmd[i] & 0x0F` ≠ i，则自动启动流 t（要求 t 已配置），且**不产生流 t 的 HT/TC 中断挂起**（P2P 的核心语义）。钩子：`execute_dma_stream`（cpu.rs L1267）TC 分支查链接表。
+- `periph/dma.rs` `Dma2`（F4 的 DMA1 即 `dma1_f4`）增加 `p2pmd: [u32; 8]` 字段；`read32/write32` 增加偏移 `0xD0..=0xEF`（虚拟扩展：RM0090 无 P2PMD 寄存器，且 0x74..0x7B 与项目流布局 stream4 NDTR/PAR 冲突）映射。仅在 `CAP_P2P` 时解码（`Dma1F4` 解码臂以 or-pattern 排除 P2P 窗口，无 cap 时整窗 unmapped：读 0、写丢弃）。
+- 值布局（简化模型，文档声明）：`p2pmd[i]` 的 `bits[3:0]` = 目标流号（0-15）、`bit4` = EN。语义：流 i 到达 TC 时，若 `p2pmd[i]` 的 EN=1 且目标流 t = `p2pmd[i] & 0x0F` ≠ i，则自动启动流 t（要求 t 已配置），且**不产生流 t 的 HT/TC 中断挂起**（P2P 的核心语义）。钩子：`execute_dma_stream`（cpu.rs L1267）TC 分支查链接表。单跳限制：目标流自身链接不再级联（`p2p_quiet` 兼作守卫），防无限递归。
 - 简化声明：真实 F4 P2P 有特定流/通道组合限制（stream0 ch0 → stream1 ch5/6/7 等），本模型不限制组合，文档标注。
 
 ### 4.6 虚拟超集：SPI4/5、I2C4/5、USB-PD（全部 F4）

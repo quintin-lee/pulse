@@ -1333,6 +1333,11 @@ impl ArmCmMcu {
                 mar = mar.wrapping_add(msize);
             }
         }
+        // P2P 守卫须在 complete_stream 清除 p2p_quiet 之前读取（单跳：目标流自身不再级联），
+        // 且在 dma 可变借用建立之前读取以避免 E0502
+        let p2p_allowed = is_dma1
+            && self.periph.caps & crate::periph::caps::CAP_P2P != 0
+            && self.periph.dma1_f4.p2p_quiet.is_none();
         let dma = if is_dma1 {
             &mut self.periph.dma1_f4
         } else {
@@ -1342,6 +1347,16 @@ impl ArmCmMcu {
             dma.streams[st].ndtr = 0;
         }
         dma.complete_stream(st, &mut self.periph.nvic);
+        // P2P：流 i TC → 自动启动链接的目标流 t（单跳；目标流不挂 HT/TC 中断）
+        let p2p_target = if p2p_allowed {
+            dma.p2p_link(st).filter(|&t| dma.streams[t].ndtr > 0)
+        } else {
+            None
+        };
+        if let Some(t) = p2p_target {
+            self.periph.dma1_f4.p2p_quiet = Some(t);
+            self.execute_dma_stream(t, true);
+        }
         self.bypass_mpu = prev_bypass;
     }
 

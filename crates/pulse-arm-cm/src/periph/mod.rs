@@ -156,6 +156,7 @@ enum PeriphTarget {
     Dma2F1,
     Dma1F4,
     Dma2,
+    Dma1P2p,
     Tim(usize),
     Tim1,
     Tim5,
@@ -787,7 +788,13 @@ impl Stm32Peripherals {
                 }
                 0x4002_3800..=0x4002_38FF => Some((PeriphTarget::Rcc, addr - 0x4002_3800)),
                 0x4002_3C00..=0x4002_3CFF => Some((PeriphTarget::Flash, addr - 0x4002_3C00)),
-                0x4002_6000..=0x4002_60FF => Some((PeriphTarget::Dma1F4, addr - 0x4002_6000)),
+                0x4002_60D0..=0x4002_60EF if caps & CAP_P2P != 0 => {
+                    Some((PeriphTarget::Dma1P2p, addr - 0x4002_6000))
+                }
+                // 无 CAP_P2P 时 P2P 窗口（0xD0..0xEF）不映射（读 0、写丢弃）
+                0x4002_6000..=0x4002_60CF | 0x4002_60F0..=0x4002_60FF => {
+                    Some((PeriphTarget::Dma1F4, addr - 0x4002_6000))
+                }
                 0x4002_6400..=0x4002_64FF => Some((PeriphTarget::Dma2, addr - 0x4002_6400)),
                 0x4002_8000..=0x4002_93FF if caps & CAP_ETH != 0 => {
                     Some((PeriphTarget::Eth, addr - 0x4002_8000))
@@ -989,6 +996,7 @@ impl Stm32Peripherals {
             PeriphTarget::Dma1 => self.dma1.peek32(off),
             PeriphTarget::Dma2F1 => self.dma2_f1.peek32(off),
             PeriphTarget::Dma1F4 => self.dma1_f4.peek32(off),
+            PeriphTarget::Dma1P2p => self.dma1_f4.peek32(off),
             PeriphTarget::Dma2 => self.dma2.peek32(off),
             PeriphTarget::Tim(i) => self.tim[i].peek32(off),
             PeriphTarget::Tim1 => self.tim1.peek32(off),
@@ -1067,6 +1075,7 @@ impl Stm32Peripherals {
             PeriphTarget::Dma1 => self.dma1.read32(off),
             PeriphTarget::Dma2F1 => self.dma2_f1.read32(off),
             PeriphTarget::Dma1F4 => self.dma1_f4.read32(off),
+            PeriphTarget::Dma1P2p => self.dma1_f4.read32(off),
             PeriphTarget::Dma2 => self.dma2.read32(off),
             PeriphTarget::Tim(i) => self.tim[i].read32(off, now, &mut self.nvic),
             PeriphTarget::Tim1 => self.tim1.read32(off, now, &mut self.nvic),
@@ -1168,6 +1177,7 @@ impl Stm32Peripherals {
             PeriphTarget::Dma1 => self.dma1.write32(off, val),
             PeriphTarget::Dma2F1 => self.dma2_f1.write32(off, val),
             PeriphTarget::Dma1F4 => self.dma1_f4.write32(off, val),
+            PeriphTarget::Dma1P2p => self.dma1_f4.write32(off, val),
             PeriphTarget::Dma2 => self.dma2.write32(off, val),
             PeriphTarget::Tim(i) => {
                 self.tim[i].write32(off, val, now, &mut self.nvic, events, cycle_offset);
