@@ -297,6 +297,11 @@ pub struct Dma2 {
     pub lisr: u32,
     pub hisr: u32,
     pub streams: [Dma2Stream; 8],
+    /// P2P 链接表（仅 is_dma1 有效；虚拟偏移 0xD0..0xEF）：
+    /// p2pmd[i] bits[3:0]=目标流号、bit4=EN。流 i TC 且 EN=1 且目标≠i → 自动启动目标流（单跳）
+    pub p2pmd: [u32; 8],
+    /// P2P 静默流：该流完成时不挂 HT/TC 中断（并兼作单跳级联守卫）
+    pub p2p_quiet: Option<usize>,
     pending_stream: Option<usize>,
 }
 
@@ -321,6 +326,8 @@ impl Dma2 {
             lisr: 0,
             hisr: 0,
             streams: [Dma2Stream::new(); 8],
+            p2pmd: [0; 8],
+            p2p_quiet: None,
             pending_stream: None,
         }
     }
@@ -360,6 +367,7 @@ impl Dma2 {
                     _ => 0,
                 }
             }
+            0xD0..=0xEF if self.is_dma1 => self.p2pmd[((off - 0xD0) / 4) as usize],
             _ => 0,
         }
     }
@@ -407,12 +415,33 @@ impl Dma2 {
                     _ => {}
                 }
             }
+            0xD0..=0xEF if self.is_dma1 => {
+                let i = ((off - 0xD0) / 4) as usize;
+                self.p2pmd[i] = val;
+            }
             _ => {}
         }
     }
 
     pub fn take_pending_stream(&mut self) -> Option<usize> {
         self.pending_stream.take()
+    }
+
+    /// 流 st 的 P2P 链接目标（EN=1 且 t≠st 且 t<8 时返回 Some(t)）
+    pub fn p2p_link(&self, st: usize) -> Option<usize> {
+        if st >= 8 {
+            return None;
+        }
+        let v = self.p2pmd[st];
+        if (v & (1 << 4)) == 0 {
+            return None;
+        }
+        let t = (v & 0x0F) as usize;
+        if t != st && t < 8 {
+            Some(t)
+        } else {
+            None
+        }
     }
 
     pub fn find_matching_stream(&self, req: DmaRequest) -> Option<usize> {
@@ -560,8 +589,10 @@ impl Dma2 {
         if dbm {
             self.streams[st].cr ^= 1 << 19;
         }
-        // TCIE (bit 4) | HTIE (bit 3)
-        if (self.streams[st].cr & ((1 << 4) | (1 << 3))) != 0 {
+        // TCIE (bit 4) | HTIE (bit 3)；P2P 静默流不挂中断
+        let quiet = self.p2p_quiet == Some(st);
+        self.p2p_quiet = None;
+        if !quiet && (self.streams[st].cr & ((1 << 4) | (1 << 3))) != 0 {
             nvic.pend(self.irq_for_stream(st));
         }
     }

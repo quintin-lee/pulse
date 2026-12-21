@@ -2366,8 +2366,58 @@ fn eth_phy_full_registers() {
     assert_eq!(mdio_read(&mut f4, 5), 0x0330); // ANLPAR
     assert_eq!(mdio_read(&mut f4, 6), 0x0001); // ANER
     assert_eq!(mdio_read(&mut f4, 7), 0x0000); // MISC 保留 0
-    // MDIO 写回读：MB=1 即触发执行——写数据到 MACMIIDR 后单次 write+MB
+                                               // MDIO 写回读：MB=1 即触发执行——写数据到 MACMIIDR 后单次 write+MB
     f4.bus_write32(ETH + 0x14, 0xBEEF);
     f4.bus_write32(ETH + 0x10, (7 << 6) | (1 << 1) | 1); // reg7|write|MB
     assert_eq!(mdio_read(&mut f4, 7), 0xBEEF);
+}
+
+#[test]
+fn dma1_p2p_stream_chaining() {
+    let mut f4 = stm32f4();
+    const DMA1: u32 = 0x4002_6000;
+    const SRC: u32 = 0x2000_0000;
+    const SCRATCH: u32 = 0x2000_2000;
+    const DST: u32 = 0x2000_1000;
+    f4.bus_write32(SRC, 0xDEAD_BEEF);
+    f4.bus_write32(SRC + 4, 0x1234_5678);
+
+    // 目标流 1：预配置（EN=0，M2M + MINC，2 字）
+    f4.bus_write32(DMA1 + 0x2C, 2); // stream1 NDTR
+    f4.bus_write32(DMA1 + 0x30, SRC); // stream1 PAR
+    f4.bus_write32(DMA1 + 0x34, DST); // stream1 M0AR
+                                      // stream1 CCR：M2M|PINC|MINC|PSIZE=word|MSIZE=word，EN=0
+    f4.bus_write32(
+        DMA1 + 0x28,
+        (2 << 6) | (1 << 9) | (1 << 10) | (2 << 11) | (2 << 13),
+    );
+
+    // P2P 链接：stream0 TC → 自动启动 stream1（EN=bit4，目标=bits[3:0]）
+    f4.bus_write32(DMA1 + 0xD0, 1 | (1 << 4));
+
+    // 源流 0：M2M 2 字到 SCRATCH（非 DST——DST 数据只能来自 P2P 链），EN 0→1 触发执行
+    f4.bus_write32(DMA1 + 0x14, 2); // stream0 NDTR
+    f4.bus_write32(DMA1 + 0x18, SRC); // stream0 PAR
+    f4.bus_write32(DMA1 + 0x1C, SCRATCH); // stream0 M0AR
+                                          // CCR：M2M|PINC|MINC|PSIZE=word|MSIZE=word|EN → 同步执行（after_mmio_write）
+    f4.bus_write32(
+        DMA1 + 0x10,
+        (2 << 6) | (1 << 9) | (1 << 10) | (2 << 11) | (2 << 13) | 1,
+    );
+
+    // 源流落地 SCRATCH
+    assert_eq!(f4.bus_read32(SCRATCH), 0xDEAD_BEEF);
+    // 目标流搬运完成（只有 P2P 链才可能）
+    assert_eq!(f4.bus_read32(DST), 0xDEAD_BEEF);
+    assert_eq!(f4.bus_read32(DST + 4), 0x1234_5678);
+    // 目标流 1 无 HT/TC 中断挂起（dma1 stream1 → IRQ12）
+    assert!(!f4.periph.nvic.is_pending(12));
+    // 源流 0 TCIF 已置位（lisr bit5，st<4）
+    assert_ne!(f4.periph.dma1_f4.lisr & 0x20, 0);
+
+    // F401：P2P 偏移 unmapped（无 CAP_P2P）
+    let mut f401 = ArmCmMcu::with_profile(&crate::profiles::PROFILE_STM32F401CCU6);
+    assert_eq!(f401.bus_read32(DMA1 + 0xD0), 0);
+    f401.bus_write32(DMA1 + 0xD0, 0x11);
+    assert_eq!(f401.bus_read32(DMA1 + 0xD0), 0);
 }

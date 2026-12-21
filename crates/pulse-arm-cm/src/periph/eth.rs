@@ -65,7 +65,7 @@ impl EthMac {
         regs[4] = 0x01E1; // PHY_ANAR：100FD/100HD/10FD/10HD + 自协商选择
         regs[5] = 0x0330; // PHY_ANLPAR：虚拟远端能力（同型 88E1112）
         regs[6] = 0x0001; // PHY_ANER：自协商完成
-        // reg 7..=31 保留 0
+                          // reg 7..=31 保留 0
         regs
     }
 
