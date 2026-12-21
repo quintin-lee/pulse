@@ -2261,3 +2261,37 @@ fn f4_model_gating_unmapped_peripherals() {
     assert_eq!(f4.bus_read32(0x5006_0804) & 1, 1); // DRDY
     assert_eq!(f4.bus_read32(0xA000_0000), 0x0000_30DB); // FSMC BCR1 复位值
 }
+
+#[test]
+fn f4_tim15_16_17_up_cc_irqs() {
+    let mut f4 = stm32f4();
+    const TIM15: u32 = 0x4000_6C00;
+    const TIM16: u32 = 0x4000_6D00;
+    const TIM17: u32 = 0x4000_6E00;
+
+    // TIM15：寄存器写读回 + UP 中断（IRQ73）
+    f4.bus_write32(TIM15 + 0x2C, 99); // ARR
+    f4.bus_write32(TIM15 + 0x18, (1 << 0) | (1 << 3)); // CCMR1: OC1PE 等
+    f4.bus_write32(TIM15 + 0x34, 0x0001); // CCR1 写读回
+    assert_eq!(f4.bus_read32(TIM15 + 0x34) & 0xFFFF, 1);
+    f4.bus_write32(TIM15 + 0x0C, 0x0001); // DIER: UIE
+    f4.bus_write32(TIM15, (1 << 0)); // CR1 CEN
+    f4.periph.sync_all(10_000_000); // 推进时间 → UP
+    assert!(f4.periph.nvic.is_pending(73)); // TIM15 UP
+
+    // TIM16/TIM17 UP → IRQ74/75
+    f4.bus_write32(TIM16 + 0x0C, 0x0001); // DIER UIE
+    f4.bus_write32(TIM16, (1 << 0)); // CEN
+    f4.bus_write32(TIM17 + 0x0C, 0x0001);
+    f4.bus_write32(TIM17, (1 << 0));
+    f4.periph.sync_all(20_000_000);
+    assert!(f4.periph.nvic.is_pending(74));
+    assert!(f4.periph.nvic.is_pending(75));
+
+    // F401 上同址可用（CAP_TIM15_17 全 F4）
+    let mut f401 = ArmCmMcu::with_profile(&crate::profiles::PROFILE_STM32F401CCU6);
+    f401.bus_write32(TIM15 + 0x0C, 0x0001); // DIER UIE
+    f401.bus_write32(TIM15, (1 << 0)); // CEN
+    f401.periph.sync_all(10_000_000);
+    assert!(f401.periph.nvic.is_pending(73));
+}
