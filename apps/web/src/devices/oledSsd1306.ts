@@ -71,6 +71,22 @@ export class OledSsd1306Device implements VirtualDevice {
     this.inverted = false;
   }
 
+  public clearDirect(): void {
+    this.gddram.fill(0);
+    this.displayOn = true;
+  }
+
+  public writePageBytesDirect(page: number, col: number, bytes: readonly number[]): void {
+    const p = Math.max(0, Math.min(7, Math.trunc(page)));
+    const startCol = Math.max(0, Math.trunc(col));
+    for (let i = 0; i < bytes.length; i++) {
+      const c = startCol + i;
+      if (c >= 128) break;
+      this.gddram[p * 128 + c] = bytes[i] & 0xff;
+    }
+    this.displayOn = true;
+  }
+
   private handleByte(byte: number): void {
     // 兼容简单控制帧头：0x00=命令流, 0x40=显存数据流
     if (this.expectControl && (byte === 0x00 || byte === 0x40)) {

@@ -34,6 +34,19 @@ export class LedArrayDevice implements VirtualDevice {
     this.brightness.fill(0);
   }
 
+  public setMaskDirect(mask: number): void {
+    const m = Math.trunc(mask) & 0xff;
+    for (let i = 0; i < 8; i++) {
+      this.brightness[i] = ((m >> i) & 1) === 1 ? 1 : 0;
+    }
+  }
+
+  public setBitDirect(index: number, on: boolean): void {
+    const i = Math.trunc(index);
+    if (i < 0 || i >= 8) return;
+    this.brightness[i] = on ? 1 : 0;
+  }
+
   public getSnapshot(): { brightness: Float32Array; color: string; port: number } {
     return { brightness: this.brightness, color: this.cfg.color, port: this.cfg.port };
   }

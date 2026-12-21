@@ -59,6 +59,8 @@ export interface BlocksWorkspacePanelProps {
   breakpoints: ReadonlySet<number>;
   lineToAddr?: ReadonlyMap<number, number>;
   compiledVarAddrs: ReadonlyMap<string, number>;
+  externalVars?: ReadonlyArray<{ name: string; val: number }>;
+  runnerRunning?: boolean;
   wideMode: boolean;
   onToggleWideMode: () => void;
   onSyncBreakpoint?: (addr: number, enabled: boolean) => void;
@@ -95,6 +97,8 @@ export default function BlocksWorkspacePanel({
   breakpoints,
   lineToAddr,
   compiledVarAddrs,
+  externalVars,
+  runnerRunning = false,
   wideMode,
   onToggleWideMode,
   onSyncBreakpoint,
@@ -207,6 +211,14 @@ export default function BlocksWorkspacePanel({
   }, [generated.blockIdToLine, lineToAddr]);
 
   const liveVars = useMemo(() => {
+    if (externalVars && externalVars.length > 0) {
+      return externalVars.map((v) => ({
+        name: v.name,
+        addr: -1,
+        val: v.val,
+        u16: v.val & 0xffff,
+      }));
+    }
     if (compiledVarAddrs.size === 0 || !lastSnapshot || lastSnapshot.iram.length < 0x62) {
       return [];
     }
@@ -221,7 +233,7 @@ export default function BlocksWorkspacePanel({
       }
     }
     return items.sort((a, b) => a.addr - b.addr);
-  }, [compiledVarAddrs, lastSnapshot]);
+  }, [externalVars, compiledVarAddrs, lastSnapshot]);
 
   const prevVarsRef = useRef<Map<string, number>>(new Map());
   const changedVars = useMemo(
@@ -425,7 +437,9 @@ export default function BlocksWorkspacePanel({
       ? "编译并运行"
       : ctx.arch === "mcs51"
         ? "直接运行 (8051)"
-        : "导出 C 源码";
+        : runnerRunning
+          ? "停止直跑"
+          : "浏览器直跑 (32位)";
 
   const activeCategoryItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -533,7 +547,7 @@ export default function BlocksWorkspacePanel({
       <div className="blocks-toolbar">
         <button
           type="button"
-          className="btn btn-primary"
+          className={`btn ${runnerRunning ? "btn-danger" : "btn-primary"}`}
           style={{ padding: "4px 10px", fontSize: 12 }}
           disabled={compiling}
           onClick={() => void onRunProgram(program, generated, ctx)}
@@ -542,13 +556,13 @@ export default function BlocksWorkspacePanel({
               ? "生成 C 代码并调用本地编译器运行（缺失 sdcc 时自动回退内置 8051 编译器）"
               : ctx.arch === "mcs51"
                 ? "使用内置零依赖 8051 编译器直译为 Intel HEX 并在 WASM 中直接运行"
-                : "当前架构为 32 位，Web 端将生成 C 代码至“源码”页"
+                : "在浏览器中直接运行 32 位积木驱动 TFT/OLED/WS2812/ADC（同步生成 C 代码）"
           }
         >
           {runBtnLabel}
         </button>
 
-        {onToggleSlowTrace && ctx.arch === "mcs51" && (
+        {onToggleSlowTrace && (
           <>
             <button
               type="button"

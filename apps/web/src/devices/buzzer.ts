@@ -37,6 +37,7 @@ export class BuzzerDevice implements VirtualDevice {
   private oscillator: OscillatorNode | null = null;
   private gainNode: GainNode | null = null;
   private activeTone = false;
+  private beepTimer: number | null = null;
 
   // PWM 采样（绝对机器周期时间戳，支持跨帧周期测量）
   private hasRising = false;
@@ -240,9 +241,25 @@ export class BuzzerDevice implements VirtualDevice {
   }
 
   private stopTone() {
+    if (this.beepTimer !== null) {
+      window.clearTimeout(this.beepTimer);
+      this.beepTimer = null;
+    }
     this.activeTone = false;
     if (!this.oscillator || !this.gainNode || !this.audioCtx) return;
     this.gainNode.gain.setValueAtTime(0, this.audioCtx.currentTime);
+  }
+
+  /** 直接发声指定频率与时长（供浏览器直跑积木引擎使用） */
+  public beepDirect(freqHz: number, durationMs: number): void {
+    if (this.muted || freqHz <= 0) return;
+    const clamped = Math.min(this.cfg.maxFreq, Math.max(50, freqHz));
+    this.startTone(clamped, 0.25);
+    if (this.beepTimer !== null) window.clearTimeout(this.beepTimer);
+    this.beepTimer = window.setTimeout(() => {
+      this.beepTimer = null;
+      this.stopTone();
+    }, Math.max(20, Math.min(5000, Math.round(durationMs))));
   }
 
   public render(ctx: CanvasRenderingContext2D) {

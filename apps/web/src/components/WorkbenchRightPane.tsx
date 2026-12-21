@@ -45,6 +45,8 @@ interface Props {
   activeBlockId: string | null;
   blockLineToAddr?: ReadonlyMap<number, number>;
   compiledVarAddrs: ReadonlyMap<string, number>;
+  externalVars?: ReadonlyArray<{ name: string; val: number }>;
+  runnerRunning?: boolean;
   blocksWideMode: boolean;
   onToggleBlocksWideMode: () => void;
   onBlockProgramChange: (next: BlockProgram) => void;
@@ -104,6 +106,8 @@ export default function WorkbenchRightPane({
   activeBlockId,
   blockLineToAddr,
   compiledVarAddrs,
+  externalVars,
+  runnerRunning = false,
   blocksWideMode,
   onToggleBlocksWideMode,
   onBlockProgramChange,
@@ -257,6 +261,8 @@ export default function WorkbenchRightPane({
               breakpoints={breakpoints}
               lineToAddr={blockLineToAddr}
               compiledVarAddrs={compiledVarAddrs}
+              externalVars={externalVars}
+              runnerRunning={runnerRunning}
               wideMode={blocksWideMode}
               onToggleWideMode={onToggleBlocksWideMode}
               onSyncBreakpoint={onSyncBreakpoint}

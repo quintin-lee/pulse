@@ -4,6 +4,8 @@ import { isTauriEnv, type SimulatorBackend } from "./backend/index";
 import { extractBoardBlockContext, type BoardBlockContext } from "./blocks/boardContext";
 import { BLOCK_TEMPLATES } from "./blocks/templates";
 import { resolveTraceDeviceId } from "./blocks/traceUtils";
+import { WebBlockRunner, createBoardRunnerHost } from "./blocks/webRunner";
+import { programUsesBuzzer } from "./blocks/friendlyMessages";
 import { validateBlockProgram } from "./blocks/treeOps";
 import type { BlockProgram, GeneratedCResult } from "./blocks/types";
 import { getDeviceDescriptor, getDeviceSize } from "./board/deviceRegistry";
@@ -46,6 +48,20 @@ export default function App() {
   const [slowTrace, setSlowTrace] = useState(false);
   const [slowTraceMs, setSlowTraceMs] = useState(450);
   const slowTraceBusyRef = useRef(false);
+  const webRunnerRef = useRef<WebBlockRunner | null>(null);
+  const [runnerRunning, setRunnerRunning] = useState(false);
+  const [runnerActiveBlockId, setRunnerActiveBlockId] = useState<string | null>(null);
+  const [runnerVars, setRunnerVars] = useState<ReadonlyArray<{ name: string; val: number }>>([]);
+
+  const stopWebRunner = useCallback(() => {
+    if (webRunnerRef.current) {
+      webRunnerRef.current.stop();
+      webRunnerRef.current = null;
+    }
+    setRunnerRunning(false);
+    setRunnerActiveBlockId(null);
+    setRunnerVars([]);
+  }, []);
   const [BoardBuilderComp, setBoardBuilderComp] = useState<ComponentType<BoardBuilderModalProps> | null>(null);
   const [status, setStatus] = useState("初始化…");
   const [running, setRunning] = useState(false);
@@ -239,13 +255,16 @@ export default function App() {
   useEffect(() => {
     setHighlightedDeviceId(null);
     setSlowTrace(false);
-  }, [activeBoardConfig]);
+    stopWebRunner();
+  }, [activeBoardConfig, stopWebRunner]);
+
+  useEffect(() => () => stopWebRunner(), [stopWebRunner]);
 
   useEffect(() => {
     if (running || layout.rightTab !== "blocks" || lastSnapshot?.status === 1) {
-      if (slowTrace) setSlowTrace(false);
+      if (slowTrace && !runnerRunning) setSlowTrace(false);
     }
-  }, [running, layout.rightTab, lastSnapshot?.status, slowTrace]);
+  }, [running, layout.rightTab, lastSnapshot?.status, slowTrace, runnerRunning]);
 
   useEffect(() => {
     if (!slowTrace || running || !dbg.cdbLoaded || !backend) return;
@@ -320,7 +339,7 @@ export default function App() {
 
   const projectInputRef = useRef<HTMLInputElement>(null);
 
-  const activeBlockId = useMemo(() => {
+  const cdbActiveBlockId = useMemo(() => {
     if (running || !dbg.cdbLoaded || !lastSnapshot) return null;
     const pc = lastSnapshot.pc;
     let loc = dbg.addrToLoc.get(pc);
@@ -341,6 +360,8 @@ export default function App() {
     if (!loc) return null;
     return lastBlockLineMap.get(loc.line) ?? null;
   }, [running, dbg.cdbLoaded, dbg.addrToLoc, lastSnapshot, lastBlockLineMap]);
+
+  const activeBlockId = runnerActiveBlockId ?? cdbActiveBlockId;
 
   const traceDeviceId = useMemo(
     () =>
@@ -374,6 +395,43 @@ export default function App() {
     });
   }, [highlightedDeviceId, traceDeviceId, activeBoardConfig, boardRev]);
 
+  const startWebRunner32 = (
+    prog: BlockProgram,
+    generated: GeneratedCResult,
+    slowMs = 0,
+  ) => {
+    const board = boardRef.current;
+    if (!board || !activeBoardConfig) {
+      pushToast("error", "当前板卡尚未就绪，无法启动浏览器直跑");
+      return false;
+    }
+    stopWebRunner();
+    handlePause();
+    dbg.setCFile(generated.fileName);
+    dbg.setCSource(generated.code);
+    dbg.setSourceFiles([{ name: generated.fileName, text: generated.code }]);
+    const host = createBoardRunnerHost(board, activeBoardConfig, (text) => {
+      pushToast("info", `串口输出: ${text.trim()}`);
+    });
+    const runner = new WebBlockRunner(prog, host, (st) => {
+      setRunnerRunning(st.running);
+      setRunnerActiveBlockId(st.activeBlockId);
+      setRunnerVars(st.vars);
+    });
+    webRunnerRef.current = runner;
+    runner.start(slowMs > 0 ? { slowMs } : undefined);
+    if (programUsesBuzzer(prog) && board.hasMutedBuzzer()) {
+      pushToast("warning", "程序包含声音，但蜂鸣器当前静音哦", {
+        label: "开启声音",
+        onClick: () => {
+          boardRef.current?.unmuteAllBuzzers();
+          pushToast("success", "已开启蜂鸣器声音");
+        },
+      });
+    }
+    return true;
+  };
+
   const handleRunBlocksProgram = async (
     prog: BlockProgram,
     generated: GeneratedCResult,
@@ -381,6 +439,21 @@ export default function App() {
   ) => {
     setSlowTrace(false);
     setLastBlockLineMap(generated.lineToBlockId);
+    if (!desktopMode && ctx.arch !== "mcs51") {
+      if (runnerRunning) {
+        stopWebRunner();
+        setStatus("已停止 32 位积木直跑");
+        pushToast("info", "已停止 32 位积木直跑");
+        return;
+      }
+      if (startWebRunner32(prog, generated, 0)) {
+        const msg = `已在浏览器直接运行 ${ctx.arch === "arm-cm" ? "STM32" : "ESP32-C3"} 积木（同步生成 C 代码至“源码”页）`;
+        setStatus(msg);
+        pushToast("success", msg);
+      }
+      return;
+    }
+    stopWebRunner();
     await fw.handleRunBlocksProgram(prog, generated, ctx);
   };
 
@@ -391,10 +464,19 @@ export default function App() {
   ) => {
     if (slowTrace) {
       setSlowTrace(false);
+      stopWebRunner();
       pushToast("info", "已停止慢动作追踪");
       return;
     }
     setLastBlockLineMap(generated.lineToBlockId);
+    if (!desktopMode && ctx.arch !== "mcs51") {
+      if (startWebRunner32(prog, generated, slowTraceMs)) {
+        setSlowTrace(true);
+        pushToast("info", "已开启 32 位慢动作追踪：积木、变量与外设同步高亮");
+      }
+      return;
+    }
+    stopWebRunner();
     handlePause();
     const ok = await fw.handleRunBlocksProgram(prog, generated, ctx, { startPaused: true });
     if (ok) {
@@ -1058,6 +1140,8 @@ export default function App() {
           activeBlockId={activeBlockId}
           blockLineToAddr={dbg.lineToAddrMap.get("blocks_main.c")}
           compiledVarAddrs={compiledVarAddrs}
+          externalVars={runnerVars}
+          runnerRunning={runnerRunning}
           blocksWideMode={layout.blocksWideMode}
           onToggleBlocksWideMode={layout.toggleBlocksWideMode}
           onBlockProgramChange={setBlockProgram}

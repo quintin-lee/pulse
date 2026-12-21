@@ -36,6 +36,12 @@ export class RgbLedDevice implements VirtualDevice {
     this.duty.fill(0);
   }
 
+  public setRgbDirect(r: boolean, g: boolean, b: boolean): void {
+    this.duty[0] = r ? 1 : 0;
+    this.duty[1] = g ? 1 : 0;
+    this.duty[2] = b ? 1 : 0;
+  }
+
   public getSnapshot(): { duty: Float32Array; commonAnode: boolean } {
     return { duty: this.duty, commonAnode: this.cfg.commonAnode };
   }

@@ -105,6 +105,37 @@ export class TftLcdDevice implements VirtualDevice {
     return this.frameVersion;
   }
 
+  /** 返回当前触摸状态（供浏览器直跑引擎读取 CST816S 触控） */
+  getTouchState(): { pressed: boolean; x: number; y: number } {
+    return {
+      pressed: this.touchPoint !== null,
+      x: this.touchPoint?.px ?? 0,
+      y: this.touchPoint?.py ?? 0,
+    };
+  }
+
+  /** 直接向离屏缓冲填充 RGB565 矩形（供浏览器 32 位积木直跑引擎使用） */
+  fillRectDirect(x: number, y: number, w: number, h: number, rgb565: number): void {
+    const x0 = Math.max(0, Math.min(this.pixelWidth, Math.trunc(x)));
+    const y0 = Math.max(0, Math.min(this.pixelHeight, Math.trunc(y)));
+    const x1 = Math.max(x0, Math.min(this.pixelWidth, Math.trunc(x + w)));
+    const y1 = Math.max(y0, Math.min(this.pixelHeight, Math.trunc(y + h)));
+    const rw = x1 - x0;
+    const rh = y1 - y0;
+    if (rw <= 0 || rh <= 0) return;
+    const r = ((rgb565 >> 11) & 0x1f) * 255 / 31;
+    const g = ((rgb565 >> 5) & 0x3f) * 255 / 63;
+    const b = (rgb565 & 0x1f) * 255 / 31;
+    const rgba = new Uint8ClampedArray(rw * rh * 4);
+    for (let i = 0; i < rw * rh; i++) {
+      rgba[i * 4] = Math.round(r);
+      rgba[i * 4 + 1] = Math.round(g);
+      rgba[i * 4 + 2] = Math.round(b);
+      rgba[i * 4 + 3] = 255;
+    }
+    this.applyDirtyRect({ x: x0, y: y0, width: rw, height: rh }, rgba);
+  }
+
   /** 读取离屏画布指定像素的 RGB888 与 RGB565 值 */
   samplePixel(px: number, py: number): { r: number; g: number; b: number; rgb565: number } | null {
     if (!this.offCtx || !this.hasFrame) return null;

@@ -40,6 +40,25 @@ export class Ws2812StripDevice implements VirtualDevice {
     this.pixels = Array.from({ length: this.count }, () => [16, 24, 38]);
   }
 
+  public setAllDirect(r: number, g: number, b: number): void {
+    const cr = Math.max(0, Math.min(255, Math.round(r)));
+    const cg = Math.max(0, Math.min(255, Math.round(g)));
+    const cb = Math.max(0, Math.min(255, Math.round(b)));
+    for (let i = 0; i < this.count; i++) {
+      this.pixels[i] = [cr, cg, cb];
+    }
+  }
+
+  public setPixelDirect(index: number, r: number, g: number, b: number): void {
+    const i = Math.trunc(index);
+    if (i < 0 || i >= this.count) return;
+    this.pixels[i] = [
+      Math.max(0, Math.min(255, Math.round(r))),
+      Math.max(0, Math.min(255, Math.round(g))),
+      Math.max(0, Math.min(255, Math.round(b))),
+    ];
+  }
+
   public update(
     events: readonly SimEvent[],
     _prevPins: Uint8Array,
