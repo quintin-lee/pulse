@@ -27,7 +27,7 @@ pub use crc_rng::{CrcUnit, RngUnit};
 pub use dac::Dac;
 pub use dbg_sys::{read_sys_rom8, DbgMcu};
 pub use dcmi::Dcmi;
-pub use dma::{Dma1, Dma2, Dma2Stream, DmaChannel};
+pub use dma::{Dma1, Dma2, Dma2Stream, DmaChannel, DmaRequest};
 pub use eth::EthMac;
 pub use exti::Exti;
 pub use gpio::GpioBank;
@@ -113,6 +113,7 @@ pub struct Stm32Peripherals {
     pub dma2_f1: Dma1,
     pub dma1_f4: Dma2,
     pub dma2: Dma2,
+    pub pending_dma_requests: Vec<DmaRequest>,
     pub tft: Option<SpiTftBinding>,
 }
 
@@ -282,6 +283,7 @@ impl Stm32Peripherals {
             dma2_f1: Dma1::new_f1_dma2(),
             dma1_f4: Dma2::new_dma1(),
             dma2: Dma2::new(),
+            pending_dma_requests: Vec::new(),
             tft: None,
         }
     }
@@ -350,6 +352,7 @@ impl Stm32Peripherals {
         self.dma2_f1.reset();
         self.dma1_f4.reset();
         self.dma2.reset();
+        self.pending_dma_requests.clear();
         if let Some(tft) = &mut self.tft {
             tft.display.reset();
         }
@@ -956,9 +959,27 @@ impl Stm32Peripherals {
                 self.i2c3
                     .write32_with_irq(off, val, &mut self.nvic, events, cycle_offset)
             }
-            PeriphTarget::Adc(0) => self.adc1.write32(off, val, &mut self.nvic),
-            PeriphTarget::Adc(1) => self.adc2.write32(off, val, &mut self.nvic),
-            PeriphTarget::Adc(_) => self.adc3.write32(off, val, &mut self.nvic),
+            PeriphTarget::Adc(0) => {
+                let prev_adon = (self.adc1.cr2 & 1) != 0;
+                self.adc1.write32(off, val, &mut self.nvic);
+                if self.adc_dma_triggered(0, off, val, prev_adon) {
+                    self.push_dma_request(DmaRequest::Adc(0));
+                }
+            }
+            PeriphTarget::Adc(1) => {
+                let prev_adon = (self.adc2.cr2 & 1) != 0;
+                self.adc2.write32(off, val, &mut self.nvic);
+                if self.adc_dma_triggered(1, off, val, prev_adon) {
+                    self.push_dma_request(DmaRequest::Adc(1));
+                }
+            }
+            PeriphTarget::Adc(_) => {
+                let prev_adon = (self.adc3.cr2 & 1) != 0;
+                self.adc3.write32(off, val, &mut self.nvic);
+                if self.adc_dma_triggered(2, off, val, prev_adon) {
+                    self.push_dma_request(DmaRequest::Adc(2));
+                }
+            }
             PeriphTarget::AdcCommon => self.adc_common.write32(off, val),
             PeriphTarget::Dac => {
                 if self.dac.write32(off, val) {
@@ -1348,6 +1369,55 @@ impl Stm32Peripherals {
             for t in &mut self.tim_ext {
                 t.set_bus_div(apb2_tim_div, now, &mut self.nvic);
             }
+        }
+    }
+
+    pub fn push_dma_request(&mut self, req: DmaRequest) {
+        if self.pending_dma_requests.len() < 256 {
+            self.pending_dma_requests.push(req);
+        }
+    }
+
+    pub fn take_dma_requests(&mut self) -> Vec<DmaRequest> {
+        std::mem::take(&mut self.pending_dma_requests)
+    }
+
+    fn adc_dma_triggered(&self, idx: usize, off: u32, val: u32, prev_adon: bool) -> bool {
+        if off != 0x08 {
+            return false;
+        }
+        let adc = self.adc_ref(idx);
+        match self.variant {
+            Stm32Variant::F4 => (val & 1) != 0 && (val & (1 << 30)) != 0 && (val & (1 << 8)) != 0,
+            Stm32Variant::F1 => {
+                (val & 1) != 0 && ((val & (1 << 22)) != 0 || prev_adon) && (val & (1 << 8)) != 0
+            }
+            Stm32Variant::F0 => (val & (1 << 2)) != 0 && (adc.sr & 1) != 0 && (adc.sqr1 & 1) != 0,
+        }
+    }
+
+    pub fn is_hw_paced_dma_target(&self, par: u32, dir_mem_to_periph: bool) -> bool {
+        let Some((target, _)) =
+            Self::decode_addr(self.variant, self.gpio.len(), self.has_fsmc, par)
+        else {
+            return false;
+        };
+        match target {
+            PeriphTarget::Usart(i) => !dir_mem_to_periph && self.usart[i].dmar_enabled(),
+            PeriphTarget::Adc(i) => {
+                if dir_mem_to_periph {
+                    return false;
+                }
+                if self.variant == Stm32Variant::F0 {
+                    (self.adc_ref(i).sqr1 & 1) != 0
+                } else {
+                    (self.adc_ref(i).cr2 & (1 << 8)) != 0
+                }
+            }
+            PeriphTarget::Dac => dir_mem_to_periph && (self.dac.cr & ((1 << 12) | (1 << 28))) != 0,
+            PeriphTarget::Dcmi => !dir_mem_to_periph && (self.dcmi.cr & 1) != 0,
+            PeriphTarget::Sdio => (self.sdio.dctrl & (1 << 3)) != 0,
+            _ => false,
         }
     }
 

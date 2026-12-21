@@ -39,6 +39,16 @@ impl Usart {
         *self = Self::new(self.channel, self.irq_num, self.variant);
     }
 
+    #[inline(always)]
+    pub fn dmar_enabled(&self) -> bool {
+        (self.cr3 & (1 << 6)) != 0
+    }
+
+    #[inline(always)]
+    pub fn dmat_enabled(&self) -> bool {
+        (self.cr3 & (1 << 7)) != 0
+    }
+
     pub fn inject_rx(&mut self, byte: u8, nvic: &mut Nvic) -> bool {
         if self.rx_fifo.len() >= 64 {
             return false;

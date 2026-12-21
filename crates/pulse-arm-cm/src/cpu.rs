@@ -774,16 +774,46 @@ impl ArmCmMcu {
             self.periph.update_timer_clock_divs(self.total_cycles);
         }
         while let Some(ch) = self.periph.dma1.take_pending_channel() {
-            self.execute_f1_dma_channel(ch, false);
+            let chan = self.periph.dma1.channels[ch];
+            let is_m2m = (chan.ccr & (1 << 14)) != 0;
+            let dir_m2p = (chan.ccr & (1 << 4)) != 0;
+            if !is_m2m && self.periph.is_hw_paced_dma_target(chan.cpar, dir_m2p) {
+                self.periph.dma1.channels[ch].hw_paced = true;
+            } else {
+                self.execute_f1_dma_channel(ch, false);
+            }
         }
         while let Some(ch) = self.periph.dma2_f1.take_pending_channel() {
-            self.execute_f1_dma_channel(ch, true);
+            let chan = self.periph.dma2_f1.channels[ch];
+            let is_m2m = (chan.ccr & (1 << 14)) != 0;
+            let dir_m2p = (chan.ccr & (1 << 4)) != 0;
+            if !is_m2m && self.periph.is_hw_paced_dma_target(chan.cpar, dir_m2p) {
+                self.periph.dma2_f1.channels[ch].hw_paced = true;
+            } else {
+                self.execute_f1_dma_channel(ch, true);
+            }
         }
         while let Some(st) = self.periph.dma1_f4.take_pending_stream() {
-            self.execute_dma_stream(st, true);
+            let s = self.periph.dma1_f4.streams[st];
+            let dir = (s.cr >> 6) & 0x03;
+            if dir != 2 && self.periph.is_hw_paced_dma_target(s.par, dir == 1) {
+                self.periph.dma1_f4.streams[st].hw_paced = true;
+            } else {
+                self.execute_dma_stream(st, true);
+            }
         }
         while let Some(st) = self.periph.dma2.take_pending_stream() {
-            self.execute_dma_stream(st, false);
+            let s = self.periph.dma2.streams[st];
+            let dir = (s.cr >> 6) & 0x03;
+            if dir != 2 && self.periph.is_hw_paced_dma_target(s.par, dir == 1) {
+                self.periph.dma2.streams[st].hw_paced = true;
+            } else {
+                self.execute_dma_stream(st, false);
+            }
+        }
+        let dma_reqs = self.periph.take_dma_requests();
+        for req in dma_reqs {
+            self.trigger_dma_request(req);
         }
         if self.periph.eth.take_tx_poll_pending() {
             self.process_eth_tx_ring();
@@ -901,6 +931,186 @@ impl ArmCmMcu {
             self.periph.eth.update_irq(&mut self.periph.nvic);
         }
         self.bypass_mpu = prev_bypass;
+    }
+
+    pub fn trigger_dma_request(&mut self, req: crate::periph::DmaRequest) -> bool {
+        if self.periph.variant == Stm32Variant::F4 {
+            if let Some(st) = self.periph.dma1_f4.find_matching_stream(req) {
+                self.step_dma_stream_once(st, true);
+                return true;
+            }
+            if let Some(st) = self.periph.dma2.find_matching_stream(req) {
+                self.step_dma_stream_once(st, false);
+                return true;
+            }
+            return false;
+        }
+        if let Some(ch) = self.periph.dma1.route_request(req) {
+            self.step_f1_dma_once(ch, false);
+            return true;
+        }
+        if self.periph.variant == Stm32Variant::F1 && self.periph.has_fsmc {
+            if let Some(ch) = self.periph.dma2_f1.route_request(req) {
+                self.step_f1_dma_once(ch, true);
+                return true;
+            }
+        }
+        false
+    }
+
+    fn step_f1_dma_once(&mut self, ch: usize, is_dma2: bool) {
+        let prev_bypass = self.bypass_mpu;
+        self.bypass_mpu = true;
+        let chan = if is_dma2 {
+            self.periph.dma2_f1.channels[ch]
+        } else {
+            self.periph.dma1.channels[ch]
+        };
+        let ccr = chan.ccr;
+        let mut cpar = chan.cur_par;
+        let mut cmar = chan.cur_mar;
+        let dir_mem_to_periph = (ccr & (1 << 4)) != 0;
+        let pinc = (ccr & (1 << 6)) != 0;
+        let minc = (ccr & (1 << 7)) != 0;
+        let psize = match (ccr >> 8) & 3 {
+            1 => 2u32,
+            2 => 4,
+            _ => 1,
+        };
+        let msize = match (ccr >> 10) & 3 {
+            1 => 2u32,
+            2 => 4,
+            _ => 1,
+        };
+        if dir_mem_to_periph {
+            let v = match msize {
+                4 => self.bus_read32(cmar),
+                2 => self.bus_read16(cmar) as u32,
+                _ => self.bus_read8(cmar) as u32,
+            };
+            match psize {
+                4 => self.bus_write32(cpar, v),
+                2 => self.bus_write16(cpar, v as u16),
+                _ => self.bus_write8(cpar, v as u8),
+            }
+        } else {
+            let v = match psize {
+                4 => self.bus_read32(cpar),
+                2 => self.bus_read16(cpar) as u32,
+                _ => self.bus_read8(cpar) as u32,
+            };
+            match msize {
+                4 => self.bus_write32(cmar, v),
+                2 => self.bus_write16(cmar, v as u16),
+                _ => self.bus_write8(cmar, v as u8),
+            }
+        }
+        if pinc {
+            cpar = cpar.wrapping_add(psize);
+        }
+        if minc {
+            cmar = cmar.wrapping_add(msize);
+        }
+        let dma = if is_dma2 {
+            &mut self.periph.dma2_f1
+        } else {
+            &mut self.periph.dma1
+        };
+        dma.channels[ch].cur_par = cpar;
+        dma.channels[ch].cur_mar = cmar;
+        dma.channels[ch].cndtr = dma.channels[ch].cndtr.saturating_sub(1);
+        let ndtr = dma.channels[ch].cndtr;
+        let init = dma.channels[ch].initial_ndtr;
+        if init >= 2 && ndtr == init / 2 {
+            dma.notify_half_transfer(ch, &mut self.periph.nvic);
+        }
+        if ndtr == 0 {
+            dma.notify_transfer_complete(ch, &mut self.periph.nvic);
+        }
+        self.bypass_mpu = prev_bypass;
+    }
+
+    fn step_dma_stream_once(&mut self, st: usize, is_dma1: bool) {
+        let prev_bypass = self.bypass_mpu;
+        self.bypass_mpu = true;
+        let stream = if is_dma1 {
+            self.periph.dma1_f4.streams[st]
+        } else {
+            self.periph.dma2.streams[st]
+        };
+        let cr = stream.cr;
+        let mut par = stream.cur_par;
+        let mut mar = stream.cur_mar;
+        let dir = (cr >> 6) & 0x03;
+        let pinc = (cr & (1 << 9)) != 0;
+        let minc = (cr & (1 << 10)) != 0;
+        let psize = match (cr >> 11) & 3 {
+            1 => 2u32,
+            2 => 4,
+            _ => 1,
+        };
+        let msize = match (cr >> 13) & 3 {
+            1 => 2u32,
+            2 => 4,
+            _ => 1,
+        };
+        if dir == 1 {
+            let v = match msize {
+                4 => self.bus_read32(mar),
+                2 => self.bus_read16(mar) as u32,
+                _ => self.bus_read8(mar) as u32,
+            };
+            match psize {
+                4 => self.bus_write32(par, v),
+                2 => self.bus_write16(par, v as u16),
+                _ => self.bus_write8(par, v as u8),
+            }
+        } else {
+            let v = match psize {
+                4 => self.bus_read32(par),
+                2 => self.bus_read16(par) as u32,
+                _ => self.bus_read8(par) as u32,
+            };
+            match msize {
+                4 => self.bus_write32(mar, v),
+                2 => self.bus_write16(mar, v as u16),
+                _ => self.bus_write8(mar, v as u8),
+            }
+        }
+        if pinc {
+            par = par.wrapping_add(psize);
+        }
+        if minc {
+            mar = mar.wrapping_add(msize);
+        }
+        let dma = if is_dma1 {
+            &mut self.periph.dma1_f4
+        } else {
+            &mut self.periph.dma2
+        };
+        dma.streams[st].cur_par = par;
+        dma.streams[st].cur_mar = mar;
+        dma.streams[st].ndtr = dma.streams[st].ndtr.saturating_sub(1);
+        let ndtr = dma.streams[st].ndtr;
+        let init = dma.streams[st].initial_ndtr;
+        if init >= 2 && ndtr == init / 2 {
+            dma.notify_half_transfer(st, &mut self.periph.nvic);
+        }
+        if ndtr == 0 {
+            dma.notify_transfer_complete(st, &mut self.periph.nvic);
+        }
+        self.bypass_mpu = prev_bypass;
+    }
+
+    pub fn usart_inject_rx(&mut self, idx: usize, byte: u8) -> bool {
+        if idx >= self.periph.usart.len() {
+            return false;
+        }
+        let ok = self.periph.usart[idx].inject_rx(byte, &mut self.periph.nvic);
+        if ok && self.periph.usart[idx].dmar_enabled() {
+            self.trigger_dma_request(crate::periph::DmaRequest::UsartRx(idx as u8));
+        }
+        ok
     }
 
     fn execute_f1_dma_channel(&mut self, ch: usize, is_dma2: bool) {
@@ -1533,7 +1743,7 @@ impl McuCore for ArmCmMcu {
     }
 
     fn uart_inject_rx(&mut self, byte: u8) -> bool {
-        self.periph.usart[0].inject_rx(byte, &mut self.periph.nvic)
+        self.usart_inject_rx(0, byte)
     }
 
     fn read_memory(&self, space: u8, addr: u32, len: u32) -> Vec<u8> {

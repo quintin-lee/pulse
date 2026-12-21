@@ -1219,3 +1219,92 @@ fn pwr_sleep_stop_and_standby_modes() {
     assert_eq!(f4.bus_read32(0x4002_4000), 0xCAFE_BABE);
     assert_eq!(f4.bus_read32(PWR_CSR) & 0x03, 0x03);
 }
+
+#[test]
+fn dma_hardware_request_pacing_htif_circ_and_f4_fifo() {
+    // F4 USART1 RX -> DMA2 Stream 2 CH4 (PAR=0x4001_1004)
+    let mut f4 = stm32f4();
+    const USART1_DR: u32 = 0x4001_1004;
+    const USART1_CR3: u32 = 0x4001_1014;
+    const DMA2_LISR: u32 = 0x4002_6400;
+    const DMA2_LIFCR: u32 = 0x4002_6408;
+    const ST2: u32 = 0x4002_6410 + 2 * 0x18;
+    let buf = 0x2000_0400u32;
+
+    // FCR reset value is 0x21 (FS=100 empty, FTH=01) and FS bits[5:3] are read-only
+    assert_eq!(f4.bus_read32(ST2 + 0x14), 0x21);
+    f4.bus_write32(ST2 + 0x14, 0x07); // DMDIS=1, FTH=11, try clearing FS
+    assert_eq!(f4.bus_read32(ST2 + 0x14), 0x27);
+
+    f4.bus_write32(USART1_CR3, 1 << 6); // DMAR=1
+    f4.bus_write32(ST2 + 0x04, 4); // NDTR=4
+    f4.bus_write32(ST2 + 0x08, USART1_DR);
+    f4.bus_write32(ST2 + 0x0C, buf);
+    // CHSEL=4 (4<<25) | MINC (1<<10) | CIRC (1<<8) | TCIE (1<<4) | HTIE (1<<3) | EN (1)
+    f4.bus_write32(
+        ST2,
+        (4 << 25) | (1 << 10) | (1 << 8) | (1 << 4) | (1 << 3) | 1,
+    );
+    // Hardware-paced: must NOT transfer on enable
+    assert_eq!(f4.bus_read32(ST2 + 0x04), 4);
+    assert_eq!(f4.bus_read32(DMA2_LISR), 0);
+
+    // Inject 2 bytes -> HTIF2 (bit 20) + IRQ 58
+    f4.usart_inject_rx(0, b'A');
+    f4.usart_inject_rx(0, b'B');
+    assert_eq!(f4.bus_read32(ST2 + 0x04), 2);
+    assert_ne!(f4.bus_read32(DMA2_LISR) & (1 << 20), 0);
+    assert!(f4.periph.nvic.is_pending(58));
+    f4.bus_write32(DMA2_LIFCR, 0x3F << 16);
+    f4.periph.nvic.clear_pend(58);
+
+    // Inject 2 more -> TCIF2 (bit 21), buffer="ABCD", CIRC reloads NDTR=4
+    f4.usart_inject_rx(0, b'C');
+    f4.usart_inject_rx(0, b'D');
+    assert_eq!(
+        [
+            f4.bus_read8(buf),
+            f4.bus_read8(buf + 1),
+            f4.bus_read8(buf + 2),
+            f4.bus_read8(buf + 3)
+        ],
+        *b"ABCD"
+    );
+    assert_ne!(f4.bus_read32(DMA2_LISR) & (1 << 21), 0);
+    assert!(f4.periph.nvic.is_pending(58));
+    assert_eq!(f4.bus_read32(ST2 + 0x04), 4);
+    assert_eq!(f4.bus_read32(ST2) & 1, 1);
+
+    // 5th byte wraps to start of buffer
+    f4.usart_inject_rx(0, b'E');
+    assert_eq!(f4.bus_read8(buf), b'E');
+
+    // F1 ADC1 -> DMA1 Channel 1 (CR2.DMA = bit 8)
+    let mut f1 = stm32f1();
+    const F1_ADC1: u32 = 0x4001_2400;
+    const F1_DMA1: u32 = 0x4002_0000;
+    let adc_buf = 0x2000_0500u32;
+    f1.periph.adc1.set_channel_mv(0, 1650);
+    f1.bus_write32(F1_ADC1 + 0x08, (1 << 8) | 1); // DMA | ADON
+    f1.bus_write32(F1_DMA1 + 0x08 + 0x08, F1_ADC1 + 0x4C); // CPAR1 = ADC1_DR
+    f1.bus_write32(F1_DMA1 + 0x08 + 0x0C, adc_buf); // CMAR1
+    f1.bus_write32(F1_DMA1 + 0x08 + 0x04, 2); // CNDTR1 = 2
+                                              // PSIZE=16 (1<<8) | MSIZE=16 (1<<10) | MINC (1<<7) | HTIE (1<<2) | TCIE (1<<1) | EN (1)
+    f1.bus_write32(
+        F1_DMA1 + 0x08,
+        (1 << 8) | (1 << 10) | (1 << 7) | (1 << 2) | (1 << 1) | 1,
+    );
+    assert_eq!(f1.bus_read32(F1_DMA1 + 0x08 + 0x04), 2);
+    // 1st conversion -> HTIF1 (bit 2) + IRQ 11
+    f1.bus_write32(F1_ADC1 + 0x08, (1 << 22) | (1 << 8) | 1);
+    assert_eq!(f1.bus_read32(F1_DMA1 + 0x08 + 0x04), 1);
+    assert_ne!(f1.bus_read32(F1_DMA1) & (1 << 2), 0);
+    assert!(f1.periph.nvic.is_pending(11));
+    // 2nd conversion -> TCIF1 (bit 1), both samples stored
+    f1.periph.adc1.set_channel_mv(0, 3300);
+    f1.bus_write32(F1_ADC1 + 0x08, (1 << 22) | (1 << 8) | 1);
+    assert_eq!(f1.bus_read32(F1_DMA1 + 0x08 + 0x04), 0);
+    assert_ne!(f1.bus_read32(F1_DMA1) & (1 << 1), 0);
+    assert!(f1.bus_read16(adc_buf) > 2000 && f1.bus_read16(adc_buf) < 2100);
+    assert_eq!(f1.bus_read16(adc_buf + 2), 4095);
+}

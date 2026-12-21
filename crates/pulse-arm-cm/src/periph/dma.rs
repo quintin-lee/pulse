@@ -1,5 +1,21 @@
 use super::{Nvic, Stm32Variant};
 
+/// 外设 DMA 硬件请求源标识
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DmaRequest {
+    UsartRx(u8),
+    UsartTx(u8),
+    SpiRx(u8),
+    SpiTx(u8),
+    I2cRx(u8),
+    I2cTx(u8),
+    Adc(u8),
+    Dac(u8),
+    TimUp(u8),
+    Sdio,
+    Dcmi,
+}
+
 /// DMA1 单通道状态
 #[derive(Debug, Clone, Copy, Default)]
 pub struct DmaChannel {
@@ -7,6 +23,10 @@ pub struct DmaChannel {
     pub cndtr: u32,
     pub cpar: u32,
     pub cmar: u32,
+    pub initial_ndtr: u32,
+    pub cur_par: u32,
+    pub cur_mar: u32,
+    pub hw_paced: bool,
 }
 
 /// DMA1 控制器 (0x4002_0000..=0x4002_00FF，F0 为 5 通道 / F1 为 7 通道)
@@ -98,7 +118,13 @@ impl Dma1 {
                         let prev_ccr = self.channels[ch].ccr;
                         self.channels[ch].ccr = val;
                         if (prev_ccr & 1) == 0 && (val & 1) != 0 && self.channels[ch].cndtr > 0 {
+                            self.channels[ch].initial_ndtr = self.channels[ch].cndtr;
+                            self.channels[ch].cur_par = self.channels[ch].cpar;
+                            self.channels[ch].cur_mar = self.channels[ch].cmar;
+                            self.channels[ch].hw_paced = false;
                             self.pending_channel = Some(ch);
+                        } else if (val & 1) == 0 {
+                            self.channels[ch].hw_paced = false;
                         }
                     }
                     0x04 => self.channels[ch].cndtr = val & 0xFFFF,
@@ -115,36 +141,119 @@ impl Dma1 {
         self.pending_channel.take()
     }
 
+    pub fn route_request(&self, req: DmaRequest) -> Option<usize> {
+        let ch = if self.is_dma2 {
+            match req {
+                DmaRequest::SpiRx(2) => 0,
+                DmaRequest::SpiTx(2) | DmaRequest::TimUp(5) => 1,
+                DmaRequest::UsartRx(3) | DmaRequest::TimUp(6) | DmaRequest::Dac(0) => 2,
+                DmaRequest::TimUp(7) | DmaRequest::Dac(1) | DmaRequest::Sdio => 3,
+                DmaRequest::UsartTx(3) | DmaRequest::Adc(2) => 4,
+                _ => return None,
+            }
+        } else if self.variant == Stm32Variant::F1 {
+            match req {
+                DmaRequest::Adc(0) => 0,
+                DmaRequest::UsartTx(2) | DmaRequest::SpiRx(0) | DmaRequest::TimUp(2) => 1,
+                DmaRequest::UsartRx(2) | DmaRequest::SpiTx(0) | DmaRequest::TimUp(3) => 2,
+                DmaRequest::UsartTx(0) | DmaRequest::SpiRx(1) | DmaRequest::I2cTx(1) => 3,
+                DmaRequest::UsartRx(0)
+                | DmaRequest::SpiTx(1)
+                | DmaRequest::I2cRx(1)
+                | DmaRequest::TimUp(1) => 4,
+                DmaRequest::UsartRx(1) | DmaRequest::I2cTx(0) => 5,
+                DmaRequest::UsartTx(1) | DmaRequest::I2cRx(0) | DmaRequest::TimUp(4) => 6,
+                _ => return None,
+            }
+        } else {
+            match req {
+                DmaRequest::Adc(0) => 0,
+                DmaRequest::UsartTx(0)
+                | DmaRequest::SpiRx(0)
+                | DmaRequest::I2cTx(0)
+                | DmaRequest::TimUp(2) => 1,
+                DmaRequest::UsartRx(0)
+                | DmaRequest::SpiTx(0)
+                | DmaRequest::I2cRx(0)
+                | DmaRequest::TimUp(3) => 2,
+                DmaRequest::UsartTx(1) | DmaRequest::SpiRx(1) => 3,
+                DmaRequest::UsartRx(1) | DmaRequest::SpiTx(1) | DmaRequest::TimUp(1) => 4,
+                _ => return None,
+            }
+        };
+        if ch < self.channel_count()
+            && (self.channels[ch].ccr & 1) != 0
+            && self.channels[ch].cndtr > 0
+        {
+            Some(ch)
+        } else {
+            None
+        }
+    }
+
+    pub fn irq_for_channel(&self, ch: usize) -> u8 {
+        if self.is_dma2 {
+            match ch {
+                0 => 56,
+                1 => 57,
+                2 => 58,
+                _ => 59,
+            }
+        } else {
+            match self.variant {
+                Stm32Variant::F1 | Stm32Variant::F4 => 11 + ch as u8,
+                Stm32Variant::F0 => match ch {
+                    0 => 9,
+                    1 | 2 => 10,
+                    _ => 11,
+                },
+            }
+        }
+    }
+
+    pub fn notify_half_transfer(&mut self, ch: usize, nvic: &mut Nvic) {
+        if ch >= self.channel_count() {
+            return;
+        }
+        self.isr |= 0x05u32 << (ch * 4); // GIF | HTIF
+        if (self.channels[ch].ccr & (1 << 2)) != 0 {
+            nvic.pend(self.irq_for_channel(ch));
+        }
+    }
+
+    pub fn notify_transfer_complete(&mut self, ch: usize, nvic: &mut Nvic) {
+        if ch >= self.channel_count() {
+            return;
+        }
+        self.isr |= 0x03u32 << (ch * 4); // GIF | TCIF
+        let ccr = self.channels[ch].ccr;
+        if (ccr & (1 << 5)) != 0 {
+            // CIRC reload
+            self.channels[ch].cndtr = self.channels[ch].initial_ndtr;
+            self.channels[ch].cur_par = self.channels[ch].cpar;
+            self.channels[ch].cur_mar = self.channels[ch].cmar;
+        } else {
+            self.channels[ch].ccr &= !1;
+            self.channels[ch].hw_paced = false;
+        }
+        if (ccr & (1 << 1)) != 0 {
+            nvic.pend(self.irq_for_channel(ch));
+        }
+    }
+
     pub fn complete_channel(&mut self, ch: usize, nvic: &mut Nvic) {
         if ch >= self.channel_count() {
             return;
         }
         self.isr |= 0x07u32 << (ch * 4);
-        if (self.channels[ch].ccr & (1 << 1)) != 0 {
-            let irq = if self.is_dma2 {
-                match ch {
-                    0 => 56,
-                    1 => 57,
-                    2 => 58,
-                    _ => 59,
-                }
-            } else {
-                match self.variant {
-                    Stm32Variant::F1 | Stm32Variant::F4 => 11 + ch as u8,
-                    Stm32Variant::F0 => match ch {
-                        0 => 9,
-                        1 | 2 => 10,
-                        _ => 11,
-                    },
-                }
-            };
-            nvic.pend(irq);
+        if (self.channels[ch].ccr & ((1 << 1) | (1 << 2))) != 0 {
+            nvic.pend(self.irq_for_channel(ch));
         }
     }
 }
 
 /// STM32F4 DMA2 单流状态（Stream 0..7，偏移 0x10 + st * 0x18）
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct Dma2Stream {
     pub cr: u32,
     pub ndtr: u32,
@@ -152,6 +261,33 @@ pub struct Dma2Stream {
     pub m0ar: u32,
     pub m1ar: u32,
     pub fcr: u32,
+    pub initial_ndtr: u32,
+    pub cur_par: u32,
+    pub cur_mar: u32,
+    pub hw_paced: bool,
+}
+
+impl Dma2Stream {
+    pub const fn new() -> Self {
+        Self {
+            cr: 0,
+            ndtr: 0,
+            par: 0,
+            m0ar: 0,
+            m1ar: 0,
+            fcr: 0x0000_0021, // FS=100 (empty), FTH=01 (1/2 full)
+            initial_ndtr: 0,
+            cur_par: 0,
+            cur_mar: 0,
+            hw_paced: false,
+        }
+    }
+}
+
+impl Default for Dma2Stream {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// STM32F407 DMA1/DMA2 控制器 (DMA1: 0x4002_6000, DMA2: 0x4002_6400，8 Stream)
@@ -184,7 +320,7 @@ impl Dma2 {
             is_dma1,
             lisr: 0,
             hisr: 0,
-            streams: [Dma2Stream::default(); 8],
+            streams: [Dma2Stream::new(); 8],
             pending_stream: None,
         }
     }
@@ -248,14 +384,26 @@ impl Dma2 {
                         let prev = self.streams[st].cr;
                         self.streams[st].cr = val;
                         if (prev & 1) == 0 && (val & 1) != 0 && self.streams[st].ndtr > 0 {
+                            let dbm = (val & (1 << 18)) != 0;
+                            let ct = (val & (1 << 19)) != 0;
+                            self.streams[st].initial_ndtr = self.streams[st].ndtr;
+                            self.streams[st].cur_par = self.streams[st].par;
+                            self.streams[st].cur_mar = if dbm && ct {
+                                self.streams[st].m1ar
+                            } else {
+                                self.streams[st].m0ar
+                            };
+                            self.streams[st].hw_paced = false;
                             self.pending_stream = Some(st);
+                        } else if (val & 1) == 0 {
+                            self.streams[st].hw_paced = false;
                         }
                     }
                     0x04 => self.streams[st].ndtr = val & 0xFFFF,
                     0x08 => self.streams[st].par = val,
                     0x0C => self.streams[st].m0ar = val,
                     0x10 => self.streams[st].m1ar = val,
-                    0x14 => self.streams[st].fcr = val,
+                    0x14 => self.streams[st].fcr = (self.streams[st].fcr & 0x38) | (val & 0x87),
                     _ => {}
                 }
             }
@@ -265,6 +413,130 @@ impl Dma2 {
 
     pub fn take_pending_stream(&mut self) -> Option<usize> {
         self.pending_stream.take()
+    }
+
+    pub fn find_matching_stream(&self, req: DmaRequest) -> Option<usize> {
+        let candidates: &[(usize, u32)] = if self.is_dma1 {
+            match req {
+                DmaRequest::SpiRx(2) => &[(0, 0), (2, 0)],
+                DmaRequest::SpiTx(2) => &[(5, 0), (7, 0)],
+                DmaRequest::SpiRx(1) => &[(3, 0)],
+                DmaRequest::SpiTx(1) => &[(4, 0)],
+                DmaRequest::I2cRx(0) => &[(0, 1), (5, 1)],
+                DmaRequest::I2cTx(0) => &[(6, 1), (7, 1)],
+                DmaRequest::I2cRx(1) => &[(2, 7), (3, 7)],
+                DmaRequest::I2cTx(1) => &[(7, 7)],
+                DmaRequest::I2cRx(2) => &[(2, 3)],
+                DmaRequest::I2cTx(2) => &[(4, 3)],
+                DmaRequest::UsartRx(1) => &[(5, 4)],
+                DmaRequest::UsartTx(1) => &[(6, 4)],
+                DmaRequest::UsartRx(2) => &[(1, 4)],
+                DmaRequest::UsartTx(2) => &[(3, 4)],
+                DmaRequest::UsartRx(3) => &[(2, 4)],
+                DmaRequest::UsartTx(3) => &[(4, 4)],
+                DmaRequest::UsartRx(4) => &[(0, 4)],
+                DmaRequest::UsartTx(4) => &[(7, 4)],
+                DmaRequest::Dac(0) => &[(5, 7)],
+                DmaRequest::Dac(1) => &[(6, 7)],
+                DmaRequest::TimUp(2) => &[(1, 3), (7, 3)],
+                DmaRequest::TimUp(3) => &[(2, 5)],
+                DmaRequest::TimUp(4) => &[(6, 2)],
+                DmaRequest::TimUp(5) => &[(0, 6), (6, 6)],
+                DmaRequest::TimUp(6) => &[(1, 7)],
+                DmaRequest::TimUp(7) => &[(2, 1), (4, 1)],
+                _ => &[],
+            }
+        } else {
+            match req {
+                DmaRequest::Adc(0) => &[(0, 0), (4, 0)],
+                DmaRequest::Adc(1) => &[(2, 1), (3, 1)],
+                DmaRequest::Adc(2) => &[(0, 2), (1, 2)],
+                DmaRequest::Dcmi => &[(1, 1), (7, 1)],
+                DmaRequest::Sdio => &[(3, 4), (6, 4)],
+                DmaRequest::UsartRx(0) => &[(2, 4), (5, 4)],
+                DmaRequest::UsartTx(0) => &[(7, 4)],
+                DmaRequest::UsartRx(5) => &[(1, 5), (2, 5)],
+                DmaRequest::UsartTx(5) => &[(6, 5), (7, 5)],
+                DmaRequest::SpiRx(0) => &[(0, 3), (2, 3)],
+                DmaRequest::SpiTx(0) => &[(3, 3), (5, 3)],
+                DmaRequest::TimUp(1) => &[(5, 6)],
+                DmaRequest::TimUp(8) => &[(1, 7)],
+                _ => &[],
+            }
+        };
+        for &(st, chsel) in candidates {
+            let s = &self.streams[st];
+            if (s.cr & 1) != 0 && s.ndtr > 0 && ((s.cr >> 25) & 7) == chsel {
+                return Some(st);
+            }
+        }
+        None
+    }
+
+    pub fn irq_for_stream(&self, st: usize) -> u8 {
+        if self.is_dma1 {
+            match st {
+                0..=6 => 11 + st as u8,
+                7 => 47,
+                _ => 0,
+            }
+        } else {
+            match st {
+                0..=4 => 56 + st as u8,
+                5..=7 => 68 + (st - 5) as u8,
+                _ => 0,
+            }
+        }
+    }
+
+    pub fn notify_half_transfer(&mut self, st: usize, nvic: &mut Nvic) {
+        if st >= 8 {
+            return;
+        }
+        let mask = 0x10u32 << Self::flag_shift(st); // HTIF
+        if st < 4 {
+            self.lisr |= mask;
+        } else {
+            self.hisr |= mask;
+        }
+        if (self.streams[st].cr & (1 << 3)) != 0 {
+            nvic.pend(self.irq_for_stream(st));
+        }
+    }
+
+    pub fn notify_transfer_complete(&mut self, st: usize, nvic: &mut Nvic) {
+        if st >= 8 {
+            return;
+        }
+        let mask = 0x20u32 << Self::flag_shift(st); // TCIF
+        if st < 4 {
+            self.lisr |= mask;
+        } else {
+            self.hisr |= mask;
+        }
+        let cr = self.streams[st].cr;
+        let circ = (cr & (1 << 8)) != 0;
+        let dbm = (cr & (1 << 18)) != 0;
+        if dbm {
+            self.streams[st].cr ^= 1 << 19;
+            self.streams[st].ndtr = self.streams[st].initial_ndtr;
+            self.streams[st].cur_par = self.streams[st].par;
+            self.streams[st].cur_mar = if (self.streams[st].cr & (1 << 19)) != 0 {
+                self.streams[st].m1ar
+            } else {
+                self.streams[st].m0ar
+            };
+        } else if circ {
+            self.streams[st].ndtr = self.streams[st].initial_ndtr;
+            self.streams[st].cur_par = self.streams[st].par;
+            self.streams[st].cur_mar = self.streams[st].m0ar;
+        } else {
+            self.streams[st].cr &= !1;
+            self.streams[st].hw_paced = false;
+        }
+        if (cr & (1 << 4)) != 0 {
+            nvic.pend(self.irq_for_stream(st));
+        }
     }
 
     pub fn complete_stream(&mut self, st: usize, nvic: &mut Nvic) {
@@ -288,22 +560,9 @@ impl Dma2 {
         if dbm {
             self.streams[st].cr ^= 1 << 19;
         }
-        // TCIE (bit 4)
-        if (self.streams[st].cr & (1 << 4)) != 0 {
-            let irq = if self.is_dma1 {
-                match st {
-                    0..=6 => 11 + st as u8,
-                    7 => 47,
-                    _ => return,
-                }
-            } else {
-                match st {
-                    0..=4 => 56 + st as u8,
-                    5..=7 => 68 + (st - 5) as u8,
-                    _ => return,
-                }
-            };
-            nvic.pend(irq);
+        // TCIE (bit 4) | HTIE (bit 3)
+        if (self.streams[st].cr & ((1 << 4) | (1 << 3))) != 0 {
+            nvic.pend(self.irq_for_stream(st));
         }
     }
 }
