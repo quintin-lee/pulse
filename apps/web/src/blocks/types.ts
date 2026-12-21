@@ -34,6 +34,7 @@ export type ExprNode =
   | { kind: "port_read"; port: string }
   | { kind: "button_pressed"; deviceId: string; index: number }
   | { kind: "dip_read"; deviceId: string; index: number }
+  | { kind: "keypad_scan"; deviceId: string }
   | { kind: "uart_available" }
   | { kind: "uart_read" }
   | { kind: "binary"; op: BinaryOp; left: ExprNode; right: ExprNode }
@@ -51,6 +52,7 @@ export type BlockNode =
       elseBody: BlockNode[];
     }
   | { id: string; type: "comment"; text: string }
+  | { id: string; type: "call_func"; funcName: string }
   | { id: string; type: "var_set"; name: string; value: ExprNode }
   | { id: string; type: "var_change"; name: string; delta: number }
   | { id: string; type: "pin_write"; pin: string; level: 0 | 1 }
@@ -105,6 +107,13 @@ export type BlockNode =
       on: boolean;
       forward: boolean;
     }
+  | {
+      id: string;
+      type: "led_matrix_row";
+      deviceId: string;
+      row: ExprNode;
+      pattern: ExprNode;
+    }
   | { id: string; type: "uart_init"; baud: 9600 | 115200 }
   | { id: string; type: "uart_print"; text: string; newline: boolean }
   | {
@@ -117,11 +126,18 @@ export type BlockNode =
 
 export type BlockType = BlockNode["type"];
 
+export interface BlockFunctionDef {
+  id: string;
+  name: string;
+  body: BlockNode[];
+}
+
 export interface BlockProgram {
   schema: typeof BLOCK_PROGRAM_SCHEMA;
   name: string;
   setup: BlockNode[];
   loop: BlockNode[];
+  functions?: BlockFunctionDef[];
 }
 
 export interface GeneratedCResult {
@@ -238,6 +254,14 @@ export const BLOCK_CATALOG: ReadonlyArray<BlockMeta> = [
     color: "#64748b",
     isContainer: false,
     defaultNode: (_ctx, id) => ({ id, type: "comment", text: "说明" }),
+  },
+  {
+    type: "call_func",
+    category: "control",
+    label: "调用子程序",
+    color: "#f59e0b",
+    isContainer: false,
+    defaultNode: (_ctx, id) => ({ id, type: "call_func", funcName: "my_func" }),
   },
   {
     type: "pin_write",
@@ -413,6 +437,20 @@ export const BLOCK_CATALOG: ReadonlyArray<BlockMeta> = [
       deviceId: ctx.dcMotors[0]?.id ?? "motor",
       on: true,
       forward: true,
+    }),
+  },
+  {
+    type: "led_matrix_row",
+    category: "devices",
+    label: "8×8 点阵写一行",
+    color: "#22c55e",
+    isContainer: false,
+    defaultNode: (ctx, id) => ({
+      id,
+      type: "led_matrix_row",
+      deviceId: ctx.ledMatrices[0]?.id ?? "matrix",
+      row: { kind: "number", value: 0 },
+      pattern: { kind: "number", value: 0xaa, hex: true },
     }),
   },
   {

@@ -224,4 +224,37 @@ describe("offline 8051 direct-to-IHX block compiler", () => {
     expect(initPos).toBeGreaterThan(-1);
     expect(initPos).toBeLessThan(loopPos);
   });
+
+  it("compiles subroutines, 8x8 led matrix and 4x4 matrix keypad to valid 8051 HEX", () => {
+    const ctx = extractBoardBlockContext(BOARD_PRESETS["classic-stc89c52"], null);
+    const prog: BlockProgram = {
+      schema: BLOCK_PROGRAM_SCHEMA,
+      name: "Fn Matrix Keypad",
+      functions: [
+        {
+          id: "fn1",
+          name: "draw_row",
+          body: [
+            {
+              id: "mr",
+              type: "led_matrix_row",
+              deviceId: "matrix",
+              row: { kind: "number", value: 1 },
+              pattern: { kind: "number", value: 0x55, hex: true },
+            },
+          ],
+        },
+      ],
+      setup: [],
+      loop: [
+        { id: "cf", type: "call_func", funcName: "draw_row" },
+        { id: "kp", type: "var_set", name: "k", value: { kind: "keypad_scan", deviceId: "keypad" } },
+      ],
+    };
+    const res = compileBlocksTo8051(prog, ctx);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    verifyIntelHexChecksums(res.hex);
+    expect(res.varAddrs.get("k")).toBe(0x30);
+  });
 });

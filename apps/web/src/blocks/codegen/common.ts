@@ -83,6 +83,10 @@ export function varCIdent(rawName: string): string {
   return `g_${sanitizeVarName(rawName)}`;
 }
 
+export function funcCIdent(rawName: string): string {
+  return `fn_${sanitizeVarName(rawName)}`;
+}
+
 export function escapeCString(input: string): string {
   return input
     .replace(/\\/g, "\\\\")

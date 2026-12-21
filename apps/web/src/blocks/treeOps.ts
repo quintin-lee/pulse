@@ -1,6 +1,7 @@
 import {
   BLOCK_PROGRAM_SCHEMA,
   BINARY_OPS,
+  type BlockFunctionDef,
   type BlockNode,
   type BlockProgram,
   type ExprNode,
@@ -14,7 +15,8 @@ export interface BlockSlotStep {
 }
 
 export interface BlockSlotPath {
-  root: "setup" | "loop";
+  root: "setup" | "loop" | "func";
+  funcId?: string;
   steps?: BlockSlotStep[];
 }
 
@@ -86,6 +88,13 @@ export function cloneBlockNode(node: BlockNode, reassignIds = false): BlockNode 
       return { ...node, id, value: cloneExpr(node.value) };
     case "shift595_write":
       return { ...node, id, value: cloneExpr(node.value) };
+    case "led_matrix_row":
+      return {
+        ...node,
+        id,
+        row: cloneExpr(node.row),
+        pattern: cloneExpr(node.pattern),
+      };
     case "uart_print_expr":
       return { ...node, id, value: cloneExpr(node.value) };
     default:
@@ -94,19 +103,34 @@ export function cloneBlockNode(node: BlockNode, reassignIds = false): BlockNode 
 }
 
 export function cloneBlockProgram(program: BlockProgram): BlockProgram {
-  return {
+  const out: BlockProgram = {
     schema: BLOCK_PROGRAM_SCHEMA,
     name: program.name,
     setup: program.setup.map((n) => cloneBlockNode(n)),
     loop: program.loop.map((n) => cloneBlockNode(n)),
   };
+  if (program.functions && program.functions.length > 0) {
+    out.functions = program.functions.map((fn) => ({
+      id: fn.id,
+      name: fn.name,
+      body: fn.body.map((n) => cloneBlockNode(n)),
+    }));
+  }
+  return out;
 }
 
 function resolveSlotArray(
   program: BlockProgram,
   path: BlockSlotPath,
 ): BlockNode[] | null {
-  let list: BlockNode[] = program[path.root];
+  let list: BlockNode[];
+  if (path.root === "func") {
+    const fn = program.functions?.find((f) => f.id === path.funcId);
+    if (!fn) return null;
+    list = fn.body;
+  } else {
+    list = program[path.root];
+  }
   for (const step of path.steps ?? []) {
     const owner = list.find((n) => n.id === step.blockId);
     if (!owner) return null;
@@ -171,10 +195,23 @@ export function removeBlockById(
 ): { program: BlockProgram; removed: BlockNode | null } {
   const s = removeFromList(program.setup, blockId);
   const l = removeFromList(program.loop, blockId);
-  const removed = s.removed ?? l.removed;
+  let removed = s.removed ?? l.removed;
+  let nextFunctions = program.functions;
+  if (program.functions && program.functions.length > 0) {
+    nextFunctions = program.functions.map((fn) => {
+      const f = removeFromList(fn.body, blockId);
+      if (f.removed) removed = f.removed;
+      return f.removed ? { ...fn, body: f.list } : fn;
+    });
+  }
   if (!removed) return { program, removed: null };
   return {
-    program: { ...program, setup: s.list, loop: l.list },
+    program: {
+      ...program,
+      setup: s.list,
+      loop: l.list,
+      ...(nextFunctions ? { functions: nextFunctions } : {}),
+    },
     removed,
   };
 }
@@ -213,8 +250,14 @@ export function moveBlockTo(
   targetSlot: BlockSlotPath,
   index: number,
 ): BlockProgram {
-  const sourceNode =
+  let sourceNode =
     findBlockById(program.setup, blockId) ?? findBlockById(program.loop, blockId);
+  if (!sourceNode && program.functions) {
+    for (const fn of program.functions) {
+      sourceNode = findBlockById(fn.body, blockId);
+      if (sourceNode) break;
+    }
+  }
   if (!sourceNode) return program;
 
   // 禁止把容器积木拖进自身或自身后代节点，避免成环丢失整棵子树
@@ -269,6 +312,14 @@ export function updateBlockById(
     ...program,
     setup: updateInList(program.setup, blockId, updater),
     loop: updateInList(program.loop, blockId, updater),
+    ...(program.functions
+      ? {
+          functions: program.functions.map((fn) => ({
+            ...fn,
+            body: updateInList(fn.body, blockId, updater),
+          })),
+        }
+      : {}),
   };
 }
 
@@ -303,7 +354,90 @@ export function duplicateBlockById(program: BlockProgram, blockId: string): Bloc
   if (s.done) return { ...program, setup: s.list };
   const l = duplicateInList(program.loop, blockId);
   if (l.done) return { ...program, loop: l.list };
+  if (program.functions) {
+    for (let i = 0; i < program.functions.length; i++) {
+      const f = duplicateInList(program.functions[i].body, blockId);
+      if (f.done) {
+        const nextFunctions = program.functions.map((fn, idx) =>
+          idx === i ? { ...fn, body: f.list } : fn,
+        );
+        return { ...program, functions: nextFunctions };
+      }
+    }
+  }
   return program;
+}
+
+function renameCallsInList(list: BlockNode[], oldKey: string, newName: string): BlockNode[] {
+  return list.map((item) => {
+    if (item.type === "call_func" && sanitizeVarName(item.funcName) === oldKey) {
+      return { ...item, funcName: newName };
+    }
+    if (item.type === "repeat" || item.type === "while_cond") {
+      return { ...item, body: renameCallsInList(item.body, oldKey, newName) };
+    }
+    if (item.type === "if_else") {
+      return {
+        ...item,
+        thenBody: renameCallsInList(item.thenBody, oldKey, newName),
+        elseBody: renameCallsInList(item.elseBody, oldKey, newName),
+      };
+    }
+    return item;
+  });
+}
+
+export function addFunctionDef(
+  program: BlockProgram,
+  name?: string,
+): { program: BlockProgram; funcId: string } {
+  const existing = program.functions ?? [];
+  const usedNames = new Set(existing.map((f) => sanitizeVarName(f.name)));
+  let candidate = sanitizeVarName(name ?? "my_func");
+  if (usedNames.has(candidate)) {
+    let idx = 2;
+    while (usedNames.has(`${candidate}_${idx}`)) idx++;
+    candidate = `${candidate}_${idx}`;
+  }
+  const funcId = createBlockId("fn");
+  const nextFn: BlockFunctionDef = { id: funcId, name: candidate, body: [] };
+  return {
+    program: { ...program, functions: [...existing, nextFn] },
+    funcId,
+  };
+}
+
+export function renameFunctionDef(
+  program: BlockProgram,
+  funcId: string,
+  newName: string,
+): BlockProgram {
+  const existing = program.functions ?? [];
+  const target = existing.find((f) => f.id === funcId);
+  if (!target) return program;
+  const cleaned = sanitizeVarName(newName);
+  const oldKey = sanitizeVarName(target.name);
+  if (cleaned === oldKey && target.name === cleaned) return program;
+  return {
+    ...program,
+    setup: renameCallsInList(program.setup, oldKey, cleaned),
+    loop: renameCallsInList(program.loop, oldKey, cleaned),
+    functions: existing.map((f) =>
+      f.id === funcId
+        ? { ...f, name: cleaned, body: renameCallsInList(f.body, oldKey, cleaned) }
+        : { ...f, body: renameCallsInList(f.body, oldKey, cleaned) },
+    ),
+  };
+}
+
+export function removeFunctionDef(program: BlockProgram, funcId: string): BlockProgram {
+  const existing = program.functions ?? [];
+  const next = existing.filter((f) => f.id !== funcId);
+  if (next.length === existing.length) return program;
+  const out: BlockProgram = { ...program };
+  if (next.length > 0) out.functions = next;
+  else delete out.functions;
+  return out;
 }
 
 export function sanitizeVarName(raw: string): string {
@@ -351,6 +485,10 @@ function collectListVars(list: readonly BlockNode[], out: Set<string>): void {
       case "shift595_write":
         collectExprVars(node.value, out);
         break;
+      case "led_matrix_row":
+        collectExprVars(node.row, out);
+        collectExprVars(node.pattern, out);
+        break;
       case "uart_print_expr":
         collectExprVars(node.value, out);
         break;
@@ -376,6 +514,9 @@ export function collectVarNames(program: BlockProgram): string[] {
   const vars = new Set<string>();
   collectListVars(program.setup, vars);
   collectListVars(program.loop, vars);
+  for (const fn of program.functions ?? []) {
+    collectListVars(fn.body, vars);
+  }
   return Array.from(vars).sort();
 }
 
@@ -385,6 +526,7 @@ const VALID_BLOCK_TYPES = new Set<string>([
   "while_cond",
   "if_else",
   "comment",
+  "call_func",
   "var_set",
   "var_change",
   "pin_write",
@@ -400,6 +542,7 @@ const VALID_BLOCK_TYPES = new Set<string>([
   "shift595_write",
   "stepper_step",
   "dc_motor_set",
+  "led_matrix_row",
   "uart_init",
   "uart_print",
   "uart_print_expr",
@@ -424,6 +567,8 @@ function isValidExpr(raw: unknown, depth: number): raw is ExprNode {
         typeof obj.index === "number" &&
         Number.isInteger(obj.index)
       );
+    case "keypad_scan":
+      return typeof obj.deviceId === "string";
     case "uart_available":
     case "uart_read":
       return true;
@@ -492,6 +637,29 @@ export function validateBlockProgram(raw: unknown):
   if (!isValidBlockList(obj.loop, 0)) {
     return { ok: false, error: "blockProgram.loop 积木列表无效" };
   }
+  let functions: BlockFunctionDef[] | undefined;
+  if (obj.functions !== undefined) {
+    if (!Array.isArray(obj.functions)) {
+      return { ok: false, error: "blockProgram.functions 必须为数组" };
+    }
+    functions = [];
+    for (const fnRaw of obj.functions) {
+      if (!fnRaw || typeof fnRaw !== "object") {
+        return { ok: false, error: "blockProgram.functions 中存在无效子程序定义" };
+      }
+      const fn = fnRaw as Record<string, unknown>;
+      if (typeof fn.id !== "string" || !fn.id.trim()) {
+        return { ok: false, error: "子程序缺少有效 id" };
+      }
+      if (typeof fn.name !== "string" || !fn.name.trim()) {
+        return { ok: false, error: "子程序缺少有效名称" };
+      }
+      if (!isValidBlockList(fn.body, 0)) {
+        return { ok: false, error: `子程序 "${fn.name}" 的积木列表无效` };
+      }
+      functions.push({ id: fn.id, name: fn.name, body: fn.body });
+    }
+  }
   return {
     ok: true,
     program: cloneBlockProgram({
@@ -499,6 +667,7 @@ export function validateBlockProgram(raw: unknown):
       name: typeof obj.name === "string" && obj.name.trim() ? obj.name.trim() : "Pulse Blocks",
       setup: obj.setup,
       loop: obj.loop,
+      ...(functions && functions.length > 0 ? { functions } : {}),
     }),
   };
 }

@@ -33,6 +33,11 @@ function defaultExprForKind(kind: ExprKind, ctx: BoardBlockContext, varNames: st
         deviceId: ctx.dipSwitches[0]?.id ?? "dip",
         index: 0,
       };
+    case "keypad_scan":
+      return {
+        kind: "keypad_scan",
+        deviceId: ctx.matrixKeypads[0]?.id ?? "keypad",
+      };
     case "uart_available":
       return { kind: "uart_available" };
     case "uart_read":

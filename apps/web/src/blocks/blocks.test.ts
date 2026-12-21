@@ -3,12 +3,15 @@ import { BOARD_PRESETS } from "../board/presets";
 import { extractBoardBlockContext } from "./boardContext";
 import { generateBlockC } from "./codegen";
 import {
+  addFunctionDef,
   collectVarNames,
   createEmptyProgram,
   duplicateBlockById,
   insertBlockAt,
   moveBlockTo,
   removeBlockById,
+  removeFunctionDef,
+  renameFunctionDef,
   updateBlockById,
   validateBlockProgram,
 } from "./treeOps";
@@ -201,5 +204,51 @@ describe("boardContext and 8051 C codegen", () => {
     expect(res.code).toContain("pulse_uart_getc()");
     expect(res.code).toContain("if (RI)");
     expect(res.code).toContain("pulse_uart_init_9600();");
+  });
+
+  it("manages custom subroutines, validates functions and extracts matrix/keypad context", () => {
+    const dispCtx = extractBoardBlockContext(BOARD_PRESETS["display-lab"], null);
+    expect(dispCtx.ledMatrices.length).toBe(1);
+    const classicCtx = extractBoardBlockContext(BOARD_PRESETS["classic-stc89c52"], null);
+    expect(classicCtx.matrixKeypads.length).toBe(1);
+
+    let prog = createEmptyProgram("SubTest");
+    const added = addFunctionDef(prog, "blink");
+    prog = added.program;
+    prog = insertBlockAt(prog, { root: "func", funcId: added.funcId }, 0, {
+      id: "fb1",
+      type: "var_set",
+      name: "inner_v",
+      value: { kind: "number", value: 1 },
+    });
+    prog = insertBlockAt(prog, { root: "loop" }, 0, {
+      id: "c1",
+      type: "call_func",
+      funcName: "blink",
+    });
+    expect(collectVarNames(prog)).toContain("inner_v");
+
+    prog = renameFunctionDef(prog, added.funcId, "flash_led");
+    expect(prog.functions?.[0].name).toBe("flash_led");
+    expect(prog.loop[0].type === "call_func" && prog.loop[0].funcName).toBe("flash_led");
+
+    // 验证 moveBlockTo 跨槽位移动（loop -> func）
+    prog = insertBlockAt(prog, { root: "loop" }, 1, { id: "mv", type: "pin_toggle", pin: "P1.0" });
+    prog = moveBlockTo(prog, "mv", { root: "func", funcId: added.funcId }, 1);
+    expect(prog.functions?.[0].body.map((b) => b.id)).toEqual(["fb1", "mv"]);
+
+    const valid = validateBlockProgram(JSON.parse(JSON.stringify(prog)));
+    expect(valid.ok).toBe(true);
+
+    const legacy = validateBlockProgram({
+      schema: BLOCK_PROGRAM_SCHEMA,
+      name: "Legacy",
+      setup: [],
+      loop: [],
+    });
+    expect(legacy.ok).toBe(true);
+
+    const removed = removeFunctionDef(prog, added.funcId);
+    expect(removed.functions).toBeUndefined();
   });
 });

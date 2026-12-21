@@ -2,13 +2,14 @@ import {
   resolveDeviceOrFallback,
   type BoardBlockContext,
 } from "../boardContext";
-import { collectVarNames } from "../treeOps";
+import { collectVarNames, sanitizeVarName } from "../treeOps";
 import type { BlockNode, BlockProgram, ExprNode, GeneratedCResult } from "../types";
 import {
   CodeBuilder,
   clampByte,
   escapeCString,
   formatNumberLiteral,
+  funcCIdent,
   parseMcs51Pin,
   parseMcs51Port,
   varCIdent,
@@ -250,6 +251,39 @@ function renderExpr(
       const p = parseMcs51Pin(pinStr);
       return p ? `${p.sfrName}_${p.bit}` : "0";
     }
+    case "keypad_scan": {
+      const dev = resolveDeviceOrFallback(
+        ctx.matrixKeypads,
+        expr.deviceId,
+        { id: expr.deviceId, port: "P1", labels: [] },
+        "矩阵键盘",
+        warnings,
+      );
+      const port = parseMcs51Port(dev.port) ?? { port: 1, sfrName: "P1" as const, sfrAddr: 0x90 };
+      cb.addHelper(
+        "keypad_scan",
+        `static uint8_t pulse_keypad_scan(void) {
+  uint8_t r;
+  uint8_t c;
+  uint8_t cols;
+  for (r = 0; r < 4; r++) {
+    ${port.sfrName} = (uint8_t)~(1u << r);
+    cols = (uint8_t)((~${port.sfrName} >> 4) & 0x0Fu);
+    if (cols != 0) {
+      for (c = 0; c < 4; c++) {
+        if ((cols >> c) & 1u) {
+          ${port.sfrName} = 0xFF;
+          return (uint8_t)(r * 4u + c + 1u);
+        }
+      }
+    }
+  }
+  ${port.sfrName} = 0xFF;
+  return 0;
+}`,
+      );
+      return "pulse_keypad_scan()";
+    }
     case "uart_available":
       return "RI";
     case "uart_read":
@@ -374,6 +408,9 @@ function scanUartRxInNodes(nodes: readonly BlockNode[]): boolean {
       case "led_array_write":
         if (exprUsesUartRx(node.mask)) return true;
         break;
+      case "led_matrix_row":
+        if (exprUsesUartRx(node.row) || exprUsesUartRx(node.pattern)) return true;
+        break;
       case "seven_seg_show":
       case "shift595_write":
       case "uart_print_expr":
@@ -416,13 +453,23 @@ function emitNodes(
   nodes: readonly BlockNode[],
   indent: number,
   ctx: BoardBlockContext,
-  state: { lcdInited: boolean; uartInited: boolean; repeatIdx: number },
+  state: { lcdInited: boolean; uartInited: boolean; repeatIdx: number; funcSet: Set<string> },
 ): void {
   for (const node of nodes) {
     switch (node.type) {
       case "comment":
         cb.emit(indent, `/* ${node.text.replace(/\*\//g, "* /")} */`, node.id);
         break;
+      case "call_func": {
+        const key = sanitizeVarName(node.funcName);
+        if (!state.funcSet.has(key)) {
+          cb.warn(`未定义的子程序: ${node.funcName}`);
+          cb.emit(indent, `/* undefined function: ${node.funcName} */`, node.id);
+        } else {
+          cb.emit(indent, `${funcCIdent(node.funcName)}();`, node.id);
+        }
+        break;
+      }
       case "delay_ms":
         emitDelayHelper(cb, ctx);
         cb.emit(indent, `pulse_delay_ms(${Math.max(1, Math.min(60000, Math.trunc(node.ms)))}u);`, node.id);
@@ -670,6 +717,29 @@ function emitNodes(
         }
         break;
       }
+      case "led_matrix_row": {
+        const dev = resolveDeviceOrFallback(
+          ctx.ledMatrices,
+          node.deviceId,
+          { id: node.deviceId, rows: "P2", cols: "P0", rowActiveHigh: true, colActiveLow: true },
+          "8×8 点阵",
+          cb.warnings,
+        );
+        const rowP = parseMcs51Port(dev.rows) ?? { port: 2, sfrName: "P2" as const, sfrAddr: 0xa0 };
+        const colP = parseMcs51Port(dev.cols) ?? { port: 0, sfrName: "P0" as const, sfrAddr: 0x80 };
+        cb.addHelper(
+          "matrix_row",
+          `static void pulse_matrix_row(uint8_t r, uint8_t pat) {
+  uint8_t row_mask = (uint8_t)(1u << (r & 7u));
+  ${rowP.sfrName} = ${dev.rowActiveHigh ? "row_mask" : "(uint8_t)(~row_mask)"};
+  ${colP.sfrName} = ${dev.colActiveLow ? "(uint8_t)(~pat)" : "pat"};
+}`,
+        );
+        const rExpr = renderExpr(node.row, ctx, cb);
+        const pExpr = renderExpr(node.pattern, ctx, cb);
+        cb.emit(indent, `pulse_matrix_row((uint8_t)(${rExpr}), (uint8_t)(${pExpr}));`, node.id);
+        break;
+      }
       case "uart_init":
         emitUartHelpers(cb, node.baud, ctx);
         cb.emit(indent, `pulse_uart_init_${node.baud}();`, node.id);
@@ -723,10 +793,38 @@ export function generateMcs51C(
     cb.addGlobal(`static uint8_t g_${name} = 0;`);
   }
 
-  const state = { lcdInited: false, uartInited: false, repeatIdx: 0 };
-  const usesUartRx = scanUartRxInNodes(program.setup) || scanUartRxInNodes(program.loop);
+  const funcSet = new Set<string>();
+  const uniqueFuncs: Array<{ name: string; ident: string; body: BlockNode[] }> = [];
+  for (const fn of program.functions ?? []) {
+    const key = sanitizeVarName(fn.name);
+    if (funcSet.has(key)) {
+      cb.warn(`重复的子程序名: ${fn.name}`);
+      continue;
+    }
+    funcSet.add(key);
+    uniqueFuncs.push({ name: fn.name, ident: funcCIdent(fn.name), body: fn.body });
+  }
+
+  const state = { lcdInited: false, uartInited: false, repeatIdx: 0, funcSet };
+  const usesUartRx =
+    scanUartRxInNodes(program.setup) ||
+    scanUartRxInNodes(program.loop) ||
+    uniqueFuncs.some((f) => scanUartRxInNodes(f.body));
   if (usesUartRx) {
     emitUartGetc(cb, ctx);
+  }
+
+  if (uniqueFuncs.length > 0) {
+    for (const f of uniqueFuncs) {
+      cb.emit(0, `static void ${f.ident}(void);`);
+    }
+    cb.emit(0, "");
+    for (const f of uniqueFuncs) {
+      cb.emit(0, `static void ${f.ident}(void) {`);
+      emitNodes(cb, f.body, 1, ctx, state);
+      cb.emit(0, `}`);
+      cb.emit(0, "");
+    }
   }
 
   cb.emit(0, "void main(void) {");
@@ -736,7 +834,10 @@ export function generateMcs51C(
   }
   emitNodes(cb, program.setup, 1, ctx, state);
   if (!state.lcdInited) {
-    const lcdNode = findFirstLcdInNodes(program.loop);
+    const lcdNode =
+      findFirstLcdInNodes(program.loop) ??
+      uniqueFuncs.map((f) => findFirstLcdInNodes(f.body)).find((x) => x !== null) ??
+      null;
     if (lcdNode) {
       const dev = resolveDeviceOrFallback(
         ctx.lcd1602s,

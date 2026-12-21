@@ -74,9 +74,9 @@ describe("multi-arch block C codegen and templates", () => {
     expect(res.blockIdToLine.get("u1")).toBeGreaterThan(0);
   });
 
-  it("builds all 7 starter templates cleanly for classic 8051 board", () => {
+  it("builds all 9 starter templates cleanly for classic 8051 board", () => {
     const ctx = extractBoardBlockContext(BOARD_PRESETS["stc12-1t-lab"], null);
-    expect(BLOCK_TEMPLATES.length).toBe(7);
+    expect(BLOCK_TEMPLATES.length).toBe(9);
     for (const tpl of BLOCK_TEMPLATES) {
       const prog = tpl.build(ctx);
       const res = generateBlockC(prog, ctx);
@@ -188,5 +188,57 @@ describe("multi-arch block C codegen and templates", () => {
     const esp = generateBlockC(prog, espCtx);
     expect(esp.code).toContain("pulse_div(");
     expect(esp.code).toContain("pulse_mod(");
+  });
+
+  it("generates subroutines, 8x8 led matrix and 4x4 matrix keypad across archs", () => {
+    const prog: BlockProgram = {
+      schema: BLOCK_PROGRAM_SCHEMA,
+      name: "Sub & Matrix",
+      functions: [
+        {
+          id: "fn1",
+          name: "show_row",
+          body: [
+            {
+              id: "mr",
+              type: "led_matrix_row",
+              deviceId: "matrix",
+              row: { kind: "number", value: 2 },
+              pattern: { kind: "number", value: 0x3c, hex: true },
+            },
+          ],
+        },
+      ],
+      setup: [],
+      loop: [
+        { id: "cf", type: "call_func", funcName: "show_row" },
+        { id: "kp", type: "var_set", name: "k", value: { kind: "keypad_scan", deviceId: "keypad" } },
+      ],
+    };
+
+    const mcs = generateBlockC(prog, extractBoardBlockContext(BOARD_PRESETS["display-lab"], null));
+    expect(mcs.code).toContain("static void fn_show_row(void);");
+    expect(mcs.code).toContain("fn_show_row();");
+    expect(mcs.code).toContain("pulse_matrix_row(");
+    expect(mcs.code).toContain("pulse_keypad_scan()");
+
+    const armCtx = {
+      ...extractBoardBlockContext(BOARD_PRESETS["minimal-led"], null),
+      arch: "arm-cm" as const,
+      mcuModel: "stm32f103c8t6",
+      stm32Family: "F1" as const,
+      clockHz: 72_000_000,
+      defaultPin: "PA0",
+      defaultPort: "PA",
+    };
+    const arm = generateBlockC(prog, armCtx);
+    expect(arm.code).toContain("static void fn_show_row(void);");
+    expect(arm.code).toContain("pulse_matrix_row(");
+    expect(arm.code).toContain("pulse_keypad_scan()");
+
+    const espCtx = { ...armCtx, arch: "riscv32" as const, mcuModel: "esp32-c3", defaultPin: "GPIO2" };
+    const esp = generateBlockC(prog, espCtx);
+    expect(esp.code).toContain("static void fn_show_row(void);");
+    expect(esp.warnings.length).toBeGreaterThan(0);
   });
 });

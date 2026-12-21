@@ -75,6 +75,20 @@ export interface DcMotorDescriptor {
   activeHigh: boolean;
 }
 
+export interface LedMatrixDescriptor {
+  id: string;
+  rows: string;
+  cols: string;
+  rowActiveHigh: boolean;
+  colActiveLow: boolean;
+}
+
+export interface MatrixKeypadDescriptor {
+  id: string;
+  port: string;
+  labels: string[];
+}
+
 export interface BoardBlockContext {
   arch: BlockTargetArch;
   mcuModel: string;
@@ -95,6 +109,8 @@ export interface BoardBlockContext {
   shift595s: Shift595Descriptor[];
   steppers: StepperDescriptor[];
   dcMotors: DcMotorDescriptor[];
+  ledMatrices: LedMatrixDescriptor[];
+  matrixKeypads: MatrixKeypadDescriptor[];
 }
 
 export function resolveBlockArch(
@@ -142,6 +158,8 @@ export function extractBoardBlockContext(
   const shift595s: Shift595Descriptor[] = [];
   const steppers: StepperDescriptor[] = [];
   const dcMotors: DcMotorDescriptor[] = [];
+  const ledMatrices: LedMatrixDescriptor[] = [];
+  const matrixKeypads: MatrixKeypadDescriptor[] = [];
 
   for (const dev of boardConfig?.devices ?? []) {
     switch (dev.type) {
@@ -229,6 +247,27 @@ export function extractBoardBlockContext(
           activeHigh: dev.props?.activeHigh ?? true,
         });
         break;
+      case "led-matrix-8x8":
+        ledMatrices.push({
+          id: dev.id,
+          rows: dev.pins.rows,
+          cols: dev.pins.cols,
+          rowActiveHigh: dev.props?.rowActiveHigh ?? true,
+          colActiveLow: dev.props?.colActiveLow ?? true,
+        });
+        break;
+      case "matrix-keypad":
+        matrixKeypads.push({
+          id: dev.id,
+          port: dev.pins.port,
+          labels: dev.props?.labels ?? [
+            "1", "2", "3", "A",
+            "4", "5", "6", "B",
+            "7", "8", "9", "C",
+            "*", "0", "#", "D",
+          ],
+        });
+        break;
       default:
         break;
     }
@@ -267,6 +306,8 @@ export function extractBoardBlockContext(
     shift595s,
     steppers,
     dcMotors,
+    ledMatrices,
+    matrixKeypads,
   };
 }
 

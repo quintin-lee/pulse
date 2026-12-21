@@ -407,4 +407,107 @@ export const BLOCK_TEMPLATES: ReadonlyArray<BlockTemplate> = [
       };
     },
   },
+  {
+    id: "subroutine-demo",
+    label: "子程序调用演示",
+    description: "定义 blink_twice 子程序并在主循环调用，同时串口输出 count * 2",
+    build: (ctx) => {
+      const fnName = "blink_twice";
+      return {
+        schema: BLOCK_PROGRAM_SCHEMA,
+        name: "子程序调用演示",
+        functions: [
+          {
+            id: createBlockId("fn"),
+            name: fnName,
+            body: [
+              {
+                id: createBlockId("t"),
+                type: "repeat",
+                times: 2,
+                body: [
+                  { id: createBlockId("t"), type: "pin_toggle", pin: ctx.defaultPin },
+                  { id: createBlockId("t"), type: "delay_ms", ms: 80 },
+                ],
+              },
+            ],
+          },
+        ],
+        setup: [
+          { id: createBlockId("t"), type: "uart_init", baud: 9600 },
+          { id: createBlockId("t"), type: "uart_print", text: "Subroutine Demo", newline: true },
+          { id: createBlockId("t"), type: "var_set", name: "count", value: { kind: "number", value: 1 } },
+        ],
+        loop: [
+          { id: createBlockId("t"), type: "call_func", funcName: fnName },
+          {
+            id: createBlockId("t"),
+            type: "uart_print_expr",
+            label: "dbl=",
+            value: {
+              kind: "binary",
+              op: "*",
+              left: { kind: "var", name: "count" },
+              right: { kind: "number", value: 2 },
+            },
+            newline: true,
+          },
+          { id: createBlockId("t"), type: "var_change", name: "count", delta: 1 },
+        ],
+      };
+    },
+  },
+  {
+    id: "keypad-display",
+    label: "矩阵键盘扫描显示",
+    description: "扫描 4×4 矩阵键盘，按键按下时打印键值并更新数码管或 LED",
+    build: (ctx) => {
+      const kpId = ctx.matrixKeypads[0]?.id ?? "keypad";
+      const segId = ctx.sevenSegs[0]?.id;
+      const ledId = ctx.ledArrays[0]?.id;
+      return {
+        schema: BLOCK_PROGRAM_SCHEMA,
+        name: "矩阵键盘扫描显示",
+        setup: [
+          { id: createBlockId("t"), type: "uart_init", baud: 9600 },
+          { id: createBlockId("t"), type: "uart_print", text: "Keypad Ready", newline: true },
+          { id: createBlockId("t"), type: "var_set", name: "key", value: { kind: "number", value: 0 } },
+        ],
+        loop: [
+          {
+            id: createBlockId("t"),
+            type: "var_set",
+            name: "key",
+            value: { kind: "keypad_scan", deviceId: kpId },
+          },
+          {
+            id: createBlockId("t"),
+            type: "if_else",
+            cond: {
+              kind: "binary",
+              op: "!=",
+              left: { kind: "var", name: "key" },
+              right: { kind: "number", value: 0 },
+            },
+            thenBody: [
+              {
+                id: createBlockId("t"),
+                type: "uart_print_expr",
+                label: "key=",
+                value: { kind: "var", name: "key" },
+                newline: true,
+              },
+              ...(segId
+                ? [{ id: createBlockId("t"), type: "seven_seg_show" as const, deviceId: segId, value: { kind: "var" as const, name: "key" } }]
+                : ledId
+                  ? [{ id: createBlockId("t"), type: "led_array_write" as const, deviceId: ledId, mask: { kind: "var" as const, name: "key" } }]
+                  : []),
+              { id: createBlockId("t"), type: "delay_ms", ms: 120 },
+            ],
+            elseBody: [],
+          },
+        ],
+      };
+    },
+  },
 ];

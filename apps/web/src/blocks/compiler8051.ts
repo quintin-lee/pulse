@@ -209,6 +209,14 @@ interface CompileState {
     dBit: number;
     activeHigh: boolean;
   } | null;
+  needMatrix: {
+    rowSfr: number;
+    colSfr: number;
+    rowActiveHigh: boolean;
+    colActiveLow: boolean;
+  } | null;
+  needKeypad: { portSfr: number } | null;
+  funcLabels: Map<string, string>;
   loopCounterDepth: number;
   warnings: string[];
   cdbLines: string[];
@@ -307,6 +315,19 @@ function emitExpr(st: CompileState, expr: ExprNode): void {
       } else {
         asm.emit(0xa2, p.bitAddr, 0xe4, 0x33);
       }
+      break;
+    }
+    case "keypad_scan": {
+      const dev = resolveDeviceOrFallback(
+        st.ctx.matrixKeypads,
+        expr.deviceId,
+        { id: expr.deviceId, port: "P1", labels: [] },
+        "矩阵键盘",
+        st.warnings,
+      );
+      const portSfr = parseMcs51Port(dev.port)?.sfrAddr ?? 0x90;
+      st.needKeypad = { portSfr };
+      asm.lcall("_keypad_scan");
       break;
     }
     case "uart_available":
@@ -498,6 +519,16 @@ function emitStatements(st: CompileState, nodes: readonly BlockNode[]): void {
     switch (node.type) {
       case "comment":
         break;
+      case "call_func": {
+        const key = sanitizeVarName(node.funcName);
+        const lbl = st.funcLabels.get(key);
+        if (!lbl) {
+          st.warnings.push(`未定义的子程序: ${node.funcName}`);
+        } else {
+          asm.lcall(lbl);
+        }
+        break;
+      }
       case "var_set":
         emitExpr(st, node.value);
         asm.emit(0xf5, getVarAddr(st, node.name)); // MOV direct, A
@@ -672,6 +703,30 @@ function emitStatements(st: CompileState, nodes: readonly BlockNode[]): void {
           const dirPin = parseMcs51Pin(dev.dir);
           if (dirPin) asm.emit(node.forward ? 0xd2 : 0xc2, dirPin.bitAddr);
         }
+        break;
+      }
+      case "led_matrix_row": {
+        const dev = resolveDeviceOrFallback(
+          st.ctx.ledMatrices,
+          node.deviceId,
+          { id: node.deviceId, rows: "P2", cols: "P0", rowActiveHigh: true, colActiveLow: true },
+          "8×8 点阵",
+          st.warnings,
+        );
+        const rowSfr = parseMcs51Port(dev.rows)?.sfrAddr ?? 0xa0;
+        const colSfr = parseMcs51Port(dev.cols)?.sfrAddr ?? 0x80;
+        st.needMatrix = {
+          rowSfr,
+          colSfr,
+          rowActiveHigh: dev.rowActiveHigh,
+          colActiveLow: dev.colActiveLow,
+        };
+        emitExpr(st, node.row);
+        asm.emit(0xc0, SFR_ACC); // PUSH ACC (row)
+        emitExpr(st, node.pattern);
+        asm.emit(0xf5, SFR_B); // MOV B, A (pattern)
+        asm.emit(0xd0, SFR_ACC); // POP ACC (row)
+        asm.lcall("_matrix_row");
         break;
       }
       case "uart_init":
@@ -1054,6 +1109,62 @@ function emitRuntimeHelpers(st: CompileState): void {
     asm.emit(0x22);
   }
 
+  if (st.needMatrix) {
+    const { rowSfr, colSfr, rowActiveHigh, colActiveLow } = st.needMatrix;
+    asm.label("_matrix_row");
+    asm.emit(0x54, 0x07); // ANL A, #0x07
+    asm.emit(0xfa); // MOV R2, A
+    asm.emit(0x74, 0x01); // MOV A, #0x01
+    asm.emit(0xba, 0x00, 0x02); // CJNE R2, #0, +2 (skip SJMP)
+    asm.emit(0x80, 0x03); // SJMP +3 (skip RL A; DJNZ)
+    asm.emit(0x23); // RL A
+    asm.emit(0xda, 0xfd); // DJNZ R2, -3
+    if (!rowActiveHigh) asm.emit(0xf4); // CPL A
+    asm.emit(0xf5, rowSfr); // MOV rowSfr, A
+    asm.emit(0xe5, SFR_B); // MOV A, B
+    if (colActiveLow) asm.emit(0xf4); // CPL A
+    asm.emit(0xf5, colSfr); // MOV colSfr, A
+    asm.emit(0x22); // RET
+  }
+
+  if (st.needKeypad) {
+    const { portSfr } = st.needKeypad;
+    const rowLp = asm.newLabel("KP_ROW");
+    const nextRow = asm.newLabel("KP_NEXT");
+    const colLp = asm.newLabel("KP_COL");
+    const found = asm.newLabel("KP_FOUND");
+    asm.label("_keypad_scan");
+    asm.emit(0x7a, 0x00); // MOV R2, #0 (row)
+    asm.emit(0x7b, 0xfe); // MOV R3, #0xFE (row drive mask)
+    asm.label(rowLp);
+    asm.emit(0x8b, portSfr); // MOV portSfr, R3
+    asm.emit(0x00); // NOP
+    asm.emit(0xe5, portSfr); // MOV A, portSfr
+    asm.emit(0xf4); // CPL A
+    asm.emit(0xc4); // SWAP A
+    asm.emit(0x54, 0x0f); // ANL A, #0x0F
+    asm.jzLong(nextRow);
+    asm.emit(0x7c, 0x00); // MOV R4, #0 (col)
+    asm.label(colLp);
+    asm.emit(0x13); // RRC A
+    asm.emit(0x40, 0x00); // JC found
+    const jcPos = asm.bytes.length - 1;
+    asm.emit(0x0c); // INC R4
+    asm.sjmp(colLp);
+    asm.label(found);
+    asm.bytes[jcPos] = (asm.getLabel(found) - (jcPos + 1)) & 0xff;
+    asm.emit(0xea, 0x23, 0x23, 0x2c, 0x04); // MOV A, R2 ; RL A ; RL A ; ADD A, R4 ; INC A
+    asm.emit(0x75, portSfr, 0xff); // MOV portSfr, #0xFF
+    asm.emit(0x22); // RET
+    asm.label(nextRow);
+    asm.emit(0xeb, 0x23, 0xfb); // MOV A, R3 ; RL A ; MOV R3, A
+    asm.emit(0x0a); // INC R2
+    asm.emit(0xea, 0x64, 0x04); // MOV A, R2 ; XRL A, #4
+    asm.jnzLong(rowLp);
+    asm.emit(0x75, portSfr, 0xff); // MOV portSfr, #0xFF
+    asm.emit(0xe4, 0x22); // CLR A ; RET
+  }
+
   for (const s of st.strings) {
     asm.label(s.label);
     asm.emitCString(s.text);
@@ -1116,6 +1227,9 @@ function prescanNodes(
       case "led_array_write":
         if (exprUsesUart(node.mask)) flags.usesUart = true;
         break;
+      case "led_matrix_row":
+        if (exprUsesUart(node.row) || exprUsesUart(node.pattern)) flags.usesUart = true;
+        break;
       case "repeat":
         prescanNodes(node.body, ctx, st, flags);
         break;
@@ -1158,6 +1272,9 @@ export function compileBlocksTo8051(
       needBuzzer: null,
       needHc595: null,
       needStepper: null,
+      needMatrix: null,
+      needKeypad: null,
+      funcLabels: new Map(),
       loopCounterDepth: 0,
       warnings: [],
       cdbLines: [],
@@ -1175,9 +1292,24 @@ export function compileBlocksTo8051(
       asm.emit(0x75, addr, 0x00); // MOV var, #0
     }
 
+    const uniqueFuncs: Array<{ label: string; body: BlockNode[] }> = [];
+    for (const fn of program.functions ?? []) {
+      const key = sanitizeVarName(fn.name);
+      if (st.funcLabels.has(key)) {
+        st.warnings.push(`重复的子程序名: ${fn.name}`);
+        continue;
+      }
+      const label = `FN_${key}`;
+      st.funcLabels.set(key, label);
+      uniqueFuncs.push({ label, body: fn.body });
+    }
+
     const scanFlags = { usesUart: false };
     prescanNodes(program.setup, ctx, st, scanFlags);
     prescanNodes(program.loop, ctx, st, scanFlags);
+    for (const f of uniqueFuncs) {
+      prescanNodes(f.body, ctx, st, scanFlags);
+    }
 
     // 确定性启动初始化：LCD 与未显式初始化的串口都在进入 setup/loop 前初始化一次
     if (st.needLcd) {
@@ -1192,6 +1324,12 @@ export function compileBlocksTo8051(
     asm.label("_main_loop");
     emitStatements(st, program.loop);
     asm.ljmp("_main_loop");
+
+    for (const f of uniqueFuncs) {
+      asm.label(f.label);
+      emitStatements(st, f.body);
+      asm.emit(0x22); // RET
+    }
 
     emitRuntimeHelpers(st);
     asm.resolve();

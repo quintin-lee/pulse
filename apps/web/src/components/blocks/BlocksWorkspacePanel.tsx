@@ -210,7 +210,14 @@ export default function BlocksWorkspacePanel({
   const handleMoveStep = useCallback(
     (slotPath: BlockSlotPath, index: number, delta: -1 | 1) => {
       const list = (() => {
-        let cur = program[slotPath.root];
+        let cur: BlockNode[];
+        if (slotPath.root === "func") {
+          const fn = program.functions?.find((f) => f.id === slotPath.funcId);
+          if (!fn) return null;
+          cur = fn.body;
+        } else {
+          cur = program[slotPath.root];
+        }
         for (const step of slotPath.steps ?? []) {
           const owner = cur.find((n) => n.id === step.blockId);
           if (!owner) return null;

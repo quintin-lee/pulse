@@ -2,13 +2,14 @@ import {
   resolveDeviceOrFallback,
   type BoardBlockContext,
 } from "../boardContext";
-import { collectVarNames } from "../treeOps";
+import { collectVarNames, sanitizeVarName } from "../treeOps";
 import type { BlockNode, BlockProgram, ExprNode, GeneratedCResult } from "../types";
 import {
   CodeBuilder,
   clampByte,
   escapeCString,
   formatNumberLiteral,
+  funcCIdent,
   parseEsp32Pin,
   varCIdent,
 } from "./common";
@@ -212,6 +213,9 @@ function renderExpr(expr: ExprNode, ctx: BoardBlockContext, cb: CodeBuilder): st
       const n = parseEsp32Pin(dev.switches[expr.index] ?? dev.switches[0] ?? "GPIO9") ?? 9;
       return `((ESP_GPIO_IN >> ${n}U) & 1UL)`;
     }
+    case "keypad_scan":
+      warnings.push("ESP32-C3 暂未映射 8 位端口矩阵键盘扫描，已返回 0");
+      return "0U";
     case "uart_available":
       return `((REG32(${UART0_STATUS_REG}) & 0xFFUL) > 0UL)`;
     case "uart_read":
@@ -245,13 +249,23 @@ function emitNodes(
   nodes: readonly BlockNode[],
   indent: number,
   ctx: BoardBlockContext,
-  state: { repeatIdx: number },
+  state: { repeatIdx: number; funcSet: Set<string> },
 ): void {
   for (const node of nodes) {
     switch (node.type) {
       case "comment":
         cb.emit(indent, `/* ${node.text.replace(/\*\//g, "* /")} */`, node.id);
         break;
+      case "call_func": {
+        const key = sanitizeVarName(node.funcName);
+        if (!state.funcSet.has(key)) {
+          cb.warn(`未定义的子程序: ${node.funcName}`);
+          cb.emit(indent, `/* undefined function: ${node.funcName} */`, node.id);
+        } else {
+          cb.emit(indent, `${funcCIdent(node.funcName)}();`, node.id);
+        }
+        break;
+      }
       case "delay_ms":
         cb.emit(indent, `pulse_delay_ms(${Math.max(1, Math.min(60000, Math.trunc(node.ms)))}UL);`, node.id);
         break;
@@ -466,6 +480,14 @@ static void pulse_stepper_step(uint8_t steps, uint8_t ccw, uint16_t delay_ms) {
         cb.emit(indent, `${pwmStmt}${dirStmt}`, node.id);
         break;
       }
+      case "led_matrix_row":
+        cb.warn("ESP32-C3 暂未映射 8 位端口 8×8 点阵驱动");
+        cb.emit(
+          indent,
+          `/* led_matrix_row(${renderExpr(node.row, ctx, cb)}, ${renderExpr(node.pattern, ctx, cb)}) */`,
+          node.id,
+        );
+        break;
       case "seven_seg_show":
       case "lcd1602_print":
       case "lcd1602_clear":
@@ -515,10 +537,38 @@ export function generateRiscv32C(
   }
 
   emitBaseHelpers(cb, ctx);
-  const outMask =
-    (collectOutputPinMask(program.setup, ctx) | collectOutputPinMask(program.loop, ctx)) >>> 0;
+  const funcSet = new Set<string>();
+  const uniqueFuncs: Array<{ name: string; ident: string; body: BlockNode[] }> = [];
+  for (const fn of program.functions ?? []) {
+    const key = sanitizeVarName(fn.name);
+    if (funcSet.has(key)) {
+      cb.warn(`重复的子程序名: ${fn.name}`);
+      continue;
+    }
+    funcSet.add(key);
+    uniqueFuncs.push({ name: fn.name, ident: funcCIdent(fn.name), body: fn.body });
+  }
 
-  const state = { repeatIdx: 0 };
+  let outMask =
+    (collectOutputPinMask(program.setup, ctx) | collectOutputPinMask(program.loop, ctx)) >>> 0;
+  for (const f of uniqueFuncs) {
+    outMask = (outMask | collectOutputPinMask(f.body, ctx)) >>> 0;
+  }
+
+  const state = { repeatIdx: 0, funcSet };
+
+  if (uniqueFuncs.length > 0) {
+    for (const f of uniqueFuncs) {
+      cb.emit(0, `static void ${f.ident}(void);`);
+    }
+    cb.emit(0, ``);
+    for (const f of uniqueFuncs) {
+      cb.emit(0, `static void ${f.ident}(void) {`);
+      emitNodes(cb, f.body, 1, ctx, state);
+      cb.emit(0, `}`);
+      cb.emit(0, ``);
+    }
+  }
 
   cb.emit(0, `int main(void) {`);
   if (outMask !== 0) {
