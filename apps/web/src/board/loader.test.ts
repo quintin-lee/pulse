@@ -68,6 +68,7 @@ describe("loadBoardFromConfig", () => {
           pins: { switches: ["P3.4", "P3.5"] },
           props: { initialState: [1, 0] }, // P3.5 pulled low initially
         },
+        { id: "pb-universal", type: "push-buttons", x: 0, y: 50, pins: { buttons: ["PA0"] } },
         { id: "bz", type: "buzzer", x: 200, y: 0, pins: { pin: "P1.5" } },
       ],
     };
