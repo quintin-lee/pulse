@@ -11,9 +11,14 @@ pub struct Adc1 {
     pub cr2: u32,
     pub smpr1: u32,
     pub smpr2: u32,
+    pub jofr: [u32; 4],
+    pub htr: u32,
+    pub ltr: u32,
     pub sqr1: u32,
     pub sqr2: u32,
     pub sqr3: u32,
+    pub jsqr: u32,
+    pub jdr: [u32; 4],
     pub chselr: u32,
     pub dr: u32,
     seq_pos: usize,
@@ -44,9 +49,14 @@ impl Adc1 {
             cr2: 0,
             smpr1: 0,
             smpr2: 0,
+            jofr: [0; 4],
+            htr: 0x0FFF,
+            ltr: 0,
             sqr1: 0,
             sqr2: 0,
             sqr3: 0,
+            jsqr: 0,
+            jdr: [0; 4],
             chselr: 0,
             dr: 0,
             seq_pos: 0,
@@ -97,6 +107,100 @@ impl Adc1 {
         (raw as usize).min(18)
     }
 
+    fn check_awd(&mut self, ch: usize, val: u32, is_injected: bool, nvic: Option<&mut Nvic>) {
+        let enabled = if is_injected {
+            (self.cr1 & (1 << 22)) != 0
+        } else {
+            (self.cr1 & (1 << 23)) != 0
+        };
+        if !enabled {
+            return;
+        }
+        if (self.cr1 & (1 << 9)) != 0 && ch != (self.cr1 & 0x1F) as usize {
+            return;
+        }
+        if val > self.htr || val < self.ltr {
+            self.sr |= 1; // AWD
+            if (self.cr1 & (1 << 6)) != 0 {
+                if let Some(n) = nvic {
+                    n.pend(self.irq_num);
+                }
+            }
+        }
+    }
+
+    pub fn start_regular_conversion(&mut self, nvic: &mut Nvic) -> bool {
+        self.seq_pos = 0;
+        let ch = if self.variant == Stm32Variant::F0 {
+            if self.chselr != 0 {
+                (self.chselr.trailing_zeros() as usize).min(18)
+            } else {
+                0
+            }
+        } else {
+            self.regular_seq_channel(0)
+        };
+        let val = self.sample_channel(ch);
+        self.dr = val;
+        if self.variant == Stm32Variant::F0 {
+            self.sr |= 1 << 2; // EOC
+            if (self.cr1 & (1 << 2)) != 0 {
+                nvic.pend(self.irq_num);
+            }
+            (self.sqr1 & 1) != 0
+        } else {
+            self.check_awd(ch, val, false, Some(nvic));
+            self.sr |= (1 << 1) | (1 << 4); // EOC | STRT
+            if (self.cr1 & (1 << 5)) != 0 {
+                nvic.pend(self.irq_num);
+            }
+            if (self.cr1 & (1 << 10)) != 0 {
+                // JAUTO
+                self.start_injected_conversion(nvic);
+            }
+            (self.cr2 & (1 << 8)) != 0
+        }
+    }
+
+    pub fn start_injected_conversion(&mut self, nvic: &mut Nvic) {
+        let jl = (((self.jsqr >> 20) & 3) as usize) + 1;
+        for k in 0..jl {
+            let slot = 4 - jl + k;
+            let ch = (((self.jsqr >> (slot * 5)) & 0x1F) as usize).min(18);
+            let raw = self.sample_channel(ch);
+            self.check_awd(ch, raw, true, Some(nvic));
+            self.jdr[k] = raw.saturating_sub(self.jofr[k]) & 0xFFFF;
+        }
+        self.sr |= (1 << 2) | (1 << 3); // JEOC | JSTRT
+        if (self.cr1 & (1 << 7)) != 0 {
+            nvic.pend(self.irq_num);
+        }
+    }
+
+    pub fn on_timer_trgo(&mut self, timer_ch: u8, nvic: &mut Nvic) -> bool {
+        if (self.cr2 & 1) == 0 {
+            return false;
+        }
+        let matched = match self.variant {
+            Stm32Variant::F4 => {
+                let exten = (self.cr2 >> 28) & 0x03;
+                let extsel = (self.cr2 >> 24) & 0x0F;
+                exten != 0 && matches!((extsel, timer_ch), (6, 2) | (8, 3) | (12, 4) | (14, 8))
+            }
+            Stm32Variant::F1 => {
+                let exttrig = (self.cr2 & (1 << 20)) != 0;
+                let extsel = (self.cr2 >> 17) & 0x07;
+                exttrig && matches!((extsel, timer_ch), (3, 2) | (4, 3) | (5, 4))
+            }
+            Stm32Variant::F0 => false,
+        };
+        if matched {
+            self.start_regular_conversion(nvic)
+        } else {
+            false
+        }
+    }
+
     pub fn peek32(&self, off: u32) -> u32 {
         match self.variant {
             Stm32Variant::F1 | Stm32Variant::F4 => match off {
@@ -105,9 +209,20 @@ impl Adc1 {
                 0x08 => self.cr2,
                 0x0C => self.smpr1,
                 0x10 => self.smpr2,
+                0x14 => self.jofr[0],
+                0x18 => self.jofr[1],
+                0x1C => self.jofr[2],
+                0x20 => self.jofr[3],
+                0x24 => self.htr,
+                0x28 => self.ltr,
                 0x2C => self.sqr1,
                 0x30 => self.sqr2,
                 0x34 => self.sqr3,
+                0x38 => self.jsqr,
+                0x3C => self.jdr[0],
+                0x40 => self.jdr[1],
+                0x44 => self.jdr[2],
+                0x48 => self.jdr[3],
                 0x4C => self.dr,
                 _ => 0,
             },
@@ -135,11 +250,28 @@ impl Adc1 {
                         if self.seq_pos + 1 < len {
                             self.seq_pos += 1;
                             let next_ch = self.regular_seq_channel(self.seq_pos);
-                            self.dr = self.sample_channel(next_ch);
+                            let next_val = self.sample_channel(next_ch);
+                            self.dr = next_val;
+                            self.check_awd(next_ch, next_val, false, None);
                             self.sr |= 1 << 1; // next channel ready
                         } else {
                             self.seq_pos = 0;
+                            if (self.cr2 & (1 << 1)) != 0 {
+                                // CONT: wrap and start next conversion immediately
+                                let ch0 = self.regular_seq_channel(0);
+                                let next_val = self.sample_channel(ch0);
+                                self.dr = next_val;
+                                self.check_awd(ch0, next_val, false, None);
+                                self.sr |= 1 << 1;
+                            }
                         }
+                    } else if (self.cr2 & (1 << 1)) != 0 {
+                        // Non-scan continuous mode
+                        let ch0 = self.regular_seq_channel(0);
+                        let next_val = self.sample_channel(ch0);
+                        self.dr = next_val;
+                        self.check_awd(ch0, next_val, false, None);
+                        self.sr |= 1 << 1;
                     }
                     val
                 }
@@ -162,35 +294,40 @@ impl Adc1 {
                 0x04 => self.cr1 = val,
                 0x08 => {
                     let prev_adon = (self.cr2 & 1) != 0;
-                    let swstart_bit = if self.variant == Stm32Variant::F4 {
-                        1 << 30
+                    let (swstart_bit, jswstart_bit) = if self.variant == Stm32Variant::F4 {
+                        (1 << 30, 1 << 22)
                     } else {
-                        1 << 22
+                        (1 << 22, 1 << 21)
                     };
                     // 立即完成 CAL / RSTCAL 校准，防止 HAL 轮询死等
-                    self.cr2 = val & !((1 << 2) | (1 << 3) | swstart_bit);
+                    self.cr2 = val & !((1 << 2) | (1 << 3) | swstart_bit | jswstart_bit);
                     let adon = (val & 1) != 0;
                     let swstart = (val & swstart_bit) != 0;
+                    let jswstart = (val & jswstart_bit) != 0;
                     let trigger = if self.variant == Stm32Variant::F4 {
                         adon && swstart
                     } else {
                         adon && (swstart || prev_adon)
                     };
                     if trigger {
-                        self.seq_pos = 0;
-                        let ch = self.regular_seq_channel(0);
-                        self.dr = self.sample_channel(ch);
-                        self.sr |= (1 << 1) | (1 << 4); // EOC | STRT
-                        if (self.cr1 & (1 << 5)) != 0 {
-                            nvic.pend(self.irq_num);
-                        }
+                        self.start_regular_conversion(nvic);
+                    }
+                    if adon && jswstart {
+                        self.start_injected_conversion(nvic);
                     }
                 }
                 0x0C => self.smpr1 = val,
                 0x10 => self.smpr2 = val,
+                0x14 => self.jofr[0] = val & 0x0FFF,
+                0x18 => self.jofr[1] = val & 0x0FFF,
+                0x1C => self.jofr[2] = val & 0x0FFF,
+                0x20 => self.jofr[3] = val & 0x0FFF,
+                0x24 => self.htr = val & 0x0FFF,
+                0x28 => self.ltr = val & 0x0FFF,
                 0x2C => self.sqr1 = val,
                 0x30 => self.sqr2 = val,
                 0x34 => self.sqr3 = val,
+                0x38 => self.jsqr = val,
                 _ => {}
             },
             Stm32Variant::F0 => match off {

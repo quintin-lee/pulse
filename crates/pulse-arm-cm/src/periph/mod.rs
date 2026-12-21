@@ -547,6 +547,29 @@ impl Stm32Peripherals {
                 }
             }
         }
+        let trgos = std::mem::take(&mut self.pending_trgo);
+        for (timer_ch, pulses) in trgos {
+            for _ in 0..pulses {
+                if self.adc1.on_timer_trgo(timer_ch, &mut self.nvic) {
+                    self.push_dma_request(DmaRequest::Adc(0));
+                }
+                if self.adc2.on_timer_trgo(timer_ch, &mut self.nvic) {
+                    self.push_dma_request(DmaRequest::Adc(1));
+                }
+                if self.adc3.on_timer_trgo(timer_ch, &mut self.nvic) {
+                    self.push_dma_request(DmaRequest::Adc(2));
+                }
+                let (changed, dma_reqs) = self.dac.on_timer_trgo(timer_ch, &mut self.nvic);
+                if changed {
+                    self.sync_dac_to_adc();
+                }
+                for (ch, req) in dma_reqs.into_iter().enumerate() {
+                    if req {
+                        self.push_dma_request(DmaRequest::Dac(ch as u8));
+                    }
+                }
+            }
+        }
     }
 
     pub fn next_deadline(&self, now: u64) -> u64 {
@@ -898,7 +921,15 @@ impl Stm32Peripherals {
             PeriphTarget::Usart(i) => self.usart[i].peek32(off),
             PeriphTarget::I2c(i) => self.i2c_ref(i).peek32(off),
             PeriphTarget::Adc(i) => self.adc_ref(i).peek32(off),
-            PeriphTarget::AdcCommon => self.adc_common.peek32(off),
+            PeriphTarget::AdcCommon => {
+                if off == 0x00 {
+                    (self.adc1.sr & 0xFF)
+                        | ((self.adc2.sr & 0xFF) << 8)
+                        | ((self.adc3.sr & 0xFF) << 16)
+                } else {
+                    self.adc_common.peek32(off)
+                }
+            }
             PeriphTarget::Dac => self.dac.peek32(off),
             PeriphTarget::Spi(i) => self.spi_ref(i).peek32(off),
             PeriphTarget::Can(0) => self.can1.peek32(off),
@@ -962,7 +993,15 @@ impl Stm32Peripherals {
             PeriphTarget::Usart(i) => self.usart[i].read32(off),
             PeriphTarget::I2c(i) => self.i2c_mut(i).read32(off),
             PeriphTarget::Adc(i) => self.adc_mut(i).read32(off),
-            PeriphTarget::AdcCommon => self.adc_common.peek32(off),
+            PeriphTarget::AdcCommon => {
+                if off == 0x00 {
+                    (self.adc1.sr & 0xFF)
+                        | ((self.adc2.sr & 0xFF) << 8)
+                        | ((self.adc3.sr & 0xFF) << 16)
+                } else {
+                    self.adc_common.peek32(off)
+                }
+            }
             PeriphTarget::Dac => self.dac.read32(off),
             PeriphTarget::Spi(i) => self.spi_mut(i).read32(off),
             PeriphTarget::Can(0) => self.can1.read32(off),
@@ -1092,8 +1131,25 @@ impl Stm32Peripherals {
             PeriphTarget::Adc(0) => {
                 let prev_adon = (self.adc1.cr2 & 1) != 0;
                 self.adc1.write32(off, val, &mut self.nvic);
-                if self.adc_dma_triggered(0, off, val, prev_adon) {
-                    self.push_dma_request(DmaRequest::Adc(0));
+                let triggered = off == 0x08
+                    && match self.variant {
+                        Stm32Variant::F4 => (val & 1) != 0 && (val & (1 << 30)) != 0,
+                        Stm32Variant::F1 => (val & 1) != 0 && ((val & (1 << 22)) != 0 || prev_adon),
+                        Stm32Variant::F0 => (val & (1 << 2)) != 0 && (self.adc1.sr & 1) != 0,
+                    };
+                if triggered {
+                    if self.variant == Stm32Variant::F4 && (self.adc_common.ccr & 0x1F) != 0 {
+                        let multi = self.adc_common.ccr & 0x1F;
+                        let _ = self.adc2.start_regular_conversion(&mut self.nvic);
+                        if multi >= 0x10 {
+                            let _ = self.adc3.start_regular_conversion(&mut self.nvic);
+                        }
+                        self.adc_common.cdr =
+                            (self.adc1.dr & 0xFFFF) | ((self.adc2.dr & 0xFFFF) << 16);
+                    }
+                    if self.adc_dma_triggered(0, off, val, prev_adon) {
+                        self.push_dma_request(DmaRequest::Adc(0));
+                    }
                 }
             }
             PeriphTarget::Adc(1) => {

@@ -1368,3 +1368,69 @@ fn timer_center_aligned_rcr_break_and_master_slave_chaining() {
     f4.periph.sync_all(f4.total_cycles);
     assert_eq!(f4.bus_read32(TIM3 + 0x24), 3);
 }
+
+#[test]
+fn adc_injected_awd_cont_multi_and_dac_wave_timer_trigger() {
+    let mut f4 = stm32f4();
+    const ADC1: u32 = 0x4001_2000;
+    const ADC2: u32 = 0x4001_2100;
+    const ADC_COMMON: u32 = 0x4001_2300;
+    const DAC: u32 = 0x4000_7400;
+    const TIM6: u32 = 0x4000_1000;
+
+    // 1. Injected group: JL=1 (2 convs: slots 2 & 3 -> ch1 & ch2), JOFR1=100
+    f4.periph.adc1.set_channel_mv(1, 1650); // ~2047
+    f4.periph.adc1.set_channel_mv(2, 3300); // 4095
+    f4.bus_write32(ADC1 + 0x14, 100); // JOFR1
+    f4.bus_write32(ADC1 + 0x38, (1 << 20) | (1 << 10) | (2 << 15)); // JSQR
+    f4.bus_write32(ADC1 + 0x04, 1 << 7); // JEOCIE
+    f4.bus_write32(ADC1 + 0x08, (1 << 22) | 1); // JSWSTART | ADON
+    let jdr1 = f4.bus_read32(ADC1 + 0x3C);
+    let jdr2 = f4.bus_read32(ADC1 + 0x40);
+    assert!(jdr1 > 1900 && jdr1 < 2000);
+    assert_eq!(jdr2, 4095);
+    assert_ne!(f4.bus_read32(ADC1) & (1 << 2), 0); // JEOC
+    assert!(f4.periph.nvic.is_pending(18));
+
+    // 2. AWD (HTR=2000, LTR=500, AWDEN|AWDIE)
+    f4.periph.nvic.clear_pend(18);
+    f4.periph.adc1.set_channel_mv(0, 3000); // ~3722 > 2000
+    f4.bus_write32(ADC1 + 0x24, 2000); // HTR
+    f4.bus_write32(ADC1 + 0x28, 500); // LTR
+    f4.bus_write32(ADC1 + 0x04, (1 << 23) | (1 << 6)); // AWDEN | AWDIE
+    f4.bus_write32(ADC1 + 0x34, 0); // SQR3 = ch0
+    f4.bus_write32(ADC1 + 0x08, (1 << 30) | (1 << 1) | 1); // SWSTART | CONT | ADON
+    assert_ne!(f4.bus_read32(ADC1) & 1, 0); // AWD
+    assert!(f4.periph.nvic.is_pending(18));
+
+    // 3. CONT mode keeps EOC=1 after reading DR
+    let dr1 = f4.bus_read32(ADC1 + 0x4C);
+    assert!(dr1 > 3600);
+    assert_ne!(f4.bus_read32(ADC1) & (1 << 1), 0); // EOC still set
+
+    // 4. Dual ADC simultaneous mode (CCR.MULTI = 6)
+    f4.periph.adc2.set_channel_mv(0, 1650);
+    f4.bus_write32(ADC2 + 0x34, 0);
+    f4.bus_write32(ADC2 + 0x08, 1); // ADON
+    f4.bus_write32(ADC_COMMON + 0x04, 6); // dual regular simultaneous
+    f4.bus_write32(ADC1 + 0x08, (1 << 30) | 1);
+    let cdr = f4.bus_read32(ADC_COMMON + 0x08);
+    let cdr_lo = cdr & 0xFFFF;
+    let cdr_hi = (cdr >> 16) & 0xFFFF;
+    assert!(cdr_lo > 3600);
+    assert!(cdr_hi > 2000 && cdr_hi < 2100);
+    assert_ne!(f4.bus_read32(ADC_COMMON) & (1 << 9), 0); // CSR.EOC2
+
+    // 5. DAC1 Triangle wave driven by TIM6 TRGO + PA4->ADC ch4 loopback + DMAUDR1
+    f4.bus_write32(DAC + 0x08, 100); // DHR12R1 = 100
+                                     // DMAEN1 (1<<12) | MAMP1=2 (2<<8, amp=7) | WAVE1=2 (2<<6) | TSEL1=0 (TIM6) | TEN1 (1<<2) | EN1 (1)
+    f4.bus_write32(DAC, (1 << 12) | (2 << 8) | (2 << 6) | (1 << 2) | 1);
+    f4.bus_write32(TIM6 + 0x2C, 9);
+    f4.bus_write32(TIM6 + 0x04, 2 << 4); // CR2.MMS = Update
+    f4.bus_write32(TIM6, 1); // CEN
+    f4.total_cycles += 30;
+    f4.periph.sync_all(f4.total_cycles);
+    assert_eq!(f4.bus_read32(DAC + 0x2C), 102); // 100 + tri(0,1,2)
+    assert_ne!(f4.bus_read32(DAC + 0x34) & (1 << 13), 0); // DMAUDR1 (no DHR rewrite between pulses)
+    assert!(f4.periph.adc1.analog_mv[4] > 75 && f4.periph.adc1.analog_mv[4] < 90);
+}
