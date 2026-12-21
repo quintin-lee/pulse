@@ -425,4 +425,68 @@ describe("multi-arch block C codegen and templates", () => {
     expect(esp.code).toContain("pulse_ds1302_read_field(0x81U, 0x7FU, 1U)");
     expect(esp.code).toContain("pulse_encoder_step()");
   });
+
+  it("generates ADC, OLED SSD1306 and WS2812 code for STM32 F0/F1/F4 and ESP32-C3, and warns on 8051", () => {
+    const prog: BlockProgram = {
+      schema: BLOCK_PROGRAM_SCHEMA,
+      name: "Smart OLED ADC",
+      setup: [{ id: "o0", type: "oled_clear", deviceId: "oled" }],
+      loop: [
+        { id: "v0", type: "var_set", name: "adc", value: { kind: "adc_read", deviceId: "pot" } },
+        { id: "o1", type: "oled_print", deviceId: "oled", page: 0, col: 0, text: "READY" },
+        { id: "o2", type: "oled_print_expr", deviceId: "oled", page: 2, col: 0, label: "V=", value: { kind: "var", name: "adc" } },
+        {
+          id: "w1",
+          type: "ws2812_set_all",
+          deviceId: "ws2812",
+          r: { kind: "number", value: 20 },
+          g: { kind: "var", name: "adc" },
+          b: { kind: "number", value: 180 },
+        },
+      ],
+    };
+
+    const baseCtx = extractBoardBlockContext(BOARD_PRESETS["minimal-led"], null);
+    for (const family of ["F0", "F1", "F4"] as const) {
+      const res = generateBlockC(prog, {
+        ...baseCtx,
+        arch: "arm-cm",
+        mcuModel: family === "F0" ? "stm32f030f4p6" : family === "F1" ? "stm32f103c8t6" : "stm32f407zet6",
+        stm32Family: family,
+        clockHz: family === "F0" ? 48_000_000 : family === "F1" ? 72_000_000 : 168_000_000,
+        adcPots: [{ id: "pot", pin: "PA0", label: "POT" }],
+        oleds: [{ id: "oled", scl: "PB6", sda: "PB7", i2cAddr: 0x3c }],
+        ws2812Strips: [{ id: "ws2812", din: "PA7", count: 8, channel: 0 }],
+      });
+      expect(res.code).toContain("pulse_adc_read(0U)");
+      expect(res.code).toContain("pulse_oled_clear();");
+      expect(res.code).toContain("pulse_oled_print_u32(2U, 0U, \"V=\",");
+      expect(res.code).toContain("pulse_ws2812_set_all(8U,");
+      expect(res.code).toContain("0x40013000UL");
+      if (family === "F4") {
+        expect(res.code).toContain("0x40012008UL");
+      } else {
+        expect(res.code).toContain("0x40012408UL");
+      }
+    }
+
+    const esp = generateBlockC(prog, {
+      ...baseCtx,
+      arch: "riscv32",
+      mcuModel: "esp32-c3",
+      clockHz: 160_000_000,
+      adcPots: [{ id: "pot", pin: "GPIO2", label: "POT" }],
+      oleds: [{ id: "oled", scl: "GPIO8", sda: "GPIO9", i2cAddr: 0x3c }],
+      ws2812Strips: [{ id: "ws2812", din: "GPIO8", count: 6, channel: 0 }],
+    });
+    expect(esp.code).toContain("0x60040000UL");
+    expect(esp.code).toContain("0x600130F8UL");
+    expect(esp.code).toContain("0x60016800UL");
+    expect(esp.code).toContain("pulse_ws2812_set_all(6U,");
+
+    const mcs = generateBlockC(prog, baseCtx);
+    expect(mcs.warnings.some((w) => w.includes("ADC"))).toBe(true);
+    expect(mcs.warnings.some((w) => w.includes("oled_clear"))).toBe(true);
+    expect(mcs.warnings.some((w) => w.includes("ws2812_set_all"))).toBe(true);
+  });
 });

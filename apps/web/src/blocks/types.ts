@@ -59,6 +59,7 @@ export type ExprNode =
   | { kind: "ds1302_read"; deviceId: string; field: Ds1302Field }
   | { kind: "encoder_step"; deviceId: string }
   | { kind: "encoder_button"; deviceId: string }
+  | { kind: "adc_read"; deviceId: string }
   | { kind: "uart_available" }
   | { kind: "uart_read" }
   | { kind: "binary"; op: BinaryOp; left: ExprNode; right: ExprNode }
@@ -172,6 +173,32 @@ export type BlockNode =
       hour: ExprNode;
       minute: ExprNode;
       second: ExprNode;
+    }
+  | { id: string; type: "oled_clear"; deviceId: string }
+  | {
+      id: string;
+      type: "oled_print";
+      deviceId: string;
+      page: number;
+      col: number;
+      text: string;
+    }
+  | {
+      id: string;
+      type: "oled_print_expr";
+      deviceId: string;
+      page: number;
+      col: number;
+      label: string;
+      value: ExprNode;
+    }
+  | {
+      id: string;
+      type: "ws2812_set_all";
+      deviceId: string;
+      r: ExprNode;
+      g: ExprNode;
+      b: ExprNode;
     }
   | { id: string; type: "uart_init"; baud: 9600 | 115200 }
   | { id: string; type: "uart_print"; text: string; newline: boolean }
@@ -587,6 +614,64 @@ export const BLOCK_CATALOG: ReadonlyArray<BlockMeta> = [
       hour: { kind: "number", value: 12 },
       minute: { kind: "number", value: 0 },
       second: { kind: "number", value: 0 },
+    }),
+  },
+  {
+    type: "oled_clear",
+    category: "devices",
+    label: "OLED 清屏",
+    color: "#22c55e",
+    isContainer: false,
+    defaultNode: (ctx, id) => ({
+      id,
+      type: "oled_clear",
+      deviceId: ctx.oleds[0]?.id ?? "oled",
+    }),
+  },
+  {
+    type: "oled_print",
+    category: "devices",
+    label: "OLED 显示文本",
+    color: "#22c55e",
+    isContainer: false,
+    defaultNode: (ctx, id) => ({
+      id,
+      type: "oled_print",
+      deviceId: ctx.oleds[0]?.id ?? "oled",
+      page: 0,
+      col: 0,
+      text: "HELLO PULSE",
+    }),
+  },
+  {
+    type: "oled_print_expr",
+    category: "devices",
+    label: "OLED 显示数值",
+    color: "#22c55e",
+    isContainer: false,
+    defaultNode: (ctx, id) => ({
+      id,
+      type: "oled_print_expr",
+      deviceId: ctx.oleds[0]?.id ?? "oled",
+      page: 2,
+      col: 0,
+      label: "VAL=",
+      value: { kind: "adc_read", deviceId: ctx.adcPots[0]?.id ?? "pot" },
+    }),
+  },
+  {
+    type: "ws2812_set_all",
+    category: "devices",
+    label: "WS2812 灯带全亮颜色",
+    color: "#22c55e",
+    isContainer: false,
+    defaultNode: (ctx, id) => ({
+      id,
+      type: "ws2812_set_all",
+      deviceId: ctx.ws2812Strips[0]?.id ?? "ws2812",
+      r: { kind: "number", value: 0 },
+      g: { kind: "number", value: 128 },
+      b: { kind: "number", value: 255 },
     }),
   },
   {

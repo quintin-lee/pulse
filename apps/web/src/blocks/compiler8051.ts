@@ -413,6 +413,10 @@ function emitExpr(st: CompileState, expr: ExprNode): void {
       asm.emit(0xa2, swBit, 0xb3, 0xe4, 0x33); // MOV C, sw ; CPL C ; CLR A ; RLC A
       break;
     }
+    case "adc_read":
+      st.warnings.push("8051 内核不含片上 ADC，已返回 0");
+      asm.emit(0xe4); // CLR A
+      break;
     case "uart_available":
       if (!st.uartInited) {
         emitUartInitCode(st, 9600);
@@ -864,6 +868,13 @@ function emitStatements(st: CompileState, nodes: readonly BlockNode[]): void {
         asm.lcall("_ds1302_set_time");
         break;
       }
+      case "oled_clear":
+      case "oled_print":
+      case "oled_print_expr":
+      case "ws2812_set_all":
+        st.warnings.push(`8051 直编器暂不支持 ${node.type}（面向 STM32/ESP32），已跳过`);
+        asm.emit(0x00); // NOP
+        break;
       case "uart_init":
         emitUartInitCode(st, node.baud);
         st.uartInited = true;
@@ -1799,6 +1810,14 @@ function prescanNodes(
           exprUsesUart(node.minute) ||
           exprUsesUart(node.second)
         ) {
+          flags.usesUart = true;
+        }
+        break;
+      case "oled_print_expr":
+        if (exprUsesUart(node.value)) flags.usesUart = true;
+        break;
+      case "ws2812_set_all":
+        if (exprUsesUart(node.r) || exprUsesUart(node.g) || exprUsesUart(node.b)) {
           flags.usesUart = true;
         }
         break;

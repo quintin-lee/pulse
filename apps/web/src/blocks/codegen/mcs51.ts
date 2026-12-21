@@ -370,6 +370,9 @@ function renderExpr(
       const sw = parseMcs51Pin(dev.sw) ?? { port: 3, bit: 3, sfrName: "P3" as const, sfrAddr: 0xb0, bitAddr: 0xb3 };
       return `(${sw.sfrName}_${sw.bit} ? 0u : 1u)`;
     }
+    case "adc_read":
+      warnings.push("8051 内核不含片上 ADC，已返回 0（请在 STM32/ESP32 目标下使用）");
+      return "0u";
     case "uart_available":
       return "RI";
     case "uart_read":
@@ -752,6 +755,18 @@ function scanUartRxInNodes(nodes: readonly BlockNode[]): boolean {
           exprUsesUartRx(node.hour) ||
           exprUsesUartRx(node.minute) ||
           exprUsesUartRx(node.second)
+        ) {
+          return true;
+        }
+        break;
+      case "oled_print_expr":
+        if (exprUsesUartRx(node.value)) return true;
+        break;
+      case "ws2812_set_all":
+        if (
+          exprUsesUartRx(node.r) ||
+          exprUsesUartRx(node.g) ||
+          exprUsesUartRx(node.b)
         ) {
           return true;
         }
@@ -1184,6 +1199,13 @@ function emitNodes(
         );
         break;
       }
+      case "oled_clear":
+      case "oled_print":
+      case "oled_print_expr":
+      case "ws2812_set_all":
+        cb.warn(`8051 暂不支持 ${node.type}（面向 STM32/ESP32 板卡），已输出占位注释`);
+        cb.emit(indent, `/* ${node.type} is only supported on STM32/ESP32 */`, node.id);
+        break;
       case "uart_init":
         emitUartHelpers(cb, node.baud, ctx);
         cb.emit(indent, `pulse_uart_init_${node.baud}();`, node.id);

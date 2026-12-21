@@ -7,6 +7,7 @@ import type { BlockNode, BlockProgram, ExprNode, GeneratedCResult } from "../typ
 import {
   CodeBuilder,
   DS1302_FIELD_REGS,
+  OLED_FONT_5X7_C,
   clampByte,
   escapeCString,
   formatNumberLiteral,
@@ -775,6 +776,130 @@ static uint8_t pulse_encoder_step(void) {
   );
 }
 
+function stm32PinToAdcChannel(pinStr: string): number {
+  const p = parseStm32Pin(pinStr);
+  if (!p) return 0;
+  if (p.portIdx === 0 && p.bit <= 7) return p.bit;
+  if (p.portIdx === 1 && p.bit <= 1) return 8 + p.bit;
+  if (p.portIdx === 2 && p.bit <= 5) return 10 + p.bit;
+  return 0;
+}
+
+function emitArmAdcHelper(cb: CodeBuilder, regs: FamilyRegs): void {
+  const isF4 = regs.family === "F4";
+  const isF0 = regs.family === "F0";
+  const adcBase = isF4 ? 0x4001_2000 : 0x4001_2400;
+  const rccReg = isF4 ? 0x4002_3844 : 0x4002_1018;
+  const rccBit = isF4 ? 8 : 9;
+  cb.addHelper(
+    "adc1",
+    `static uint32_t pulse_adc_read(uint32_t ch) {
+  REG32(${hex32(rccReg)}) |= (1UL << ${rccBit}U);
+${
+  isF0
+    ? `  REG32(${hex32(adcBase + 0x08)}) = 1UL;
+  REG32(${hex32(adcBase + 0x28)}) = (1UL << (ch & 15UL));
+  REG32(${hex32(adcBase + 0x08)}) = (1UL << 2) | 1UL;
+  return REG32(${hex32(adcBase + 0x40)}) & 0x0FFFUL;`
+    : `  REG32(${hex32(adcBase + 0x34)}) = ch & 0x1FUL;
+  REG32(${hex32(adcBase + 0x08)}) = (1UL << ${isF4 ? 30 : 22}) | 1UL;
+  return REG32(${hex32(adcBase + 0x4c)}) & 0x0FFFUL;`
+}
+}`,
+  );
+}
+
+function emitArmOledHelper(cb: CodeBuilder, regs: FamilyRegs, i2cAddr: number): void {
+  const isF0 = regs.family === "F0";
+  const isF4 = regs.family === "F4";
+  const i2cRcc = isF4 ? 0x4002_3840 : 0x4002_101c;
+  const i2cBase = 0x4000_5400;
+  const addr7 = i2cAddr & 0x7f;
+  cb.addHelper(
+    "oled_ssd1306",
+    `${OLED_FONT_5X7_C}
+static void pulse_oled_tx(uint8_t ctrl, const uint8_t *buf, uint8_t len) {
+  REG32(${hex32(i2cRcc)}) |= (1UL << 21);
+${
+  isF0
+    ? `  REG32(${hex32(i2cBase + 0x00)}) = 1UL;
+  REG32(${hex32(i2cBase + 0x04)}) = ((uint32_t)0x${addr7.toString(16).toUpperCase()}U << 1) | ((uint32_t)(len + 1U) << 16) | (1UL << 13) | (1UL << 25);
+  REG32(${hex32(i2cBase + 0x28)}) = ctrl;
+  for (uint8_t i = 0; i < len; i++) {
+    REG32(${hex32(i2cBase + 0x28)}) = buf[i];
+  }`
+    : `  REG32(${hex32(i2cBase + 0x00)}) = (1UL << 8) | 1UL;
+  REG32(${hex32(i2cBase + 0x10)}) = ((uint32_t)0x${addr7.toString(16).toUpperCase()}U << 1);
+  REG32(${hex32(i2cBase + 0x10)}) = ctrl;
+  for (uint8_t i = 0; i < len; i++) {
+    REG32(${hex32(i2cBase + 0x10)}) = buf[i];
+  }
+  REG32(${hex32(i2cBase + 0x00)}) = (1UL << 9) | 1UL;`
+}
+}
+static void pulse_oled_cmd(uint8_t cmd) {
+  pulse_oled_tx(0x00U, &cmd, 1U);
+}
+static void pulse_oled_set_pos(uint8_t page, uint8_t col) {
+  uint8_t cmds[3];
+  cmds[0] = (uint8_t)(0xB0U | (page & 7U));
+  cmds[1] = (uint8_t)(col & 0x0FU);
+  cmds[2] = (uint8_t)(0x10U | ((col >> 4) & 0x0FU));
+  pulse_oled_tx(0x00U, cmds, 3U);
+}
+static void pulse_oled_clear(void) {
+  uint8_t zeros[16];
+  for (uint8_t i = 0; i < 16U; i++) zeros[i] = 0U;
+  pulse_oled_cmd(0xAFU);
+  for (uint8_t p = 0; p < 8U; p++) {
+    pulse_oled_set_pos(p, 0U);
+    for (uint8_t c = 0; c < 8U; c++) {
+      pulse_oled_tx(0x40U, zeros, 16U);
+    }
+  }
+}
+static void pulse_oled_putc(char ch) {
+  uint8_t c = (uint8_t)ch;
+  if (c >= 'a' && c <= 'z') c = (uint8_t)(c - 32U);
+  if (c < 0x20U || c > 0x5FU) c = 0x20U;
+  uint8_t glyph[6];
+  for (uint8_t i = 0; i < 5U; i++) glyph[i] = PULSE_FONT5X7[c - 0x20U][i];
+  glyph[5] = 0x00U;
+  pulse_oled_tx(0x40U, glyph, 6U);
+}
+static void pulse_oled_puts(uint8_t page, uint8_t col, const char *s) {
+  pulse_oled_cmd(0xAFU);
+  pulse_oled_set_pos(page, col);
+  while (*s) pulse_oled_putc(*s++);
+}
+static void pulse_oled_print_u32(uint8_t page, uint8_t col, const char *label, uint32_t v) {
+  char buf[11];
+  uint8_t n = 0;
+  pulse_oled_puts(page, col, label);
+  if (v == 0UL) { pulse_oled_putc('0'); return; }
+  while (v > 0UL) { buf[n++] = (char)('0' + (v % 10UL)); v /= 10UL; }
+  while (n > 0U) pulse_oled_putc(buf[--n]);
+}`,
+  );
+}
+
+function emitArmWs2812Helper(cb: CodeBuilder, regs: FamilyRegs): void {
+  const spiRcc = regs.family === "F4" ? 0x4002_3844 : 0x4002_1018;
+  const spiBase = 0x4001_3000;
+  cb.addHelper(
+    "ws2812",
+    `static void pulse_ws2812_set_all(uint8_t count, uint8_t r, uint8_t g, uint8_t b) {
+  REG32(${hex32(spiRcc)}) |= (1UL << 12);
+  REG32(${hex32(spiBase + 0x00)}) = (1UL << 6) | (1UL << 2);
+  for (uint8_t i = 0; i < count; i++) {
+    REG32(${hex32(spiBase + 0x0c)}) = g;
+    REG32(${hex32(spiBase + 0x0c)}) = r;
+    REG32(${hex32(spiBase + 0x0c)}) = b;
+  }
+}`,
+  );
+}
+
 function emitBuzzerHelper(cb: CodeBuilder, pin: { portIdx: number; bit: number }, passive: boolean): void {
   cb.addHelper(
     "buzzer",
@@ -910,6 +1035,18 @@ function renderExpr(expr: ExprNode, regs: FamilyRegs, ctx: BoardBlockContext, cb
       emitArmDs1302Helper(cb, dev.rst, dev.sclk, dev.io);
       const spec = DS1302_FIELD_REGS[expr.field];
       return `pulse_ds1302_read_field(0x${spec.readCmd.toString(16).toUpperCase()}U, 0x${spec.mask.toString(16).toUpperCase()}U, ${spec.bcd ? "1U" : "0U"})`;
+    }
+    case "adc_read": {
+      const dev = resolveDeviceOrFallback(
+        ctx.adcPots,
+        expr.deviceId,
+        { id: expr.deviceId, pin: "PA0", label: expr.deviceId },
+        "ADC 电位器",
+        warnings,
+      );
+      emitArmAdcHelper(cb, regs);
+      const ch = stm32PinToAdcChannel(dev.pin);
+      return `pulse_adc_read(${ch}U)`;
     }
     case "encoder_step": {
       const dev = resolveDeviceOrFallback(
@@ -1396,6 +1533,66 @@ static void pulse_stepper_step(uint8_t steps, uint8_t ccw, uint16_t delay_ms) {
         cb.emit(
           indent,
           `pulse_ds1302_set_time((uint8_t)(${renderExpr(node.hour, regs, ctx, cb)}), (uint8_t)(${renderExpr(node.minute, regs, ctx, cb)}), (uint8_t)(${renderExpr(node.second, regs, ctx, cb)}));`,
+          node.id,
+        );
+        break;
+      }
+      case "oled_clear": {
+        const dev = resolveDeviceOrFallback(
+          ctx.oleds,
+          node.deviceId,
+          { id: node.deviceId, scl: "PB6", sda: "PB7", i2cAddr: 0x3c },
+          "OLED SSD1306",
+          cb.warnings,
+        );
+        emitArmOledHelper(cb, regs, dev.i2cAddr);
+        cb.emit(indent, "pulse_oled_clear();", node.id);
+        break;
+      }
+      case "oled_print": {
+        const dev = resolveDeviceOrFallback(
+          ctx.oleds,
+          node.deviceId,
+          { id: node.deviceId, scl: "PB6", sda: "PB7", i2cAddr: 0x3c },
+          "OLED SSD1306",
+          cb.warnings,
+        );
+        emitArmOledHelper(cb, regs, dev.i2cAddr);
+        const page = Math.max(0, Math.min(7, Math.trunc(node.page)));
+        const col = Math.max(0, Math.min(127, Math.trunc(node.col)));
+        cb.emit(indent, `pulse_oled_puts(${page}U, ${col}U, "${escapeCString(node.text)}");`, node.id);
+        break;
+      }
+      case "oled_print_expr": {
+        const dev = resolveDeviceOrFallback(
+          ctx.oleds,
+          node.deviceId,
+          { id: node.deviceId, scl: "PB6", sda: "PB7", i2cAddr: 0x3c },
+          "OLED SSD1306",
+          cb.warnings,
+        );
+        emitArmOledHelper(cb, regs, dev.i2cAddr);
+        const page = Math.max(0, Math.min(7, Math.trunc(node.page)));
+        const col = Math.max(0, Math.min(127, Math.trunc(node.col)));
+        cb.emit(
+          indent,
+          `pulse_oled_print_u32(${page}U, ${col}U, "${escapeCString(node.label)}", (uint32_t)(${renderExpr(node.value, regs, ctx, cb)}));`,
+          node.id,
+        );
+        break;
+      }
+      case "ws2812_set_all": {
+        const dev = resolveDeviceOrFallback(
+          ctx.ws2812Strips,
+          node.deviceId,
+          { id: node.deviceId, din: "PA7", count: 8, channel: 0 },
+          "WS2812 灯带",
+          cb.warnings,
+        );
+        emitArmWs2812Helper(cb, regs);
+        cb.emit(
+          indent,
+          `pulse_ws2812_set_all(${dev.count}U, (uint8_t)(${renderExpr(node.r, regs, ctx, cb)}), (uint8_t)(${renderExpr(node.g, regs, ctx, cb)}), (uint8_t)(${renderExpr(node.b, regs, ctx, cb)}));`,
           node.id,
         );
         break;

@@ -71,6 +71,11 @@ function defaultExprForKind(kind: ExprKind, ctx: BoardBlockContext, varNames: st
         kind: "encoder_button",
         deviceId: ctx.rotaryEncoders[0]?.id ?? "encoder",
       };
+    case "adc_read":
+      return {
+        kind: "adc_read",
+        deviceId: ctx.adcPots[0]?.id ?? "pot",
+      };
     case "uart_available":
       return { kind: "uart_available" };
     case "uart_read":
@@ -113,6 +118,7 @@ export default function ExprEditor({ value, ctx, varNames, onChange, compact = f
         <option value="ds1302_read">读时钟</option>
         <option value="encoder_step">编码器旋转</option>
         <option value="encoder_button">编码器按键</option>
+        <option value="adc_read">读 ADC</option>
         <option value="uart_available">串口可读</option>
         <option value="uart_read">读串口</option>
         <option value="binary">运算</option>
@@ -456,6 +462,32 @@ export default function ExprEditor({ value, ctx, varNames, onChange, compact = f
             )}
           </select>
           <span className="block-kw">按下</span>
+        </>
+      )}
+
+      {value.kind === "adc_read" && (
+        <>
+          <select
+            className="block-pill-select"
+            value={value.deviceId}
+            onChange={(e) =>
+              onChange({
+                kind: "adc_read",
+                deviceId: (e.currentTarget as HTMLSelectElement).value,
+              })
+            }
+          >
+            {ctx.adcPots.length > 0 ? (
+              ctx.adcPots.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.label}
+                </option>
+              ))
+            ) : (
+              <option value={value.deviceId}>{value.deviceId}</option>
+            )}
+          </select>
+          <span className="block-kw">(0-4095)</span>
         </>
       )}
 

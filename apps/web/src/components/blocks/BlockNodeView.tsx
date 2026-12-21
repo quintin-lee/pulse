@@ -1124,6 +1124,239 @@ function BlockCard({
             </>
           )}
 
+          {node.type === "oled_clear" && (
+            <>
+              <span className="block-kw">OLED 清屏</span>
+              <select
+                className="block-pill-select"
+                value={node.deviceId}
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "oled_clear"
+                      ? { ...n, deviceId: (e.currentTarget as HTMLSelectElement).value }
+                      : n,
+                  )
+                }
+              >
+                {ctx.oleds.length > 0 ? (
+                  ctx.oleds.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.id}
+                    </option>
+                  ))
+                ) : (
+                  <option value={node.deviceId}>{node.deviceId}</option>
+                )}
+              </select>
+            </>
+          )}
+
+          {node.type === "oled_print" && (
+            <>
+              <span className="block-kw">OLED</span>
+              <select
+                className="block-pill-select"
+                value={node.deviceId}
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "oled_print"
+                      ? { ...n, deviceId: (e.currentTarget as HTMLSelectElement).value }
+                      : n,
+                  )
+                }
+              >
+                {ctx.oleds.length > 0 ? (
+                  ctx.oleds.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.id}
+                    </option>
+                  ))
+                ) : (
+                  <option value={node.deviceId}>{node.deviceId}</option>
+                )}
+              </select>
+              <span className="block-kw">页</span>
+              <input
+                type="number"
+                className="block-pill-input num"
+                min={0}
+                max={7}
+                value={node.page}
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "oled_print"
+                      ? { ...n, page: Math.max(0, Math.min(7, Number((e.currentTarget as HTMLInputElement).value) || 0)) }
+                      : n,
+                  )
+                }
+              />
+              <span className="block-kw">列</span>
+              <input
+                type="number"
+                className="block-pill-input num"
+                min={0}
+                max={127}
+                value={node.col}
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "oled_print"
+                      ? { ...n, col: Math.max(0, Math.min(127, Number((e.currentTarget as HTMLInputElement).value) || 0)) }
+                      : n,
+                  )
+                }
+              />
+              <input
+                type="text"
+                className="block-pill-input text"
+                value={node.text}
+                placeholder="显示文本"
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "oled_print"
+                      ? { ...n, text: (e.currentTarget as HTMLInputElement).value }
+                      : n,
+                  )
+                }
+              />
+            </>
+          )}
+
+          {node.type === "oled_print_expr" && (
+            <>
+              <span className="block-kw">OLED 数值</span>
+              <select
+                className="block-pill-select"
+                value={node.deviceId}
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "oled_print_expr"
+                      ? { ...n, deviceId: (e.currentTarget as HTMLSelectElement).value }
+                      : n,
+                  )
+                }
+              >
+                {ctx.oleds.length > 0 ? (
+                  ctx.oleds.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.id}
+                    </option>
+                  ))
+                ) : (
+                  <option value={node.deviceId}>{node.deviceId}</option>
+                )}
+              </select>
+              <span className="block-kw">页</span>
+              <input
+                type="number"
+                className="block-pill-input num"
+                min={0}
+                max={7}
+                value={node.page}
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "oled_print_expr"
+                      ? { ...n, page: Math.max(0, Math.min(7, Number((e.currentTarget as HTMLInputElement).value) || 0)) }
+                      : n,
+                  )
+                }
+              />
+              <span className="block-kw">列</span>
+              <input
+                type="number"
+                className="block-pill-input num"
+                min={0}
+                max={127}
+                value={node.col}
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "oled_print_expr"
+                      ? { ...n, col: Math.max(0, Math.min(127, Number((e.currentTarget as HTMLInputElement).value) || 0)) }
+                      : n,
+                  )
+                }
+              />
+              <input
+                type="text"
+                className="block-pill-input text"
+                value={node.label}
+                placeholder="前缀"
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "oled_print_expr"
+                      ? { ...n, label: (e.currentTarget as HTMLInputElement).value }
+                      : n,
+                  )
+                }
+              />
+              <ExprEditor
+                value={node.value}
+                ctx={ctx}
+                varNames={varNames}
+                compact
+                onChange={(value) =>
+                  set((n) => (n.type === "oled_print_expr" ? { ...n, value } : n))
+                }
+              />
+            </>
+          )}
+
+          {node.type === "ws2812_set_all" && (
+            <>
+              <span className="block-kw">WS2812</span>
+              <select
+                className="block-pill-select"
+                value={node.deviceId}
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "ws2812_set_all"
+                      ? { ...n, deviceId: (e.currentTarget as HTMLSelectElement).value }
+                      : n,
+                  )
+                }
+              >
+                {ctx.ws2812Strips.length > 0 ? (
+                  ctx.ws2812Strips.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.id}
+                    </option>
+                  ))
+                ) : (
+                  <option value={node.deviceId}>{node.deviceId}</option>
+                )}
+              </select>
+              <span className="block-kw">R</span>
+              <ExprEditor
+                value={node.r}
+                ctx={ctx}
+                varNames={varNames}
+                compact
+                onChange={(r) =>
+                  set((n) => (n.type === "ws2812_set_all" ? { ...n, r } : n))
+                }
+              />
+              <span className="block-kw">G</span>
+              <ExprEditor
+                value={node.g}
+                ctx={ctx}
+                varNames={varNames}
+                compact
+                onChange={(g) =>
+                  set((n) => (n.type === "ws2812_set_all" ? { ...n, g } : n))
+                }
+              />
+              <span className="block-kw">B</span>
+              <ExprEditor
+                value={node.b}
+                ctx={ctx}
+                varNames={varNames}
+                compact
+                onChange={(b) =>
+                  set((n) => (n.type === "ws2812_set_all" ? { ...n, b } : n))
+                }
+              />
+            </>
+          )}
+
           {node.type === "uart_init" && (
             <>
               <span className="block-kw">串口初始化</span>

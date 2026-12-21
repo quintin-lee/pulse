@@ -419,4 +419,31 @@ describe("offline 8051 direct-to-IHX block compiler", () => {
     // Verify IRAM_ENC_PREV init (MOV 0x2F, #0x01)
     expect(containsSequence(bytes, [0x75, 0x2f, 0x01])).toBe(true);
   });
+
+  it("emits clear warnings and valid HEX when 32-bit blocks are compiled for 8051", () => {
+    const ctx = extractBoardBlockContext(BOARD_PRESETS["minimal-led"], null);
+    const prog: BlockProgram = {
+      schema: BLOCK_PROGRAM_SCHEMA,
+      name: "Fallback 8051",
+      setup: [{ id: "o0", type: "oled_clear", deviceId: "oled" }],
+      loop: [
+        { id: "v0", type: "var_set", name: "a", value: { kind: "adc_read", deviceId: "pot" } },
+        {
+          id: "w1",
+          type: "ws2812_set_all",
+          deviceId: "ws2812",
+          r: { kind: "number", value: 1 },
+          g: { kind: "number", value: 2 },
+          b: { kind: "number", value: 3 },
+        },
+      ],
+    };
+    const res = compileBlocksTo8051(prog, ctx);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    verifyIntelHexChecksums(res.hex);
+    expect(res.warnings.some((w) => w.includes("ADC"))).toBe(true);
+    expect(res.warnings.some((w) => w.includes("oled_clear"))).toBe(true);
+    expect(res.warnings.some((w) => w.includes("ws2812_set_all"))).toBe(true);
+  });
 });

@@ -367,4 +367,50 @@ describe("boardContext and 8051 C codegen", () => {
       }).ok,
     ).toBe(false);
   });
+
+  it("validates ADC, OLED SSD1306 and WS2812 blocks and extracts descriptors", () => {
+    const prog: BlockProgram = {
+      schema: BLOCK_PROGRAM_SCHEMA,
+      name: "32-bit Peripherals",
+      setup: [{ id: "o0", type: "oled_clear", deviceId: "oled" }],
+      loop: [
+        { id: "o1", type: "oled_print", deviceId: "oled", page: 0, col: 0, text: "PULSE" },
+        {
+          id: "o2",
+          type: "oled_print_expr",
+          deviceId: "oled",
+          page: 2,
+          col: 0,
+          label: "ADC=",
+          value: { kind: "adc_read", deviceId: "pot" },
+        },
+        {
+          id: "w1",
+          type: "ws2812_set_all",
+          deviceId: "ws2812",
+          r: { kind: "var", name: "rv" },
+          g: { kind: "number", value: 64 },
+          b: { kind: "number", value: 128 },
+        },
+      ],
+    };
+    expect(collectVarNames(prog)).toEqual(["rv"]);
+    expect(validateBlockProgram(JSON.parse(JSON.stringify(prog))).ok).toBe(true);
+    expect(
+      validateBlockProgram({
+        schema: BLOCK_PROGRAM_SCHEMA,
+        name: "BadWs",
+        setup: [],
+        loop: [{ id: "w", type: "ws2812_set_all", deviceId: "ws2812", r: null, g: { kind: "number", value: 0 }, b: { kind: "number", value: 0 } }],
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateBlockProgram({
+        schema: BLOCK_PROGRAM_SCHEMA,
+        name: "BadOled",
+        setup: [],
+        loop: [{ id: "o", type: "oled_print_expr", deviceId: "oled", page: 0, col: 0, label: "", value: null }],
+      }).ok,
+    ).toBe(false);
+  });
 });

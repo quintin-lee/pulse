@@ -116,6 +116,16 @@ export function cloneBlockNode(node: BlockNode, reassignIds = false): BlockNode 
         minute: cloneExpr(node.minute),
         second: cloneExpr(node.second),
       };
+    case "oled_print_expr":
+      return { ...node, id, value: cloneExpr(node.value) };
+    case "ws2812_set_all":
+      return {
+        ...node,
+        id,
+        r: cloneExpr(node.r),
+        g: cloneExpr(node.g),
+        b: cloneExpr(node.b),
+      };
     case "uart_print_expr":
       return { ...node, id, value: cloneExpr(node.value) };
     default:
@@ -525,6 +535,14 @@ function collectListVars(list: readonly BlockNode[], out: Set<string>): void {
         collectExprVars(node.minute, out);
         collectExprVars(node.second, out);
         break;
+      case "oled_print_expr":
+        collectExprVars(node.value, out);
+        break;
+      case "ws2812_set_all":
+        collectExprVars(node.r, out);
+        collectExprVars(node.g, out);
+        collectExprVars(node.b, out);
+        break;
       case "uart_print_expr":
         collectExprVars(node.value, out);
         break;
@@ -592,6 +610,10 @@ const VALID_BLOCK_TYPES = new Set<string>([
   "led_matrix_row",
   "at24c02_write",
   "ds1302_set_time",
+  "oled_clear",
+  "oled_print",
+  "oled_print_expr",
+  "ws2812_set_all",
   "uart_init",
   "uart_print",
   "uart_print_expr",
@@ -629,6 +651,7 @@ function isValidExpr(raw: unknown, depth: number): raw is ExprNode {
       );
     case "encoder_step":
     case "encoder_button":
+    case "adc_read":
       return typeof obj.deviceId === "string";
     case "uart_available":
     case "uart_read":
@@ -692,6 +715,15 @@ function isValidBlockList(raw: unknown, depth: number): raw is BlockNode[] {
       (!isValidExpr(obj.hour, 0) ||
         !isValidExpr(obj.minute, 0) ||
         !isValidExpr(obj.second, 0))
+    ) {
+      return false;
+    }
+    if (obj.type === "oled_print_expr" && !isValidExpr(obj.value, 0)) {
+      return false;
+    }
+    if (
+      obj.type === "ws2812_set_all" &&
+      (!isValidExpr(obj.r, 0) || !isValidExpr(obj.g, 0) || !isValidExpr(obj.b, 0))
     ) {
       return false;
     }

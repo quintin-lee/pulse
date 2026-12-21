@@ -7,6 +7,7 @@ import type { BlockNode, BlockProgram, ExprNode, GeneratedCResult } from "../typ
 import {
   CodeBuilder,
   DS1302_FIELD_REGS,
+  OLED_FONT_5X7_C,
   clampByte,
   escapeCString,
   formatNumberLiteral,
@@ -386,6 +387,94 @@ static uint8_t pulse_encoder_step(void) {
   );
 }
 
+function emitEspAdcHelper(cb: CodeBuilder): void {
+  cb.addHelper(
+    "sar_adc",
+    `static uint32_t pulse_adc_read(uint32_t ch) {
+  return REG32(0x60040000UL + ((ch & 7UL) * 4UL)) & 0x0FFFUL;
+}`,
+  );
+}
+
+function emitEspOledHelper(cb: CodeBuilder, i2cAddr: number): void {
+  const addr7 = i2cAddr & 0x7f;
+  cb.addHelper(
+    "oled_ssd1306",
+    `${OLED_FONT_5X7_C}
+static void pulse_oled_tx(uint8_t ctrl, const uint8_t *buf, uint8_t len) {
+  REG32(0x600130F8UL) = 0x${addr7.toString(16).toUpperCase()}UL;
+  REG32(0x6001301CUL) = ctrl;
+  for (uint8_t i = 0; i < len; i++) {
+    REG32(0x6001301CUL) = buf[i];
+  }
+  REG32(0x60013004UL) = (1UL << 5);
+}
+static void pulse_oled_cmd(uint8_t cmd) {
+  pulse_oled_tx(0x00U, &cmd, 1U);
+}
+static void pulse_oled_set_pos(uint8_t page, uint8_t col) {
+  uint8_t cmds[3];
+  cmds[0] = (uint8_t)(0xB0U | (page & 7U));
+  cmds[1] = (uint8_t)(col & 0x0FU);
+  cmds[2] = (uint8_t)(0x10U | ((col >> 4) & 0x0FU));
+  pulse_oled_tx(0x00U, cmds, 3U);
+}
+static void pulse_oled_clear(void) {
+  uint8_t zeros[16];
+  for (uint8_t i = 0; i < 16U; i++) zeros[i] = 0U;
+  pulse_oled_cmd(0xAFU);
+  for (uint8_t p = 0; p < 8U; p++) {
+    pulse_oled_set_pos(p, 0U);
+    for (uint8_t c = 0; c < 8U; c++) {
+      pulse_oled_tx(0x40U, zeros, 16U);
+    }
+  }
+}
+static void pulse_oled_putc(char ch) {
+  uint8_t c = (uint8_t)ch;
+  if (c >= 'a' && c <= 'z') c = (uint8_t)(c - 32U);
+  if (c < 0x20U || c > 0x5FU) c = 0x20U;
+  uint8_t glyph[6];
+  for (uint8_t i = 0; i < 5U; i++) glyph[i] = PULSE_FONT5X7[c - 0x20U][i];
+  glyph[5] = 0x00U;
+  pulse_oled_tx(0x40U, glyph, 6U);
+}
+static void pulse_oled_puts(uint8_t page, uint8_t col, const char *s) {
+  pulse_oled_cmd(0xAFU);
+  pulse_oled_set_pos(page, col);
+  while (*s) pulse_oled_putc(*s++);
+}
+static void pulse_oled_print_u32(uint8_t page, uint8_t col, const char *label, uint32_t v) {
+  char buf[11];
+  uint8_t n = 0;
+  pulse_oled_puts(page, col, label);
+  if (v == 0UL) { pulse_oled_putc('0'); return; }
+  while (v > 0UL) { buf[n++] = (char)('0' + (v % 10UL)); v /= 10UL; }
+  while (n > 0U) pulse_oled_putc(buf[--n]);
+}`,
+  );
+}
+
+function emitEspWs2812Helper(cb: CodeBuilder): void {
+  cb.addHelper(
+    "ws2812",
+    `static void pulse_ws2812_send_pixel(uint8_t g, uint8_t r, uint8_t b) {
+  uint32_t grb = ((uint32_t)g << 16) | ((uint32_t)r << 8) | (uint32_t)b;
+  for (uint8_t i = 0; i < 24U; i++) {
+    uint8_t bit = (uint8_t)((grb >> (23U - i)) & 1UL);
+    REG32(0x60016800UL + ((uint32_t)i * 4UL)) = bit ? ((45UL << 16) | 80UL) : ((85UL << 16) | 40UL);
+  }
+  REG32(0x60016860UL) = 0UL;
+  REG32(0x60016020UL) = 1UL;
+}
+static void pulse_ws2812_set_all(uint8_t count, uint8_t r, uint8_t g, uint8_t b) {
+  for (uint8_t i = 0; i < count; i++) {
+    pulse_ws2812_send_pixel(g, r, b);
+  }
+}`,
+  );
+}
+
 function emitUartHelpers(cb: CodeBuilder): void {
   cb.addHelper(
     "uart_puts",
@@ -545,6 +634,18 @@ function renderExpr(expr: ExprNode, ctx: BoardBlockContext, cb: CodeBuilder): st
       );
       const sw = parseEsp32Pin(dev.sw) ?? 2;
       return `(!((ESP_GPIO_IN >> ${sw}U) & 1UL))`;
+    }
+    case "adc_read": {
+      const dev = resolveDeviceOrFallback(
+        ctx.adcPots,
+        expr.deviceId,
+        { id: expr.deviceId, pin: "GPIO0", label: expr.deviceId },
+        "ADC 电位器",
+        warnings,
+      );
+      emitEspAdcHelper(cb);
+      const ch = parseEsp32Pin(dev.pin) ?? 0;
+      return `pulse_adc_read(${ch}U)`;
     }
     case "uart_available":
       return `((REG32(${UART0_STATUS_REG}) & 0xFFUL) > 0UL)`;
@@ -885,6 +986,66 @@ static void pulse_stepper_step(uint8_t steps, uint8_t ccw, uint16_t delay_ms) {
         cb.emit(
           indent,
           `pulse_ds1302_set_time((uint8_t)(${renderExpr(node.hour, ctx, cb)}), (uint8_t)(${renderExpr(node.minute, ctx, cb)}), (uint8_t)(${renderExpr(node.second, ctx, cb)}));`,
+          node.id,
+        );
+        break;
+      }
+      case "oled_clear": {
+        const dev = resolveDeviceOrFallback(
+          ctx.oleds,
+          node.deviceId,
+          { id: node.deviceId, scl: "GPIO8", sda: "GPIO9", i2cAddr: 0x3c },
+          "OLED SSD1306",
+          cb.warnings,
+        );
+        emitEspOledHelper(cb, dev.i2cAddr);
+        cb.emit(indent, "pulse_oled_clear();", node.id);
+        break;
+      }
+      case "oled_print": {
+        const dev = resolveDeviceOrFallback(
+          ctx.oleds,
+          node.deviceId,
+          { id: node.deviceId, scl: "GPIO8", sda: "GPIO9", i2cAddr: 0x3c },
+          "OLED SSD1306",
+          cb.warnings,
+        );
+        emitEspOledHelper(cb, dev.i2cAddr);
+        const page = Math.max(0, Math.min(7, Math.trunc(node.page)));
+        const col = Math.max(0, Math.min(127, Math.trunc(node.col)));
+        cb.emit(indent, `pulse_oled_puts(${page}U, ${col}U, "${escapeCString(node.text)}");`, node.id);
+        break;
+      }
+      case "oled_print_expr": {
+        const dev = resolveDeviceOrFallback(
+          ctx.oleds,
+          node.deviceId,
+          { id: node.deviceId, scl: "GPIO8", sda: "GPIO9", i2cAddr: 0x3c },
+          "OLED SSD1306",
+          cb.warnings,
+        );
+        emitEspOledHelper(cb, dev.i2cAddr);
+        const page = Math.max(0, Math.min(7, Math.trunc(node.page)));
+        const col = Math.max(0, Math.min(127, Math.trunc(node.col)));
+        cb.emit(
+          indent,
+          `pulse_oled_print_u32(${page}U, ${col}U, "${escapeCString(node.label)}", (uint32_t)(${renderExpr(node.value, ctx, cb)}));`,
+          node.id,
+        );
+        break;
+      }
+      case "ws2812_set_all": {
+        const dev = resolveDeviceOrFallback(
+          ctx.ws2812Strips,
+          node.deviceId,
+          { id: node.deviceId, din: "GPIO8", count: 8, channel: 0 },
+          "WS2812 灯带",
+          cb.warnings,
+        );
+        emitEspWs2812Helper(cb);
+        cb.emit(
+          indent,
+          `pulse_ws2812_set_all(${dev.count}U, (uint8_t)(${renderExpr(node.r, ctx, cb)}), (uint8_t)(${renderExpr(node.g, ctx, cb)}), (uint8_t)(${renderExpr(node.b, ctx, cb)}));`,
           node.id,
         );
         break;
