@@ -1,0 +1,855 @@
+import {
+  resolveDeviceOrFallback,
+  type BoardBlockContext,
+} from "./boardContext";
+import { parseMcs51Pin, parseMcs51Port } from "./codegen/common";
+import { collectVarNames, sanitizeVarName } from "./treeOps";
+import type { BlockNode, BlockProgram, ExprNode } from "./types";
+
+export type DirectCompileResult =
+  | {
+      ok: true;
+      hex: string;
+      cdb: string;
+      romBytes: number;
+      warnings: string[];
+    }
+  | {
+      ok: false;
+      error: string;
+    };
+
+const SFR_ACC = 0xe0;
+const SFR_B = 0xf0;
+const SFR_SP = 0x81;
+const SFR_TMOD = 0x89;
+const SFR_TL1 = 0x8b;
+const SFR_TH1 = 0x8d;
+const SFR_SCON = 0x98;
+const SFR_SBUF = 0x99;
+const BIT_TR1 = 0x8e;
+const BIT_TI = 0x99;
+
+interface Fixup {
+  pos: number;
+  label: string;
+  kind: "abs16" | "rel8";
+}
+
+/** 轻量 8051 符号汇编器（支持 16 位绝对重定位与短跳校验） */
+class Asm8051 {
+  readonly bytes: number[] = [];
+  private labels = new Map<string, number>();
+  private fixups: Fixup[] = [];
+  private lblSeq = 0;
+
+  get pc(): number {
+    return this.bytes.length;
+  }
+
+  newLabel(prefix = "L"): string {
+    return `${prefix}_${this.lblSeq++}`;
+  }
+
+  label(name: string): void {
+    this.labels.set(name, this.bytes.length);
+  }
+
+  getLabel(name: string): number {
+    const pos = this.labels.get(name);
+    if (pos === undefined) {
+      throw new Error(`内部汇编错误：未定义标签 ${name}`);
+    }
+    return pos;
+  }
+
+  emit(...ops: number[]): void {
+    for (const b of ops) {
+      this.bytes.push(b & 0xff);
+    }
+  }
+
+  emitBytes(data: readonly number[]): void {
+    for (const b of data) {
+      this.bytes.push(b & 0xff);
+    }
+  }
+
+  emitCString(text: string): void {
+    for (let i = 0; i < text.length; i++) {
+      const code = text.charCodeAt(i);
+      this.bytes.push(code <= 0x7f ? code : 0x3f);
+    }
+    this.bytes.push(0x00);
+  }
+
+  private emitAbs16Ref(label: string): void {
+    this.fixups.push({ pos: this.bytes.length, label, kind: "abs16" });
+    this.emit(0x00, 0x00);
+  }
+
+  ljmp(label: string): void {
+    this.emit(0x02);
+    this.emitAbs16Ref(label);
+  }
+
+  lcall(label: string): void {
+    this.emit(0x12);
+    this.emitAbs16Ref(label);
+  }
+
+  movDptrLabel(label: string): void {
+    this.emit(0x90);
+    this.emitAbs16Ref(label);
+  }
+
+  sjmp(label: string): void {
+    this.emit(0x80);
+    this.fixups.push({ pos: this.bytes.length, label, kind: "rel8" });
+    this.emit(0x00);
+  }
+
+  djnzR2(label: string): void {
+    this.emit(0xda);
+    this.fixups.push({ pos: this.bytes.length, label, kind: "rel8" });
+    this.emit(0x00);
+  }
+
+  djnzDirect(addr: number, label: string): void {
+    this.emit(0xd5, addr & 0xff);
+    this.fixups.push({ pos: this.bytes.length, label, kind: "rel8" });
+    this.emit(0x00);
+  }
+
+  /** 安全长跳：A == 0 时跳转到 label（避免 8 位 JZ 相对跳转溢出） */
+  jzLong(label: string): void {
+    // JNZ +3 ; LJMP label
+    this.emit(0x70, 0x03);
+    this.ljmp(label);
+  }
+
+  /** 安全长跳：A != 0 时跳转到 label（避免 8 位 JNZ 相对跳转溢出） */
+  jnzLong(label: string): void {
+    // JZ +3 ; LJMP label
+    this.emit(0x60, 0x03);
+    this.ljmp(label);
+  }
+
+  resolve(): void {
+    for (const fx of this.fixups) {
+      const target = this.labels.get(fx.label);
+      if (target === undefined) {
+        throw new Error(`内部汇编错误：未定义标签 ${fx.label}`);
+      }
+      if (fx.kind === "abs16") {
+        this.bytes[fx.pos] = (target >> 8) & 0xff;
+        this.bytes[fx.pos + 1] = target & 0xff;
+      } else {
+        const rel = target - (fx.pos + 1);
+        if (rel < -128 || rel > 127) {
+          throw new Error(`内部汇编错误：短跳超出范围 (${rel}) -> ${fx.label}`);
+        }
+        this.bytes[fx.pos] = rel & 0xff;
+      }
+    }
+  }
+}
+
+/** 将字节数组编码为标准 Intel HEX 文本（16 字节/行 + EOF） */
+export function encodeIntelHex(bytes: readonly number[]): string {
+  const lines: string[] = [];
+  const chunkSize = 16;
+  for (let addr = 0; addr < bytes.length; addr += chunkSize) {
+    const chunk = bytes.slice(addr, Math.min(bytes.length, addr + chunkSize));
+    const len = chunk.length;
+    const hi = (addr >> 8) & 0xff;
+    const lo = addr & 0xff;
+    let sum = len + hi + lo + 0x00;
+    let hex = "";
+    for (const b of chunk) {
+      const v = b & 0xff;
+      sum += v;
+      hex += v.toString(16).toUpperCase().padStart(2, "0");
+    }
+    const cksum = (-sum) & 0xff;
+    lines.push(
+      `:${len.toString(16).toUpperCase().padStart(2, "0")}${hi.toString(16).toUpperCase().padStart(2, "0")}${lo.toString(16).toUpperCase().padStart(2, "0")}00${hex}${cksum.toString(16).toUpperCase().padStart(2, "0")}`,
+    );
+  }
+  lines.push(":00000001FF");
+  return `${lines.join("\n")}\n`;
+}
+
+interface CompileState {
+  asm: Asm8051;
+  ctx: BoardBlockContext;
+  vars: Map<string, number>;
+  strings: Array<{ label: string; text: string }>;
+  stringMap: Map<string, string>;
+  needDelay: boolean;
+  needUartPuts: boolean;
+  needUartPrintU8: boolean;
+  needSeg4: { segSfr: number; digSfr: number; segActiveHigh: boolean; digActiveLow: boolean } | null;
+  needLcd: { dataSfr: number; rsBit: number; rwBit: number; eBit: number } | null;
+  needBuzzer: { bitAddr: number; passive: boolean } | null;
+  loopCounterDepth: number;
+  warnings: string[];
+  cdbLines: string[];
+  blockIdToLine?: ReadonlyMap<string, number>;
+  sourceFileName: string;
+}
+
+function internString(st: CompileState, text: string): string {
+  const existing = st.stringMap.get(text);
+  if (existing) return existing;
+  const label = st.asm.newLabel("STR");
+  st.stringMap.set(text, label);
+  st.strings.push({ label, text });
+  return label;
+}
+
+function recordCdb(st: CompileState, blockId: string): void {
+  const line = st.blockIdToLine?.get(blockId);
+  if (!line || line <= 0) return;
+  const addrHex = st.asm.pc.toString(16).toUpperCase().padStart(4, "0");
+  st.cdbLines.push(`L:C$${st.sourceFileName}$${line}$0_0$1:${addrHex}`);
+}
+
+function getVarAddr(st: CompileState, rawName: string): number {
+  const key = sanitizeVarName(rawName);
+  const existing = st.vars.get(key);
+  if (existing !== undefined) return existing;
+  if (st.vars.size >= 32) {
+    throw new Error("内置 8051 编译器最多支持 32 个变量");
+  }
+  const addr = 0x30 + st.vars.size;
+  st.vars.set(key, addr);
+  return addr;
+}
+
+/** 计算表达式，结果始终留在累加器 A 中（8 位无符号） */
+function emitExpr(st: CompileState, expr: ExprNode): void {
+  const { asm } = st;
+  switch (expr.kind) {
+    case "number":
+      asm.emit(0x74, Math.trunc(expr.value) & 0xff); // MOV A, #imm
+      break;
+    case "var":
+      asm.emit(0xe5, getVarAddr(st, expr.name)); // MOV A, direct
+      break;
+    case "port_read": {
+      const p = parseMcs51Port(expr.port);
+      if (!p) {
+        st.warnings.push(`无效 8051 端口: ${expr.port}`);
+        asm.emit(0xe4); // CLR A
+      } else {
+        asm.emit(0xe5, p.sfrAddr);
+      }
+      break;
+    }
+    case "pin_read": {
+      const p = parseMcs51Pin(expr.pin);
+      if (!p) {
+        st.warnings.push(`无效 8051 引脚: ${expr.pin}`);
+        asm.emit(0xe4);
+      } else {
+        asm.emit(0xa2, p.bitAddr, 0xe4, 0x33); // MOV C, bit ; CLR A ; RLC A
+      }
+      break;
+    }
+    case "button_pressed": {
+      const dev = resolveDeviceOrFallback(
+        st.ctx.pushButtons,
+        expr.deviceId,
+        { id: expr.deviceId, buttons: ["P3.2"], labels: ["K1"], activeLow: true },
+        "按键组",
+        st.warnings,
+      );
+      const p = parseMcs51Pin(dev.buttons[expr.index] ?? dev.buttons[0] ?? "P3.2");
+      if (!p) {
+        asm.emit(0xe4);
+      } else {
+        asm.emit(0xa2, p.bitAddr, 0xe4, 0x33);
+        if (dev.activeLow) {
+          asm.emit(0x64, 0x01); // XRL A, #1
+        }
+      }
+      break;
+    }
+    case "unary":
+      emitExpr(st, expr.operand);
+      if (expr.op === "~") {
+        asm.emit(0xf4); // CPL A
+      } else {
+        // !A: JZ +3 ; CLR A ; SJMP +2 ; MOV A, #1
+        asm.emit(0x60, 0x03, 0xe4, 0x80, 0x02, 0x74, 0x01);
+      }
+      break;
+    case "binary": {
+      emitExpr(st, expr.left);
+      asm.emit(0xc0, SFR_ACC); // PUSH ACC
+      emitExpr(st, expr.right);
+      asm.emit(0xf5, SFR_B); // MOV B, A  (right)
+      asm.emit(0xd0, SFR_ACC); // POP ACC  (left)
+      switch (expr.op) {
+        case "+":
+          asm.emit(0x25, SFR_B); // ADD A, B
+          break;
+        case "-":
+          asm.emit(0xc3, 0x95, SFR_B); // CLR C ; SUBB A, B
+          break;
+        case "&":
+          asm.emit(0x55, SFR_B); // ANL A, B
+          break;
+        case "|":
+          asm.emit(0x45, SFR_B); // ORL A, B
+          break;
+        case "^":
+          asm.emit(0x65, SFR_B); // XRL A, B
+          break;
+        case "<<": {
+          // 防御 B==0 时 DJNZ 回绕 256 次
+          const lp = asm.newLabel("SHL");
+          const done = asm.newLabel("SHL_END");
+          asm.emit(0xaa, SFR_B); // MOV R2, B
+          asm.emit(0xc0, SFR_ACC); // PUSH ACC (保存 left)
+          asm.emit(0xea); // MOV A, R2
+          asm.emit(0x60, 0x09); // JZ done (skip POP+loop? no, handle via label)
+          // 改用更清晰无偏移风险的序列：
+          // 弹出 left 后判断 R2==0
+          asm.bytes.length -= 4; // 撤回 PUSH ACC; MOV A,R2; JZ
+          asm.emit(0xc0, SFR_ACC); // PUSH ACC
+          asm.emit(0xea); // MOV A, R2
+          asm.emit(0x60, 0x00); // placeholder: JZ restore_only
+          const jzOffPos = asm.bytes.length - 1;
+          asm.emit(0xd0, SFR_ACC); // POP ACC
+          asm.label(lp);
+          asm.emit(0xc3, 0x33); // CLR C ; RLC A
+          asm.djnzR2(lp);
+          asm.sjmp(done);
+          const skipPos = asm.pc;
+          asm.bytes[jzOffPos] = (skipPos - (jzOffPos + 1)) & 0xff;
+          asm.emit(0xd0, SFR_ACC); // POP ACC (原值不变)
+          asm.label(done);
+          break;
+        }
+        case ">>": {
+          const lp = asm.newLabel("SHR");
+          const done = asm.newLabel("SHR_END");
+          asm.emit(0xaa, SFR_B); // MOV R2, B
+          asm.emit(0xc0, SFR_ACC); // PUSH ACC
+          asm.emit(0xea); // MOV A, R2
+          asm.emit(0x60, 0x00);
+          const jzOffPos = asm.bytes.length - 1;
+          asm.emit(0xd0, SFR_ACC); // POP ACC
+          asm.label(lp);
+          asm.emit(0xc3, 0x13); // CLR C ; RRC A
+          asm.djnzR2(lp);
+          asm.sjmp(done);
+          const skipPos = asm.pc;
+          asm.bytes[jzOffPos] = (skipPos - (jzOffPos + 1)) & 0xff;
+          asm.emit(0xd0, SFR_ACC); // POP ACC
+          asm.label(done);
+          break;
+        }
+        case "==":
+          // CLR C ; SUBB A, B ; JZ +3 ; CLR A ; SJMP +2 ; MOV A, #1
+          asm.emit(0xc3, 0x95, SFR_B, 0x60, 0x03, 0xe4, 0x80, 0x02, 0x74, 0x01);
+          break;
+        case "!=":
+          // CLR C ; SUBB A, B ; JZ +2 ; MOV A, #1
+          asm.emit(0xc3, 0x95, SFR_B, 0x60, 0x02, 0x74, 0x01);
+          break;
+        case "<":
+          // left < right <=> C == 1 after CLR C; SUBB A, B
+          asm.emit(0xc3, 0x95, SFR_B, 0xe4, 0x33); // CLR A ; RLC A
+          break;
+        case ">=":
+          // left >= right <=> C == 0
+          asm.emit(0xc3, 0x95, SFR_B, 0xe4, 0x33, 0x64, 0x01);
+          break;
+        case ">":
+          // left > right <=> right < left
+          asm.emit(0xc0, SFR_ACC); // PUSH left
+          asm.emit(0xe5, SFR_B); // MOV A, right
+          asm.emit(0xd0, SFR_B); // POP B (left)
+          asm.emit(0xc3, 0x95, SFR_B, 0xe4, 0x33);
+          break;
+        case "<=":
+          // left <= right <=> !(right < left)
+          asm.emit(0xc0, SFR_ACC); // PUSH left
+          asm.emit(0xe5, SFR_B); // MOV A, right
+          asm.emit(0xd0, SFR_B); // POP B (left)
+          asm.emit(0xc3, 0x95, SFR_B, 0xe4, 0x33, 0x64, 0x01);
+          break;
+      }
+      break;
+    }
+  }
+}
+
+function emitUartInitCode(st: CompileState, baud: 9600 | 115200): void {
+  const reload = baud === 115200 ? 0xff : st.ctx.clockHz <= 12_000_000 ? 0xfd : 0xfa;
+  st.asm.emit(
+    0x53, SFR_TMOD, 0x0f, // ANL TMOD, #0x0F
+    0x43, SFR_TMOD, 0x20, // ORL TMOD, #0x20
+    0x75, SFR_TH1, reload, // MOV TH1, #reload
+    0x75, SFR_TL1, reload, // MOV TL1, #reload
+    0xd2, BIT_TR1, // SETB TR1
+    0x75, SFR_SCON, 0x50, // MOV SCON, #0x50
+  );
+}
+
+function emitStatements(st: CompileState, nodes: readonly BlockNode[]): void {
+  const { asm } = st;
+  for (const node of nodes) {
+    recordCdb(st, node.id);
+    switch (node.type) {
+      case "comment":
+        break;
+      case "var_set":
+        emitExpr(st, node.value);
+        asm.emit(0xf5, getVarAddr(st, node.name)); // MOV direct, A
+        break;
+      case "var_change": {
+        const addr = getVarAddr(st, node.name);
+        asm.emit(0xe5, addr); // MOV A, direct
+        asm.emit(0x24, Math.trunc(node.delta) & 0xff); // ADD A, #delta
+        asm.emit(0xf5, addr); // MOV direct, A
+        break;
+      }
+      case "pin_write": {
+        const p = parseMcs51Pin(node.pin);
+        if (!p) {
+          st.warnings.push(`无效 8051 引脚: ${node.pin}`);
+          break;
+        }
+        asm.emit(node.level ? 0xd2 : 0xc2, p.bitAddr); // SETB / CLR bit
+        break;
+      }
+      case "pin_toggle": {
+        const p = parseMcs51Pin(node.pin);
+        if (!p) {
+          st.warnings.push(`无效 8051 引脚: ${node.pin}`);
+          break;
+        }
+        asm.emit(0xb2, p.bitAddr); // CPL bit
+        break;
+      }
+      case "port_write": {
+        const p = parseMcs51Port(node.port);
+        if (!p) {
+          st.warnings.push(`无效 8051 端口: ${node.port}`);
+          break;
+        }
+        emitExpr(st, node.value);
+        asm.emit(0xf5, p.sfrAddr);
+        break;
+      }
+      case "led_array_write": {
+        const dev = resolveDeviceOrFallback(
+          st.ctx.ledArrays,
+          node.deviceId,
+          { id: node.deviceId, port: "P1", activeLow: true },
+          "LED 阵列",
+          st.warnings,
+        );
+        const port = parseMcs51Port(dev.port) ?? { port: 1, sfrName: "P1" as const, sfrAddr: 0x90 };
+        emitExpr(st, node.mask);
+        if (dev.activeLow) asm.emit(0xf4); // CPL A
+        asm.emit(0xf5, port.sfrAddr);
+        break;
+      }
+      case "led_array_bit": {
+        const dev = resolveDeviceOrFallback(
+          st.ctx.ledArrays,
+          node.deviceId,
+          { id: node.deviceId, port: "P1", activeLow: true },
+          "LED 阵列",
+          st.warnings,
+        );
+        const port = parseMcs51Port(dev.port) ?? { port: 1, sfrName: "P1" as const, sfrAddr: 0x90 };
+        const bit = Math.max(0, Math.min(7, Math.trunc(node.index)));
+        const high = node.on !== dev.activeLow;
+        asm.emit(high ? 0xd2 : 0xc2, port.sfrAddr + bit);
+        break;
+      }
+      case "rgb_led_set": {
+        const dev = resolveDeviceOrFallback(
+          st.ctx.rgbLeds,
+          node.deviceId,
+          { id: node.deviceId, r: "P1.0", g: "P1.1", b: "P1.2", commonAnode: true },
+          "RGB LED",
+          st.warnings,
+        );
+        const pairs: Array<[string, boolean]> = [
+          [dev.r, node.r],
+          [dev.g, node.g],
+          [dev.b, node.b],
+        ];
+        for (const [pinStr, on] of pairs) {
+          const p = parseMcs51Pin(pinStr);
+          if (!p) continue;
+          const high = on !== dev.commonAnode;
+          asm.emit(high ? 0xd2 : 0xc2, p.bitAddr);
+        }
+        break;
+      }
+      case "delay_ms": {
+        st.needDelay = true;
+        const ms = Math.max(1, Math.min(60000, Math.trunc(node.ms)));
+        asm.emit(0x7e, (ms >> 8) & 0xff); // MOV R6, #hi
+        asm.emit(0x7f, ms & 0xff); // MOV R7, #lo
+        asm.lcall("_delay_ms");
+        break;
+      }
+      case "buzzer_beep": {
+        const dev = resolveDeviceOrFallback(
+          st.ctx.buzzers,
+          node.deviceId,
+          { id: node.deviceId, pin: "P1.5", passive: true },
+          "蜂鸣器",
+          st.warnings,
+        );
+        const p = parseMcs51Pin(dev.pin);
+        if (!p) break;
+        st.needBuzzer = { bitAddr: p.bitAddr, passive: dev.passive };
+        const dur = Math.max(10, Math.min(5000, Math.trunc(node.durationMs)));
+        asm.emit(0x7e, (dur >> 8) & 0xff);
+        asm.emit(0x7f, dur & 0xff);
+        asm.lcall("_buzzer_beep");
+        break;
+      }
+      case "uart_init":
+        emitUartInitCode(st, node.baud);
+        break;
+      case "uart_print": {
+        st.needUartPuts = true;
+        const text = node.newline ? `${node.text}\r\n` : node.text;
+        const lbl = internString(st, text);
+        asm.movDptrLabel(lbl);
+        asm.lcall("_uart_puts");
+        break;
+      }
+      case "uart_print_expr": {
+        st.needUartPuts = true;
+        st.needUartPrintU8 = true;
+        if (node.label) {
+          const lbl = internString(st, node.label);
+          asm.movDptrLabel(lbl);
+          asm.lcall("_uart_puts");
+        }
+        emitExpr(st, node.value);
+        asm.lcall("_uart_print_u8");
+        if (node.newline) {
+          const crlf = internString(st, "\r\n");
+          asm.movDptrLabel(crlf);
+          asm.lcall("_uart_puts");
+        }
+        break;
+      }
+      case "seven_seg_show": {
+        const dev = resolveDeviceOrFallback(
+          st.ctx.sevenSegs,
+          node.deviceId,
+          { id: node.deviceId, segments: "P0", digits: "P2.0..3", segActiveHigh: true, digActiveLow: true },
+          "数码管",
+          st.warnings,
+        );
+        const seg = parseMcs51Port(dev.segments)?.sfrAddr ?? 0x80;
+        const dm = /^P([0-3])/i.exec(dev.digits);
+        const dig = dm ? parseMcs51Port(`P${dm[1]}`)?.sfrAddr ?? 0xa0 : 0xa0;
+        st.needSeg4 = { segSfr: seg, digSfr: dig, segActiveHigh: dev.segActiveHigh, digActiveLow: dev.digActiveLow };
+        emitExpr(st, node.value);
+        asm.lcall("_seg4_show");
+        break;
+      }
+      case "lcd1602_clear":
+      case "lcd1602_print": {
+        const dev = resolveDeviceOrFallback(
+          st.ctx.lcd1602s,
+          node.deviceId,
+          { id: node.deviceId, data: "P0", rs: "P2.6", rw: "P2.5", e: "P2.7" },
+          "LCD1602",
+          st.warnings,
+        );
+        const dataSfr = parseMcs51Port(dev.data)?.sfrAddr ?? 0x80;
+        const rsBit = parseMcs51Pin(dev.rs)?.bitAddr ?? 0xa6;
+        const rwBit = parseMcs51Pin(dev.rw)?.bitAddr ?? 0xa5;
+        const eBit = parseMcs51Pin(dev.e)?.bitAddr ?? 0xa7;
+        st.needDelay = true;
+        const firstInit = !st.needLcd;
+        st.needLcd = { dataSfr, rsBit, rwBit, eBit };
+        if (firstInit) {
+          asm.lcall("_lcd_init");
+        }
+        if (node.type === "lcd1602_clear") {
+          asm.emit(0x74, 0x01); // MOV A, #0x01
+          asm.lcall("_lcd_cmd");
+        } else {
+          const addrCmd = (node.row ? 0xc0 : 0x80) + (Math.trunc(node.col) & 0x0f);
+          asm.emit(0x74, addrCmd);
+          asm.lcall("_lcd_cmd");
+          const lbl = internString(st, node.text);
+          asm.movDptrLabel(lbl);
+          asm.lcall("_lcd_puts");
+        }
+        break;
+      }
+      case "repeat": {
+        if (st.loopCounterDepth >= 16) {
+          throw new Error("repeat 嵌套深度超过上限 (16)");
+        }
+        const counterAddr = 0x50 + st.loopCounterDepth++;
+        const times = Math.max(1, Math.min(255, Math.trunc(node.times)));
+        const lp = asm.newLabel("REP");
+        asm.emit(0x75, counterAddr, times); // MOV counter, #times
+        asm.label(lp);
+        emitStatements(st, node.body);
+        const nextLbl = asm.newLabel("REP_CONT");
+        asm.emit(0xd5, counterAddr, 0x03); // DJNZ counter, +3 (wait: skip LJMP when zero!)
+        // 用安全模式：DJNZ counter, next ; LJMP done
+        asm.bytes.length -= 3;
+        const doneLbl = asm.newLabel("REP_END");
+        asm.djnzDirect(counterAddr, nextLbl);
+        asm.ljmp(doneLbl);
+        asm.label(nextLbl);
+        asm.ljmp(lp);
+        asm.label(doneLbl);
+        st.loopCounterDepth--;
+        break;
+      }
+      case "while_cond": {
+        const startLbl = asm.newLabel("WH");
+        const endLbl = asm.newLabel("WH_END");
+        asm.label(startLbl);
+        emitExpr(st, node.cond);
+        asm.jzLong(endLbl);
+        emitStatements(st, node.body);
+        asm.ljmp(startLbl);
+        asm.label(endLbl);
+        break;
+      }
+      case "if_else": {
+        const elseLbl = asm.newLabel("ELSE");
+        const endLbl = asm.newLabel("ENDIF");
+        emitExpr(st, node.cond);
+        asm.jzLong(elseLbl);
+        emitStatements(st, node.thenBody);
+        if (node.elseBody.length > 0) {
+          asm.ljmp(endLbl);
+          asm.label(elseLbl);
+          emitStatements(st, node.elseBody);
+          asm.label(endLbl);
+        } else {
+          asm.label(elseLbl);
+        }
+        break;
+      }
+    }
+  }
+}
+
+function emitRuntimeHelpers(st: CompileState): void {
+  const { asm } = st;
+
+  if (st.needDelay) {
+    // 兼顾仿真速度与真实时序的可感知短延时（按 12T/1T 适当缩放）
+    const inner = Math.max(4, Math.min(80, Math.round(st.ctx.clockHz / (st.ctx.cyclesPerMachine * 40_000))));
+    const lpOuter = asm.newLabel("DLY_OUT");
+    const lpInner = asm.newLabel("DLY_IN");
+    const done = asm.newLabel("DLY_DONE");
+    asm.label("_delay_ms");
+    asm.emit(0xee, 0x4f); // MOV A, R6 ; ORL A, R7
+    asm.emit(0x60, 0x00); // JZ done
+    const jzPos = asm.bytes.length - 1;
+    asm.label(lpOuter);
+    asm.emit(0x7c, inner); // MOV R4, #inner
+    asm.label(lpInner);
+    asm.emit(0x00, 0xdc, 0xfd); // NOP ; DJNZ R4, -3
+    asm.emit(0xef); // MOV A, R7
+    asm.emit(0x70, 0x01, 0x1e); // JNZ +1 ; DEC R6
+    asm.emit(0x1f); // DEC R7
+    asm.emit(0xee, 0x4f); // MOV A, R6 ; ORL A, R7
+    asm.emit(0x70, 0x00); // JNZ lpOuter
+    const jnzPos = asm.bytes.length - 1;
+    asm.label(done);
+    asm.emit(0x22); // RET
+    asm.bytes[jzPos] = (asm.bytes.length - 1 - (jzPos + 1)) & 0xff;
+    // 回填 JNZ lpOuter
+    const targetOuter = asm.getLabel(lpOuter);
+    asm.bytes[jnzPos] = (targetOuter - (jnzPos + 1)) & 0xff;
+  }
+
+  if (st.needUartPuts) {
+    const lp = asm.newLabel("UP_LP");
+    const done = asm.newLabel("UP_DONE");
+    asm.label("_uart_puts");
+    asm.label(lp);
+    asm.emit(0xe4, 0x93); // CLR A ; MOVC A, @A+DPTR
+    asm.jzLong(done);
+    asm.emit(0xf5, SFR_SBUF); // MOV SBUF, A
+    asm.emit(0x30, BIT_TI, 0xfd); // JNB TI, -3
+    asm.emit(0xc2, BIT_TI); // CLR TI
+    asm.emit(0xa3); // INC DPTR
+    asm.ljmp(lp);
+    asm.label(done);
+    asm.emit(0x22); // RET
+  }
+
+  if (st.needUartPrintU8) {
+    asm.label("_uart_print_u8");
+    // R3 保存原始值，按百/十/个位依次发送 ASCII
+    asm.emit(0xfb); // MOV R3, A
+    asm.emit(0x75, SFR_B, 100); // MOV B, #100
+    asm.emit(0x84); // DIV AB (A=hundreds, B=rem)
+    asm.emit(0x24, 0x30); // ADD A, #'0'
+    asm.emit(0xf5, SFR_SBUF, 0x30, BIT_TI, 0xfd, 0xc2, BIT_TI);
+    asm.emit(0xe5, SFR_B); // MOV A, B
+    asm.emit(0x75, SFR_B, 10); // MOV B, #10
+    asm.emit(0x84); // DIV AB
+    asm.emit(0x24, 0x30);
+    asm.emit(0xf5, SFR_SBUF, 0x30, BIT_TI, 0xfd, 0xc2, BIT_TI);
+    asm.emit(0xe5, SFR_B);
+    asm.emit(0x24, 0x30);
+    asm.emit(0xf5, SFR_SBUF, 0x30, BIT_TI, 0xfd, 0xc2, BIT_TI);
+    asm.emit(0x22); // RET
+  }
+
+  if (st.needSeg4) {
+    const { segSfr, digSfr, segActiveHigh, digActiveLow } = st.needSeg4;
+    const lutLbl = asm.newLabel("SEG_LUT");
+    asm.label("_seg4_show");
+    asm.emit(0x75, SFR_B, 10, 0x84); // MOV B, #10 ; DIV AB -> B = val % 10
+    asm.emit(0xe5, SFR_B); // MOV A, B
+    asm.movDptrLabel(lutLbl);
+    asm.emit(0x93); // MOVC A, @A+DPTR
+    if (!segActiveHigh) asm.emit(0xf4); // CPL A
+    asm.emit(0xf5, segSfr);
+    asm.emit(0x75, digSfr, digActiveLow ? 0xfe : 0x01);
+    asm.emit(0x22);
+    asm.label(lutLbl);
+    asm.emitBytes([0x3f, 0x06, 0x5b, 0x4f, 0x66, 0x6d, 0x7d, 0x07, 0x7f, 0x6f]);
+  }
+
+  if (st.needLcd) {
+    const { dataSfr, rsBit, rwBit, eBit } = st.needLcd;
+    const lp = asm.newLabel("LCD_LP");
+    const done = asm.newLabel("LCD_DONE");
+    asm.label("_lcd_cmd");
+    asm.emit(0xc2, rsBit, 0xc2, rwBit); // RS=0, RW=0
+    asm.emit(0xf5, dataSfr);
+    asm.emit(0xd2, eBit, 0x00, 0x00, 0xc2, eBit, 0x22);
+
+    asm.label("_lcd_data");
+    asm.emit(0xd2, rsBit, 0xc2, rwBit); // RS=1, RW=0
+    asm.emit(0xf5, dataSfr);
+    asm.emit(0xd2, eBit, 0x00, 0x00, 0xc2, eBit, 0x22);
+
+    asm.label("_lcd_init");
+    for (const cmd of [0x38, 0x0c, 0x06, 0x01]) {
+      asm.emit(0x74, cmd);
+      asm.lcall("_lcd_cmd");
+    }
+    asm.emit(0x22);
+
+    asm.label("_lcd_puts");
+    asm.label(lp);
+    asm.emit(0xe4, 0x93);
+    asm.jzLong(done);
+    asm.lcall("_lcd_data");
+    asm.emit(0xa3);
+    asm.ljmp(lp);
+    asm.label(done);
+    asm.emit(0x22);
+  }
+
+  if (st.needBuzzer) {
+    const { bitAddr, passive } = st.needBuzzer;
+    const lp = asm.newLabel("BZ_LP");
+    asm.label("_buzzer_beep");
+    if (passive) {
+      asm.emit(0x7c, 0x10); // MOV R4, #16
+      asm.label(lp);
+      asm.emit(0xb2, bitAddr); // CPL pin
+      asm.emit(0x7d, 0x20); // MOV R5, #32
+      asm.emit(0xdd, 0xfe); // DJNZ R5, -2
+      asm.emit(0xdc, 0xf8); // DJNZ R4, lp (-8 bytes back to CPL bit)
+      asm.emit(0xc2, bitAddr, 0x22); // CLR pin ; RET
+    } else {
+      asm.emit(0xd2, bitAddr);
+      asm.lcall("_delay_ms");
+      asm.emit(0xc2, bitAddr, 0x22);
+    }
+  }
+
+  for (const s of st.strings) {
+    asm.label(s.label);
+    asm.emitCString(s.text);
+  }
+}
+
+/** 将图形化积木程序直接编译为 8051 机器码（Intel HEX）与 SDCC 兼容 .cdb 行映射 */
+export function compileBlocksTo8051(
+  program: BlockProgram,
+  ctx: BoardBlockContext,
+  blockIdToLine?: ReadonlyMap<string, number>,
+  sourceFileName = "blocks_main.c",
+): DirectCompileResult {
+  try {
+    const asm = new Asm8051();
+    const st: CompileState = {
+      asm,
+      ctx,
+      vars: new Map(),
+      strings: [],
+      stringMap: new Map(),
+      needDelay: false,
+      needUartPuts: false,
+      needUartPrintU8: false,
+      needSeg4: null,
+      needLcd: null,
+      needBuzzer: null,
+      loopCounterDepth: 0,
+      warnings: [],
+      cdbLines: [],
+      blockIdToLine,
+      sourceFileName,
+    };
+
+    // 预分配变量并初始化栈指针至 0x5F（避开 0x30..0x4F 变量区与 0x50..0x5F 循环计数区）
+    asm.ljmp("_start");
+    asm.label("_start");
+    asm.emit(0x75, SFR_SP, 0x5f); // MOV SP, #0x5F
+
+    for (const vName of collectVarNames(program)) {
+      const addr = getVarAddr(st, vName);
+      asm.emit(0x75, addr, 0x00); // MOV var, #0
+    }
+
+    emitStatements(st, program.setup);
+    asm.label("_main_loop");
+    emitStatements(st, program.loop);
+    asm.ljmp("_main_loop");
+
+    emitRuntimeHelpers(st);
+    asm.resolve();
+
+    if (asm.bytes.length > 0x10000) {
+      return { ok: false, error: `生成固件超过 64KB (${asm.bytes.length} bytes)` };
+    }
+
+    return {
+      ok: true,
+      hex: encodeIntelHex(asm.bytes),
+      cdb: `${st.cdbLines.join("\n")}\n`,
+      romBytes: asm.bytes.length,
+      warnings: st.warnings,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
