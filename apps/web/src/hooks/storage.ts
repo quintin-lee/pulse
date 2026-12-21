@@ -9,7 +9,25 @@ export const STORAGE_KEYS = {
   viewMode: "pulse.layout.viewMode",
   speed: "pulse.sim.speed",
   blockProgram: "pulse.blocks.program",
+  uiMode: "pulse.ui.mode",
+  theme: "pulse.ui.theme",
+  largeFont: "pulse.ui.largeFont",
 } as const;
+
+export type UiMode = "pro" | "kids";
+export type UiTheme = "dark" | "light";
+
+/** 解析初始界面模式：URL ?mode=kids|classroom|pro|expert 优先于本地存储，默认回退 pro */
+export function resolveInitialUiMode(search: string, stored: string | null): UiMode {
+  try {
+    const raw = new URLSearchParams(search).get("mode")?.trim().toLowerCase();
+    if (raw === "kids" || raw === "classroom") return "kids";
+    if (raw === "pro" || raw === "expert") return "pro";
+  } catch {
+    // 忽略异常查询串
+  }
+  return stored === "kids" ? "kids" : "pro";
+}
 
 /** 分栏按窗口比例自适应；像素级下限由 CSS min/max 兜底 */
 export const RIGHT_RATIO = { def: 0.32, min: 0.2, max: 0.72 } as const;

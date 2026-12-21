@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import type { McuProfileInfo } from "../backend/index";
 import { BOARD_PRESETS } from "../board/presets";
 import { EXAMPLE_FIRMWARE } from "../examples/firmware";
+import type { UiMode, UiTheme } from "../hooks/storage";
 import DarkSelect from "./DarkSelect";
 import {
   IconChevronDown,
@@ -102,6 +103,12 @@ interface Props {
   clockHz: number;
   speed: number;
   cdbLoaded: boolean;
+  uiMode?: UiMode;
+  theme?: UiTheme;
+  largeFont?: boolean;
+  onToggleUiMode?: () => void;
+  onToggleTheme?: () => void;
+  onToggleLargeFont?: () => void;
   onSelectExample: (id: string) => void;
   onOpenFirmware: () => void;
   onCompileC: () => void;
@@ -131,6 +138,12 @@ export default function TopToolbar({
   clockHz,
   speed,
   cdbLoaded,
+  uiMode = "pro",
+  theme = "dark",
+  largeFont = false,
+  onToggleUiMode,
+  onToggleTheme,
+  onToggleLargeFont,
   onSelectExample,
   onOpenFirmware,
   onCompileC,
@@ -169,8 +182,15 @@ export default function TopToolbar({
     };
   }, [moreOpen]);
 
+  const isKids = uiMode === "kids";
   const hasMoreMenu = Boolean(
-    onExportProject || onImportProject || onResetLayout || onOpenCommandPalette,
+    onExportProject ||
+      onImportProject ||
+      onResetLayout ||
+      onOpenCommandPalette ||
+      onToggleUiMode ||
+      onToggleTheme ||
+      onToggleLargeFont,
   );
   const clockOptions = (() => {
     const basePresets =
@@ -205,57 +225,61 @@ export default function TopToolbar({
   return (
     <header className={`top-toolbar${compact ? " compact" : ""}`}>
       {/* 1. 项目 / 固件加载组 */}
-      <div className="toolbar-group">
-        <DarkSelect
-          value={exampleId}
-          onChange={onSelectExample}
-          disabled={!backendReady}
-          searchable
-          searchPlaceholder="搜索示例名称 / 架构 / 外设…"
-          width={tight ? 140 : compact ? 176 : 204}
-          title="选择示例模板（自动匹配推荐板卡、芯片与示例固件）"
-          options={[
-            { value: "", label: `示例模板 (${EXAMPLE_FIRMWARE.length})…` },
-            ...EXAMPLE_FIRMWARE.map((ex) => ({
-              value: ex.id,
-              label: ex.name,
-              group: ex.category,
-              subtitle: ex.description,
-              title: ex.description,
-            })),
-          ]}
-        />
-        <button
-          type="button"
-          className="btn btn-purple"
-          onClick={onOpenFirmware}
-          disabled={!backendReady}
-          title={
-            desktopMode
-              ? "打开本地 .hex/.ihx/.elf/.bin 固件（.hex/.ihx 开启变更热重载）"
-              : "选择本地 .hex/.ihx/.elf/.bin/.cdb/.c/.json 文件"
-          }
-        >
-          <IconFolder size={13} />
-          <span className="btn-label">加载固件</span>
-        </button>
-        {desktopMode && (
-          <button
-            type="button"
-            className="btn btn-sky"
-            onClick={onCompileC}
-            disabled={!backendReady || compiling}
-            title={`调用本地 ${activeToolchainLabel(mcuProfile)} 编译 .c 并自动加载`}
-          >
-            <IconCompile size={13} />
-            <span className="btn-label">{compiling ? "编译中…" : "编译 .c"}</span>
-          </button>
-        )}
-      </div>
+      {!isKids && (
+        <>
+          <div className="toolbar-group">
+            <DarkSelect
+              value={exampleId}
+              onChange={onSelectExample}
+              disabled={!backendReady}
+              searchable
+              searchPlaceholder="搜索示例名称 / 架构 / 外设…"
+              width={tight ? 140 : compact ? 176 : 204}
+              title="选择示例模板（自动匹配推荐板卡、芯片与示例固件）"
+              options={[
+                { value: "", label: `示例模板 (${EXAMPLE_FIRMWARE.length})…` },
+                ...EXAMPLE_FIRMWARE.map((ex) => ({
+                  value: ex.id,
+                  label: ex.name,
+                  group: ex.category,
+                  subtitle: ex.description,
+                  title: ex.description,
+                })),
+              ]}
+            />
+            <button
+              type="button"
+              className="btn btn-purple"
+              onClick={onOpenFirmware}
+              disabled={!backendReady}
+              title={
+                desktopMode
+                  ? "打开本地 .hex/.ihx/.elf/.bin 固件（.hex/.ihx 开启变更热重载）"
+                  : "选择本地 .hex/.ihx/.elf/.bin/.cdb/.c/.json 文件"
+              }
+            >
+              <IconFolder size={13} />
+              <span className="btn-label">加载固件</span>
+            </button>
+            {desktopMode && (
+              <button
+                type="button"
+                className="btn btn-sky"
+                onClick={onCompileC}
+                disabled={!backendReady || compiling}
+                title={`调用本地 ${activeToolchainLabel(mcuProfile)} 编译 .c 并自动加载`}
+              >
+                <IconCompile size={13} />
+                <span className="btn-label">{compiling ? "编译中…" : "编译 .c"}</span>
+              </button>
+            )}
+          </div>
 
-      <span className="toolbar-divider" />
+          <span className="toolbar-divider" />
+        </>
+      )}
 
-      {/* 2. 硬件配置组：板卡 + MCU 弹窗按钮 + 晶振频率 */}
+      {/* 2. 硬件配置组：板卡 + 教学/专家模式 + MCU 弹窗按钮 + 晶振频率 */}
       <div className="toolbar-group">
         <DarkSelect
           value={presetId ?? ""}
@@ -277,16 +301,52 @@ export default function TopToolbar({
             };
           })}
         />
-        <button
-          type="button"
-          className="btn btn-ghost"
-          onClick={onOpenBoardBuilder}
-          disabled={!backendReady}
-          title="可视化拖拽编排外设、编辑引脚映射与导入导出 board.json"
-        >
-          <IconSliders size={13} />
-          <span className="btn-label">编辑板卡</span>
-        </button>
+        {!isKids && (
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={onOpenBoardBuilder}
+            disabled={!backendReady}
+            title="可视化拖拽编排外设、编辑引脚映射与导入导出 board.json"
+          >
+            <IconSliders size={13} />
+            <span className="btn-label">编辑板卡</span>
+          </button>
+        )}
+        {onToggleUiMode && (
+          <button
+            type="button"
+            className={`btn ${isKids ? "btn-sky" : "btn-ghost"}`}
+            onClick={onToggleUiMode}
+            title={
+              isKids
+                ? "切回专家模式（显示寄存器、反汇编、MCU 配置与全部工具）"
+                : "切换到精简教学模式（聚焦开发板与图形化积木）"
+            }
+          >
+            <span>{isKids ? "切回专家模式" : "教学模式"}</span>
+          </button>
+        )}
+        {isKids && onToggleTheme && (
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={onToggleTheme}
+            title={theme === "light" ? "切换到暗色主题" : "切换到明亮护眼教学主题"}
+          >
+            <span>{theme === "light" ? "暗色" : "明亮"}</span>
+          </button>
+        )}
+        {isKids && onToggleLargeFont && (
+          <button
+            type="button"
+            className={`btn ${largeFont ? "btn-primary" : "btn-ghost"}`}
+            onClick={onToggleLargeFont}
+            title={largeFont ? "关闭投影大字号" : "开启投影仪大字号模式"}
+          >
+            <span>大字号</span>
+          </button>
+        )}
         {hasMoreMenu && (
           <div ref={moreRef} className="toolbar-menu-wrap">
             <button
@@ -295,13 +355,54 @@ export default function TopToolbar({
               aria-haspopup="menu"
               aria-expanded={moreOpen}
               onClick={() => setMoreOpen((v) => !v)}
-              title="工程导入导出、重置布局与命令面板"
+              title="工程导入导出、显示主题、重置布局与命令面板"
             >
               <span className="btn-label">更多</span>
               <IconChevronDown size={12} />
             </button>
             {moreOpen && (
               <div className="toolbar-menu-popover" role="menu">
+                {onToggleUiMode && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="toolbar-menu-item"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      onToggleUiMode();
+                    }}
+                  >
+                    <span>{isKids ? "切换专家模式" : "切换教学模式"}</span>
+                  </button>
+                )}
+                {onToggleTheme && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="toolbar-menu-item"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      onToggleTheme();
+                    }}
+                  >
+                    <span>{theme === "light" ? "切换到暗色主题" : "切换到明亮教学主题"}</span>
+                  </button>
+                )}
+                {onToggleLargeFont && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="toolbar-menu-item"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      onToggleLargeFont();
+                    }}
+                  >
+                    <span>{largeFont ? "关闭投影大字号" : "开启投影大字号"}</span>
+                  </button>
+                )}
+                {(onToggleUiMode || onToggleTheme || onToggleLargeFont) &&
+                  (onExportProject || onImportProject) && <div className="toolbar-menu-sep" />}
                 {onExportProject && (
                   <button
                     type="button"
@@ -369,42 +470,46 @@ export default function TopToolbar({
             )}
           </div>
         )}
-        <button
-          type="button"
-          className="btn btn-mcu"
-          onClick={onOpenMcuPicker}
-          disabled={!backendReady}
-          title={`${mcuProfile ? `${mcuProfile.name} · ` : ""}打开 MCU 型号与硬件规格选择面板（保留当前固件）`}
-        >
-          <IconChip size={13} />
-          {!tight && <span>{mcuProfile ? mcuProfile.name : "选择 MCU"}</span>}
-          {mcuProfile && mcuProfile.arch === "mcs51" && (
-            <span
-              style={{
-                padding: "1px 5px",
-                borderRadius: 4,
-                fontSize: 10,
-                fontWeight: 600,
-                background: "rgba(56, 189, 248, 0.14)",
-                color: modeColor,
-              }}
+        {!isKids && (
+          <>
+            <button
+              type="button"
+              className="btn btn-mcu"
+              onClick={onOpenMcuPicker}
+              disabled={!backendReady}
+              title={`${mcuProfile ? `${mcuProfile.name} · ` : ""}打开 MCU 型号与硬件规格选择面板（保留当前固件）`}
             >
-              {mcuProfile.clockMode}
-            </span>
-          )}
-          {!compact && <IconChevronDown size={12} />}
-        </button>
-        <DarkSelect
-          value={String(clockHz)}
-          onChange={(v) => {
-            const hz = Number(v);
-            if (Number.isFinite(hz) && hz > 0) onClockHzChange(hz);
-          }}
-          disabled={!backendReady}
-          width={128}
-          title="在线调整系统晶振频率（影响定时时间与 UART 波特率）"
-          options={clockOptions}
-        />
+              <IconChip size={13} />
+              {!tight && <span>{mcuProfile ? mcuProfile.name : "选择 MCU"}</span>}
+              {mcuProfile && mcuProfile.arch === "mcs51" && (
+                <span
+                  style={{
+                    padding: "1px 5px",
+                    borderRadius: 4,
+                    fontSize: 10,
+                    fontWeight: 600,
+                    background: "rgba(56, 189, 248, 0.14)",
+                    color: modeColor,
+                  }}
+                >
+                  {mcuProfile.clockMode}
+                </span>
+              )}
+              {!compact && <IconChevronDown size={12} />}
+            </button>
+            <DarkSelect
+              value={String(clockHz)}
+              onChange={(v) => {
+                const hz = Number(v);
+                if (Number.isFinite(hz) && hz > 0) onClockHzChange(hz);
+              }}
+              disabled={!backendReady}
+              width={128}
+              title="在线调整系统晶振频率（影响定时时间与 UART 波特率）"
+              options={clockOptions}
+            />
+          </>
+        )}
       </div>
 
       <div className="toolbar-spacer" />

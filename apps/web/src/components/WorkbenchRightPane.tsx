@@ -5,6 +5,7 @@ import type { BoardBlockContext } from "../blocks/boardContext";
 import type { BlockProgram, GeneratedCResult } from "../blocks/types";
 import type { BoardConfig } from "../board/schema";
 import type { SdccDiagnostic } from "./cSyntax";
+import type { UiMode } from "../hooks/storage";
 import type { SourceFileItem } from "../hooks/useDebuggerState";
 import type { RightTab } from "../hooks/useWorkbenchLayout";
 import type { BlocksWorkspacePanelProps } from "./blocks/BlocksWorkspacePanel";
@@ -20,6 +21,7 @@ interface Props {
   lastSnapshot: CpuSnapshot | null;
   running: boolean;
   desktopMode: boolean;
+  uiMode?: UiMode;
   rightTab: RightTab;
   rightRatio: number;
   unreadUart: number;
@@ -70,6 +72,7 @@ export default function WorkbenchRightPane({
   lastSnapshot,
   running,
   desktopMode,
+  uiMode = "pro",
   rightTab,
   rightRatio,
   unreadUart,
@@ -120,22 +123,30 @@ export default function WorkbenchRightPane({
     });
   }, [rightTab, BlocksPanelComp]);
 
+  const isKids = uiMode === "kids";
+  const tabItems = isKids
+    ? ([
+        { id: "blocks", label: "积木" },
+        { id: "source", label: "查看代码", dot: cdbLoaded },
+        { id: "uart", label: "串口", badge: unreadUart },
+        { id: "help", label: "说明" },
+      ] as const)
+    : ([
+        { id: "regs", label: "寄存器" },
+        { id: "pinout", label: "芯片引脚" },
+        { id: "blocks", label: "积木" },
+        { id: "source", label: "源码", dot: cdbLoaded },
+        { id: "uart", label: "串口", badge: unreadUart },
+        ...(mcuProfile?.supportsWifi || mcuProfile?.runtimeEngine === "qemu"
+          ? ([{ id: "wifi", label: "网络" }] as const)
+          : []),
+        { id: "help", label: "说明" },
+      ] as const);
+
   return (
     <aside className="pane-right" style={{ width: `${rightRatio * 100}%` }}>
       <div className="tab-bar tab-bar-top tab-bar-fill">
-        {(
-          [
-            { id: "regs", label: "寄存器" },
-            { id: "pinout", label: "芯片引脚" },
-            { id: "blocks", label: "积木" },
-            { id: "source", label: "源码", dot: cdbLoaded },
-            { id: "uart", label: "串口", badge: unreadUart },
-            ...(mcuProfile?.supportsWifi || mcuProfile?.runtimeEngine === "qemu"
-              ? ([{ id: "wifi", label: "网络" }] as const)
-              : []),
-            { id: "help", label: "说明" },
-          ] as const
-        ).map((tab) => (
+        {tabItems.map((tab) => (
           <button
             key={tab.id}
             type="button"

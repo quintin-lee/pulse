@@ -1,9 +1,11 @@
 import type { CpuSnapshot, GdbServerStatus, McuProfileInfo } from "../backend/index";
 import { formatMemorySize } from "../backend/mcu";
+import type { UiMode } from "../hooks/storage";
 import { formatClockMHz } from "./TopToolbar";
 
 interface Props {
   desktopMode: boolean;
+  uiMode?: UiMode;
   running: boolean;
   status: string;
   snapshot: CpuSnapshot | null;
@@ -15,6 +17,7 @@ interface Props {
   stepDeltaCycles: number;
   gdbStatus?: GdbServerStatus | null;
   onToggleGdbServer?: () => void;
+  onToggleUiMode?: () => void;
   onOpenMcuPicker: () => void;
   onToggleRunPause?: () => void;
   onJumpToPc?: () => void;
@@ -23,6 +26,7 @@ interface Props {
 
 export default function StatusBar({
   desktopMode,
+  uiMode = "pro",
   running,
   status,
   snapshot,
@@ -34,11 +38,13 @@ export default function StatusBar({
   stepDeltaCycles,
   gdbStatus = null,
   onToggleGdbServer,
+  onToggleUiMode,
   onOpenMcuPicker,
   onToggleRunPause,
   onJumpToPc,
   onOpenCommandPalette,
 }: Props) {
+  const isKids = uiMode === "kids";
   const isBpHit = snapshot?.status === 1 && !running;
   const isFault = snapshot?.status === 2 && !running;
   const isSleeping = snapshot?.status === 3 && !running;
@@ -151,7 +157,7 @@ export default function StatusBar({
         </span>
       </div>
 
-      {/* 右侧：关键硬件遥测 */}
+      {/* 右侧：关键硬件遥测（教学模式精简显示） */}
       <div
         style={{
           display: "flex",
@@ -162,108 +168,137 @@ export default function StatusBar({
           fontVariantNumeric: "tabular-nums",
         }}
       >
-        {onJumpToPc ? (
-          <button
-            type="button"
-            className="status-pill-btn"
-            onClick={onJumpToPc}
-            title="点击在底部反汇编面板定位当前 PC"
-            style={{ color: "var(--cyan)", fontFamily: "var(--font-mono)" }}
-          >
-            PC {pcHex}
-          </button>
+        {isKids ? (
+          <>
+            <span style={{ color: "var(--text-secondary)", fontFamily: "var(--font-sans)" }}>
+              速度 {speed}x
+            </span>
+            {onToggleUiMode && (
+              <button
+                type="button"
+                className="status-pill-btn"
+                onClick={onToggleUiMode}
+                title="切回专家模式查看寄存器、反汇编与更多工具"
+                style={{
+                  padding: "1px 8px",
+                  borderRadius: 4,
+                  background: "var(--bg-elevated)",
+                  border: "1px solid var(--border-subtle)",
+                  color: "var(--text-primary)",
+                  fontSize: 11,
+                  fontFamily: "var(--font-sans)",
+                }}
+              >
+                切回专家模式
+              </button>
+            )}
+          </>
         ) : (
-          <span style={{ color: "var(--cyan)" }}>PC {pcHex}</span>
+          <>
+            {onJumpToPc ? (
+              <button
+                type="button"
+                className="status-pill-btn"
+                onClick={onJumpToPc}
+                title="点击在底部反汇编面板定位当前 PC"
+                style={{ color: "var(--cyan)", fontFamily: "var(--font-mono)" }}
+              >
+                PC {pcHex}
+              </button>
+            ) : (
+              <span style={{ color: "var(--cyan)" }}>PC {pcHex}</span>
+            )}
+            <span>周期 {totalCycles.toLocaleString()}</span>
+            {!running && stepDeltaCycles > 0 && (
+              <span
+                title="上次单步推进消耗的机器周期与等效真实时间"
+                style={{
+                  padding: "1px 6px",
+                  borderRadius: 4,
+                  background: "rgba(34, 197, 94, 0.14)",
+                  color: "#4ade80",
+                  border: "1px solid rgba(34, 197, 94, 0.3)",
+                }}
+              >
+                +{stepDeltaCycles} cyc ({deltaStr})
+              </span>
+            )}
+            <span>{equivStr}</span>
+            <span>{fps} FPS</span>
+            <button
+              type="button"
+              onClick={onOpenMcuPicker}
+              title="点击切换 MCU 型号与查看芯片规格"
+              style={{
+                padding: "1px 7px",
+                borderRadius: 4,
+                background: "var(--bg-elevated)",
+                border: "1px solid var(--border-subtle)",
+                color: "var(--text-primary)",
+                fontSize: 11,
+                fontFamily: "var(--font-sans)",
+                cursor: "pointer",
+              }}
+            >
+              {mcuProfile
+                ? `${mcuProfile.name} (${formatMemorySize(mcuProfile.romSize)}) · ${formatClockMHz(clockHz)}${mcuProfile.arch === "mcs51" ? ` ${cyclesPerMachine}T` : ""} · ${speed}x`
+                : `${formatClockMHz(clockHz)} ${cyclesPerMachine}T · ${speed}x`}
+            </button>
+            {desktopMode && mcuProfile?.runtimeEngine !== "qemu" && onToggleGdbServer && (
+              <button
+                type="button"
+                onClick={onToggleGdbServer}
+                title={
+                  gdbStatus?.running
+                    ? `点击停止 GDB RSP Server (${gdbStatus.address}) · VS Code / gdb-multiarch 可执行 target remote ${gdbStatus.address}`
+                    : "点击在 127.0.0.1:3333 启动本地 GDB RSP Server（供 VS Code / CLion / gdb-multiarch 接入）"
+                }
+                style={{
+                  padding: "1px 7px",
+                  borderRadius: 4,
+                  background: gdbStatus?.running ? "rgba(34,197,94,0.18)" : "var(--bg-elevated)",
+                  border: `1px solid ${gdbStatus?.running ? "rgba(34,197,94,0.5)" : "var(--border-subtle)"}`,
+                  color: gdbStatus?.running ? "#4ade80" : "var(--text-muted)",
+                  fontSize: 11,
+                  fontFamily: "var(--font-mono)",
+                  cursor: "pointer",
+                }}
+              >
+                {gdbStatus?.running ? `GDB :${gdbStatus.port}` : "GDB off"}
+              </button>
+            )}
+            {onOpenCommandPalette && (
+              <button
+                type="button"
+                className="status-pill-btn"
+                onClick={onOpenCommandPalette}
+                title="打开命令面板与快捷键速查 (Ctrl+K / ?)"
+                style={{
+                  padding: "1px 6px",
+                  borderRadius: 4,
+                  background: "var(--bg-elevated)",
+                  border: "1px solid var(--border-subtle)",
+                  color: "var(--text-secondary)",
+                  fontSize: 10,
+                  fontFamily: "var(--font-mono)",
+                }}
+              >
+                Ctrl+K
+              </button>
+            )}
+            <span
+              style={{
+                padding: "1px 6px",
+                borderRadius: 4,
+                background: desktopMode ? "rgba(14,165,233,0.14)" : "rgba(139,92,246,0.14)",
+                color: desktopMode ? "#38bdf8" : "#c084fc",
+                fontFamily: "var(--font-sans)",
+              }}
+            >
+              {desktopMode ? "Tauri" : "WASM"}
+            </span>
+          </>
         )}
-        <span>周期 {totalCycles.toLocaleString()}</span>
-        {!running && stepDeltaCycles > 0 && (
-          <span
-            title="上次单步推进消耗的机器周期与等效真实时间"
-            style={{
-              padding: "1px 6px",
-              borderRadius: 4,
-              background: "rgba(34, 197, 94, 0.14)",
-              color: "#4ade80",
-              border: "1px solid rgba(34, 197, 94, 0.3)",
-            }}
-          >
-            +{stepDeltaCycles} cyc ({deltaStr})
-          </span>
-        )}
-        <span>{equivStr}</span>
-        <span>{fps} FPS</span>
-        <button
-          type="button"
-          onClick={onOpenMcuPicker}
-          title="点击切换 MCU 型号与查看芯片规格"
-          style={{
-            padding: "1px 7px",
-            borderRadius: 4,
-            background: "var(--bg-elevated)",
-            border: "1px solid var(--border-subtle)",
-            color: "var(--text-primary)",
-            fontSize: 11,
-            fontFamily: "var(--font-sans)",
-            cursor: "pointer",
-          }}
-        >
-          {mcuProfile
-            ? `${mcuProfile.name} (${formatMemorySize(mcuProfile.romSize)}) · ${formatClockMHz(clockHz)}${mcuProfile.arch === "mcs51" ? ` ${cyclesPerMachine}T` : ""} · ${speed}x`
-            : `${formatClockMHz(clockHz)} ${cyclesPerMachine}T · ${speed}x`}
-        </button>
-        {desktopMode && mcuProfile?.runtimeEngine !== "qemu" && onToggleGdbServer && (
-          <button
-            type="button"
-            onClick={onToggleGdbServer}
-            title={
-              gdbStatus?.running
-                ? `点击停止 GDB RSP Server (${gdbStatus.address}) · VS Code / gdb-multiarch 可执行 target remote ${gdbStatus.address}`
-                : "点击在 127.0.0.1:3333 启动本地 GDB RSP Server（供 VS Code / CLion / gdb-multiarch 接入）"
-            }
-            style={{
-              padding: "1px 7px",
-              borderRadius: 4,
-              background: gdbStatus?.running ? "rgba(34,197,94,0.18)" : "var(--bg-elevated)",
-              border: `1px solid ${gdbStatus?.running ? "rgba(34,197,94,0.5)" : "var(--border-subtle)"}`,
-              color: gdbStatus?.running ? "#4ade80" : "var(--text-muted)",
-              fontSize: 11,
-              fontFamily: "var(--font-mono)",
-              cursor: "pointer",
-            }}
-          >
-            {gdbStatus?.running ? `GDB :${gdbStatus.port}` : "GDB off"}
-          </button>
-        )}
-        {onOpenCommandPalette && (
-          <button
-            type="button"
-            className="status-pill-btn"
-            onClick={onOpenCommandPalette}
-            title="打开命令面板与快捷键速查 (Ctrl+K / ?)"
-            style={{
-              padding: "1px 6px",
-              borderRadius: 4,
-              background: "var(--bg-elevated)",
-              border: "1px solid var(--border-subtle)",
-              color: "var(--text-secondary)",
-              fontSize: 10,
-              fontFamily: "var(--font-mono)",
-            }}
-          >
-            Ctrl+K
-          </button>
-        )}
-        <span
-          style={{
-            padding: "1px 6px",
-            borderRadius: 4,
-            background: desktopMode ? "rgba(14,165,233,0.14)" : "rgba(139,92,246,0.14)",
-            color: desktopMode ? "#38bdf8" : "#c084fc",
-            fontFamily: "var(--font-sans)",
-          }}
-        >
-          {desktopMode ? "Tauri" : "WASM"}
-        </span>
       </div>
     </footer>
   );

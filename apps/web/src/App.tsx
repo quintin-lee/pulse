@@ -524,6 +524,27 @@ export default function App() {
         run: layout.resetLayout,
       },
       {
+        id: "ui-mode-toggle",
+        group: "视图与布局",
+        label: layout.uiMode === "kids" ? "切回专家模式" : "切换到教学模式（精简少儿工作台）",
+        keywords: "kids classroom pro mode teaching 教学 专家",
+        run: layout.toggleUiMode,
+      },
+      {
+        id: "ui-theme-toggle",
+        group: "视图与布局",
+        label: layout.theme === "light" ? "切换到暗色主题" : "切换到明亮护眼教学主题",
+        keywords: "theme light dark bright 明亮 暗色 主题",
+        run: layout.toggleTheme,
+      },
+      {
+        id: "ui-font-toggle",
+        group: "视图与布局",
+        label: layout.largeFont ? "关闭投影大字号" : "开启投影大字号模式",
+        keywords: "font large big projector 大字号 投影",
+        run: layout.toggleLargeFont,
+      },
+      {
         id: "tab-regs",
         group: "右侧面板",
         label: "切换到寄存器与内存",
@@ -707,6 +728,12 @@ export default function App() {
         clockHz={clockHz}
         speed={speed}
         cdbLoaded={dbg.cdbLoaded}
+        uiMode={layout.uiMode}
+        theme={layout.theme}
+        largeFont={layout.largeFont}
+        onToggleUiMode={layout.toggleUiMode}
+        onToggleTheme={layout.toggleTheme}
+        onToggleLargeFont={layout.toggleLargeFont}
         onSelectExample={(v) => {
           if (v) void fw.loadExample(v);
           else fw.setExampleId("");
@@ -895,7 +922,7 @@ export default function App() {
             )}
           </div>
 
-          {!layout.bottomCollapsed && (
+          {layout.uiMode !== "kids" && !layout.bottomCollapsed && (
             <div
               className={`split-handle-h${layout.draggingSplit === "h" ? " dragging" : ""}`}
               onPointerDown={() => layout.setDraggingSplit("h")}
@@ -904,37 +931,39 @@ export default function App() {
             />
           )}
 
-          <WorkbenchBottomDrawer
-            backend={backend}
-            lastSnapshot={lastSnapshot}
-            running={running}
-            firmwareRev={firmwareRev}
-            logicRev={logicRev}
-            clockHz={clockHz}
-            cyclesPerMachine={cyclesPerMachine}
-            mcuProfile={mcuProfile}
-            activeBoardConfig={activeBoardConfig}
-            logicCapture={logicCaptureRef.current}
-            activeBottomTab={activeBottomTab}
-            showBuildTab={showBuildTab}
-            bottomCollapsed={layout.bottomCollapsed}
-            bottomRatio={layout.bottomRatio}
-            activePcHex={activePcHex}
-            jumpAddr={dbg.jumpAddr}
-            breakpoints={dbg.breakpoints}
-            addrToLoc={dbg.addrToLoc}
-            compileLog={dbg.compileLog}
-            onSetBottomTab={layout.setBottomTab}
-            onToggleBottomCollapsed={layout.toggleBottomCollapsed}
-            onClearCompileLog={() => dbg.setCompileLog(null)}
-            onToggleBreakpoint={dbg.toggleBreakpoint}
-            onClearBreakpoints={dbg.clearBreakpoints}
-            onJumpTo={dbg.handleJumpTo}
-            onBackToPc={() => dbg.setJumpAddrBoth(null)}
-            onStepInstruction={() => handleStep(false)}
-            onJumpToSource={dbg.handleJumpToSource}
-            onTriggerPause={handlePause}
-          />
+          {layout.uiMode !== "kids" && (
+            <WorkbenchBottomDrawer
+              backend={backend}
+              lastSnapshot={lastSnapshot}
+              running={running}
+              firmwareRev={firmwareRev}
+              logicRev={logicRev}
+              clockHz={clockHz}
+              cyclesPerMachine={cyclesPerMachine}
+              mcuProfile={mcuProfile}
+              activeBoardConfig={activeBoardConfig}
+              logicCapture={logicCaptureRef.current}
+              activeBottomTab={activeBottomTab}
+              showBuildTab={showBuildTab}
+              bottomCollapsed={layout.bottomCollapsed}
+              bottomRatio={layout.bottomRatio}
+              activePcHex={activePcHex}
+              jumpAddr={dbg.jumpAddr}
+              breakpoints={dbg.breakpoints}
+              addrToLoc={dbg.addrToLoc}
+              compileLog={dbg.compileLog}
+              onSetBottomTab={layout.setBottomTab}
+              onToggleBottomCollapsed={layout.toggleBottomCollapsed}
+              onClearCompileLog={() => dbg.setCompileLog(null)}
+              onToggleBreakpoint={dbg.toggleBreakpoint}
+              onClearBreakpoints={dbg.clearBreakpoints}
+              onJumpTo={dbg.handleJumpTo}
+              onBackToPc={() => dbg.setJumpAddrBoth(null)}
+              onStepInstruction={() => handleStep(false)}
+              onJumpToSource={dbg.handleJumpToSource}
+              onTriggerPause={handlePause}
+            />
+          )}
         </section>
 
         {/* 左右分栏拖拽条 */}
@@ -951,6 +980,7 @@ export default function App() {
           lastSnapshot={lastSnapshot}
           running={running}
           desktopMode={desktopMode}
+          uiMode={layout.uiMode}
           rightTab={layout.rightTab}
           rightRatio={layout.rightRatio}
           unreadUart={layout.unreadUart}
@@ -995,6 +1025,7 @@ export default function App() {
 
       <StatusBar
         desktopMode={desktopMode}
+        uiMode={layout.uiMode}
         running={running}
         status={status}
         snapshot={lastSnapshot}
@@ -1006,6 +1037,7 @@ export default function App() {
         stepDeltaCycles={stepDeltaCycles}
         gdbStatus={gdbStatus}
         onToggleGdbServer={desktopMode ? () => void handleToggleGdbServer() : undefined}
+        onToggleUiMode={layout.toggleUiMode}
         onOpenMcuPicker={() => setMcuModalOpen(true)}
         onToggleRunPause={running ? handlePause : handlePlay}
         onJumpToPc={() => {
@@ -1052,6 +1084,7 @@ export default function App() {
               <div
                 key={t.id}
                 className="toast-item"
+                data-kind={t.kind}
                 style={{
                   background: style.bg,
                   border: `1px solid ${style.border}`,

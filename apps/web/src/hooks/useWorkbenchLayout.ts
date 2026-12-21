@@ -11,8 +11,16 @@ import {
   readStoredBool,
   readStoredEnum,
   readStoredNumber,
+  resolveInitialUiMode,
   writeStored,
+  type UiMode,
+  type UiTheme,
 } from "./storage";
+
+export type { UiMode, UiTheme };
+
+const KIDS_RIGHT_TABS: readonly RightTab[] = ["blocks", "source", "uart", "help"];
+const UI_THEMES: readonly UiTheme[] = ["dark", "light"];
 
 export type RightTab = "regs" | "pinout" | "blocks" | "source" | "uart" | "wifi" | "help";
 export type BottomTab = "disasm" | "logic" | "build";
@@ -47,16 +55,63 @@ export function useWorkbenchLayout({
   boardRef,
   boardRev,
 }: UseWorkbenchLayoutParams) {
-  const [rightTab, setRightTabState] = useState<RightTab>(() =>
-    readStoredEnum(STORAGE_KEYS.rightTab, RIGHT_TABS, "regs"),
+  const [uiMode, setUiModeState] = useState<UiMode>(() => {
+    try {
+      return resolveInitialUiMode(
+        window.location.search,
+        window.localStorage.getItem(STORAGE_KEYS.uiMode),
+      );
+    } catch {
+      return "pro";
+    }
+  });
+  const [theme, setThemeState] = useState<UiTheme>(() =>
+    readStoredEnum(STORAGE_KEYS.theme, UI_THEMES, "dark"),
   );
+  const [largeFont, setLargeFontState] = useState<boolean>(() =>
+    readStoredBool(STORAGE_KEYS.largeFont, false),
+  );
+  const prevProRightRatioRef = useRef<number | null>(null);
+
+  const [rightTab, setRightTabState] = useState<RightTab>(() => {
+    const storedTab = readStoredEnum(STORAGE_KEYS.rightTab, RIGHT_TABS, "regs");
+    try {
+      const initialMode = resolveInitialUiMode(
+        window.location.search,
+        window.localStorage.getItem(STORAGE_KEYS.uiMode),
+      );
+      if (initialMode === "kids" && !KIDS_RIGHT_TABS.includes(storedTab)) {
+        return "blocks";
+      }
+    } catch {
+      // ignore
+    }
+    return storedTab;
+  });
   const [unreadUart, setUnreadUart] = useState(0);
   const prevRightRatioRef = useRef<number | null>(null);
   const [blocksWideMode, setBlocksWideMode] = useState(false);
 
-  const [rightRatio, setRightRatio] = useState(() =>
-    readStoredNumber(STORAGE_KEYS.rightRatio, RIGHT_RATIO.def, RIGHT_RATIO.min, RIGHT_RATIO.max),
-  );
+  const [rightRatio, setRightRatio] = useState(() => {
+    const base = readStoredNumber(
+      STORAGE_KEYS.rightRatio,
+      RIGHT_RATIO.def,
+      RIGHT_RATIO.min,
+      RIGHT_RATIO.max,
+    );
+    try {
+      const initialMode = resolveInitialUiMode(
+        window.location.search,
+        window.localStorage.getItem(STORAGE_KEYS.uiMode),
+      );
+      if (initialMode === "kids" && base < 0.44) {
+        return 0.48;
+      }
+    } catch {
+      // ignore
+    }
+    return base;
+  });
   const [bottomRatio, setBottomRatio] = useState(() =>
     readStoredNumber(STORAGE_KEYS.bottomRatio, BOTTOM_RATIO.def, BOTTOM_RATIO.min, BOTTOM_RATIO.max),
   );
@@ -87,7 +142,14 @@ export function useWorkbenchLayout({
   const bottomTabRef = useRef<BottomTab>(bottomTab);
   const bottomCollapsedRef = useRef<boolean>(bottomCollapsed);
   bottomTabRef.current = bottomTab;
-  bottomCollapsedRef.current = bottomCollapsed;
+  bottomCollapsedRef.current = bottomCollapsed || uiMode === "kids";
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.dataset.theme = theme;
+    root.dataset.uiMode = uiMode;
+    root.dataset.fontScale = largeFont ? "large" : "normal";
+  }, [theme, uiMode, largeFont]);
 
   /** 拖拽左右/上下分栏交互 */
   useEffect(() => {
@@ -285,7 +347,65 @@ export function useWorkbenchLayout({
     writeStored(STORAGE_KEYS.boardZoom, "fit");
   }, [resetRightRatio, resetBottomRatio]);
 
+  const changeUiMode = useCallback(
+    (mode: UiMode) => {
+      writeStored(STORAGE_KEYS.uiMode, mode);
+      setUiModeState(mode);
+      if (mode === "kids") {
+        setRightTabState((cur) => {
+          const next = KIDS_RIGHT_TABS.includes(cur) ? cur : "blocks";
+          writeStored(STORAGE_KEYS.rightTab, next);
+          return next;
+        });
+        setRightRatio((cur) => {
+          if (cur < 0.44) {
+            prevProRightRatioRef.current = cur;
+            writeStored(STORAGE_KEYS.rightRatio, "0.4800");
+            return 0.48;
+          }
+          return cur;
+        });
+      } else if (prevProRightRatioRef.current !== null) {
+        const restore = Math.min(
+          RIGHT_RATIO.max,
+          Math.max(RIGHT_RATIO.min, prevProRightRatioRef.current),
+        );
+        prevProRightRatioRef.current = null;
+        setRightRatio(restore);
+        writeStored(STORAGE_KEYS.rightRatio, restore.toFixed(4));
+      }
+    },
+    [],
+  );
+
+  const toggleUiMode = useCallback(() => {
+    changeUiMode(uiMode === "kids" ? "pro" : "kids");
+  }, [uiMode, changeUiMode]);
+
+  const toggleTheme = useCallback(() => {
+    setThemeState((cur) => {
+      const next: UiTheme = cur === "dark" ? "light" : "dark";
+      writeStored(STORAGE_KEYS.theme, next);
+      return next;
+    });
+  }, []);
+
+  const toggleLargeFont = useCallback(() => {
+    setLargeFontState((cur) => {
+      const next = !cur;
+      writeStored(STORAGE_KEYS.largeFont, String(next));
+      return next;
+    });
+  }, []);
+
   return {
+    uiMode,
+    changeUiMode,
+    toggleUiMode,
+    theme,
+    toggleTheme,
+    largeFont,
+    toggleLargeFont,
     rightTab,
     setRightTab,
     selectRightTab,
