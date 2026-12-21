@@ -3,6 +3,7 @@ import { useEffect, useState } from "preact/hooks";
 import type { CpuSnapshot, McuProfileInfo, SimulatorBackend } from "../backend/index";
 import type { BoardBlockContext } from "../blocks/boardContext";
 import type { BlockDraftStore } from "../blocks/draftStore";
+import type { LessonCheckResult, LessonDef } from "../lessons/catalog";
 import type { BlockProgram, GeneratedCResult } from "../blocks/types";
 import type { BoardConfig } from "../board/schema";
 import type { SdccDiagnostic } from "./cSyntax";
@@ -73,6 +74,14 @@ interface Props {
   onRenameDraft?: (id: string, name: string) => void;
   onDeleteDraft?: (id: string) => void;
   onOpenShare?: () => void;
+  activeLesson?: LessonDef | null;
+  lessonChecks?: LessonCheckResult[] | null;
+  lessonPassed?: boolean;
+  hasNextLesson?: boolean;
+  onCheckLesson?: () => void;
+  onResetLesson?: () => void;
+  onNextLesson?: () => void;
+  onExitLesson?: () => void;
   onSelectRightTab: (tab: RightTab) => void;
   onManualSnapshotRefresh: (snap: CpuSnapshot) => void;
   onOpenMcuPicker: () => void;
@@ -133,6 +142,14 @@ export default function WorkbenchRightPane({
   onRenameDraft,
   onDeleteDraft,
   onOpenShare,
+  activeLesson,
+  lessonChecks,
+  lessonPassed,
+  hasNextLesson,
+  onCheckLesson,
+  onResetLesson,
+  onNextLesson,
+  onExitLesson,
   onSelectRightTab,
   onManualSnapshotRefresh,
   onOpenMcuPicker,
@@ -295,6 +312,14 @@ export default function WorkbenchRightPane({
               onRenameDraft={onRenameDraft}
               onDeleteDraft={onDeleteDraft}
               onOpenShare={onOpenShare}
+              activeLesson={activeLesson}
+              lessonChecks={lessonChecks}
+              lessonPassed={lessonPassed}
+              hasNextLesson={hasNextLesson}
+              onCheckLesson={onCheckLesson}
+              onResetLesson={onResetLesson}
+              onNextLesson={onNextLesson}
+              onExitLesson={onExitLesson}
             />
           ) : (
             <div style={{ padding: 16, fontSize: 12, color: "var(--text-muted)" }}>

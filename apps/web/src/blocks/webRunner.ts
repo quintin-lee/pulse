@@ -70,6 +70,12 @@ export interface BlockRunnerHost {
   ledArrayBit(deviceId: string, index: number, on: boolean): void;
   rgbLedSet(deviceId: string, r: boolean, g: boolean, b: boolean): void;
   buzzerBeep(deviceId: string, freqHz: number, durationMs: number): void;
+  sevenSegShow?(deviceId: string, value: number): void;
+  lcdClear?(deviceId: string): void;
+  lcdPrint?(deviceId: string, row: number, col: number, text: string): void;
+  ledMatrixRow?(deviceId: string, row: number, pattern: number): void;
+  ledMatrixBitmap?(deviceId: string, rows: number[], holdMs: number): void;
+  ds18b20ReadC?(deviceId: string): number;
   uartPrint(text: string): void;
   render(): void;
 }
@@ -300,6 +306,8 @@ export class WebBlockRunner {
         return this.host.buttonPressed(expr.deviceId, expr.index) ? 1 : 0;
       case "adc_read":
         return this.host.adcRead(expr.deviceId);
+      case "ds18b20_read_c":
+        return this.host.ds18b20ReadC ? this.host.ds18b20ReadC(expr.deviceId) : 25;
       case "tft_touch":
         return this.host.tftReadTouch(expr.deviceId, expr.field);
       case "random_range":
@@ -510,6 +518,39 @@ export class WebBlockRunner {
           if (freq > 0) this.host.buzzerBeep(node.deviceId, freq, node.beatMs);
           return Math.max(20, Math.min(5000, Math.trunc(node.beatMs)));
         }
+        case "seven_seg_show":
+          this.host.sevenSegShow?.(node.deviceId, this.evalExpr(node.value));
+          this.host.render();
+          return 0;
+        case "lcd1602_clear":
+          this.host.lcdClear?.(node.deviceId);
+          this.host.render();
+          return 0;
+        case "lcd1602_print":
+          this.host.lcdPrint?.(node.deviceId, node.row, node.col, node.text);
+          this.host.render();
+          return 0;
+        case "lcd1602_print_expr":
+          this.host.lcdPrint?.(
+            node.deviceId,
+            node.row,
+            node.col,
+            `${node.label}${this.evalExpr(node.value)}`,
+          );
+          this.host.render();
+          return 0;
+        case "led_matrix_row":
+          this.host.ledMatrixRow?.(
+            node.deviceId,
+            this.evalExpr(node.row),
+            this.evalExpr(node.pattern),
+          );
+          this.host.render();
+          return 0;
+        case "led_matrix_bitmap":
+          this.host.ledMatrixBitmap?.(node.deviceId, node.rows, node.holdMs);
+          this.host.render();
+          return Math.max(20, Math.min(5000, Math.trunc(node.holdMs)));
         case "oled_clear":
           this.host.oledClear(node.deviceId);
           this.host.render();

@@ -14,6 +14,7 @@ export const STORAGE_KEYS = {
   uiMode: "pulse.ui.mode",
   theme: "pulse.ui.theme",
   largeFont: "pulse.ui.largeFont",
+  lessonProgress: "pulse.lessons.completed",
 } as const;
 
 export type UiMode = "pro" | "kids";

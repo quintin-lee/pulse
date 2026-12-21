@@ -109,6 +109,8 @@ interface Props {
   onToggleUiMode?: () => void;
   onToggleTheme?: () => void;
   onToggleLargeFont?: () => void;
+  onOpenLessons?: () => void;
+  lessonProgress?: { done: number; total: number };
   onSelectExample: (id: string) => void;
   onOpenFirmware: () => void;
   onCompileC: () => void;
@@ -144,6 +146,8 @@ export default function TopToolbar({
   onToggleUiMode,
   onToggleTheme,
   onToggleLargeFont,
+  onOpenLessons,
+  lessonProgress,
   onSelectExample,
   onOpenFirmware,
   onCompileC,
@@ -311,6 +315,19 @@ export default function TopToolbar({
           >
             <IconSliders size={13} />
             <span className="btn-label">编辑板卡</span>
+          </button>
+        )}
+        {onOpenLessons && (
+          <button
+            type="button"
+            className={`btn ${isKids ? "btn-success" : "btn-ghost"}`}
+            onClick={onOpenLessons}
+            title="打开互动闯关课与自动判题"
+          >
+            <span>
+              闯关课
+              {lessonProgress ? ` (${lessonProgress.done}/${lessonProgress.total})` : ""}
+            </span>
           </button>
         )}
         {onToggleUiMode && (

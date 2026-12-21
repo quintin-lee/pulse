@@ -24,6 +24,14 @@ import type { LoadedBoard } from "./board/loader";
 import { BOARD_PRESETS } from "./board/presets";
 import { parseProjectBundle, serializeProjectBundle } from "./board/projectBundle";
 import { decodeSharePayload } from "./board/shareLink";
+import {
+  LESSONS_CATALOG,
+  loadCompletedLessons,
+  markLessonCompleted,
+  type LessonCheckResult,
+  type LessonDef,
+} from "./lessons/catalog";
+import { cloneBlockProgram } from "./blocks/treeOps";
 import { EXAMPLE_FIRMWARE } from "./examples/firmware";
 import { STORAGE_KEYS } from "./hooks/storage";
 import type { PaletteCommand } from "./hooks/interactionUtils";
@@ -32,6 +40,7 @@ import type { BoardBuilderModalProps } from "./components/boardBuilder/BoardBuil
 import CommandPaletteModal from "./components/CommandPaletteModal";
 import { IconClose } from "./components/Icons";
 import McuPickerModal from "./components/McuPickerModal";
+import LessonsModal from "./components/LessonsModal";
 import ShareModal from "./components/ShareModal";
 import StatusBar from "./components/StatusBar";
 import TopToolbar, { formatClockMHz } from "./components/TopToolbar";
@@ -57,6 +66,12 @@ export default function App() {
   const [mcuModalOpen, setMcuModalOpen] = useState(false);
   const [boardBuilderOpen, setBoardBuilderOpen] = useState(false);
   const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [lessonsModalOpen, setLessonsModalOpen] = useState(false);
+  const [completedLessons, setCompletedLessons] = useState<ReadonlySet<string>>(() =>
+    loadCompletedLessons(),
+  );
+  const [activeLessonId, setActiveLessonId] = useState<string | null>(null);
+  const [lessonChecks, setLessonChecks] = useState<LessonCheckResult[] | null>(null);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [highlightedDeviceId, setHighlightedDeviceId] = useState<string | null>(null);
   const [slowTrace, setSlowTrace] = useState(false);
@@ -336,7 +351,7 @@ export default function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
-      const modalBlocking = mcuModalOpen || boardBuilderOpen || shareModalOpen;
+      const modalBlocking = mcuModalOpen || boardBuilderOpen || shareModalOpen || lessonsModalOpen;
       if (mod && e.key.toLowerCase() === "k") {
         if (modalBlocking) return;
         e.preventDefault();
@@ -903,6 +918,53 @@ export default function App() {
     fw,
   ]);
 
+  const activeLesson = useMemo<LessonDef | null>(
+    () => (activeLessonId ? LESSONS_CATALOG.find((l) => l.id === activeLessonId) ?? null : null),
+    [activeLessonId],
+  );
+  const activeLessonIdx = activeLesson
+    ? LESSONS_CATALOG.findIndex((l) => l.id === activeLesson.id)
+    : -1;
+  const activeLessonPassed = Boolean(
+    activeLesson &&
+      ((lessonChecks && lessonChecks.length > 0 && lessonChecks.every((c) => c.passed)) ||
+        completedLessons.has(activeLesson.id)),
+  );
+
+  const handleStartLesson = useCallback(
+    (lesson: LessonDef) => {
+      stopWebRunner();
+      setLessonsModalOpen(false);
+      setActiveLessonId(lesson.id);
+      setLessonChecks(null);
+      if (lesson.boardId in BOARD_PRESETS) {
+        void loadBoard(lesson.boardId);
+      }
+      const starter = cloneBlockProgram(lesson.starterProgram);
+      setDraftStore((prev) =>
+        createDraft(prev, starter.name, starter, lesson.boardId),
+      );
+      layout.selectRightTab("blocks");
+      pushToast("info", `已进入第 ${lesson.order} 关：${lesson.title}`);
+    },
+    [stopWebRunner, loadBoard, layout.selectRightTab, pushToast],
+  );
+
+  const handleCheckLesson = useCallback(() => {
+    if (!activeLesson) return;
+    const checks = activeLesson.grade(blockProgram);
+    setLessonChecks(checks);
+    const allPass = checks.length > 0 && checks.every((c) => c.passed);
+    if (allPass) {
+      const updated = markLessonCompleted(activeLesson.id);
+      setCompletedLessons(updated);
+      pushToast("success", `恭喜！第 ${activeLesson.order} 关「${activeLesson.title}」已通关 🎉`);
+    } else {
+      const failCount = checks.filter((c) => !c.passed).length;
+      pushToast("warning", `还有 ${failCount} 项未满足，看看任务清单和提示再试一次！`);
+    }
+  }, [activeLesson, blockProgram, pushToast]);
+
   return (
     <div className="app-shell">
       <TopToolbar
@@ -922,6 +984,11 @@ export default function App() {
         onToggleUiMode={layout.toggleUiMode}
         onToggleTheme={layout.toggleTheme}
         onToggleLargeFont={layout.toggleLargeFont}
+        onOpenLessons={() => setLessonsModalOpen(true)}
+        lessonProgress={{
+          done: LESSONS_CATALOG.filter((l) => completedLessons.has(l.id)).length,
+          total: LESSONS_CATALOG.length,
+        }}
         onSelectExample={(v) => {
           if (v) void fw.loadExample(v);
           else fw.setExampleId("");
@@ -1231,6 +1298,26 @@ export default function App() {
             pushToast("info", "已删除作品");
           }}
           onOpenShare={() => setShareModalOpen(true)}
+          activeLesson={activeLesson}
+          lessonChecks={lessonChecks}
+          lessonPassed={activeLessonPassed}
+          hasNextLesson={activeLessonIdx >= 0 && activeLessonIdx < LESSONS_CATALOG.length - 1}
+          onCheckLesson={handleCheckLesson}
+          onResetLesson={() => {
+            if (!activeLesson) return;
+            setBlockProgram(cloneBlockProgram(activeLesson.starterProgram));
+            setLessonChecks(null);
+            pushToast("info", "已重置为本关初始骨架");
+          }}
+          onNextLesson={() => {
+            if (activeLessonIdx >= 0 && activeLessonIdx < LESSONS_CATALOG.length - 1) {
+              handleStartLesson(LESSONS_CATALOG[activeLessonIdx + 1]);
+            }
+          }}
+          onExitLesson={() => {
+            setActiveLessonId(null);
+            setLessonChecks(null);
+          }}
           onSelectRightTab={layout.selectRightTab}
           onManualSnapshotRefresh={handleManualSnapshotRefresh}
           onOpenMcuPicker={() => setMcuModalOpen(true)}
@@ -1290,6 +1377,15 @@ export default function App() {
         boardId={presetId ?? "kids-starter-board"}
         onClose={() => setShareModalOpen(false)}
         onNotify={pushToast}
+      />
+
+      <LessonsModal
+        open={lessonsModalOpen}
+        lessons={LESSONS_CATALOG}
+        completedIds={completedLessons}
+        activeLessonId={activeLessonId}
+        onSelectLesson={handleStartLesson}
+        onClose={() => setLessonsModalOpen(false)}
       />
 
       {boardBuilderOpen && BoardBuilderComp && (

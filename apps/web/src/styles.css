@@ -1419,6 +1419,221 @@ option:checked {
   line-height: 1.5;
 }
 
+.lessons-modal-card {
+  width: min(680px, 95vw);
+}
+
+.lessons-progress-track {
+  margin-top: 6px;
+  width: 240px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.lessons-progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #22c55e, #38bdf8);
+  transition: width 0.25s ease;
+}
+
+.lessons-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
+  gap: 10px;
+  padding: 14px;
+  max-height: 68vh;
+  overflow-y: auto;
+}
+
+.lesson-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  padding: 12px;
+  text-align: left;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-app);
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: border-color 0.15s ease, transform 0.12s ease;
+}
+
+.lesson-card:hover {
+  border-color: var(--cyan);
+  transform: translateY(-1px);
+}
+
+.lesson-card.is-done {
+  border-color: rgba(34, 197, 94, 0.55);
+  background: rgba(34, 197, 94, 0.08);
+}
+
+.lesson-card.is-active {
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.35);
+}
+
+.lesson-card-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  flex-wrap: wrap;
+}
+
+.lesson-order {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--cyan);
+}
+
+.lesson-diff {
+  font-size: 10px;
+  padding: 0 6px;
+  border-radius: 999px;
+  line-height: 17px;
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+}
+
+.lesson-diff.diff-入门 {
+  color: #22c55e;
+  border-color: rgba(34, 197, 94, 0.4);
+}
+
+.lesson-diff.diff-进阶 {
+  color: #38bdf8;
+  border-color: rgba(56, 189, 248, 0.4);
+}
+
+.lesson-diff.diff-挑战 {
+  color: #f59e0b;
+  border-color: rgba(245, 158, 11, 0.45);
+}
+
+.lesson-done-badge {
+  margin-left: auto;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgba(34, 197, 94, 0.18);
+  color: #4ade80;
+  line-height: 17px;
+}
+
+:root[data-theme="light"] .lesson-done-badge {
+  color: #166534;
+  background: #dcfce7;
+}
+
+.lesson-card-title {
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.lesson-card-sub {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.lesson-banner {
+  margin: 0 0 6px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  background: rgba(56, 189, 248, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.lesson-banner.is-passed {
+  border-color: rgba(34, 197, 94, 0.6);
+  background: rgba(34, 197, 94, 0.1);
+}
+
+.lesson-banner-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.lesson-banner-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.lesson-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.lesson-next-btn {
+  background: #22c55e !important;
+  color: #052e16 !important;
+  border-color: #16a34a !important;
+  font-weight: 700;
+}
+
+.lesson-banner-goal {
+  font-size: 12px;
+  color: var(--text-primary);
+  line-height: 1.45;
+}
+
+.lesson-hints-list {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+
+.lesson-checks-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.lesson-check-item {
+  font-size: 11.5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+}
+
+.lesson-check-item.pass {
+  color: #4ade80;
+  border-color: rgba(34, 197, 94, 0.45);
+  background: rgba(34, 197, 94, 0.12);
+}
+
+.lesson-check-item.fail {
+  color: #fbbf24;
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.1);
+}
+
+:root[data-theme="light"] .lesson-check-item.pass {
+  color: #166534;
+  background: #dcfce7;
+}
+
+:root[data-theme="light"] .lesson-check-item.fail {
+  color: #92400e;
+  background: #fef3c7;
+}
+
 .block-disabled-badge {
   font-size: 10px;
   padding: 0 5px;

@@ -8,6 +8,7 @@ import {
 } from "../../blocks/friendlyMessages";
 import { BLOCK_TEMPLATES } from "../../blocks/templates";
 import type { BlockDraftStore } from "../../blocks/draftStore";
+import type { LessonCheckResult, LessonDef } from "../../lessons/catalog";
 import { SLOW_TRACE_SPEEDS, diffWatchVars } from "../../blocks/traceUtils";
 import {
   addFunctionDef,
@@ -87,6 +88,14 @@ export interface BlocksWorkspacePanelProps {
   onRenameDraft?: (id: string, name: string) => void;
   onDeleteDraft?: (id: string) => void;
   onOpenShare?: () => void;
+  activeLesson?: LessonDef | null;
+  lessonChecks?: LessonCheckResult[] | null;
+  lessonPassed?: boolean;
+  hasNextLesson?: boolean;
+  onCheckLesson?: () => void;
+  onResetLesson?: () => void;
+  onNextLesson?: () => void;
+  onExitLesson?: () => void;
 }
 
 const MAX_HISTORY = 50;
@@ -124,6 +133,14 @@ export default function BlocksWorkspacePanel({
   onRenameDraft,
   onDeleteDraft,
   onOpenShare,
+  activeLesson,
+  lessonChecks,
+  lessonPassed = false,
+  hasNextLesson = false,
+  onCheckLesson,
+  onResetLesson,
+  onNextLesson,
+  onExitLesson,
 }: BlocksWorkspacePanelProps) {
   const [activeCategory, setActiveCategory] = useState<BlockCategory>("control");
   const [searchQuery, setSearchQuery] = useState("");
@@ -133,6 +150,7 @@ export default function BlocksWorkspacePanel({
   const [clipboardBlock, setClipboardBlock] = useState<BlockNode | null>(null);
   const [insertTarget, setInsertTarget] = useState<BlockSlotPath>({ root: "loop" });
   const [showPreview, setShowPreview] = useState(false);
+  const [showHints, setShowHints] = useState(false);
   const [tplId, setTplId] = useState("");
   const [importError, setImportError] = useState<string | null>(null);
   const [draftsOpen, setDraftsOpen] = useState(false);
@@ -961,6 +979,73 @@ export default function BlocksWorkspacePanel({
           <span className="blocks-chip stepping">单步高亮: #{activeBlockId.slice(0, 8)}</span>
         )}
       </div>
+
+      {activeLesson && (
+        <div className={`lesson-banner${lessonPassed ? " is-passed" : ""}`}>
+          <div className="lesson-banner-head">
+            <div className="lesson-banner-title">
+              <span className="lesson-order">第 {activeLesson.order} 关</span>
+              <strong>{activeLesson.title}</strong>
+              {lessonPassed && <span className="lesson-done-badge">已通关 ✓</span>}
+            </div>
+            <div className="lesson-banner-actions">
+              <button
+                type="button"
+                className="blocks-mini-btn"
+                onClick={() => setShowHints((v) => !v)}
+              >
+                {showHints ? "隐藏提示" : "提示"}
+              </button>
+              {onResetLesson && (
+                <button type="button" className="blocks-mini-btn" onClick={onResetLesson}>
+                  重置
+                </button>
+              )}
+              {onCheckLesson && (
+                <button
+                  type="button"
+                  className="blocks-mini-btn active"
+                  onClick={onCheckLesson}
+                >
+                  提交检查 ✓
+                </button>
+              )}
+              {lessonPassed && hasNextLesson && onNextLesson && (
+                <button
+                  type="button"
+                  className="blocks-mini-btn lesson-next-btn"
+                  onClick={onNextLesson}
+                >
+                  进入下一关 →
+                </button>
+              )}
+              {onExitLesson && (
+                <button type="button" className="blocks-mini-btn" onClick={onExitLesson}>
+                  退出
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="lesson-banner-goal">{activeLesson.goal}</div>
+          {showHints && (
+            <ul className="lesson-hints-list">
+              {activeLesson.hints.map((h, i) => (
+                <li key={i}>{h}</li>
+              ))}
+            </ul>
+          )}
+          {lessonChecks && lessonChecks.length > 0 && (
+            <div className="lesson-checks-list">
+              {lessonChecks.map((c, i) => (
+                <span key={i} className={`lesson-check-item${c.passed ? " pass" : " fail"}`}>
+                  {c.passed ? "✓" : "○"} {c.label}
+                  {c.detail ? `（${c.detail}）` : ""}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {importError && (
         <div className="blocks-error-bar">
