@@ -237,7 +237,7 @@ export interface VirtualDevice {
 
 - `ledArray.ts`：LED 阵列，根据端口引脚电平点亮/熄灭。
 - `sevenSeg4.ts`：4 位七段数码管，显示端口数值（支持暂停态手动修改引脚即时刷新）。
-- 内置 **14 套**预设板卡（`board/presets.ts`）：8051/STC 系列 6 套（`minimal-led`、`classic-stc89c52`、`stc12-1t-lab`、`display-lab`、`motor-lab`、`sensor-lab`），32 位 STM32/ESP32 系列 8 套（`stm32f030-lab`、`stm32f103-bluepill`、`stm32f103-oled-lab`、`stm32f407zet6-lab`、`stm32f407zet6-oled-lab`、`esp32-devkitc`、`esp32-s3-iot`、`esp32-c3-supermini`）。
+- 内置 **18 套**预设板卡（`board/presets.ts`）：8051/STC 系列 6 套（`minimal-led`、`classic-stc89c52`、`stc12-1t-lab`、`display-lab`、`motor-lab`、`sensor-lab`），32 位 STM32/ESP32 系列 8 套（`stm32f030-lab`、`stm32f103-bluepill`、`stm32f103-oled-lab`、`stm32f407zet6-lab`、`stm32f407zet6-oled-lab`、`esp32-devkitc`、`esp32-s3-iot`、`esp32-c3-supermini`），彩屏 TFT 系列 4 套（`stm32f0-st7735-tft`、`stm32f1-st7789-tft`、`stm32f407-ili9341-fsmc`、`esp32c3-gc9a01-dial`）。
 
 ### 4.8 引脚时间线工具 (`pinTimeline.ts`)
 

@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [v0.2.0] — 2026-12-21
+
 ### 功能（彩屏 TFT LCD、DMA/GDMA、触摸、协议解码、工程打包、CLI 截图与外设扩展）
 - **core / display**: 新增零外部依赖 MIPI-DCS 彩色 TFT LCD 控制器 `MipiDcsDisplay`，支持 `ST7789`、`ILI9341`、`ST7735`、`GC9A01`（含 RGB565/RGB666、MADCTL 旋转/镜像/BGR、反色、硬件垂直滚动 `VSCRDEF`/`VSCRSADD`/`NORON` 与脏矩形增量导出）；共享 32 位 `I2cSlaveBus` 新增 `CST816S`（`0x15`）电容触摸屏控制器
 - **arm-cm**: 新增 STM32 `SPI2`（`0x4000_3800`）、`TIM4`（`0x4000_0800`）、`USART3`（`0x4000_4800`）、`RTC`（`0x4000_2800`，支持 F1 秒计数与 F4 BCD `TR`/`DR`）、STM32F407 `FSMC` Bank1 NE4 16-bit 8080 彩屏并口（`0x6C00_0000`/`0x6C00_0080`）与 8-Stream `DMA2`（`0x4002_6400`，支持 Mem2Periph/Mem2Mem 高速刷屏）；支持 `SPI1`/`SPI2`/`DMA1`/`DMA2`/`FSMC` 驱动彩屏
@@ -111,6 +113,7 @@
 ### 功能
 - 初始化 `pulse51-core` crate 骨架
 
-[Unreleased]: https://github.com/quintin-lee/pulse/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/quintin-lee/pulse/compare/v0.2.0...HEAD
+[v0.2.0]: https://github.com/quintin-lee/pulse/releases/tag/v0.2.0
 [v0.1.0]: https://github.com/quintin-lee/pulse/releases/tag/v0.1.0
 [v0.0.1]: https://github.com/quintin-lee/pulse/releases/tag/v0.0.1
