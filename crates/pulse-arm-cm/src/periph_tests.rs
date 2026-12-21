@@ -1721,3 +1721,85 @@ fn spi_hardware_crc_slave_mode_and_i2s_audio_streaming() {
     assert_eq!(f4.bus_read32(I2S2EXT + 0x0C) as u16 as i16, 200);
     assert_eq!(f4.bus_read32(I2S2EXT + 0x0C) as u16 as i16, -200);
 }
+
+#[test]
+fn fsmc_configurable_tft_rs_and_nand_flash_ecc() {
+    let mut f4 = stm32f4();
+    const FSMC: u32 = 0xA000_0000;
+    const NAND_DATA: u32 = 0x7000_0000;
+    const NAND_CMD: u32 = 0x7001_0000;
+    const NAND_ADDR: u32 = 0x7002_0000;
+
+    // 1. Configurable TFT RS line preserved across reset
+    f4.periph.fsmc.set_tft_rs_addr_line(10, true); // A10 in 16-bit mode -> 0x800
+    assert_eq!(f4.periph.fsmc.tft_rs_mask, 0x800);
+    f4.reset();
+    assert_eq!(f4.periph.fsmc.tft_rs_mask, 0x800);
+
+    // 2. NAND Read ID & Status
+    f4.bus_write8(NAND_CMD, 0x90);
+    f4.bus_write8(NAND_ADDR, 0x00);
+    let id = [
+        f4.bus_read8(NAND_DATA),
+        f4.bus_read8(NAND_DATA),
+        f4.bus_read8(NAND_DATA),
+        f4.bus_read8(NAND_DATA),
+    ];
+    assert_eq!(id, [0xEC, 0xF1, 0x00, 0x95]);
+    f4.bus_write8(NAND_CMD, 0x70);
+    assert_eq!(f4.bus_read8(NAND_DATA), 0xE0);
+
+    // 3. Program Page 2 with hardware ECC enabled, then read back and match ECCR2
+    f4.bus_write32(FSMC + 0x60, 0x18 | (1 << 6)); // PCR2.ECCEN = 1
+    f4.bus_write8(NAND_CMD, 0x80);
+    f4.bus_write8(NAND_ADDR, 0x00);
+    f4.bus_write8(NAND_ADDR, 0x00);
+    f4.bus_write8(NAND_ADDR, 0x02); // page 2
+    f4.bus_write8(NAND_ADDR, 0x00);
+    for b in [0x11u8, 0x22, 0x33, 0x44] {
+        f4.bus_write8(NAND_DATA, b);
+    }
+    f4.bus_write8(NAND_CMD, 0x10);
+    let write_ecc = f4.bus_read32(FSMC + 0x74);
+    assert_ne!(write_ecc, 0);
+
+    // Reset ECCEN clears ECCR2
+    f4.bus_write32(FSMC + 0x60, 0x18);
+    assert_eq!(f4.bus_read32(FSMC + 0x74), 0);
+
+    // Re-enable ECCEN and read back Page 2
+    f4.bus_write32(FSMC + 0x60, 0x18 | (1 << 6));
+    f4.bus_write8(NAND_CMD, 0x00);
+    f4.bus_write8(NAND_ADDR, 0x00);
+    f4.bus_write8(NAND_ADDR, 0x00);
+    f4.bus_write8(NAND_ADDR, 0x02);
+    f4.bus_write8(NAND_ADDR, 0x00);
+    f4.bus_write8(NAND_CMD, 0x30);
+    let read_back = [
+        f4.bus_read8(NAND_DATA),
+        f4.bus_read8(NAND_DATA),
+        f4.bus_read8(NAND_DATA),
+        f4.bus_read8(NAND_DATA),
+    ];
+    assert_eq!(read_back, [0x11, 0x22, 0x33, 0x44]);
+    assert_eq!(f4.bus_read32(FSMC + 0x74), write_ecc);
+
+    // 4. Block erase clears Page 2 back to 0xFF
+    f4.bus_write8(NAND_CMD, 0x60);
+    f4.bus_write8(NAND_ADDR, 0x00); // block 0
+    f4.bus_write8(NAND_ADDR, 0x00);
+    f4.bus_write8(NAND_CMD, 0xD0);
+    f4.bus_write8(NAND_CMD, 0x00);
+    f4.bus_write8(NAND_ADDR, 0x00);
+    f4.bus_write8(NAND_ADDR, 0x00);
+    f4.bus_write8(NAND_ADDR, 0x02);
+    f4.bus_write8(NAND_ADDR, 0x00);
+    f4.bus_write8(NAND_CMD, 0x30);
+    assert_eq!(f4.bus_read8(NAND_DATA), 0xFF);
+
+    // 5. Bank4 PCCARD registers
+    f4.bus_write32(FSMC + 0xA8, 0x0403_0201); // PMEM4
+    f4.bus_write32(FSMC + 0xB0, 0x0807_0605); // PIO4
+    assert_eq!(f4.bus_read32(FSMC + 0xA8), 0x0403_0201);
+    assert_eq!(f4.bus_read32(FSMC + 0xB0), 0x0807_0605);
+}

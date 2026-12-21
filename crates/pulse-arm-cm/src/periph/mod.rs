@@ -1650,7 +1650,7 @@ impl Stm32Peripherals {
         let Some(tft) = &mut self.tft else {
             return;
         };
-        if (addr & 0x80) != 0 {
+        if (addr & self.fsmc.tft_rs_mask) != 0 {
             tft.display.write_data16(val);
         } else {
             tft.display.write_cmd((val & 0xFF) as u8);

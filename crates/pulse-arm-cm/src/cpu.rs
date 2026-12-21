@@ -294,6 +294,9 @@ impl ArmCmMcu {
         if self.periph.has_fsmc && (0x6000_0000..=0x6BFF_FFFF).contains(&addr) {
             return self.periph.fsmc.read_sram8(addr);
         }
+        if self.periph.has_fsmc && (0x7000_0000..=0x8FFF_FFFF).contains(&addr) {
+            return self.periph.fsmc.nand_read8(addr);
+        }
         if addr >= 0x4000_0000 {
             let word = self.periph.read32(addr & !3, self.total_cycles);
             return ((word >> ((addr & 3) * 8)) & 0xFF) as u8;
@@ -404,6 +407,14 @@ impl ArmCmMcu {
                 self.periph.fsmc.read_sram8(addr.wrapping_add(1)),
                 self.periph.fsmc.read_sram8(addr.wrapping_add(2)),
                 self.periph.fsmc.read_sram8(addr.wrapping_add(3)),
+            ]);
+        }
+        if self.periph.has_fsmc && addr >= 0x7000_0000 && addr.saturating_add(3) <= 0x8FFF_FFFF {
+            return u32::from_le_bytes([
+                self.periph.fsmc.nand_read8(addr),
+                self.periph.fsmc.nand_read8(addr.wrapping_add(1)),
+                self.periph.fsmc.nand_read8(addr.wrapping_add(2)),
+                self.periph.fsmc.nand_read8(addr.wrapping_add(3)),
             ]);
         }
         if addr >= 0x4000_0000 {
@@ -627,6 +638,10 @@ impl ArmCmMcu {
             self.periph.fsmc.write_sram8(addr, val);
             return;
         }
+        if self.periph.has_fsmc && (0x7000_0000..=0x8FFF_FFFF).contains(&addr) {
+            self.periph.fsmc.nand_write8(addr, val);
+            return;
+        }
         if addr >= 0x4000_0000 {
             let aligned = addr & !3;
             let shift = (addr & 3) * 8;
@@ -662,6 +677,12 @@ impl ArmCmMcu {
             let b = val.to_le_bytes();
             self.periph.fsmc.write_sram8(addr, b[0]);
             self.periph.fsmc.write_sram8(addr.wrapping_add(1), b[1]);
+            return;
+        }
+        if self.periph.has_fsmc && addr >= 0x7000_0000 && addr.saturating_add(1) <= 0x8FFF_FFFF {
+            let b = val.to_le_bytes();
+            self.periph.fsmc.nand_write8(addr, b[0]);
+            self.periph.fsmc.nand_write8(addr.wrapping_add(1), b[1]);
             return;
         }
         if (0x6C00_0000..=0x6FFF_FFFF).contains(&addr) && self.periph.has_fsmc {
@@ -740,6 +761,15 @@ impl ArmCmMcu {
                 self.periph
                     .fsmc
                     .write_sram8(addr.wrapping_add(i as u32), byte);
+            }
+            return;
+        }
+        if self.periph.has_fsmc && addr >= 0x7000_0000 && addr.saturating_add(3) <= 0x8FFF_FFFF {
+            let b = val.to_le_bytes();
+            for (i, &byte) in b.iter().enumerate() {
+                self.periph
+                    .fsmc
+                    .nand_write8(addr.wrapping_add(i as u32), byte);
             }
             return;
         }

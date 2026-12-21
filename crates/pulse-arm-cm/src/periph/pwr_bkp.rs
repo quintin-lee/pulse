@@ -424,16 +424,190 @@ impl FlashCtrl {
     }
 }
 
-/// STM32F4 FSMC Bank1 控制寄存器 (0xA000_0000..=0xA000_01FF) + 按需分页外扩 SRAM (0x6000_0000..=0x6BFF_FFFF)
+/// STM32 FSMC Bank1/2/3/4 控制寄存器 (0xA000_0000..=0xA000_01FF)
+/// + 按需分页外扩 SRAM (0x6000_0000..=0x6BFF_FFFF) + Bank2/3 虚拟 NAND Flash (0x7000_0000..=0x8FFF_FFFF)
 const FSMC_PAGE_SIZE: usize = 4096;
 const FSMC_MAX_PAGES: usize = 4096; // 16MB cap
+const NAND_PAGE_SIZE: usize = 2048;
+const NAND_MAX_PAGES: usize = 1024; // 2MB cap per bank
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum NandMode {
+    #[default]
+    Idle,
+    ReadId,
+    ReadStatus,
+    ReadPage,
+    ProgramPage,
+    EraseBlock,
+}
+
+#[derive(Debug, Clone)]
+struct NandChip {
+    mode: NandMode,
+    pending_cmd: u8,
+    addr_buf: Vec<u8>,
+    page_buf: Box<[u8; NAND_PAGE_SIZE]>,
+    col_pos: usize,
+    id_pos: usize,
+    pages: BTreeMap<u32, Box<[u8; NAND_PAGE_SIZE]>>,
+}
+
+impl Default for NandChip {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl NandChip {
+    fn new() -> Self {
+        Self {
+            mode: NandMode::Idle,
+            pending_cmd: 0,
+            addr_buf: Vec::new(),
+            page_buf: Box::new([0xFF; NAND_PAGE_SIZE]),
+            col_pos: 0,
+            id_pos: 0,
+            pages: BTreeMap::new(),
+        }
+    }
+
+    fn reset(&mut self) {
+        self.mode = NandMode::Idle;
+        self.pending_cmd = 0;
+        self.addr_buf.clear();
+        self.page_buf.fill(0xFF);
+        self.col_pos = 0;
+        self.id_pos = 0;
+    }
+
+    fn decode_col_row(&self) -> (usize, u32) {
+        let col = (self.addr_buf.first().copied().unwrap_or(0) as usize)
+            | ((self.addr_buf.get(1).copied().unwrap_or(0) as usize) << 8);
+        let row = (self.addr_buf.get(2).copied().unwrap_or(0) as u32)
+            | ((self.addr_buf.get(3).copied().unwrap_or(0) as u32) << 8)
+            | ((self.addr_buf.get(4).copied().unwrap_or(0) as u32) << 16);
+        (col & (NAND_PAGE_SIZE - 1), row)
+    }
+
+    fn decode_row_only(&self) -> u32 {
+        (self.addr_buf.first().copied().unwrap_or(0) as u32)
+            | ((self.addr_buf.get(1).copied().unwrap_or(0) as u32) << 8)
+            | ((self.addr_buf.get(2).copied().unwrap_or(0) as u32) << 16)
+    }
+
+    fn write_cmd(&mut self, cmd: u8) {
+        match cmd {
+            0xFF => self.reset(),
+            0x90 => {
+                self.mode = NandMode::ReadId;
+                self.id_pos = 0;
+                self.addr_buf.clear();
+            }
+            0x70 => self.mode = NandMode::ReadStatus,
+            0x00 => {
+                self.pending_cmd = 0x00;
+                self.mode = NandMode::Idle;
+                self.addr_buf.clear();
+            }
+            0x30 if self.pending_cmd == 0x00 => {
+                let (col, row) = self.decode_col_row();
+                if let Some(p) = self.pages.get(&row) {
+                    self.page_buf.copy_from_slice(p.as_slice());
+                } else {
+                    self.page_buf.fill(0xFF);
+                }
+                self.col_pos = col;
+                self.mode = NandMode::ReadPage;
+                self.pending_cmd = 0;
+            }
+            0x80 => {
+                self.pending_cmd = 0x80;
+                self.mode = NandMode::ProgramPage;
+                self.page_buf.fill(0xFF);
+                self.addr_buf.clear();
+                self.col_pos = 0;
+            }
+            0x10 if self.pending_cmd == 0x80 => {
+                let (_, row) = self.decode_col_row();
+                if let Some(p) = self.pages.get_mut(&row) {
+                    for (dst, &src) in p.iter_mut().zip(self.page_buf.iter()) {
+                        *dst &= src;
+                    }
+                } else if self.pages.len() < NAND_MAX_PAGES {
+                    self.pages.insert(row, self.page_buf.clone());
+                }
+                self.mode = NandMode::Idle;
+                self.pending_cmd = 0;
+            }
+            0x60 => {
+                self.pending_cmd = 0x60;
+                self.mode = NandMode::EraseBlock;
+                self.addr_buf.clear();
+            }
+            0xD0 if self.pending_cmd == 0x60 => {
+                let row = self.decode_row_only();
+                let start = row & !63;
+                for p in start..=(start | 63) {
+                    self.pages.remove(&p);
+                }
+                self.mode = NandMode::Idle;
+                self.pending_cmd = 0;
+            }
+            _ => {}
+        }
+    }
+
+    fn write_addr(&mut self, val: u8) {
+        if self.addr_buf.len() < 5 {
+            self.addr_buf.push(val);
+        }
+        if self.mode == NandMode::ProgramPage {
+            let (col, _) = self.decode_col_row();
+            self.col_pos = col;
+        }
+    }
+
+    fn write_data(&mut self, val: u8) {
+        if self.mode == NandMode::ProgramPage && self.col_pos < NAND_PAGE_SIZE {
+            self.page_buf[self.col_pos] = val;
+            self.col_pos += 1;
+        }
+    }
+
+    fn read_data(&mut self) -> u8 {
+        match self.mode {
+            NandMode::ReadId => {
+                const ID: [u8; 4] = [0xEC, 0xF1, 0x00, 0x95];
+                let b = ID[self.id_pos.min(ID.len() - 1)];
+                self.id_pos = (self.id_pos + 1).min(ID.len() - 1);
+                b
+            }
+            NandMode::ReadStatus => 0xE0,
+            NandMode::ReadPage if self.col_pos < NAND_PAGE_SIZE => {
+                let b = self.page_buf[self.col_pos];
+                self.col_pos += 1;
+                b
+            }
+            _ => 0xFF,
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct FsmcCtrl {
     pub bcr: [u32; 4],
     pub btr: [u32; 4],
     pub bwtr: [u32; 4],
+    pub pcr: [u32; 3],
+    pub sr: [u32; 3],
+    pub pmem: [u32; 3],
+    pub patt: [u32; 3],
+    pub pio4: u32,
+    pub eccr: [u32; 2],
+    pub tft_rs_mask: u32,
     sram_pages: BTreeMap<u32, Box<[u8; FSMC_PAGE_SIZE]>>,
+    nand: [NandChip; 2],
 }
 
 impl Default for FsmcCtrl {
@@ -448,12 +622,64 @@ impl FsmcCtrl {
             bcr: [0x0000_30DB, 0x0000_30D2, 0x0000_30D2, 0x0000_30D2],
             btr: [0x0FFF_FFFF; 4],
             bwtr: [0x0FFF_FFFF; 4],
+            pcr: [0x0000_0018; 3],
+            sr: [0x0000_0040; 3],
+            pmem: [0xFCFC_FCFC; 3],
+            patt: [0xFCFC_FCFC; 3],
+            pio4: 0xFCFC_FCFC,
+            eccr: [0; 2],
+            tft_rs_mask: 0x80,
             sram_pages: BTreeMap::new(),
+            nand: [NandChip::new(), NandChip::new()],
         }
     }
 
     pub fn reset(&mut self) {
+        let rs_mask = self.tft_rs_mask;
         *self = Self::new();
+        self.tft_rs_mask = rs_mask;
+    }
+
+    pub fn set_tft_rs_addr_line(&mut self, addr_line: u8, is_16bit: bool) {
+        let shift = (addr_line as u32) + if is_16bit { 1 } else { 0 };
+        self.tft_rs_mask = 1u32 << shift.min(25);
+    }
+
+    #[inline]
+    fn ecc_update(&mut self, bank: usize, byte: u8) {
+        if (self.pcr[bank] & (1 << 6)) != 0 {
+            let e = self.eccr[bank];
+            self.eccr[bank] = e.rotate_left(1) ^ (byte as u32) ^ ((byte.count_ones() & 1) << 16);
+        }
+    }
+
+    pub fn nand_read8(&mut self, addr: u32) -> u8 {
+        let bank = if addr < 0x8000_0000 { 0 } else { 1 };
+        if (addr & 0x0003_0000) == 0 {
+            let b = self.nand[bank].read_data();
+            if self.nand[bank].mode == NandMode::ReadPage {
+                self.ecc_update(bank, b);
+            }
+            b
+        } else {
+            0xFF
+        }
+    }
+
+    pub fn nand_write8(&mut self, addr: u32, val: u8) {
+        let bank = if addr < 0x8000_0000 { 0 } else { 1 };
+        match addr & 0x0003_0000 {
+            0x0001_0000 => self.nand[bank].write_cmd(val),
+            0x0002_0000 => self.nand[bank].write_addr(val),
+            0x0000_0000 => {
+                let in_prog = self.nand[bank].mode == NandMode::ProgramPage;
+                self.nand[bank].write_data(val);
+                if in_prog {
+                    self.ecc_update(bank, val);
+                }
+            }
+            _ => {}
+        }
     }
 
     pub fn read_sram8(&self, addr: u32) -> u8 {
@@ -487,6 +713,21 @@ impl FsmcCtrl {
                     self.btr[idx]
                 }
             }
+            0x60 => self.pcr[0],
+            0x64 => self.sr[0],
+            0x68 => self.pmem[0],
+            0x6C => self.patt[0],
+            0x74 => self.eccr[0],
+            0x80 => self.pcr[1],
+            0x84 => self.sr[1],
+            0x88 => self.pmem[1],
+            0x8C => self.patt[1],
+            0x94 => self.eccr[1],
+            0xA0 => self.pcr[2],
+            0xA4 => self.sr[2],
+            0xA8 => self.pmem[2],
+            0xAC => self.patt[2],
+            0xB0 => self.pio4,
             0x104..=0x11C if (off & 7) == 4 => self.bwtr[((off - 0x104) >> 3) as usize],
             _ => 0,
         }
@@ -506,6 +747,29 @@ impl FsmcCtrl {
                     self.btr[idx] = val;
                 }
             }
+            0x60 => {
+                self.pcr[0] = val;
+                if (val & (1 << 6)) == 0 {
+                    self.eccr[0] = 0;
+                }
+            }
+            0x64 => self.sr[0] = (self.sr[0] & 0x40) | (val & 0x07),
+            0x68 => self.pmem[0] = val,
+            0x6C => self.patt[0] = val,
+            0x80 => {
+                self.pcr[1] = val;
+                if (val & (1 << 6)) == 0 {
+                    self.eccr[1] = 0;
+                }
+            }
+            0x84 => self.sr[1] = (self.sr[1] & 0x40) | (val & 0x07),
+            0x88 => self.pmem[1] = val,
+            0x8C => self.patt[1] = val,
+            0xA0 => self.pcr[2] = val,
+            0xA4 => self.sr[2] = (self.sr[2] & 0x40) | (val & 0x07),
+            0xA8 => self.pmem[2] = val,
+            0xAC => self.patt[2] = val,
+            0xB0 => self.pio4 = val,
             0x104..=0x11C if (off & 7) == 4 => {
                 self.bwtr[((off - 0x104) >> 3) as usize] = val;
             }
