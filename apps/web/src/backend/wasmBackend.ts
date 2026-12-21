@@ -46,6 +46,16 @@ export class WasmSimulatorBackend extends BaseSimulatorBackend implements Simula
       type: "module",
     });
     this.worker.onmessage = (e: MessageEvent<WorkerMessage>) => this.handleMessage(e.data);
+    this.worker.onerror = (e: ErrorEvent) => {
+      this.pause();
+      this.inFlight = false;
+      this.onError?.(`WASM Worker 错误: ${e.message || "未知错误"}`);
+    };
+    this.worker.onmessageerror = () => {
+      this.pause();
+      this.inFlight = false;
+      this.onError?.("WASM Worker 消息反序列化失败");
+    };
   }
 
   protected onClockHzChanged(hz: number): void {
@@ -118,7 +128,7 @@ export class WasmSimulatorBackend extends BaseSimulatorBackend implements Simula
         this.rejectReq(msg.reqId, "loadFirmware", msg.message);
         break;
       case "error":
-        this.running = false;
+        this.pause();
         this.inFlight = false;
         this.onError?.(msg.message);
         break;
@@ -232,9 +242,10 @@ export class WasmSimulatorBackend extends BaseSimulatorBackend implements Simula
     this.send({ type: "uartRx", bytes }, [bytes.buffer]);
   }
 
-  /** 注入原始字节流到 8051 串口 RX FIFO（HEX 发送模式） */
+  /** 注入原始字节流到串口 RX FIFO（HEX 发送模式） */
   public sendUartBytes(bytes: Uint8Array) {
-    this.send({ type: "uartRx", bytes }, [bytes.buffer]);
+    const copy = new Uint8Array(bytes);
+    this.send({ type: "uartRx", bytes: copy }, [copy.buffer]);
   }
 
   /** 反汇编从 start_pc 开始的 count 条指令，返回 TSV 文本（reqId 并发安全） */
@@ -274,7 +285,7 @@ export class WasmSimulatorBackend extends BaseSimulatorBackend implements Simula
     );
   }
 
-  /** C 源码行设/取消断点，返回绑定 ROM 地址（0xFFFF 表示无映射） */
+  /** C 源码行设/取消断点，返回绑定 ROM/Flash 地址（INVALID_BREAKPOINT_ADDR = 0xFFFFFFFF 表示无映射） */
   public toggleSourceBreakpoint(
     file: string,
     line: number,
@@ -403,6 +414,9 @@ export class WasmSimulatorBackend extends BaseSimulatorBackend implements Simula
 
   public dispose() {
     this.pause();
+    for (const req of this.pendingReqs.values()) {
+      req.reject?.(new Error("backend disposed"));
+    }
     this.pendingReqs.clear();
     this.worker.terminate();
   }

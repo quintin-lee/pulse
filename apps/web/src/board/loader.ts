@@ -103,8 +103,13 @@ export function loadBoardFromConfig(
   const { warnings } = validateBoardConfig(config);
 
   const cyclesPerMachine =
-    backend.cyclesPerMachine ??
-    (config.mcu.clockMode === "1T" ? 1 : config.mcu.clockMode === "6T" ? 6 : 12);
+    config.mcu.clockMode === "1T"
+      ? 1
+      : config.mcu.clockMode === "6T"
+        ? 6
+        : config.mcu.clockMode === "12T"
+          ? 12
+          : (backend.cyclesPerMachine ?? 12);
   backend.clockHz = config.mcu.clockHz;
   backend.cyclesPerMachine = cyclesPerMachine;
 
@@ -192,10 +197,13 @@ export function loadBoardFromConfig(
           dataPort: parsePort(dev.pins.data),
           rsPort: rs.port,
           rsBit: rs.bit,
+          rsPinId: rs.pinId,
           rwPort: rw.port,
           rwBit: rw.bit,
+          rwPinId: rw.pinId,
           ePort: e.port,
           eBit: e.bit,
+          ePinId: e.pinId,
           bitMode: dev.props?.bitMode,
           cgram: dev.props?.cgram,
           x: dev.x,
@@ -580,9 +588,12 @@ export function loadBoardFromConfig(
    * 松开按键或拨回开关后也必须显式回写 0xFF，恢复高电平。
    */
   const ownedPorts = new Set<number>();
+  const ownedPinIds = new Set<number>();
   for (const src of inputSources) {
     for (const port of src.ownedPorts()) ownedPorts.add(port);
+    for (const { pinId } of src.universalPinLevels()) ownedPinIds.add(pinId);
   }
+  for (const pot of adcPots) ownedPinIds.add(pot.pinId);
 
   function syncPortInputs(): void {
     for (const port of ownedPorts) {
@@ -666,8 +677,9 @@ export function loadBoardFromConfig(
       for (const entry of devices) {
         if (!hasFn(entry.device, "dispose")) entry.device.reset();
       }
-      // 切离当前板卡前释放由按键/拨码拉低的外部引脚，避免新板卡遗留低电平
+      // 切离当前板卡前释放由按键/拨码/电位器驱动的外部引脚，避免新板卡遗留旧电平
       for (const port of ownedPorts) backend.setPortIn(port, 0xFF);
+      for (const pinId of ownedPinIds) backend.setPinInput?.(pinId, 2, 0);
       if (busDevices.length > 0) backend.setBusDevices?.("");
     },
   };

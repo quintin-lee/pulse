@@ -48,7 +48,7 @@ function defaultSummarizePins(dev: DeviceConfig): string {
 /** 活跃板载虚拟外设类型（不含已退役的板载 logic-analyzer，其功能由底部 LogicAnalyzerDrawer 承担） */
 export type ActiveDeviceType = Exclude<DeviceConfig["type"], "logic-analyzer">;
 
-/** 19 类虚拟外设的单一事实来源注册表（驱动 Builder、PinMap、2D/3D 兜底渲染） */
+/** 20 类虚拟外设的单一事实来源注册表（驱动 Builder、PinMap、2D/3D 兜底渲染） */
 export const DEVICE_REGISTRY: { [K in ActiveDeviceType]: DeviceDescriptor<Extract<DeviceConfig, { type: K }>> } = {
   "led-array": {
     type: "led-array",
@@ -72,7 +72,13 @@ export const DEVICE_REGISTRY: { [K in ActiveDeviceType]: DeviceDescriptor<Extrac
     summarizePins: (dev) => `${dev.pins.segments} / ${dev.pins.digits}`,
     createDefault: (id, x, y, mcu) => {
       const h = makePinHelper(mcu);
-      return { id, type: "seven-seg-4", x, y, pins: { segments: h.port("P0"), digits: "P2.0..3" } };
+      return {
+        id,
+        type: "seven-seg-4",
+        x,
+        y,
+        pins: { segments: h.port("P0"), digits: h.isArm ? `${h.port("P2")}0..3` : "P2.0..3" },
+      };
     },
   },
   lcd1602: {
@@ -196,7 +202,7 @@ export const DEVICE_REGISTRY: { [K in ActiveDeviceType]: DeviceDescriptor<Extrac
     type: "ws2812-strip",
     label: "WS2812 RGB 灯带",
     builderLabel: "WS2812 RGB 灯带",
-    shortTag: "RGB",
+    shortTag: "WS28",
     category: "display",
     color: "#c084fc",
     defaultSize: { w: 244, h: 58 },

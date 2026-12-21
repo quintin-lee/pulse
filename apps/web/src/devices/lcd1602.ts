@@ -1,4 +1,5 @@
-import { EventKind, type SimEvent } from "../backend/protocol";
+import { ArchId, EventKind, type CpuSnapshot, type SimEvent } from "../backend/protocol";
+import { applyPinChangeToBitmap, MAX_GPIO_BYTES, pinLevelById } from "./pinTimeline";
 import type { VirtualDevice } from "./types";
 
 export interface Lcd1602Config {
@@ -7,10 +8,13 @@ export interface Lcd1602Config {
   ctrlPort?: number; // 向后兼容：RS/RW/E 同端口默认 P2
   rsPort?: number;
   rsBit?: number;    // 默认 P2.6
+  rsPinId?: number;
   rwPort?: number;
   rwBit?: number;    // 默认 P2.5
+  rwPinId?: number;
   ePort?: number;
   eBit?: number;     // 默认 P2.7
+  ePinId?: number;
   x: number;
   y: number;
   /** 4-bit 接口模式（Function Set 0x28 后生效） */
@@ -24,7 +28,8 @@ const CGRAM_SIZE = 64; // 8 chars × 8 rows
 
 export class Lcd1602Device implements VirtualDevice {
   public readonly id: string;
-  private cfg: Required<Lcd1602Config>;
+  private cfg: Required<Omit<Lcd1602Config, "rsPinId" | "rwPinId" | "ePinId">> &
+    Pick<Lcd1602Config, "rsPinId" | "rwPinId" | "ePinId">;
 
   // DDRAM / CGRAM
   private ddram = new Uint8Array(DDRAM_SIZE).fill(0x20);
@@ -81,41 +86,51 @@ export class Lcd1602Device implements VirtualDevice {
     this.nibblePhase = 0;
   }
 
-  public update(events: readonly SimEvent[], prevPins: Uint8Array) {
+  public update(
+    events: readonly SimEvent[],
+    prevPins: Uint8Array,
+    snapshot?: CpuSnapshot,
+  ) {
     const { dataPort, rsPort, rsBit, rwPort, rwBit, ePort, eBit, bitMode } = this.cfg;
-    const curPorts = new Uint8Array(prevPins);
+    const archId = snapshot?.archId ?? ArchId.Mcs51;
+    const len = Math.max(4, prevPins.length, archId === ArchId.Mcs51 ? 4 : MAX_GPIO_BYTES);
+    const curPins = new Uint8Array(len);
+    curPins.set(prevPins.subarray(0, len));
+
+    const bitsPerPort = archId === ArchId.ArmCm ? 16 : 8;
+    const rsId = this.cfg.rsPinId ?? (rsPort * bitsPerPort + rsBit);
+    const rwId = this.cfg.rwPinId ?? (rwPort * bitsPerPort + rwBit);
+    const eId = this.cfg.ePinId ?? (ePort * bitsPerPort + eBit);
+    const dataByteIdx = archId === ArchId.ArmCm ? dataPort * 2 : dataPort;
 
     for (const ev of events) {
-      if (ev.kind !== EventKind.PinChange || ev.port > 3) continue;
-      const prevVal = curPorts[ev.port];
-      curPorts[ev.port] = ev.value;
+      if (ev.kind !== EventKind.PinChange) continue;
+      const prevE = pinLevelById(curPins, eId);
+      const diff = applyPinChangeToBitmap(curPins, ev, archId);
+      if (!diff) continue;
+      const nextE = pinLevelById(curPins, eId);
 
-      if (ev.port === ePort) {
-        const prevE = (prevVal >> eBit) & 1;
-        const nextE = (ev.value >> eBit) & 1;
-
-        // E 下降沿：HD44780 写周期锁存（读忙判状态仅回调可选监听器，不主动覆盖端口）
-        if (prevE === 1 && nextE === 0) {
-          const rs = (curPorts[rsPort] >> rsBit) & 1;
-          const rw = (curPorts[rwPort] >> rwBit) & 1;
-          if (rw === 0) {
-            const curData = curPorts[dataPort];
-            if (bitMode === 4) {
-              const nibbleVal = (curData >> 4) & 0x0F;
-              if (this.nibblePhase === 0) {
-                this.nibbleHi = nibbleVal;
-                this.nibblePhase = 1;
-              } else {
-                this.onWrite(rs === 1, (this.nibbleHi << 4) | nibbleVal);
-                this.nibblePhase = 0;
-              }
+      // E 下降沿：HD44780 写周期锁存（读忙判状态仅回调可选监听器，不主动覆盖端口）
+      if (prevE === 1 && nextE === 0) {
+        const rs = pinLevelById(curPins, rsId);
+        const rw = pinLevelById(curPins, rwId);
+        if (rw === 0) {
+          const curData = curPins[dataByteIdx] ?? 0;
+          if (bitMode === 4) {
+            const nibbleVal = (curData >> 4) & 0x0F;
+            if (this.nibblePhase === 0) {
+              this.nibbleHi = nibbleVal;
+              this.nibblePhase = 1;
             } else {
-              this.onWrite(rs === 1, curData);
+              this.onWrite(rs === 1, (this.nibbleHi << 4) | nibbleVal);
+              this.nibblePhase = 0;
             }
-          } else if (rs === 0 && this.onLcdRead) {
-            const status = this.addr & 0x7F;
-            this.onLcdRead(dataPort, status);
+          } else {
+            this.onWrite(rs === 1, curData);
           }
+        } else if (rs === 0 && this.onLcdRead) {
+          const status = this.addr & 0x7F;
+          this.onLcdRead(dataPort, status);
         }
       }
     }

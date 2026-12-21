@@ -217,19 +217,17 @@ export default function MultiArchPinoutView({
               <span style={{ color: "var(--text-muted)", fontSize: 11 }}>({activeMultiPin.bankLabel})</span>
             </div>
 
-            {backend.setPinInput && (
-              <div style={{ display: "flex", gap: 4 }}>
-                <button type="button" className="btn btn-ghost btn-sm" disabled={running} onClick={() => injectMultiPin(activeMultiPin.pinId, 0)}>
-                  拉低 0
-                </button>
-                <button type="button" className="btn btn-ghost btn-sm" disabled={running} onClick={() => injectMultiPin(activeMultiPin.pinId, 1)}>
-                  拉高 1
-                </button>
-                <button type="button" className="btn btn-ghost btn-sm" disabled={running} onClick={() => injectMultiPin(activeMultiPin.pinId, 2)}>
-                  浮空
-                </button>
-              </div>
-            )}
+            <div style={{ display: "flex", gap: 4 }}>
+              <button type="button" className="btn btn-ghost btn-sm" disabled={running} onClick={() => injectMultiPin(activeMultiPin.pinId, 0)}>
+                拉低 0
+              </button>
+              <button type="button" className="btn btn-ghost btn-sm" disabled={running} onClick={() => injectMultiPin(activeMultiPin.pinId, 1)}>
+                拉高 1
+              </button>
+              <button type="button" className="btn btn-ghost btn-sm" disabled={running} onClick={() => injectMultiPin(activeMultiPin.pinId, 2)}>
+                浮空
+              </button>
+            </div>
           </div>
 
           {multiSelectedState && (

@@ -9,7 +9,82 @@ export class WasmSimulator {
   get_mcu_profile(): string {
     return "{}";
   }
-  set_mcu_model(): string {
+  set_mcu_model(_model_id: string): string {
     return "{}";
+  }
+  reset(): void {}
+  load_firmware_bytes(_format: string, _data: Uint8Array, _base_addr: number): number {
+    return 0;
+  }
+  set_breakpoint(_addr: number, _enabled: boolean): void {}
+  set_port_external_in(_port: number, _value: number): void {}
+  set_port_keypad_mask(_port: number, _mask: number): void {}
+  set_pin_input(_pin_id: number, _level: number, _analog_mv: number): void {}
+  uart_rx_bytes(_bytes: Uint8Array): number {
+    return 0;
+  }
+  step(): number {
+    return 0;
+  }
+  run_frame(_budget: bigint): number {
+    return 0;
+  }
+  take_frame(): Uint8Array {
+    return new Uint8Array(0);
+  }
+  peek_frame(): Uint8Array {
+    return new Uint8Array(0);
+  }
+  write_register_or_mem(_space: number, _addr: number, _value: number): void {}
+  read_memory(_space: number, _addr: number, _len: number): Uint8Array {
+    return new Uint8Array(0);
+  }
+  load_cdb(_cdb: string): void {}
+  lookup_pc(_pc: number): string {
+    return "";
+  }
+  toggle_source_breakpoint(_file: string, _line: number, _enabled: boolean): number {
+    return 0xffffffff;
+  }
+  step_source(_mode: number): number {
+    return 0;
+  }
+  get_globals(): string {
+    return "";
+  }
+  get_debug_info_json(): string {
+    return '{"files":[]}';
+  }
+  get_call_stack(): string {
+    return "";
+  }
+  get_frame_locals(_frame_idx: number): string {
+    return "";
+  }
+  disassemble(_start_pc: number, _count: number): string {
+    return "";
+  }
+  set_clock_hz(_hz: number): void {}
+  set_bus_devices(_spec: string): void {}
+  set_bus_device_param(_index: number, _key: string, _value: number): void {}
+  get_bus_device_state(_index: number): string {
+    return "";
+  }
+  attach_tft(
+    _controller: string,
+    _width: number,
+    _height: number,
+    _x_offset: number,
+    _y_offset: number,
+    _round: boolean,
+    _spi_channel: number,
+    _dc_pin: number,
+    _cs_pin: number,
+    _rst_pin: number,
+    _bl_pin: number,
+  ): void {}
+  detach_tft(): void {}
+  take_tft_dirty_frame(): Uint8Array {
+    return new Uint8Array(0);
   }
 }

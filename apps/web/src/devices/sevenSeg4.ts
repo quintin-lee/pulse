@@ -1,4 +1,5 @@
-import { EventKind, type CpuSnapshot, type SimEvent } from "../backend/protocol";
+import { ArchId, type CpuSnapshot, type SimEvent } from "../backend/protocol";
+import { walkPinTimeline } from "./pinTimeline";
 import type { VirtualDevice } from "./types";
 
 export interface SevenSeg4Config {
@@ -37,6 +38,13 @@ export class SevenSeg4Device implements VirtualDevice {
     return { segBright: this.segBright };
   }
 
+  private readPort16(src: ArrayLike<number>, port: number, archId?: number): number {
+    if (archId === ArchId.ArmCm) {
+      return (src[port * 2] ?? 0) | ((src[port * 2 + 1] ?? 0) << 8);
+    }
+    return src[port] ?? 0;
+  }
+
   public update(
     events: readonly SimEvent[],
     prevPins: Uint8Array,
@@ -44,9 +52,11 @@ export class SevenSeg4Device implements VirtualDevice {
     frameCycles: number,
   ) {
     const { segPort, digPort, digBitShift, segActiveHigh, digActiveLow } = this.cfg;
+    const archId = snapshot.archId;
     if (frameCycles <= 0) {
-      const curSeg = snapshot.pins[segPort];
-      const curDig = snapshot.pins[digPort];
+      const src = snapshot.gpio?.levels ?? snapshot.pins;
+      const curSeg = this.readPort16(src, segPort, archId);
+      const curDig = this.readPort16(src, digPort, archId);
       for (let d = 0; d < 4; d++) {
         const digBit = (curDig >> (digBitShift + d)) & 1;
         const digOn = digActiveLow ? digBit === 0 : digBit === 1;
@@ -59,34 +69,29 @@ export class SevenSeg4Device implements VirtualDevice {
     }
 
     const onCycles = Array.from({ length: 4 }, () => new Float64Array(8));
-    let curSeg = prevPins[segPort];
-    let curDig = prevPins[digPort];
-    let lastCycle = 0;
-
-    const accumulate = (dt: number) => {
-      if (dt <= 0) return;
-      for (let d = 0; d < 4; d++) {
-        const digBit = (curDig >> (digBitShift + d)) & 1;
-        const digOn = digActiveLow ? digBit === 0 : digBit === 1;
-        if (!digOn) continue;
-        for (let s = 0; s < 8; s++) {
-          const segBit = (curSeg >> s) & 1;
-          if ((segBit === 1) === segActiveHigh) {
-            onCycles[d][s] += dt;
+    walkPinTimeline(
+      events,
+      prevPins,
+      frameCycles,
+      (dt, pins) => {
+        if (dt <= 0) return;
+        const curSeg = this.readPort16(pins, segPort, archId);
+        const curDig = this.readPort16(pins, digPort, archId);
+        for (let d = 0; d < 4; d++) {
+          const digBit = (curDig >> (digBitShift + d)) & 1;
+          const digOn = digActiveLow ? digBit === 0 : digBit === 1;
+          if (!digOn) continue;
+          for (let s = 0; s < 8; s++) {
+            const segBit = (curSeg >> s) & 1;
+            if ((segBit === 1) === segActiveHigh) {
+              onCycles[d][s] += dt;
+            }
           }
         }
-      }
-    };
-
-    for (const ev of events) {
-      if (ev.kind !== EventKind.PinChange) continue;
-      if (ev.port !== segPort && ev.port !== digPort) continue;
-      accumulate(ev.cycleOffset - lastCycle);
-      if (ev.port === segPort) curSeg = ev.value;
-      if (ev.port === digPort) curDig = ev.value;
-      lastCycle = ev.cycleOffset;
-    }
-    accumulate(frameCycles - lastCycle);
+      },
+      undefined,
+      archId,
+    );
 
     // 4 位动态扫描理论占空比为 25%，乘以 3.5 做亮度补偿并叠加余晖
     for (let d = 0; d < 4; d++) {

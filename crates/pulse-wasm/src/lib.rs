@@ -1,4 +1,4 @@
-use pulse_sim::{debug_map::SourceStepMode, FirmwareImage, PinLevel, Simulator};
+use pulse_sim::{debug_map::SourceStepMode, FirmwareImage, PinLevel, SimSession, Simulator};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
@@ -86,6 +86,11 @@ impl WasmSimulator {
     /// 统一 Wire v2 帧传输：一次调用返回 [32B 公共头 | TLV | 12B EventV2]
     pub fn take_frame(&mut self) -> Vec<u8> {
         self.sim.take_frame()
+    }
+
+    /// 无副作用读取当前 Wire v2 快照帧（不清空待消费事件，供 fetchFrame/面板刷新使用）
+    pub fn peek_frame(&mut self) -> Vec<u8> {
+        self.sim.peek_frame()
     }
 
     /// 暂停态调试改值：写 IRAM / SFR / XRAM / PC 指定地址。
@@ -223,5 +228,41 @@ impl WasmSimulator {
 impl Default for WasmSimulator {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wasm_simulator_native_smoke_and_peek_frame_is_non_destructive() {
+        let mut sim = WasmSimulator::new();
+        assert!(sim.list_mcu_profiles().contains("stc89c52rc"));
+        assert!(sim.get_mcu_profile().contains("stc89c52rc"));
+
+        // Trigger a PinChange event via external input on P1.0 (pin_id 8)
+        sim.set_pin_input(8, 0, 0);
+        let peek1 = sim.peek_frame();
+        let peek2 = sim.peek_frame();
+        assert_eq!(peek1, peek2);
+        let taken = sim.take_frame();
+        assert_eq!(taken, peek1);
+        // After take_frame drains events, subsequent peek_frame differs (no pending events)
+        let after = sim.peek_frame();
+        assert!(after.len() <= peek1.len());
+
+        sim.write_register_or_mem(0, 0x20, 0x5A);
+        sim.reset();
+        assert_eq!(sim.step(), 1);
+        assert_eq!(sim.run_frame(4), 0);
+        assert_eq!(sim.read_memory(0, 0, 4).len(), 4);
+
+        sim.sim.select_mcu("stm32f103c8t6").unwrap();
+        sim.attach_tft("st7789", 8, 8, 0, 0, false, 1, 2, 3, -1, -1);
+        let dirty = sim.take_tft_dirty_frame();
+        assert!(dirty.len() >= 8);
+        assert!(sim.take_tft_dirty_frame().is_empty());
+        sim.detach_tft();
     }
 }

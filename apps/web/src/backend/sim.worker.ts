@@ -112,7 +112,7 @@ function dispatchCommand(cmd: WorkerCommand) {
         break;
       }
       case "fetchFrame": {
-        const frame = sim.take_frame();
+        const frame = sim.peek_frame ? sim.peek_frame() : sim.take_frame();
         post(
           { type: "fetchFrame", reqId: cmd.reqId, snapshot: frame },
           [frame.buffer],
@@ -196,4 +196,6 @@ self.onmessage = (e: MessageEvent<WorkerCommand>) => {
   dispatchCommand(e.data);
 };
 
-bootstrap();
+void bootstrap().catch((err) => {
+  post({ type: "error", message: `WASM 初始化失败: ${String(err)}` });
+});

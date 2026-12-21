@@ -129,7 +129,7 @@ export interface SimEngineBackend {
   reset(): void;
   setPortIn(port: number, value: number): void;
   setPortKeypadMask(port: number, mask: number): void;
-  setPinInput?(pinId: number, level: number, analogMv?: number): void;
+  setPinInput(pinId: number, level: number, analogMv?: number): void;
   sendUartText(text: string): void;
   /** 注入原始字节流到串口 RX FIFO（HEX 发送模式） */
   sendUartBytes(bytes: Uint8Array): void;
@@ -148,12 +148,12 @@ export interface SimEngineBackend {
   setBusDeviceParam(index: number, key: string, value: number): void;
   /** 查询总线器件当前状态串 */
   getBusDeviceState(index: number): Promise<string>;
-  /** 绑定 SPI 彩色 TFT 显示屏（可选） */
-  attachTft?(params: TftAttachParams): void;
-  /** 解绑当前 TFT 显示屏（可选） */
-  detachTft?(): void;
+  /** 绑定 SPI 彩色 TFT 显示屏 */
+  attachTft(params: TftAttachParams): void;
+  /** 解绑当前 TFT 显示屏 */
+  detachTft(): void;
   /** 拉取当前 TFT 脏矩形 RGBA 帧；无变化返回 null */
-  takeTftDirtyFrame?(): Promise<TftDirtyFrame | null>;
+  takeTftDirtyFrame(): Promise<TftDirtyFrame | null>;
   dispose(): void;
 }
 
@@ -201,9 +201,9 @@ export interface DebugBackend {
   /** 读取 ROM/Flash(0) / XRAM/SRAM(1) / 物理总线及MMIO(2) 指定区域 */
   readMemory(space: 0 | 1 | 2, addr: number, len: number): Promise<Uint8Array>;
   /** 暂停态调试改值：写 IRAM(0) / SFR(1) / XRAM(2) / PC(3) */
-  writeRegisterOrMem(space: 0 | 1 | 2 | 3, addr: number, value: number): void;
+  writeRegisterOrMem(space: 0 | 1 | 2 | 3, addr: number, value: number): void | Promise<void>;
   /** 加载 .cdb 调试信息（Web 端拖入，Tauri 端由 sim_compile_and_load_c 完成） */
-  loadCdb?(cdb: string): void;
+  loadCdb(cdb: string): void;
   /** 查询 PC 对应的 C 源码位置 "file\tline"（无映射则空串） */
   lookupPc(pc: number): Promise<string>;
   /** C 源码行设/取消断点，返回绑定 ROM/Flash 地址（INVALID_BREAKPOINT_ADDR 表示无映射） */
@@ -216,7 +216,7 @@ export interface DebugBackend {
   getCallStack(): Promise<string>;
   /** 获取指定帧局部变量 TSV："name\tlocation\tsize\tvalue_hex\tis_param" */
   getFrameLocals(frameIdx: number): Promise<string>;
-  getDebugInfo?(): Promise<DebugInfo>;
+  getDebugInfo(): Promise<DebugInfo>;
   startGdbServer?(port?: number): Promise<GdbServerStatus>;
   stopGdbServer?(): Promise<GdbServerStatus>;
   getGdbServerStatus?(): Promise<GdbServerStatus>;

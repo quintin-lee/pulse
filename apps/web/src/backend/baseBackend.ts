@@ -55,7 +55,8 @@ export abstract class BaseSimulatorBackend {
   protected processWireFrame(raw: Uint8Array): CpuSnapshot {
     const { snapshot, events } = decodeFrame(raw);
 
-    const deltaCycles = Number(snapshot.totalCycles - this.prevTotalCycles);
+    const rawDelta = snapshot.totalCycles - this.prevTotalCycles;
+    const deltaCycles = rawDelta > 0n ? Number(rawDelta) : 0;
     this.prevTotalCycles = snapshot.totalCycles;
 
     const txBytes: number[] = [];
@@ -70,6 +71,12 @@ export abstract class BaseSimulatorBackend {
     if (snapshot.status === 1) {
       this.pause();
       this.onBreakpoint?.(snapshot.pc);
+    } else if (snapshot.status === 2) {
+      this.pause();
+      this.onError?.(`CPU 异常停机 (Fault @ 0x${snapshot.pc.toString(16).toUpperCase()})`);
+    } else if (snapshot.status === 4) {
+      this.pause();
+      this.onError?.("QEMU 仿真进程已断开连接");
     }
 
     this.onFrame?.({ snapshot, events, frameCycles: deltaCycles });

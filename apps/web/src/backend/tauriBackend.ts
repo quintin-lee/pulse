@@ -26,6 +26,7 @@ import type { McuProfileInfo } from "./mcu";
 
 export class TauriSimulatorBackend extends BaseSimulatorBackend implements SimulatorBackend {
   private unlistenReload?: UnlistenFn;
+  private disposed = false;
 
   public onHexReloaded?: (info: { path: string; bytes: number }) => void;
 
@@ -39,7 +40,8 @@ export class TauriSimulatorBackend extends BaseSimulatorBackend implements Simul
         void this.pullFrame("sim_fetch_snapshot", {});
       }
     }).then((fn) => {
-      this.unlistenReload = fn;
+      if (this.disposed) fn();
+      else this.unlistenReload = fn;
     });
     // 拉取初始复位快照并触发 onReady，与 WasmSimulatorBackend 对齐
     void this.pullFrame("sim_reset", {}).then(
@@ -225,8 +227,10 @@ export class TauriSimulatorBackend extends BaseSimulatorBackend implements Simul
   }
 
   /** 暂停态调试改值：写 IRAM(0) / SFR(1) / XRAM(2) / PC(3) */
-  public writeRegisterOrMem(space: 0 | 1 | 2 | 3, addr: number, value: number) {
-    void invoke("sim_write_register_or_mem", { space, addr, value });
+  public writeRegisterOrMem(space: 0 | 1 | 2 | 3, addr: number, value: number): Promise<void> {
+    return invoke<void>("sim_write_register_or_mem", { space, addr, value }).catch((err: unknown) => {
+      this.onError?.(`写入寄存器/内存失败: ${String(err)}`);
+    });
   }
 
   /** 加载 .cdb 调试信息 */
@@ -372,6 +376,7 @@ export class TauriSimulatorBackend extends BaseSimulatorBackend implements Simul
   }
 
   public dispose() {
+    this.disposed = true;
     this.pause();
     this.unlistenReload?.();
   }

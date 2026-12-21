@@ -1,4 +1,4 @@
-import type { CpuSnapshot, SimEvent } from "../backend/protocol";
+import { ArchId, type CpuSnapshot, type SimEvent } from "../backend/protocol";
 import { drawDevicePanel, walkPinTimeline } from "./pinTimeline";
 import type { VirtualDevice } from "./types";
 
@@ -58,9 +58,10 @@ export class LedMatrixDevice implements VirtualDevice {
     };
   }
 
-  private activeMask(pins: ArrayLike<number>): { rows: number; cols: number } {
-    const r = pins[this.cfg.rowPort] & 0xff;
-    const c = pins[this.cfg.colPort] & 0xff;
+  private activeMask(pins: ArrayLike<number>, archId: number = ArchId.Mcs51): { rows: number; cols: number } {
+    const stride = archId === ArchId.ArmCm ? 2 : 1;
+    const r = (pins[this.cfg.rowPort * stride] ?? 0) & 0xff;
+    const c = (pins[this.cfg.colPort * stride] ?? 0) & 0xff;
     return {
       rows: this.cfg.rowActiveHigh ? r : ~r & 0xff,
       cols: this.cfg.colActiveLow ? ~c & 0xff : c,
@@ -74,7 +75,7 @@ export class LedMatrixDevice implements VirtualDevice {
     frameCycles: number,
   ) {
     if (frameCycles <= 0) {
-      const { rows, cols } = this.activeMask(snapshot.pins);
+      const { rows, cols } = this.activeMask(snapshot.gpio?.levels ?? snapshot.pins, snapshot.archId);
       for (let r = 0; r < 8; r++) {
         for (let c = 0; c < 8; c++) {
           this.brightness[r * 8 + c] = (rows >> r) & (cols >> c) & 1;
@@ -90,7 +91,7 @@ export class LedMatrixDevice implements VirtualDevice {
       prevPins,
       frameCycles,
       (dt, pins) => {
-        const { rows, cols } = this.activeMask(pins);
+        const { rows, cols } = this.activeMask(pins, snapshot.archId);
         if (rows === 0 || cols === 0) return;
         for (let r = 0; r < 8; r++) {
           if (((rows >> r) & 1) === 0) continue;
