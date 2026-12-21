@@ -41,6 +41,8 @@ interface Props {
   bpResetRev: number;
   blockProgram: BlockProgram;
   activeBlockId: string | null;
+  blockLineToAddr?: ReadonlyMap<number, number>;
+  compiledVarAddrs: ReadonlyMap<string, number>;
   blocksWideMode: boolean;
   onToggleBlocksWideMode: () => void;
   onBlockProgramChange: (next: BlockProgram) => void;
@@ -88,6 +90,8 @@ export default function WorkbenchRightPane({
   bpResetRev,
   blockProgram,
   activeBlockId,
+  blockLineToAddr,
+  compiledVarAddrs,
   blocksWideMode,
   onToggleBlocksWideMode,
   onBlockProgramChange,
@@ -221,9 +225,14 @@ export default function WorkbenchRightPane({
               desktopMode={desktopMode}
               compiling={compiling}
               running={running}
+              lastSnapshot={lastSnapshot}
               activeBlockId={activeBlockId}
+              breakpoints={breakpoints}
+              lineToAddr={blockLineToAddr}
+              compiledVarAddrs={compiledVarAddrs}
               wideMode={blocksWideMode}
               onToggleWideMode={onToggleBlocksWideMode}
+              onSyncBreakpoint={onSyncBreakpoint}
               onRunProgram={onRunBlocksProgram}
               onOpenAsCSource={onOpenBlocksAsCSource}
             />

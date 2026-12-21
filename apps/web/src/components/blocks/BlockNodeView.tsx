@@ -18,6 +18,11 @@ interface BlockListProps {
   ctx: BoardBlockContext;
   varNames: string[];
   activeBlockId: string | null;
+  selectedBlockId: string | null;
+  blockIdToAddr: ReadonlyMap<string, number>;
+  breakpoints: ReadonlySet<number>;
+  onSelectBlock: (blockId: string) => void;
+  onToggleBlockBreakpoint?: (addr: number, enabled: boolean) => void;
   onUpdate: (blockId: string, updater: (node: BlockNode) => BlockNode) => void;
   onRemove: (blockId: string) => void;
   onDuplicate: (blockId: string) => void;
@@ -77,6 +82,11 @@ function BlockCard({
   ctx,
   varNames,
   activeBlockId,
+  selectedBlockId,
+  blockIdToAddr,
+  breakpoints,
+  onSelectBlock,
+  onToggleBlockBreakpoint,
   onUpdate,
   onRemove,
   onDuplicate,
@@ -90,6 +100,11 @@ function BlockCard({
   ctx: BoardBlockContext;
   varNames: string[];
   activeBlockId: string | null;
+  selectedBlockId: string | null;
+  blockIdToAddr: ReadonlyMap<string, number>;
+  breakpoints: ReadonlySet<number>;
+  onSelectBlock: (blockId: string) => void;
+  onToggleBlockBreakpoint?: (addr: number, enabled: boolean) => void;
   onUpdate: (blockId: string, updater: (node: BlockNode) => BlockNode) => void;
   onRemove: (blockId: string) => void;
   onDuplicate: (blockId: string) => void;
@@ -100,6 +115,9 @@ function BlockCard({
   const meta = BLOCK_META_MAP.get(node.type);
   const color = meta?.color ?? "#64748b";
   const isActive = activeBlockId === node.id;
+  const isSelected = selectedBlockId === node.id;
+  const bpAddr = blockIdToAddr.get(node.id);
+  const hasBp = bpAddr !== undefined && breakpoints.has(bpAddr);
 
   useEffect(() => {
     if (isActive && cardRef.current) {
@@ -118,9 +136,13 @@ function BlockCard({
     <div
       ref={cardRef}
       data-block-id={node.id}
-      className={`block-card${isActive ? " is-active" : ""}`}
+      className={`block-card${isActive ? " is-active" : ""}${isSelected ? " is-selected" : ""}`}
       style={{ borderLeftColor: color }}
       draggable
+      onClick={(e) => {
+        e.stopPropagation();
+        onSelectBlock(node.id);
+      }}
       onDragStart={(e) => {
         e.stopPropagation();
         const payload: DragPayload = { kind: "existing", blockId: node.id };
@@ -129,6 +151,21 @@ function BlockCard({
       }}
     >
       <div className="block-row">
+        {bpAddr !== undefined && onToggleBlockBreakpoint && (
+          <button
+            type="button"
+            className={`block-bp-dot${hasBp ? " active" : ""}`}
+            title={
+              hasBp
+                ? `移除断点 (@ 0x${bpAddr.toString(16).toUpperCase().padStart(4, "0")})`
+                : `在此积木设置断点 (@ 0x${bpAddr.toString(16).toUpperCase().padStart(4, "0")})`
+            }
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleBlockBreakpoint(bpAddr, !hasBp);
+            }}
+          />
+        )}
         <span className="block-tag" style={{ background: color }} />
         <div className="block-fields">
           {node.type === "delay_ms" && (
@@ -590,6 +627,112 @@ function BlockCard({
             </>
           )}
 
+          {node.type === "shift595_write" && (
+            <>
+              <span className="block-kw">74HC595</span>
+              <span className="block-badge">{node.deviceId}</span>
+              <span className="block-kw">输出</span>
+              <ExprEditor
+                value={node.value}
+                ctx={ctx}
+                varNames={varNames}
+                onChange={(value) => set((n) => (n.type === "shift595_write" ? { ...n, value } : n))}
+              />
+            </>
+          )}
+
+          {node.type === "stepper_step" && (
+            <>
+              <span className="block-kw">步进</span>
+              <select
+                className="block-pill-select"
+                value={node.dir}
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "stepper_step"
+                      ? { ...n, dir: (e.currentTarget as HTMLSelectElement).value === "ccw" ? "ccw" : "cw" }
+                      : n,
+                  )
+                }
+              >
+                <option value="cw">正转</option>
+                <option value="ccw">反转</option>
+              </select>
+              <input
+                type="number"
+                className="block-pill-input num"
+                min={1}
+                max={255}
+                value={node.steps}
+                title="步数"
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "stepper_step"
+                      ? {
+                          ...n,
+                          steps: Math.max(1, Math.min(255, Number((e.currentTarget as HTMLInputElement).value) || 1)),
+                        }
+                      : n,
+                  )
+                }
+              />
+              <span className="block-kw">步</span>
+              <input
+                type="number"
+                className="block-pill-input num"
+                min={1}
+                max={200}
+                value={node.delayMs}
+                title="每步延时 (ms)"
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "stepper_step"
+                      ? {
+                          ...n,
+                          delayMs: Math.max(1, Math.min(200, Number((e.currentTarget as HTMLInputElement).value) || 5)),
+                        }
+                      : n,
+                  )
+                }
+              />
+              <span className="block-kw">ms</span>
+            </>
+          )}
+
+          {node.type === "dc_motor_set" && (
+            <>
+              <span className="block-kw">电机</span>
+              <select
+                className="block-pill-select"
+                value={node.on ? "1" : "0"}
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "dc_motor_set"
+                      ? { ...n, on: (e.currentTarget as HTMLSelectElement).value === "1" }
+                      : n,
+                  )
+                }
+              >
+                <option value="1">启动</option>
+                <option value="0">停止</option>
+              </select>
+              <select
+                className="block-pill-select"
+                value={node.forward ? "1" : "0"}
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "dc_motor_set"
+                      ? { ...n, forward: (e.currentTarget as HTMLSelectElement).value === "1" }
+                      : n,
+                  )
+                }
+              >
+                <option value="1">正转</option>
+                <option value="0">反转</option>
+              </select>
+            </>
+          )}
+
           {node.type === "uart_init" && (
             <>
               <span className="block-kw">串口初始化</span>
@@ -733,6 +876,11 @@ function BlockCard({
             ctx={ctx}
             varNames={varNames}
             activeBlockId={activeBlockId}
+            selectedBlockId={selectedBlockId}
+            blockIdToAddr={blockIdToAddr}
+            breakpoints={breakpoints}
+            onSelectBlock={onSelectBlock}
+            onToggleBlockBreakpoint={onToggleBlockBreakpoint}
             onUpdate={onUpdate}
             onRemove={onRemove}
             onDuplicate={onDuplicate}
@@ -752,6 +900,11 @@ function BlockCard({
               ctx={ctx}
               varNames={varNames}
               activeBlockId={activeBlockId}
+              selectedBlockId={selectedBlockId}
+              blockIdToAddr={blockIdToAddr}
+              breakpoints={breakpoints}
+              onSelectBlock={onSelectBlock}
+              onToggleBlockBreakpoint={onToggleBlockBreakpoint}
               onUpdate={onUpdate}
               onRemove={onRemove}
               onDuplicate={onDuplicate}
@@ -768,6 +921,11 @@ function BlockCard({
               ctx={ctx}
               varNames={varNames}
               activeBlockId={activeBlockId}
+              selectedBlockId={selectedBlockId}
+              blockIdToAddr={blockIdToAddr}
+              breakpoints={breakpoints}
+              onSelectBlock={onSelectBlock}
+              onToggleBlockBreakpoint={onToggleBlockBreakpoint}
               onUpdate={onUpdate}
               onRemove={onRemove}
               onDuplicate={onDuplicate}
@@ -788,6 +946,11 @@ export default function BlockList({
   ctx,
   varNames,
   activeBlockId,
+  selectedBlockId,
+  blockIdToAddr,
+  breakpoints,
+  onSelectBlock,
+  onToggleBlockBreakpoint,
   onUpdate,
   onRemove,
   onDuplicate,
@@ -818,6 +981,11 @@ export default function BlockList({
                 ctx={ctx}
                 varNames={varNames}
                 activeBlockId={activeBlockId}
+                selectedBlockId={selectedBlockId}
+                blockIdToAddr={blockIdToAddr}
+                breakpoints={breakpoints}
+                onSelectBlock={onSelectBlock}
+                onToggleBlockBreakpoint={onToggleBlockBreakpoint}
                 onUpdate={onUpdate}
                 onRemove={onRemove}
                 onDuplicate={onDuplicate}

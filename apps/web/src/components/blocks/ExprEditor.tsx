@@ -68,6 +68,9 @@ export default function ExprEditor({ value, ctx, varNames, onChange, compact = f
         <option value="pin_read">读脚</option>
         <option value="port_read">读口</option>
         <option value="button_pressed">按键</option>
+        <option value="dip_read">拨码</option>
+        <option value="uart_available">串口可读</option>
+        <option value="uart_read">读串口</option>
         <option value="binary">运算</option>
         <option value="unary">单目</option>
       </select>
@@ -183,6 +186,59 @@ export default function ExprEditor({ value, ctx, varNames, onChange, compact = f
           <span className="block-kw">按下</span>
         </>
       )}
+
+      {value.kind === "dip_read" && (
+        <>
+          <select
+            className="block-pill-select"
+            value={value.deviceId}
+            onChange={(e) =>
+              onChange({
+                ...value,
+                deviceId: (e.currentTarget as HTMLSelectElement).value,
+                index: 0,
+              })
+            }
+          >
+            {ctx.dipSwitches.length > 0 ? (
+              ctx.dipSwitches.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.id}
+                </option>
+              ))
+            ) : (
+              <option value={value.deviceId}>{value.deviceId}</option>
+            )}
+          </select>
+          <select
+            className="block-pill-select"
+            value={String(value.index)}
+            onChange={(e) =>
+              onChange({ ...value, index: Number((e.currentTarget as HTMLSelectElement).value) })
+            }
+          >
+            {(
+              ctx.dipSwitches.find((d) => d.id === value.deviceId)?.switches ?? [
+                "0",
+                "1",
+                "2",
+                "3",
+                "4",
+                "5",
+                "6",
+                "7",
+              ]
+            ).map((_, idx) => (
+              <option key={idx} value={String(idx)}>
+                SW{idx}
+              </option>
+            ))}
+          </select>
+        </>
+      )}
+
+      {value.kind === "uart_available" && <span className="block-kw">有数据</span>}
+      {value.kind === "uart_read" && <span className="block-kw">1字节</span>}
 
       {value.kind === "unary" && (
         <>

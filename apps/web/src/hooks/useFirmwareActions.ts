@@ -47,6 +47,7 @@ interface UseFirmwareActionsParams {
   setDiagnostics: (diags: SdccDiagnostic[]) => void;
   setCompiling: (v: boolean) => void;
   setCompileLog: (log: CompileLogState | null) => void;
+  onCompiledVarAddrs?: (addrs: ReadonlyMap<string, number>) => void;
 }
 
 /** 管理固件加载、板卡导入、示例切换、SDCC 编译与浏览器/桌面端拖拽 */
@@ -81,6 +82,7 @@ export function useFirmwareActions({
   setDiagnostics,
   setCompiling,
   setCompileLog,
+  onCompiledVarAddrs,
 }: UseFirmwareActionsParams) {
   const [exampleId, setExampleId] = useState<string>("");
   const [dragActive, setDragActive] = useState(false);
@@ -118,6 +120,7 @@ export function useFirmwareActions({
       logicCaptureRef.current.reset();
       bumpLogicRev();
       bumpFirmwareRev();
+      onCompiledVarAddrs?.(new Map());
     },
     [
       boardRef,
@@ -128,6 +131,7 @@ export function useFirmwareActions({
       logicCaptureRef,
       bumpLogicRev,
       bumpFirmwareRev,
+      onCompiledVarAddrs,
     ],
   );
 
@@ -661,6 +665,7 @@ export function useFirmwareActions({
           setRunning(false);
           await sim.loadFirmware({ kind: "bytes", format: "ihx", data: res.hex });
           resetRuntimeAfterFirmwareLoad();
+          onCompiledVarAddrs?.(res.varAddrs);
           if (sim.loadCdb) {
             sim.loadCdb(res.cdb);
           }
@@ -730,6 +735,7 @@ export function useFirmwareActions({
       setRightTab,
       setStatus,
       pushToast,
+      onCompiledVarAddrs,
     ],
   );
 

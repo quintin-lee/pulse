@@ -3,9 +3,11 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { isTauriEnv, type SimulatorBackend } from "./backend/index";
 import { extractBoardBlockContext, type BoardBlockContext } from "./blocks/boardContext";
 import { BLOCK_TEMPLATES } from "./blocks/templates";
+import { validateBlockProgram } from "./blocks/treeOps";
 import type { BlockProgram, GeneratedCResult } from "./blocks/types";
 import type { LoadedBoard } from "./board/loader";
 import { parseProjectBundle, serializeProjectBundle } from "./board/projectBundle";
+import { STORAGE_KEYS, writeStored } from "./hooks/storage";
 import Board3DCanvas from "./components/Board3DCanvas";
 import type { BoardBuilderModalProps } from "./components/boardBuilder/BoardBuilderModal";
 import { IconClose } from "./components/Icons";
@@ -38,12 +40,32 @@ export default function App() {
   const [running, setRunning] = useState(false);
   /** 每次重建板卡渲染器自增，用于触发画布缩放重算 */
   const [boardRev, setBoardRev] = useState(0);
-  const [blockProgram, setBlockProgram] = useState<BlockProgram>(() =>
-    BLOCK_TEMPLATES[0].build(extractBoardBlockContext(null, null)),
-  );
+  const [blockProgram, setBlockProgram] = useState<BlockProgram>(() => {
+    try {
+      const saved = window.localStorage.getItem(STORAGE_KEYS.blockProgram);
+      if (saved) {
+        const parsed = validateBlockProgram(JSON.parse(saved));
+        if (parsed.ok) return parsed.program;
+      }
+    } catch {
+      // 忽略损坏的本地草稿，回退到默认流水灯模板
+    }
+    return BLOCK_TEMPLATES[0].build(extractBoardBlockContext(null, null));
+  });
   const [lastBlockLineMap, setLastBlockLineMap] = useState<ReadonlyMap<number, string>>(
     () => new Map(),
   );
+  const [compiledVarAddrs, setCompiledVarAddrs] = useState<ReadonlyMap<string, number>>(
+    () => new Map(),
+  );
+
+  useEffect(() => {
+    try {
+      writeStored(STORAGE_KEYS.blockProgram, JSON.stringify(blockProgram));
+    } catch {
+      // 忽略序列化或存储空间限制
+    }
+  }, [blockProgram]);
 
   useEffect(() => {
     if (!boardBuilderOpen || BoardBuilderComp) return;
@@ -162,6 +184,7 @@ export default function App() {
     setDiagnostics: dbg.setDiagnostics,
     setCompiling: dbg.setCompiling,
     setCompileLog: dbg.setCompileLog,
+    onCompiledVarAddrs: setCompiledVarAddrs,
   });
 
   /** 编译输出标签：桌面端常驻，Web 端仅在有日志时出现 */
@@ -526,6 +549,8 @@ export default function App() {
           bpResetRev={dbg.bpResetRev}
           blockProgram={blockProgram}
           activeBlockId={activeBlockId}
+          blockLineToAddr={dbg.lineToAddrMap.get("blocks_main.c")}
+          compiledVarAddrs={compiledVarAddrs}
           blocksWideMode={layout.blocksWideMode}
           onToggleBlocksWideMode={layout.toggleBlocksWideMode}
           onBlockProgramChange={setBlockProgram}

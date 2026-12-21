@@ -5,6 +5,7 @@ export const STORAGE_KEYS = {
   boardZoom: "pulse.layout.boardZoom",
   viewMode: "pulse.layout.viewMode",
   speed: "pulse.sim.speed",
+  blockProgram: "pulse.blocks.program",
 } as const;
 
 /** 分栏按窗口比例自适应；像素级下限由 CSS min/max 兜底 */

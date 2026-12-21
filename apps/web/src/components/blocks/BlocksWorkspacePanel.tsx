@@ -1,5 +1,5 @@
-import { useCallback, useMemo, useRef, useState } from "preact/hooks";
-import type { McuProfileInfo } from "../../backend/index";
+import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
+import type { CpuSnapshot, McuProfileInfo } from "../../backend/index";
 import { extractBoardBlockContext, type BoardBlockContext } from "../../blocks/boardContext";
 import { generateBlockC } from "../../blocks/codegen";
 import { BLOCK_TEMPLATES } from "../../blocks/templates";
@@ -35,9 +35,14 @@ export interface BlocksWorkspacePanelProps {
   desktopMode: boolean;
   compiling: boolean;
   running: boolean;
+  lastSnapshot: CpuSnapshot | null;
   activeBlockId: string | null;
+  breakpoints: ReadonlySet<number>;
+  lineToAddr?: ReadonlyMap<number, number>;
+  compiledVarAddrs: ReadonlyMap<string, number>;
   wideMode: boolean;
   onToggleWideMode: () => void;
+  onSyncBreakpoint?: (addr: number, enabled: boolean) => void;
   onRunProgram: (
     program: BlockProgram,
     generated: GeneratedCResult,
@@ -56,18 +61,26 @@ export default function BlocksWorkspacePanel({
   desktopMode,
   compiling,
   running,
+  lastSnapshot,
   activeBlockId,
+  breakpoints,
+  lineToAddr,
+  compiledVarAddrs,
   wideMode,
   onToggleWideMode,
+  onSyncBreakpoint,
   onRunProgram,
   onOpenAsCSource,
 }: BlocksWorkspacePanelProps) {
   const [activeCategory, setActiveCategory] = useState<BlockCategory>("control");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [selectedBlockId, setSelectedBlockId] = useState<string | null>(null);
   const [insertTarget, setInsertTarget] = useState<"setup" | "loop">("loop");
   const [showPreview, setShowPreview] = useState(false);
   const [tplId, setTplId] = useState("");
   const undoStackRef = useRef<BlockProgram[]>([]);
   const redoStackRef = useRef<BlockProgram[]>([]);
+  const previewRef = useRef<HTMLPreElement>(null);
   const [, setHistRev] = useState(0);
 
   const ctx = useMemo(
@@ -90,8 +103,35 @@ export default function BlocksWorkspacePanel({
     if (ctx.rgbLeds.length > 0) tags.push("RGB");
     if (ctx.buzzers.length > 0) tags.push("蜂鸣器");
     if (ctx.pushButtons.length > 0) tags.push(`按键×${ctx.pushButtons[0].buttons.length}`);
+    if (ctx.dipSwitches.length > 0) tags.push(`拨码×${ctx.dipSwitches[0].switches.length}`);
+    if (ctx.shift595s.length > 0) tags.push("74HC595");
+    if (ctx.steppers.length > 0) tags.push("步进电机");
+    if (ctx.dcMotors.length > 0) tags.push("直流电机");
     return tags;
   }, [ctx]);
+
+  const blockIdToAddr = useMemo(() => {
+    const map = new Map<string, number>();
+    if (!lineToAddr) return map;
+    for (const [blockId, line] of generated.blockIdToLine.entries()) {
+      const addr = lineToAddr.get(line);
+      if (addr !== undefined) map.set(blockId, addr);
+    }
+    return map;
+  }, [generated.blockIdToLine, lineToAddr]);
+
+  const liveVars = useMemo(() => {
+    if (compiledVarAddrs.size === 0 || !lastSnapshot || lastSnapshot.iram.length < 0x50) {
+      return [];
+    }
+    const items: Array<{ name: string; addr: number; val: number }> = [];
+    for (const [name, addr] of compiledVarAddrs.entries()) {
+      if (addr >= 0 && addr < lastSnapshot.iram.length) {
+        items.push({ name, addr, val: lastSnapshot.iram[addr] });
+      }
+    }
+    return items.sort((a, b) => a.addr - b.addr);
+  }, [compiledVarAddrs, lastSnapshot]);
 
   const commit = useCallback(
     (next: BlockProgram) => {
@@ -210,18 +250,56 @@ export default function BlocksWorkspacePanel({
         ? "直接运行 (8051)"
         : "导出 C 源码";
 
-  const activeCategoryItems = useMemo(
-    () => BLOCK_CATALOG.filter((b) => b.category === activeCategory),
-    [activeCategory],
-  );
+  const activeCategoryItems = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (q) {
+      return BLOCK_CATALOG.filter(
+        (b) => b.label.toLowerCase().includes(q) || b.type.toLowerCase().includes(q),
+      );
+    }
+    return BLOCK_CATALOG.filter((b) => b.category === activeCategory);
+  }, [activeCategory, searchQuery]);
 
   const activeLineNo = useMemo(() => {
     if (!activeBlockId) return null;
     return generated.blockIdToLine.get(activeBlockId) ?? null;
   }, [activeBlockId, generated.blockIdToLine]);
 
+  const selectedLineNo = useMemo(() => {
+    if (!selectedBlockId) return null;
+    return generated.blockIdToLine.get(selectedBlockId) ?? null;
+  }, [selectedBlockId, generated.blockIdToLine]);
+
+  useEffect(() => {
+    if (!showPreview || !selectedLineNo || !previewRef.current) return;
+    const el = previewRef.current.querySelector(`[data-preview-line="${selectedLineNo}"]`);
+    if (el) (el as HTMLElement).scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [showPreview, selectedLineNo]);
+
+  const handleKeyDown = (e: KeyboardEvent) => {
+    const mod = e.ctrlKey || e.metaKey;
+    if (!mod) return;
+    if (e.key === "Enter") {
+      e.preventDefault();
+      if (!compiling) void onRunProgram(program, generated, ctx);
+      return;
+    }
+    const target = e.target as HTMLElement | null;
+    if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) {
+      return;
+    }
+    if (e.key.toLowerCase() === "z") {
+      e.preventDefault();
+      if (e.shiftKey) handleRedo();
+      else handleUndo();
+    } else if (e.key.toLowerCase() === "y") {
+      e.preventDefault();
+      handleRedo();
+    }
+  };
+
   return (
-    <div className="blocks-shell">
+    <div className="blocks-shell" tabIndex={-1} onKeyDown={handleKeyDown}>
       <datalist id="pulse-block-vars">
         {varNames.map((v) => (
           <option key={v} value={v} />
@@ -333,9 +411,28 @@ export default function BlocksWorkspacePanel({
         </div>
       )}
 
+      {liveVars.length > 0 && (
+        <div className="blocks-watch-bar" title="来自内置 8051 编译器 IRAM 映射的实时变量值">
+          <span className="blocks-watch-title">监视:</span>
+          {liveVars.map((v) => (
+            <span key={v.name} className="blocks-watch-item">
+              <span className="name">{v.name}</span>=<span>{v.val}</span>
+              <span className="hex"> (0x{v.val.toString(16).toUpperCase().padStart(2, "0")})</span>
+            </span>
+          ))}
+        </div>
+      )}
+
       <div className={`blocks-body${showPreview ? " with-preview" : ""}`}>
         {/* 左侧积木分类工具箱 */}
         <aside className="blocks-palette">
+          <input
+            type="search"
+            className="blocks-search-input"
+            value={searchQuery}
+            placeholder="搜索积木…"
+            onInput={(e) => setSearchQuery((e.currentTarget as HTMLInputElement).value)}
+          />
           <div className="blocks-cat-tabs">
             {BLOCK_CATEGORY_META.map((cat) => (
               <button
@@ -405,6 +502,11 @@ export default function BlocksWorkspacePanel({
               ctx={ctx}
               varNames={varNames}
               activeBlockId={activeBlockId}
+              selectedBlockId={selectedBlockId}
+              blockIdToAddr={blockIdToAddr}
+              breakpoints={breakpoints}
+              onSelectBlock={setSelectedBlockId}
+              onToggleBlockBreakpoint={onSyncBreakpoint}
               onUpdate={handleUpdateBlock}
               onRemove={handleRemoveBlock}
               onDuplicate={handleDuplicateBlock}
@@ -428,6 +530,11 @@ export default function BlocksWorkspacePanel({
               ctx={ctx}
               varNames={varNames}
               activeBlockId={activeBlockId}
+              selectedBlockId={selectedBlockId}
+              blockIdToAddr={blockIdToAddr}
+              breakpoints={breakpoints}
+              onSelectBlock={setSelectedBlockId}
+              onToggleBlockBreakpoint={onSyncBreakpoint}
               onUpdate={handleUpdateBlock}
               onRemove={handleRemoveBlock}
               onDuplicate={handleDuplicateBlock}
@@ -452,12 +559,21 @@ export default function BlocksWorkspacePanel({
                 转为 C 编辑
               </button>
             </div>
-            <pre className="blocks-preview-code">
+            <pre ref={previewRef} className="blocks-preview-code">
               {tokenizedPreview.map((tokens, idx) => {
                 const ln = idx + 1;
                 const isCur = activeLineNo === ln;
+                const isSel = selectedLineNo === ln;
+                const lineBlockId = generated.lineToBlockId.get(ln);
                 return (
-                  <div key={ln} className={`blocks-preview-line${isCur ? " active" : ""}`}>
+                  <div
+                    key={ln}
+                    data-preview-line={ln}
+                    className={`blocks-preview-line${isCur ? " active" : ""}${isSel ? " selected" : ""}`}
+                    onClick={() => {
+                      if (lineBlockId) setSelectedBlockId(lineBlockId);
+                    }}
+                  >
                     <span className="blocks-preview-ln">{ln}</span>
                     <span>
                       {tokens.map((tok, ti) => (
