@@ -297,6 +297,7 @@ cargo build --release -p pulse-desktop --features custom-protocol
 - **`sim_wifi_control`**：仅在 `engine="qemu"` 会话生效，管理虚拟 AP（`configure_ap`）、断网/弱网延迟（`toggle_link`）及 `127.0.0.1` 回环端口转发（`add_hostfwd` / `remove_hostfwd`），AP 密码仅存于内存、严禁明文落盘。
 - **`sim_qemu_status` / `sim_set_qemu_path`**：通过带 `(len, mtime)` 缓存的 `-machine help` 探测（含 Tauri `app_data_dir/runtimes/qemu/bin` 托管目录）或手动绑定支持 `esp32` / `esp32c3` 的 Espressif 定制版 `qemu-system-xtensa` / `qemu-system-riscv32`（拒绝不含 ESP 机型的上游 QEMU），并在 Tauri `RunEvent::Exit` 时清理全部 QEMU 进程组。桌面端芯片选择弹窗（`McuPickerModal`）与 Wi-Fi 面板均会按当前架构提示状态并引导一键下载。
 - **`sim_qemu_manifest` / `sim_qemu_download` / `sim_qemu_download_cancel`**：支持可选 `arch` 参数（`xtensa` / `riscv32`）提供按目标架构与当前 OS/CPU 匹配的官方 Espressif QEMU 下载清单，通过 `curl` + `tar` 零新增依赖流式下载、校验归档 SHA-256 与路径安全性（拒绝绝对路径及 `..`），合并安装以保留已安装的另一架构二进制，并通过 `pulse://qemu-download-progress` 事件推送实时进度与取消支持。
+- **图形化积木编程直编运行**：「积木」标签页生成目标架构 C 代码（`blocks_main.c`）后直接复用 `sim_save_and_compile_c` 调用 `sdcc` / `arm-none-eabi-gcc` / `riscv32-gcc` 编译加载并自动启动仿真；若桌面端处于 8051 架构且未安装 `sdcc`，则自动回退至前端内置 `compiler8051.ts` 直译为 Intel HEX + `.cdb` 运行。
 
 ## 9. 相关文档
 

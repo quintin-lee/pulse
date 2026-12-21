@@ -1,8 +1,13 @@
+import type { ComponentType } from "preact";
+import { useEffect, useState } from "preact/hooks";
 import type { CpuSnapshot, McuProfileInfo, SimulatorBackend } from "../backend/index";
+import type { BoardBlockContext } from "../blocks/boardContext";
+import type { BlockProgram, GeneratedCResult } from "../blocks/types";
 import type { BoardConfig } from "../board/schema";
 import type { SdccDiagnostic } from "./cSyntax";
 import type { SourceFileItem } from "../hooks/useDebuggerState";
 import type { RightTab } from "../hooks/useWorkbenchLayout";
+import type { BlocksWorkspacePanelProps } from "./blocks/BlocksWorkspacePanel";
 import MemoryPanel from "./MemoryPanel";
 import PinoutPanel from "./PinoutPanel";
 import RegisterPanel from "./RegisterPanel";
@@ -34,6 +39,17 @@ interface Props {
   diagnostics: readonly SdccDiagnostic[];
   compiling: boolean;
   bpResetRev: number;
+  blockProgram: BlockProgram;
+  activeBlockId: string | null;
+  blocksWideMode: boolean;
+  onToggleBlocksWideMode: () => void;
+  onBlockProgramChange: (next: BlockProgram) => void;
+  onRunBlocksProgram: (
+    program: BlockProgram,
+    generated: GeneratedCResult,
+    ctx: BoardBlockContext,
+  ) => Promise<void>;
+  onOpenBlocksAsCSource: (generated: GeneratedCResult) => void;
   onSelectRightTab: (tab: RightTab) => void;
   onManualSnapshotRefresh: (snap: CpuSnapshot) => void;
   onOpenMcuPicker: () => void;
@@ -70,6 +86,13 @@ export default function WorkbenchRightPane({
   diagnostics,
   compiling,
   bpResetRev,
+  blockProgram,
+  activeBlockId,
+  blocksWideMode,
+  onToggleBlocksWideMode,
+  onBlockProgramChange,
+  onRunBlocksProgram,
+  onOpenBlocksAsCSource,
   onSelectRightTab,
   onManualSnapshotRefresh,
   onOpenMcuPicker,
@@ -81,6 +104,16 @@ export default function WorkbenchRightPane({
   onSourceChange,
   onUartTxBytes,
 }: Props) {
+  const [BlocksPanelComp, setBlocksPanelComp] =
+    useState<ComponentType<BlocksWorkspacePanelProps> | null>(null);
+
+  useEffect(() => {
+    if (rightTab !== "blocks" || BlocksPanelComp) return;
+    void import("./blocks/BlocksWorkspacePanel").then((mod) => {
+      setBlocksPanelComp(() => mod.default);
+    });
+  }, [rightTab, BlocksPanelComp]);
+
   return (
     <aside className="pane-right" style={{ width: `${rightRatio * 100}%` }}>
       <div className="tab-bar tab-bar-top tab-bar-fill">
@@ -88,6 +121,7 @@ export default function WorkbenchRightPane({
           [
             { id: "regs", label: "寄存器" },
             { id: "pinout", label: "芯片引脚" },
+            { id: "blocks", label: "积木" },
             { id: "source", label: "源码", dot: cdbLoaded },
             { id: "uart", label: "串口", badge: unreadUart },
             ...(mcuProfile?.supportsWifi || mcuProfile?.runtimeEngine === "qemu"
@@ -167,6 +201,36 @@ export default function WorkbenchRightPane({
               onOpenMcuPicker={onOpenMcuPicker}
               onSnapshotRefresh={onManualSnapshotRefresh}
             />
+          )}
+        </div>
+
+        <div
+          style={{
+            display: rightTab === "blocks" ? "flex" : "none",
+            flexDirection: "column",
+            height: "100%",
+            minHeight: 0,
+          }}
+        >
+          {BlocksPanelComp ? (
+            <BlocksPanelComp
+              program={blockProgram}
+              onChange={onBlockProgramChange}
+              boardConfig={activeBoardConfig}
+              mcuProfile={mcuProfile}
+              desktopMode={desktopMode}
+              compiling={compiling}
+              running={running}
+              activeBlockId={activeBlockId}
+              wideMode={blocksWideMode}
+              onToggleWideMode={onToggleBlocksWideMode}
+              onRunProgram={onRunBlocksProgram}
+              onOpenAsCSource={onOpenBlocksAsCSource}
+            />
+          ) : (
+            <div style={{ padding: 16, fontSize: 12, color: "var(--text-muted)" }}>
+              正在加载图形化积木编辑器…
+            </div>
           )}
         </div>
 

@@ -222,7 +222,7 @@ pulse-core (零第三方依赖: McuCore / SimSession / Wire v2 / EventScheduler 
         ├── pulse-wasm (wasm-bindgen 0.2)
         ├── pulse-cli (差分测试 / 多架构无头运行 / 反汇编 / mcus 查询)
         └── apps/desktop/src-tauri (tauri, notify, serde, pulse-qemu-bridge, gdb_server, toolchain)
-              └── apps/web (Vite, Preact, TypeScript, Three.js 3D 视图, Vitest)
+              └── apps/web (Vite, Preact, TypeScript, Three.js 3D 视图, 零依赖积木编程与内置 8051 直译器, Vitest)
 ```
 
 详见多架构演进完整说明：[docs/multi-arch-design.md](./multi-arch-design.md)。

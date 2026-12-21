@@ -1,0 +1,478 @@
+import { useCallback, useMemo, useRef, useState } from "preact/hooks";
+import type { McuProfileInfo } from "../../backend/index";
+import { extractBoardBlockContext, type BoardBlockContext } from "../../blocks/boardContext";
+import { generateBlockC } from "../../blocks/codegen";
+import { BLOCK_TEMPLATES } from "../../blocks/templates";
+import {
+  collectVarNames,
+  createBlockId,
+  createEmptyProgram,
+  duplicateBlockById,
+  insertBlockAt,
+  moveBlockTo,
+  removeBlockById,
+  updateBlockById,
+  type BlockSlotPath,
+} from "../../blocks/treeOps";
+import {
+  BLOCK_CATALOG,
+  BLOCK_CATEGORY_META,
+  BLOCK_META_MAP,
+  type BlockCategory,
+  type BlockNode,
+  type BlockProgram,
+  type GeneratedCResult,
+} from "../../blocks/types";
+import type { BoardConfig } from "../../board/schema";
+import { TOKEN_COLORS, tokenizeCSource } from "../cSyntax";
+import BlockList, { BLOCK_DRAG_MIME, type DragPayload } from "./BlockNodeView";
+
+export interface BlocksWorkspacePanelProps {
+  program: BlockProgram;
+  onChange: (next: BlockProgram) => void;
+  boardConfig: BoardConfig | null;
+  mcuProfile: McuProfileInfo | null;
+  desktopMode: boolean;
+  compiling: boolean;
+  running: boolean;
+  activeBlockId: string | null;
+  wideMode: boolean;
+  onToggleWideMode: () => void;
+  onRunProgram: (
+    program: BlockProgram,
+    generated: GeneratedCResult,
+    ctx: BoardBlockContext,
+  ) => Promise<void>;
+  onOpenAsCSource: (generated: GeneratedCResult) => void;
+}
+
+const MAX_HISTORY = 50;
+
+export default function BlocksWorkspacePanel({
+  program,
+  onChange,
+  boardConfig,
+  mcuProfile,
+  desktopMode,
+  compiling,
+  running,
+  activeBlockId,
+  wideMode,
+  onToggleWideMode,
+  onRunProgram,
+  onOpenAsCSource,
+}: BlocksWorkspacePanelProps) {
+  const [activeCategory, setActiveCategory] = useState<BlockCategory>("control");
+  const [insertTarget, setInsertTarget] = useState<"setup" | "loop">("loop");
+  const [showPreview, setShowPreview] = useState(false);
+  const [tplId, setTplId] = useState("");
+  const undoStackRef = useRef<BlockProgram[]>([]);
+  const redoStackRef = useRef<BlockProgram[]>([]);
+  const [, setHistRev] = useState(0);
+
+  const ctx = useMemo(
+    () => extractBoardBlockContext(boardConfig, mcuProfile),
+    [boardConfig, mcuProfile],
+  );
+
+  const generated = useMemo(() => generateBlockC(program, ctx), [program, ctx]);
+  const varNames = useMemo(() => collectVarNames(program), [program]);
+  const tokenizedPreview = useMemo(
+    () => (showPreview ? tokenizeCSource(generated.code) : []),
+    [showPreview, generated.code],
+  );
+
+  const detectedDevicesSummary = useMemo(() => {
+    const tags: string[] = [];
+    if (ctx.ledArrays.length > 0) tags.push(`LED(${ctx.ledArrays[0].port})`);
+    if (ctx.sevenSegs.length > 0) tags.push("数码管");
+    if (ctx.lcd1602s.length > 0) tags.push("LCD1602");
+    if (ctx.rgbLeds.length > 0) tags.push("RGB");
+    if (ctx.buzzers.length > 0) tags.push("蜂鸣器");
+    if (ctx.pushButtons.length > 0) tags.push(`按键×${ctx.pushButtons[0].buttons.length}`);
+    return tags;
+  }, [ctx]);
+
+  const commit = useCallback(
+    (next: BlockProgram) => {
+      if (next === program) return;
+      undoStackRef.current.push(program);
+      if (undoStackRef.current.length > MAX_HISTORY) {
+        undoStackRef.current.shift();
+      }
+      redoStackRef.current = [];
+      setHistRev((v) => v + 1);
+      onChange(next);
+    },
+    [program, onChange],
+  );
+
+  const handleUndo = () => {
+    const prev = undoStackRef.current.pop();
+    if (!prev) return;
+    redoStackRef.current.push(program);
+    setHistRev((v) => v + 1);
+    onChange(prev);
+  };
+
+  const handleRedo = () => {
+    const next = redoStackRef.current.pop();
+    if (!next) return;
+    undoStackRef.current.push(program);
+    setHistRev((v) => v + 1);
+    onChange(next);
+  };
+
+  const handleQuickAdd = (type: BlockNode["type"]) => {
+    const meta = BLOCK_META_MAP.get(type);
+    if (!meta) return;
+    const node = meta.defaultNode(ctx, createBlockId());
+    const targetList = program[insertTarget];
+    commit(insertBlockAt(program, { root: insertTarget }, targetList.length, node));
+  };
+
+  const handleDropPayload = useCallback(
+    (payload: DragPayload, targetSlot: BlockSlotPath, index: number) => {
+      if (payload.kind === "palette" && payload.blockType) {
+        const meta = BLOCK_META_MAP.get(payload.blockType);
+        if (!meta) return;
+        const node = meta.defaultNode(ctx, createBlockId());
+        commit(insertBlockAt(program, targetSlot, index, node));
+      } else if (payload.kind === "existing" && payload.blockId) {
+        commit(moveBlockTo(program, payload.blockId, targetSlot, index));
+      }
+    },
+    [ctx, program, commit],
+  );
+
+  const handleUpdateBlock = useCallback(
+    (blockId: string, updater: (node: BlockNode) => BlockNode) => {
+      commit(updateBlockById(program, blockId, updater));
+    },
+    [program, commit],
+  );
+
+  const handleRemoveBlock = useCallback(
+    (blockId: string) => {
+      const { program: next } = removeBlockById(program, blockId);
+      commit(next);
+    },
+    [program, commit],
+  );
+
+  const handleDuplicateBlock = useCallback(
+    (blockId: string) => {
+      commit(duplicateBlockById(program, blockId));
+    },
+    [program, commit],
+  );
+
+  const handleMoveStep = useCallback(
+    (slotPath: BlockSlotPath, index: number, delta: -1 | 1) => {
+      const list = (() => {
+        let cur = program[slotPath.root];
+        for (const step of slotPath.steps ?? []) {
+          const owner = cur.find((n) => n.id === step.blockId);
+          if (!owner) return null;
+          if (step.branch === "body" && (owner.type === "repeat" || owner.type === "while_cond")) {
+            cur = owner.body;
+          } else if (step.branch === "thenBody" && owner.type === "if_else") {
+            cur = owner.thenBody;
+          } else if (step.branch === "elseBody" && owner.type === "if_else") {
+            cur = owner.elseBody;
+          } else {
+            return null;
+          }
+        }
+        return cur;
+      })();
+      if (!list) return;
+      const item = list[index];
+      if (!item) return;
+      const targetIndex = delta < 0 ? Math.max(0, index - 1) : Math.min(list.length, index + 2);
+      commit(moveBlockTo(program, item.id, slotPath, targetIndex));
+    },
+    [program, commit],
+  );
+
+  const handleLoadTemplate = (id: string) => {
+    setTplId(id);
+    const tpl = BLOCK_TEMPLATES.find((t) => t.id === id);
+    if (!tpl) return;
+    commit(tpl.build(ctx));
+  };
+
+  const runBtnLabel = compiling
+    ? "编译中…"
+    : desktopMode
+      ? "编译并运行"
+      : ctx.arch === "mcs51"
+        ? "直接运行 (8051)"
+        : "导出 C 源码";
+
+  const activeCategoryItems = useMemo(
+    () => BLOCK_CATALOG.filter((b) => b.category === activeCategory),
+    [activeCategory],
+  );
+
+  const activeLineNo = useMemo(() => {
+    if (!activeBlockId) return null;
+    return generated.blockIdToLine.get(activeBlockId) ?? null;
+  }, [activeBlockId, generated.blockIdToLine]);
+
+  return (
+    <div className="blocks-shell">
+      <datalist id="pulse-block-vars">
+        {varNames.map((v) => (
+          <option key={v} value={v} />
+        ))}
+      </datalist>
+
+      <div className="blocks-toolbar">
+        <button
+          type="button"
+          className="btn btn-primary"
+          style={{ padding: "4px 10px", fontSize: 12 }}
+          disabled={compiling}
+          onClick={() => void onRunProgram(program, generated, ctx)}
+          title={
+            desktopMode
+              ? "生成 C 代码并调用本地编译器运行（缺失 sdcc 时自动回退内置 8051 编译器）"
+              : ctx.arch === "mcs51"
+                ? "使用内置零依赖 8051 编译器直译为 Intel HEX 并在 WASM 中直接运行"
+                : "当前架构为 32 位，Web 端将生成 C 代码至“源码”页"
+          }
+        >
+          {runBtnLabel}
+        </button>
+
+        <select
+          className="blocks-select"
+          value={tplId}
+          onChange={(e) => {
+            const val = (e.currentTarget as HTMLSelectElement).value;
+            if (val) handleLoadTemplate(val);
+          }}
+        >
+          <option value="">示例积木…</option>
+          {BLOCK_TEMPLATES.map((t) => (
+            <option key={t.id} value={t.id}>
+              {t.label}
+            </option>
+          ))}
+        </select>
+
+        <div className="blocks-toolbar-spacer" />
+
+        <button
+          type="button"
+          className="blocks-mini-btn"
+          disabled={undoStackRef.current.length === 0}
+          onClick={handleUndo}
+          title="撤销"
+        >
+          撤销
+        </button>
+        <button
+          type="button"
+          className="blocks-mini-btn"
+          disabled={redoStackRef.current.length === 0}
+          onClick={handleRedo}
+          title="重做"
+        >
+          重做
+        </button>
+        <button
+          type="button"
+          className={`blocks-mini-btn${showPreview ? " active" : ""}`}
+          onClick={() => setShowPreview((v) => !v)}
+          title="显示/隐藏实时生成的 C 源码预览"
+        >
+          C 预览
+        </button>
+        <button
+          type="button"
+          className={`blocks-mini-btn${wideMode ? " active" : ""}`}
+          onClick={onToggleWideMode}
+          title="切换宽屏积木编辑视图"
+        >
+          {wideMode ? "还原宽度" : "宽屏"}
+        </button>
+        <button
+          type="button"
+          className="blocks-mini-btn danger"
+          onClick={() => commit(createEmptyProgram(program.name))}
+          title="清空全部积木"
+        >
+          清空
+        </button>
+      </div>
+
+      <div className="blocks-meta-bar">
+        <span className="blocks-chip">
+          {ctx.arch === "mcs51"
+            ? `8051 · ${desktopMode ? "SDCC/内置直译" : "内置离线直译"}`
+            : ctx.arch === "arm-cm"
+              ? `STM32${ctx.stm32Family} · ARM GCC`
+              : "ESP32-C3 · RV32 GCC"}
+        </span>
+        {detectedDevicesSummary.length > 0 && (
+          <span className="blocks-chip subtle" title="当前板卡自动识别的可用外设">
+            板载: {detectedDevicesSummary.join(" · ")}
+          </span>
+        )}
+        {running && <span className="blocks-chip running">运行中</span>}
+        {!running && activeBlockId && (
+          <span className="blocks-chip stepping">单步高亮: #{activeBlockId.slice(0, 8)}</span>
+        )}
+      </div>
+
+      {generated.warnings.length > 0 && (
+        <div className="blocks-warning-bar">
+          {generated.warnings.slice(0, 2).join("；")}
+        </div>
+      )}
+
+      <div className={`blocks-body${showPreview ? " with-preview" : ""}`}>
+        {/* 左侧积木分类工具箱 */}
+        <aside className="blocks-palette">
+          <div className="blocks-cat-tabs">
+            {BLOCK_CATEGORY_META.map((cat) => (
+              <button
+                key={cat.id}
+                type="button"
+                className={`blocks-cat-btn${activeCategory === cat.id ? " active" : ""}`}
+                onClick={() => setActiveCategory(cat.id)}
+              >
+                <span className="blocks-cat-dot" style={{ background: cat.color }} />
+                <span>{cat.label}</span>
+              </button>
+            ))}
+          </div>
+
+          <div className="blocks-palette-list">
+            <div className="blocks-target-switch">
+              <span>快添到:</span>
+              <button
+                type="button"
+                className={insertTarget === "setup" ? "active" : ""}
+                onClick={() => setInsertTarget("setup")}
+              >
+                初始化
+              </button>
+              <button
+                type="button"
+                className={insertTarget === "loop" ? "active" : ""}
+                onClick={() => setInsertTarget("loop")}
+              >
+                主循环
+              </button>
+            </div>
+            {activeCategoryItems.map((meta) => (
+              <div
+                key={meta.type}
+                className="blocks-palette-item"
+                style={{ borderLeftColor: meta.color }}
+                draggable
+                onDragStart={(e) => {
+                  const payload: DragPayload = { kind: "palette", blockType: meta.type };
+                  e.dataTransfer?.setData(BLOCK_DRAG_MIME, JSON.stringify(payload));
+                  if (e.dataTransfer) e.dataTransfer.effectAllowed = "copy";
+                }}
+                onClick={() => handleQuickAdd(meta.type)}
+                title="点击快捷添加到当前槽位，或拖拽到画布指定位置"
+              >
+                <span>{meta.label}</span>
+                {meta.isContainer && <span className="blocks-container-hint">容器</span>}
+              </div>
+            ))}
+          </div>
+        </aside>
+
+        {/* 中间结构化积木画布 */}
+        <section className="blocks-canvas">
+          <div
+            className={`block-hat${insertTarget === "setup" ? " selected" : ""}`}
+            onClick={() => setInsertTarget("setup")}
+          >
+            <div className="block-hat-header setup">
+              <span>当程序启动时 (setup)</span>
+              <span className="block-hat-count">{program.setup.length}</span>
+            </div>
+            <BlockList
+              nodes={program.setup}
+              slotPath={{ root: "setup" }}
+              ctx={ctx}
+              varNames={varNames}
+              activeBlockId={activeBlockId}
+              onUpdate={handleUpdateBlock}
+              onRemove={handleRemoveBlock}
+              onDuplicate={handleDuplicateBlock}
+              onMoveStep={handleMoveStep}
+              onDropPayload={handleDropPayload}
+              emptyHint="拖入初始化积木（如串口初始化、变量初值）"
+            />
+          </div>
+
+          <div
+            className={`block-hat${insertTarget === "loop" ? " selected" : ""}`}
+            onClick={() => setInsertTarget("loop")}
+          >
+            <div className="block-hat-header loop">
+              <span>重复执行 (loop)</span>
+              <span className="block-hat-count">{program.loop.length}</span>
+            </div>
+            <BlockList
+              nodes={program.loop}
+              slotPath={{ root: "loop" }}
+              ctx={ctx}
+              varNames={varNames}
+              activeBlockId={activeBlockId}
+              onUpdate={handleUpdateBlock}
+              onRemove={handleRemoveBlock}
+              onDuplicate={handleDuplicateBlock}
+              onMoveStep={handleMoveStep}
+              onDropPayload={handleDropPayload}
+              emptyHint="拖入主循环积木（如点亮 LED、延时、串口打印）"
+            />
+          </div>
+        </section>
+
+        {/* 右侧只读 C 代码实时预览 */}
+        {showPreview && (
+          <div className="blocks-preview-pane">
+            <div className="blocks-preview-header">
+              <span>{generated.fileName}</span>
+              <button
+                type="button"
+                className="blocks-mini-btn"
+                onClick={() => onOpenAsCSource(generated)}
+                title="将生成的代码复制到“源码”编辑器继续手工修改"
+              >
+                转为 C 编辑
+              </button>
+            </div>
+            <pre className="blocks-preview-code">
+              {tokenizedPreview.map((tokens, idx) => {
+                const ln = idx + 1;
+                const isCur = activeLineNo === ln;
+                return (
+                  <div key={ln} className={`blocks-preview-line${isCur ? " active" : ""}`}>
+                    <span className="blocks-preview-ln">{ln}</span>
+                    <span>
+                      {tokens.map((tok, ti) => (
+                        <span key={ti} style={{ color: TOKEN_COLORS[tok.kind] }}>
+                          {tok.text}
+                        </span>
+                      ))}
+                    </span>
+                  </div>
+                );
+              })}
+            </pre>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

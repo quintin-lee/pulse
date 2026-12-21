@@ -1,0 +1,238 @@
+import type { BoardBlockContext } from "../../blocks/boardContext";
+import { BINARY_OPS, type BinaryOp, type ExprNode } from "../../blocks/types";
+
+interface Props {
+  value: ExprNode;
+  ctx: BoardBlockContext;
+  varNames: string[];
+  onChange: (next: ExprNode) => void;
+  compact?: boolean;
+}
+
+type ExprKind = ExprNode["kind"];
+
+function defaultExprForKind(kind: ExprKind, ctx: BoardBlockContext, varNames: string[]): ExprNode {
+  switch (kind) {
+    case "number":
+      return { kind: "number", value: 1 };
+    case "var":
+      return { kind: "var", name: varNames[0] ?? "count" };
+    case "pin_read":
+      return { kind: "pin_read", pin: ctx.defaultPin };
+    case "port_read":
+      return { kind: "port_read", port: ctx.defaultPort };
+    case "button_pressed":
+      return {
+        kind: "button_pressed",
+        deviceId: ctx.pushButtons[0]?.id ?? "buttons",
+        index: 0,
+      };
+    case "unary":
+      return { kind: "unary", op: "!", operand: { kind: "var", name: varNames[0] ?? "count" } };
+    case "binary":
+      return {
+        kind: "binary",
+        op: "==",
+        left: { kind: "var", name: varNames[0] ?? "count" },
+        right: { kind: "number", value: 0 },
+      };
+  }
+}
+
+export default function ExprEditor({ value, ctx, varNames, onChange, compact = false }: Props) {
+  const switchKind = (nextKind: ExprKind) => {
+    if (nextKind === value.kind) return;
+    onChange(defaultExprForKind(nextKind, ctx, varNames));
+  };
+
+  return (
+    <span className={`block-expr${compact ? " compact" : ""}`}>
+      <select
+        className="block-pill-select"
+        value={value.kind}
+        title="表达式类型"
+        onChange={(e) => switchKind((e.currentTarget as HTMLSelectElement).value as ExprKind)}
+      >
+        <option value="number">数</option>
+        <option value="var">变量</option>
+        <option value="pin_read">读脚</option>
+        <option value="port_read">读口</option>
+        <option value="button_pressed">按键</option>
+        <option value="binary">运算</option>
+        <option value="unary">单目</option>
+      </select>
+
+      {value.kind === "number" && (
+        <>
+          <input
+            type="text"
+            className="block-pill-input num"
+            value={value.hex ? `0x${(value.value & 0xff).toString(16).toUpperCase()}` : String(value.value)}
+            onChange={(e) => {
+              const raw = (e.currentTarget as HTMLInputElement).value.trim();
+              const isHex = raw.toLowerCase().startsWith("0x");
+              const parsed = isHex ? parseInt(raw, 16) : parseInt(raw, 10);
+              onChange({
+                kind: "number",
+                value: Number.isFinite(parsed) ? parsed : 0,
+                hex: isHex,
+              });
+            }}
+          />
+        </>
+      )}
+
+      {value.kind === "var" && (
+        <input
+          type="text"
+          className="block-pill-input var"
+          list="pulse-block-vars"
+          value={value.name}
+          placeholder="变量名"
+          onChange={(e) =>
+            onChange({ kind: "var", name: (e.currentTarget as HTMLInputElement).value })
+          }
+        />
+      )}
+
+      {value.kind === "pin_read" && (
+        <select
+          className="block-pill-select"
+          value={value.pin}
+          onChange={(e) =>
+            onChange({ kind: "pin_read", pin: (e.currentTarget as HTMLSelectElement).value })
+          }
+        >
+          {ctx.pins.map((p) => (
+            <option key={p} value={p}>
+              {p}
+            </option>
+          ))}
+        </select>
+      )}
+
+      {value.kind === "port_read" && (
+        <select
+          className="block-pill-select"
+          value={value.port}
+          onChange={(e) =>
+            onChange({ kind: "port_read", port: (e.currentTarget as HTMLSelectElement).value })
+          }
+        >
+          {ctx.ports.map((p) => (
+            <option key={p} value={p}>
+              {p}
+            </option>
+          ))}
+        </select>
+      )}
+
+      {value.kind === "button_pressed" && (
+        <>
+          <select
+            className="block-pill-select"
+            value={value.deviceId}
+            onChange={(e) =>
+              onChange({
+                ...value,
+                deviceId: (e.currentTarget as HTMLSelectElement).value,
+                index: 0,
+              })
+            }
+          >
+            {ctx.pushButtons.length > 0 ? (
+              ctx.pushButtons.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.id}
+                </option>
+              ))
+            ) : (
+              <option value={value.deviceId}>{value.deviceId}</option>
+            )}
+          </select>
+          <select
+            className="block-pill-select"
+            value={String(value.index)}
+            onChange={(e) =>
+              onChange({ ...value, index: Number((e.currentTarget as HTMLSelectElement).value) })
+            }
+          >
+            {(
+              ctx.pushButtons.find((d) => d.id === value.deviceId)?.labels ?? [
+                "K1",
+                "K2",
+                "K3",
+                "K4",
+              ]
+            ).map((lbl, idx) => (
+              <option key={`${lbl}-${idx}`} value={String(idx)}>
+                {lbl}
+              </option>
+            ))}
+          </select>
+          <span className="block-kw">按下</span>
+        </>
+      )}
+
+      {value.kind === "unary" && (
+        <>
+          <select
+            className="block-pill-select"
+            value={value.op}
+            onChange={(e) =>
+              onChange({
+                ...value,
+                op: (e.currentTarget as HTMLSelectElement).value as "~" | "!",
+              })
+            }
+          >
+            <option value="!">!</option>
+            <option value="~">~</option>
+          </select>
+          <ExprEditor
+            value={value.operand}
+            ctx={ctx}
+            varNames={varNames}
+            compact
+            onChange={(operand) => onChange({ ...value, operand })}
+          />
+        </>
+      )}
+
+      {value.kind === "binary" && (
+        <>
+          <ExprEditor
+            value={value.left}
+            ctx={ctx}
+            varNames={varNames}
+            compact
+            onChange={(left) => onChange({ ...value, left })}
+          />
+          <select
+            className="block-pill-select op"
+            value={value.op}
+            onChange={(e) =>
+              onChange({
+                ...value,
+                op: (e.currentTarget as HTMLSelectElement).value as BinaryOp,
+              })
+            }
+          >
+            {BINARY_OPS.map((op) => (
+              <option key={op} value={op}>
+                {op}
+              </option>
+            ))}
+          </select>
+          <ExprEditor
+            value={value.right}
+            ctx={ctx}
+            varNames={varNames}
+            compact
+            onChange={(right) => onChange({ ...value, right })}
+          />
+        </>
+      )}
+    </span>
+  );
+}

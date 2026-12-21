@@ -8,7 +8,7 @@ export const STORAGE_KEYS = {
 } as const;
 
 /** 分栏按窗口比例自适应；像素级下限由 CSS min/max 兜底 */
-export const RIGHT_RATIO = { def: 0.32, min: 0.2, max: 0.6 } as const;
+export const RIGHT_RATIO = { def: 0.32, min: 0.2, max: 0.72 } as const;
 export const BOTTOM_RATIO = { def: 0.3, min: 0.12, max: 0.7 } as const;
 /** 底部抽屉收起后的高度（标签栏 34px + 顶边框 1px） */
 export const DRAWER_COLLAPSED_H = 35;

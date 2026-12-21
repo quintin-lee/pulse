@@ -1,0 +1,834 @@
+import { useEffect, useRef, useState } from "preact/hooks";
+import type { BoardBlockContext } from "../../blocks/boardContext";
+import type { BlockSlotPath } from "../../blocks/treeOps";
+import { BLOCK_META_MAP, type BlockNode } from "../../blocks/types";
+import ExprEditor from "./ExprEditor";
+
+export interface DragPayload {
+  kind: "palette" | "existing";
+  blockType?: BlockNode["type"];
+  blockId?: string;
+}
+
+export const BLOCK_DRAG_MIME = "application/x-pulse-block";
+
+interface BlockListProps {
+  nodes: BlockNode[];
+  slotPath: BlockSlotPath;
+  ctx: BoardBlockContext;
+  varNames: string[];
+  activeBlockId: string | null;
+  onUpdate: (blockId: string, updater: (node: BlockNode) => BlockNode) => void;
+  onRemove: (blockId: string) => void;
+  onDuplicate: (blockId: string) => void;
+  onMoveStep: (slotPath: BlockSlotPath, index: number, delta: -1 | 1) => void;
+  onDropPayload: (payload: DragPayload, targetSlot: BlockSlotPath, index: number) => void;
+  emptyHint?: string;
+}
+
+function DropZone({
+  slotPath,
+  index,
+  onDropPayload,
+  large = false,
+  label,
+}: {
+  slotPath: BlockSlotPath;
+  index: number;
+  onDropPayload: (payload: DragPayload, targetSlot: BlockSlotPath, index: number) => void;
+  large?: boolean;
+  label?: string;
+}) {
+  const [over, setOver] = useState(false);
+
+  return (
+    <div
+      className={`block-dropzone${large ? " large" : ""}${over ? " over" : ""}`}
+      onDragOver={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        setOver(true);
+      }}
+      onDragLeave={() => setOver(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        setOver(false);
+        const raw = e.dataTransfer?.getData(BLOCK_DRAG_MIME);
+        if (!raw) return;
+        try {
+          const payload = JSON.parse(raw) as DragPayload;
+          onDropPayload(payload, slotPath, index);
+        } catch {
+          // 忽略非积木拖拽数据
+        }
+      }}
+    >
+      {large && label ? <span>{label}</span> : null}
+    </div>
+  );
+}
+
+function BlockCard({
+  node,
+  index,
+  total,
+  slotPath,
+  ctx,
+  varNames,
+  activeBlockId,
+  onUpdate,
+  onRemove,
+  onDuplicate,
+  onMoveStep,
+  onDropPayload,
+}: {
+  node: BlockNode;
+  index: number;
+  total: number;
+  slotPath: BlockSlotPath;
+  ctx: BoardBlockContext;
+  varNames: string[];
+  activeBlockId: string | null;
+  onUpdate: (blockId: string, updater: (node: BlockNode) => BlockNode) => void;
+  onRemove: (blockId: string) => void;
+  onDuplicate: (blockId: string) => void;
+  onMoveStep: (slotPath: BlockSlotPath, index: number, delta: -1 | 1) => void;
+  onDropPayload: (payload: DragPayload, targetSlot: BlockSlotPath, index: number) => void;
+}) {
+  const cardRef = useRef<HTMLDivElement>(null);
+  const meta = BLOCK_META_MAP.get(node.type);
+  const color = meta?.color ?? "#64748b";
+  const isActive = activeBlockId === node.id;
+
+  useEffect(() => {
+    if (isActive && cardRef.current) {
+      cardRef.current.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }
+  }, [isActive]);
+
+  const set = (updater: (n: BlockNode) => BlockNode) => onUpdate(node.id, updater);
+
+  const childSteps = (branch: "body" | "thenBody" | "elseBody"): BlockSlotPath => ({
+    root: slotPath.root,
+    steps: [...(slotPath.steps ?? []), { blockId: node.id, branch }],
+  });
+
+  return (
+    <div
+      ref={cardRef}
+      data-block-id={node.id}
+      className={`block-card${isActive ? " is-active" : ""}`}
+      style={{ borderLeftColor: color }}
+      draggable
+      onDragStart={(e) => {
+        e.stopPropagation();
+        const payload: DragPayload = { kind: "existing", blockId: node.id };
+        e.dataTransfer?.setData(BLOCK_DRAG_MIME, JSON.stringify(payload));
+        if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+      }}
+    >
+      <div className="block-row">
+        <span className="block-tag" style={{ background: color }} />
+        <div className="block-fields">
+          {node.type === "delay_ms" && (
+            <>
+              <span className="block-kw">延时</span>
+              <input
+                type="number"
+                className="block-pill-input num"
+                min={1}
+                max={60000}
+                value={node.ms}
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "delay_ms"
+                      ? { ...n, ms: Math.max(1, Number((e.currentTarget as HTMLInputElement).value) || 1) }
+                      : n,
+                  )
+                }
+              />
+              <span className="block-kw">ms</span>
+            </>
+          )}
+
+          {node.type === "repeat" && (
+            <>
+              <span className="block-kw">重复</span>
+              <input
+                type="number"
+                className="block-pill-input num"
+                min={1}
+                max={255}
+                value={node.times}
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "repeat"
+                      ? {
+                          ...n,
+                          times: Math.max(1, Math.min(255, Number((e.currentTarget as HTMLInputElement).value) || 1)),
+                        }
+                      : n,
+                  )
+                }
+              />
+              <span className="block-kw">次</span>
+            </>
+          )}
+
+          {node.type === "while_cond" && (
+            <>
+              <span className="block-kw">当</span>
+              <ExprEditor
+                value={node.cond}
+                ctx={ctx}
+                varNames={varNames}
+                onChange={(cond) => set((n) => (n.type === "while_cond" ? { ...n, cond } : n))}
+              />
+              <span className="block-kw">成立时循环</span>
+            </>
+          )}
+
+          {node.type === "if_else" && (
+            <>
+              <span className="block-kw">如果</span>
+              <ExprEditor
+                value={node.cond}
+                ctx={ctx}
+                varNames={varNames}
+                onChange={(cond) => set((n) => (n.type === "if_else" ? { ...n, cond } : n))}
+              />
+              <span className="block-kw">那么</span>
+            </>
+          )}
+
+          {node.type === "comment" && (
+            <>
+              <span className="block-kw">//</span>
+              <input
+                type="text"
+                className="block-pill-input text"
+                value={node.text}
+                placeholder="注释内容"
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "comment"
+                      ? { ...n, text: (e.currentTarget as HTMLInputElement).value }
+                      : n,
+                  )
+                }
+              />
+            </>
+          )}
+
+          {node.type === "var_set" && (
+            <>
+              <span className="block-kw">变量</span>
+              <input
+                type="text"
+                className="block-pill-input var"
+                list="pulse-block-vars"
+                value={node.name}
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "var_set"
+                      ? { ...n, name: (e.currentTarget as HTMLInputElement).value }
+                      : n,
+                  )
+                }
+              />
+              <span className="block-kw">=</span>
+              <ExprEditor
+                value={node.value}
+                ctx={ctx}
+                varNames={varNames}
+                onChange={(value) => set((n) => (n.type === "var_set" ? { ...n, value } : n))}
+              />
+            </>
+          )}
+
+          {node.type === "var_change" && (
+            <>
+              <span className="block-kw">变量</span>
+              <input
+                type="text"
+                className="block-pill-input var"
+                list="pulse-block-vars"
+                value={node.name}
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "var_change"
+                      ? { ...n, name: (e.currentTarget as HTMLInputElement).value }
+                      : n,
+                  )
+                }
+              />
+              <span className="block-kw">增加</span>
+              <input
+                type="number"
+                className="block-pill-input num"
+                value={node.delta}
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "var_change"
+                      ? { ...n, delta: Number((e.currentTarget as HTMLInputElement).value) || 0 }
+                      : n,
+                  )
+                }
+              />
+            </>
+          )}
+
+          {node.type === "pin_write" && (
+            <>
+              <span className="block-kw">引脚</span>
+              <select
+                className="block-pill-select"
+                value={node.pin}
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "pin_write"
+                      ? { ...n, pin: (e.currentTarget as HTMLSelectElement).value }
+                      : n,
+                  )
+                }
+              >
+                {ctx.pins.map((p) => (
+                  <option key={p} value={p}>
+                    {p}
+                  </option>
+                ))}
+              </select>
+              <span className="block-kw">设为</span>
+              <select
+                className="block-pill-select"
+                value={String(node.level)}
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "pin_write"
+                      ? { ...n, level: Number((e.currentTarget as HTMLSelectElement).value) ? 1 : 0 }
+                      : n,
+                  )
+                }
+              >
+                <option value="0">低 (0)</option>
+                <option value="1">高 (1)</option>
+              </select>
+            </>
+          )}
+
+          {node.type === "pin_toggle" && (
+            <>
+              <span className="block-kw">翻转引脚</span>
+              <select
+                className="block-pill-select"
+                value={node.pin}
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "pin_toggle"
+                      ? { ...n, pin: (e.currentTarget as HTMLSelectElement).value }
+                      : n,
+                  )
+                }
+              >
+                {ctx.pins.map((p) => (
+                  <option key={p} value={p}>
+                    {p}
+                  </option>
+                ))}
+              </select>
+            </>
+          )}
+
+          {node.type === "port_write" && (
+            <>
+              <span className="block-kw">端口</span>
+              <select
+                className="block-pill-select"
+                value={node.port}
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "port_write"
+                      ? { ...n, port: (e.currentTarget as HTMLSelectElement).value }
+                      : n,
+                  )
+                }
+              >
+                {ctx.ports.map((p) => (
+                  <option key={p} value={p}>
+                    {p}
+                  </option>
+                ))}
+              </select>
+              <span className="block-kw">写入</span>
+              <ExprEditor
+                value={node.value}
+                ctx={ctx}
+                varNames={varNames}
+                onChange={(value) => set((n) => (n.type === "port_write" ? { ...n, value } : n))}
+              />
+            </>
+          )}
+
+          {node.type === "led_array_write" && (
+            <>
+              <span className="block-kw">LED 阵列</span>
+              <select
+                className="block-pill-select"
+                value={node.deviceId}
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "led_array_write"
+                      ? { ...n, deviceId: (e.currentTarget as HTMLSelectElement).value }
+                      : n,
+                  )
+                }
+              >
+                {ctx.ledArrays.length > 0 ? (
+                  ctx.ledArrays.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.id} ({d.port})
+                    </option>
+                  ))
+                ) : (
+                  <option value={node.deviceId}>{node.deviceId} (默认)</option>
+                )}
+              </select>
+              <span className="block-kw">掩码</span>
+              <ExprEditor
+                value={node.mask}
+                ctx={ctx}
+                varNames={varNames}
+                onChange={(mask) => set((n) => (n.type === "led_array_write" ? { ...n, mask } : n))}
+              />
+            </>
+          )}
+
+          {node.type === "led_array_bit" && (
+            <>
+              <span className="block-kw">LED 阵列</span>
+              <select
+                className="block-pill-select"
+                value={node.deviceId}
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "led_array_bit"
+                      ? { ...n, deviceId: (e.currentTarget as HTMLSelectElement).value }
+                      : n,
+                  )
+                }
+              >
+                {ctx.ledArrays.length > 0 ? (
+                  ctx.ledArrays.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.id} ({d.port})
+                    </option>
+                  ))
+                ) : (
+                  <option value={node.deviceId}>{node.deviceId}</option>
+                )}
+              </select>
+              <span className="block-kw">第</span>
+              <select
+                className="block-pill-select"
+                value={String(node.index)}
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "led_array_bit"
+                      ? { ...n, index: Number((e.currentTarget as HTMLSelectElement).value) }
+                      : n,
+                  )
+                }
+              >
+                {[0, 1, 2, 3, 4, 5, 6, 7].map((i) => (
+                  <option key={i} value={String(i)}>
+                    {i}
+                  </option>
+                ))}
+              </select>
+              <span className="block-kw">灯</span>
+              <select
+                className="block-pill-select"
+                value={node.on ? "1" : "0"}
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "led_array_bit"
+                      ? { ...n, on: (e.currentTarget as HTMLSelectElement).value === "1" }
+                      : n,
+                  )
+                }
+              >
+                <option value="1">亮</option>
+                <option value="0">灭</option>
+              </select>
+            </>
+          )}
+
+          {node.type === "seven_seg_show" && (
+            <>
+              <span className="block-kw">数码管</span>
+              <span className="block-badge">{node.deviceId}</span>
+              <span className="block-kw">显示</span>
+              <ExprEditor
+                value={node.value}
+                ctx={ctx}
+                varNames={varNames}
+                onChange={(value) => set((n) => (n.type === "seven_seg_show" ? { ...n, value } : n))}
+              />
+            </>
+          )}
+
+          {node.type === "lcd1602_clear" && (
+            <>
+              <span className="block-kw">LCD1602 清屏</span>
+              <span className="block-badge">{node.deviceId}</span>
+            </>
+          )}
+
+          {node.type === "lcd1602_print" && (
+            <>
+              <span className="block-kw">LCD</span>
+              <select
+                className="block-pill-select"
+                value={String(node.row)}
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "lcd1602_print"
+                      ? { ...n, row: (e.currentTarget as HTMLSelectElement).value === "1" ? 1 : 0 }
+                      : n,
+                  )
+                }
+              >
+                <option value="0">第1行</option>
+                <option value="1">第2行</option>
+              </select>
+              <input
+                type="number"
+                className="block-pill-input num"
+                min={0}
+                max={15}
+                value={node.col}
+                title="列号 (0-15)"
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "lcd1602_print"
+                      ? {
+                          ...n,
+                          col: Math.max(0, Math.min(15, Number((e.currentTarget as HTMLInputElement).value) || 0)),
+                        }
+                      : n,
+                  )
+                }
+              />
+              <input
+                type="text"
+                className="block-pill-input text"
+                value={node.text}
+                placeholder="显示文本"
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "lcd1602_print"
+                      ? { ...n, text: (e.currentTarget as HTMLInputElement).value }
+                      : n,
+                  )
+                }
+              />
+            </>
+          )}
+
+          {node.type === "rgb_led_set" && (
+            <>
+              <span className="block-kw">RGB</span>
+              {(["r", "g", "b"] as const).map((ch) => (
+                <button
+                  key={ch}
+                  type="button"
+                  className={`block-toggle-chip${node[ch] ? ` on-${ch}` : ""}`}
+                  onClick={() =>
+                    set((n) => (n.type === "rgb_led_set" ? { ...n, [ch]: !n[ch] } : n))
+                  }
+                >
+                  {ch.toUpperCase()}
+                </button>
+              ))}
+            </>
+          )}
+
+          {node.type === "buzzer_beep" && (
+            <>
+              <span className="block-kw">蜂鸣器</span>
+              <input
+                type="number"
+                className="block-pill-input num"
+                min={100}
+                max={8000}
+                value={node.freqHz}
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "buzzer_beep"
+                      ? { ...n, freqHz: Number((e.currentTarget as HTMLInputElement).value) || 1000 }
+                      : n,
+                  )
+                }
+              />
+              <span className="block-kw">Hz</span>
+              <input
+                type="number"
+                className="block-pill-input num"
+                min={10}
+                max={5000}
+                value={node.durationMs}
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "buzzer_beep"
+                      ? { ...n, durationMs: Number((e.currentTarget as HTMLInputElement).value) || 100 }
+                      : n,
+                  )
+                }
+              />
+              <span className="block-kw">ms</span>
+            </>
+          )}
+
+          {node.type === "uart_init" && (
+            <>
+              <span className="block-kw">串口初始化</span>
+              <select
+                className="block-pill-select"
+                value={String(node.baud)}
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "uart_init"
+                      ? {
+                          ...n,
+                          baud: (e.currentTarget as HTMLSelectElement).value === "115200" ? 115200 : 9600,
+                        }
+                      : n,
+                  )
+                }
+              >
+                <option value="9600">9600</option>
+                <option value="115200">115200</option>
+              </select>
+              <span className="block-kw">bps</span>
+            </>
+          )}
+
+          {node.type === "uart_print" && (
+            <>
+              <span className="block-kw">串口打印</span>
+              <input
+                type="text"
+                className="block-pill-input text"
+                value={node.text}
+                placeholder="发送字符串"
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "uart_print"
+                      ? { ...n, text: (e.currentTarget as HTMLInputElement).value }
+                      : n,
+                  )
+                }
+              />
+              <label className="block-check">
+                <input
+                  type="checkbox"
+                  checked={node.newline}
+                  onChange={(e) =>
+                    set((n) =>
+                      n.type === "uart_print"
+                        ? { ...n, newline: (e.currentTarget as HTMLInputElement).checked }
+                        : n,
+                    )
+                  }
+                />
+                换行
+              </label>
+            </>
+          )}
+
+          {node.type === "uart_print_expr" && (
+            <>
+              <span className="block-kw">串口输出</span>
+              <input
+                type="text"
+                className="block-pill-input label"
+                value={node.label}
+                placeholder="前缀"
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "uart_print_expr"
+                      ? { ...n, label: (e.currentTarget as HTMLInputElement).value }
+                      : n,
+                  )
+                }
+              />
+              <ExprEditor
+                value={node.value}
+                ctx={ctx}
+                varNames={varNames}
+                onChange={(value) => set((n) => (n.type === "uart_print_expr" ? { ...n, value } : n))}
+              />
+              <label className="block-check">
+                <input
+                  type="checkbox"
+                  checked={node.newline}
+                  onChange={(e) =>
+                    set((n) =>
+                      n.type === "uart_print_expr"
+                        ? { ...n, newline: (e.currentTarget as HTMLInputElement).checked }
+                        : n,
+                    )
+                  }
+                />
+                换行
+              </label>
+            </>
+          )}
+        </div>
+
+        <div className="block-actions">
+          <button
+            type="button"
+            className="block-act-btn"
+            disabled={index === 0}
+            title="上移"
+            onClick={() => onMoveStep(slotPath, index, -1)}
+          >
+            ↑
+          </button>
+          <button
+            type="button"
+            className="block-act-btn"
+            disabled={index >= total - 1}
+            title="下移"
+            onClick={() => onMoveStep(slotPath, index, 1)}
+          >
+            ↓
+          </button>
+          <button
+            type="button"
+            className="block-act-btn"
+            title="复制积木"
+            onClick={() => onDuplicate(node.id)}
+          >
+            +
+          </button>
+          <button
+            type="button"
+            className="block-act-btn danger"
+            title="删除积木"
+            onClick={() => onRemove(node.id)}
+          >
+            ×
+          </button>
+        </div>
+      </div>
+
+      {(node.type === "repeat" || node.type === "while_cond") && (
+        <div className="block-children">
+          <BlockList
+            nodes={node.body}
+            slotPath={childSteps("body")}
+            ctx={ctx}
+            varNames={varNames}
+            activeBlockId={activeBlockId}
+            onUpdate={onUpdate}
+            onRemove={onRemove}
+            onDuplicate={onDuplicate}
+            onMoveStep={onMoveStep}
+            onDropPayload={onDropPayload}
+            emptyHint="拖入或移动循环体内的积木"
+          />
+        </div>
+      )}
+
+      {node.type === "if_else" && (
+        <>
+          <div className="block-children">
+            <BlockList
+              nodes={node.thenBody}
+              slotPath={childSteps("thenBody")}
+              ctx={ctx}
+              varNames={varNames}
+              activeBlockId={activeBlockId}
+              onUpdate={onUpdate}
+              onRemove={onRemove}
+              onDuplicate={onDuplicate}
+              onMoveStep={onMoveStep}
+              onDropPayload={onDropPayload}
+              emptyHint="条件成立时执行"
+            />
+          </div>
+          <div className="block-branch-divider">否则</div>
+          <div className="block-children">
+            <BlockList
+              nodes={node.elseBody}
+              slotPath={childSteps("elseBody")}
+              ctx={ctx}
+              varNames={varNames}
+              activeBlockId={activeBlockId}
+              onUpdate={onUpdate}
+              onRemove={onRemove}
+              onDuplicate={onDuplicate}
+              onMoveStep={onMoveStep}
+              onDropPayload={onDropPayload}
+              emptyHint="条件不成立时执行（可空）"
+            />
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+export default function BlockList({
+  nodes,
+  slotPath,
+  ctx,
+  varNames,
+  activeBlockId,
+  onUpdate,
+  onRemove,
+  onDuplicate,
+  onMoveStep,
+  onDropPayload,
+  emptyHint = "拖拽左侧积木到此处，或点击积木快捷添加",
+}: BlockListProps) {
+  return (
+    <div className="block-list">
+      {nodes.length === 0 ? (
+        <DropZone
+          slotPath={slotPath}
+          index={0}
+          onDropPayload={onDropPayload}
+          large
+          label={emptyHint}
+        />
+      ) : (
+        <>
+          <DropZone slotPath={slotPath} index={0} onDropPayload={onDropPayload} />
+          {nodes.map((node, idx) => (
+            <div key={node.id} className="block-item-wrap">
+              <BlockCard
+                node={node}
+                index={idx}
+                total={nodes.length}
+                slotPath={slotPath}
+                ctx={ctx}
+                varNames={varNames}
+                activeBlockId={activeBlockId}
+                onUpdate={onUpdate}
+                onRemove={onRemove}
+                onDuplicate={onDuplicate}
+                onMoveStep={onMoveStep}
+                onDropPayload={onDropPayload}
+              />
+              <DropZone slotPath={slotPath} index={idx + 1} onDropPayload={onDropPayload} />
+            </div>
+          ))}
+        </>
+      )}
+    </div>
+  );
+}

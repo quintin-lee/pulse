@@ -12,7 +12,7 @@ import {
   writeStored,
 } from "./storage";
 
-export type RightTab = "regs" | "pinout" | "source" | "uart" | "wifi" | "help";
+export type RightTab = "regs" | "pinout" | "blocks" | "source" | "uart" | "wifi" | "help";
 export type BottomTab = "disasm" | "logic" | "build";
 /** 板卡画布缩放模式：fit 自适应舞台，actual 固定 1:1 */
 export type ZoomMode = "fit" | "actual";
@@ -35,6 +35,8 @@ export function useWorkbenchLayout({
 }: UseWorkbenchLayoutParams) {
   const [rightTab, setRightTab] = useState<RightTab>("regs");
   const [unreadUart, setUnreadUart] = useState(0);
+  const prevRightRatioRef = useRef<number | null>(null);
+  const [blocksWideMode, setBlocksWideMode] = useState(false);
 
   const [rightRatio, setRightRatio] = useState(() =>
     readStoredNumber(STORAGE_KEYS.rightRatio, RIGHT_RATIO.def, RIGHT_RATIO.min, RIGHT_RATIO.max),
@@ -184,6 +186,25 @@ export function useWorkbenchLayout({
     });
   }, []);
 
+  const toggleBlocksWideMode = useCallback(() => {
+    setBlocksWideMode((cur) => {
+      const next = !cur;
+      if (next) {
+        prevRightRatioRef.current = rightRatio;
+        const wide = Math.min(RIGHT_RATIO.max, Math.max(0.58, rightRatio));
+        setRightRatio(wide);
+        writeStored(STORAGE_KEYS.rightRatio, wide.toFixed(4));
+      } else {
+        const restore = prevRightRatioRef.current ?? RIGHT_RATIO.def;
+        const clamped = Math.min(RIGHT_RATIO.max, Math.max(RIGHT_RATIO.min, restore));
+        setRightRatio(clamped);
+        writeStored(STORAGE_KEYS.rightRatio, clamped.toFixed(4));
+        prevRightRatioRef.current = null;
+      }
+      return next;
+    });
+  }, [rightRatio]);
+
   return {
     rightTab,
     setRightTab,
@@ -191,6 +212,8 @@ export function useWorkbenchLayout({
     unreadUart,
     handleUartTxBytes,
     rightRatio,
+    blocksWideMode,
+    toggleBlocksWideMode,
     bottomRatio,
     bottomCollapsed,
     bottomTab,

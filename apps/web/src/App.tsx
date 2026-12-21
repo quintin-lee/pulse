@@ -1,6 +1,9 @@
 import type { ComponentType } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { isTauriEnv, type SimulatorBackend } from "./backend/index";
+import { extractBoardBlockContext, type BoardBlockContext } from "./blocks/boardContext";
+import { BLOCK_TEMPLATES } from "./blocks/templates";
+import type { BlockProgram, GeneratedCResult } from "./blocks/types";
 import type { LoadedBoard } from "./board/loader";
 import { parseProjectBundle, serializeProjectBundle } from "./board/projectBundle";
 import Board3DCanvas from "./components/Board3DCanvas";
@@ -35,6 +38,12 @@ export default function App() {
   const [running, setRunning] = useState(false);
   /** 每次重建板卡渲染器自增，用于触发画布缩放重算 */
   const [boardRev, setBoardRev] = useState(0);
+  const [blockProgram, setBlockProgram] = useState<BlockProgram>(() =>
+    BLOCK_TEMPLATES[0].build(extractBoardBlockContext(null, null)),
+  );
+  const [lastBlockLineMap, setLastBlockLineMap] = useState<ReadonlyMap<number, string>>(
+    () => new Map(),
+  );
 
   useEffect(() => {
     if (!boardBuilderOpen || BoardBuilderComp) return;
@@ -175,6 +184,45 @@ export default function App() {
 
   const projectInputRef = useRef<HTMLInputElement>(null);
 
+  const activeBlockId = useMemo(() => {
+    if (running || !dbg.cdbLoaded || !lastSnapshot) return null;
+    const pc = lastSnapshot.pc;
+    let loc = dbg.addrToLoc.get(pc);
+    if (!loc) {
+      let bestAddr = -1;
+      for (const [addr, candidate] of dbg.addrToLoc.entries()) {
+        if (
+          candidate.file === "blocks_main.c" &&
+          addr <= pc &&
+          pc - addr <= 24 &&
+          addr > bestAddr
+        ) {
+          bestAddr = addr;
+          loc = candidate;
+        }
+      }
+    }
+    if (!loc) return null;
+    return lastBlockLineMap.get(loc.line) ?? null;
+  }, [running, dbg.cdbLoaded, dbg.addrToLoc, lastSnapshot, lastBlockLineMap]);
+
+  const handleRunBlocksProgram = async (
+    prog: BlockProgram,
+    generated: GeneratedCResult,
+    ctx: BoardBlockContext,
+  ) => {
+    setLastBlockLineMap(generated.lineToBlockId);
+    await fw.handleRunBlocksProgram(prog, generated, ctx);
+  };
+
+  const handleOpenBlocksAsCSource = (generated: GeneratedCResult) => {
+    dbg.setCFile(generated.fileName);
+    dbg.setCSource(generated.code);
+    dbg.setSourceFiles([{ name: generated.fileName, text: generated.code }]);
+    layout.selectRightTab("source");
+    pushToast("info", `已将积木生成的 ${generated.fileName} 载入“源码”编辑器`);
+  };
+
   const handleExportProject = () => {
     if (!activeBoardConfig || !mcuProfile) return;
     const raw = serializeProjectBundle({
@@ -184,6 +232,8 @@ export default function App() {
       sourceFile: dbg.cFile || "main.c",
       sourceCode: dbg.cSource || "",
       breakpoints: Array.from(dbg.breakpoints),
+      programmingMode: layout.rightTab === "blocks" ? "blocks" : "c",
+      blockProgram,
     });
     const blob = new Blob([raw], { type: "application/json;charset=utf-8" });
     const url = URL.createObjectURL(blob);
@@ -216,6 +266,12 @@ export default function App() {
         dbg.setCFile(bundle.sourceFile);
         dbg.setCSource(bundle.sourceCode);
         dbg.setSourceFiles([{ name: bundle.sourceFile, text: bundle.sourceCode }]);
+      }
+      if (bundle.blockProgram) {
+        setBlockProgram(bundle.blockProgram);
+      }
+      if (bundle.programmingMode === "blocks") {
+        layout.selectRightTab("blocks");
       }
       dbg.clearBreakpoints();
       for (const addr of bundle.breakpoints) {
@@ -468,6 +524,13 @@ export default function App() {
           diagnostics={dbg.diagnostics}
           compiling={dbg.compiling}
           bpResetRev={dbg.bpResetRev}
+          blockProgram={blockProgram}
+          activeBlockId={activeBlockId}
+          blocksWideMode={layout.blocksWideMode}
+          onToggleBlocksWideMode={layout.toggleBlocksWideMode}
+          onBlockProgramChange={setBlockProgram}
+          onRunBlocksProgram={handleRunBlocksProgram}
+          onOpenBlocksAsCSource={handleOpenBlocksAsCSource}
           onSelectRightTab={layout.selectRightTab}
           onManualSnapshotRefresh={handleManualSnapshotRefresh}
           onOpenMcuPicker={() => setMcuModalOpen(true)}

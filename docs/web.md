@@ -562,7 +562,8 @@ python3 ../../../examples/firmware/gen_multi_arch_examples.py
 - **架构感知调试视图**：`RegisterPanel`、`DisasmPanel`、`MemoryPanel` 根据 `McuProfile.arch` 自动切换 8051、ARM Cortex-M、RISC-V RV32 与 Xtensa 视图及 8 位 32-bit 十六进制地址。
 - **新增 32-bit 虚拟外设**：`oled-ssd1306`（128×64 I2C OLED，消费 `EventKind.I2cTx`）、`tft-lcd`（MIPI-DCS 彩色 TFT LCD：支持 `ST7789` / `ILI9341` / `ST7735` / `GC9A01` 圆形屏，30 FPS 脏矩形同步、2D 像素坐标与 RGB565 取色器、PNG 一键截图、**2D/3D 统一 `CST816S` 触摸坐标输入**与 3D 脏帧按需贴图）、`ws2812-strip`（RGB 灯带，消费 `PwmDuty` / `SpiXfer`）、`adc-pot`（0–3300 mV 交互式滑块，通过 `PinLevel::Analog` 注入模拟电压）与 `WifiNetworkPanel`（虚拟 AP/断网延迟/本机 `hostfwd` 管理）。
 - **逻辑分析仪 (`LogicAnalyzerDrawer`)**：支持多架构跨端口引脚观测、单次边沿触发（支持触发后自动暂停仿真）、双游标测频、**UART (8N1) / I2C / SPI (Mode 0)** 实时协议解码与帧过滤、**IEEE 1364 VCD** 文件导出。
-- **工程打包与板卡编辑器**：顶部工具栏支持一键导出/导入 **`.pulseproj`** 工程包（含 MCU、自定义板卡、源码与断点）；`BoardBuilderModal` 支持多架构引脚校验与冲突检测（含 `tft-lcd` 控制引脚）、TFT 控制器枚举下拉联动分辨率、选中外设 SVG 飞线预览、预设模板导入、图层与总线/网络（I2C/SPI/UART/Wi-Fi）可视化编辑、撤销/重做与自动布局。
+- **工程打包与板卡编辑器**：顶部工具栏支持一键导出/导入 **`.pulseproj`** 工程包（含 MCU、自定义板卡、源码、断点以及可选的 `programmingMode` / `blockProgram` 图形化积木程序）；`BoardBuilderModal` 支持多架构引脚校验与冲突检测（含 `tft-lcd` 控制引脚）、TFT 控制器枚举下拉联动分辨率、选中外设 SVG 飞线预览、预设模板导入、图层与总线/网络（I2C/SPI/UART/Wi-Fi）可视化编辑、撤销/重做与自动布局。
+- **图形化积木编程 (`blocks/` & `components/blocks/`)**：右侧工作台新增按需懒加载的「积木」标签页，零外部依赖实现拖拽与点击快添、C 形嵌套控制块、撤销/重做、宽屏编辑视图、实时 C 源码预览与“转为 C 编辑”。积木自动感知 `activeBoardConfig` 外设与引脚，内置 5 个示例模板（流水灯、按键控灯与蜂鸣、串口计数器、LCD1602 欢迎屏、RGB 三色循环）以及多架构 C 生成器（8051 / STM32 F0·F1·F4 / ESP32-C3）；Web 端 8051 内置零工具链直译 Intel HEX + `.cdb` 行映射编译器（`blocks/compiler8051.ts`），支持浏览器离线直跑及单步调试积木实时高亮。
 
 ## 11. 相关文档
 

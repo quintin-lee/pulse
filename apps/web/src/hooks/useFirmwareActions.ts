@@ -2,6 +2,9 @@ import type { RefObject } from "preact";
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import type { McuProfileInfo, SimulatorBackend } from "../backend/index";
+import type { BoardBlockContext } from "../blocks/boardContext";
+import { compileBlocksTo8051 } from "../blocks/compiler8051";
+import type { BlockProgram, GeneratedCResult } from "../blocks/types";
 import type { LoadedBoard } from "../board/loader";
 import { BOARD_PRESETS } from "../board/presets";
 import { validateBoardConfig, type BoardConfig } from "../board/schema";
@@ -631,12 +634,112 @@ export function useFirmwareActions({
     pushToast,
   ]);
 
+  /** 图形化积木编译/直译运行：桌面端走本地工具链（8051 缺 sdcc 时自动回退内置编译器），Web 8051 直接直译为 IHX+CDB */
+  const handleRunBlocksProgram = useCallback(
+    async (
+      program: BlockProgram,
+      generated: GeneratedCResult,
+      ctx: BoardBlockContext,
+    ): Promise<void> => {
+      const sim = simRef.current;
+      if (!sim) return;
+
+      const runBuiltin8051 = async (fallbackReason?: string) => {
+        const res = compileBlocksTo8051(
+          program,
+          ctx,
+          generated.blockIdToLine,
+          generated.fileName,
+        );
+        if (!res.ok) {
+          setCompileLog({ title: "内置 8051 积木编译失败", ok: false, text: res.error });
+          setStatus(`积木编译失败: ${res.error}`);
+          pushToast("error", `积木编译失败: ${res.error}`);
+          return;
+        }
+        try {
+          setRunning(false);
+          await sim.loadFirmware({ kind: "bytes", format: "ihx", data: res.hex });
+          resetRuntimeAfterFirmwareLoad();
+          if (sim.loadCdb) {
+            sim.loadCdb(res.cdb);
+          }
+          applyCdbText(res.cdb);
+          setDiagnostics([]);
+          setCFile(generated.fileName);
+          setCSource(generated.code);
+          setSourceFiles([{ name: generated.fileName, text: generated.code }]);
+          const logNotes = [...(fallbackReason ? [fallbackReason] : []), ...res.warnings];
+          setCompileLog(
+            logNotes.length > 0
+              ? {
+                  title: `内置 8051 编译完成 (${res.romBytes} B)`,
+                  ok: true,
+                  text: logNotes.join("\n"),
+                }
+              : null,
+          );
+          sim.play();
+          setRunning(true);
+          const msg = `积木已直译运行 (${res.romBytes} 字节 8051 机器码 · 含单步映射)`;
+          setStatus(msg);
+          pushToast("success", msg);
+        } catch (err) {
+          const msg = `积木固件加载失败: ${err instanceof Error ? err.message : String(err)}`;
+          setStatus(msg);
+          pushToast("error", msg);
+        }
+      };
+
+      if (desktopMode && sim.saveAndCompileC) {
+        const ok = await handleSaveAndCompileC(generated.fileName, generated.code, null);
+        if (ok) {
+          sim.play();
+          setRunning(true);
+        } else if (ctx.arch === "mcs51") {
+          await runBuiltin8051("未检测到 sdcc，已自动回退至内置 8051 编译器直译运行");
+        }
+        return;
+      }
+
+      if (ctx.arch === "mcs51") {
+        await runBuiltin8051();
+        return;
+      }
+
+      setCFile(generated.fileName);
+      setCSource(generated.code);
+      setSourceFiles([{ name: generated.fileName, text: generated.code }]);
+      setRightTab("source");
+      const msg = `已生成 ${ctx.arch === "arm-cm" ? "STM32" : "ESP32-C3"} C 代码至“源码”页（桌面端可直接调用本地 GCC 编译运行）`;
+      setStatus(msg);
+      pushToast("warning", msg);
+    },
+    [
+      simRef,
+      desktopMode,
+      handleSaveAndCompileC,
+      resetRuntimeAfterFirmwareLoad,
+      applyCdbText,
+      setRunning,
+      setDiagnostics,
+      setCFile,
+      setCSource,
+      setSourceFiles,
+      setCompileLog,
+      setRightTab,
+      setStatus,
+      pushToast,
+    ],
+  );
+
   return {
     exampleId,
     setExampleId,
     dragActive,
     fileInputRef,
     handleSaveAndCompileC,
+    handleRunBlocksProgram,
     handleOpenFirmwareClick,
     handleCompileCClick,
     handleDrop,
