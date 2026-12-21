@@ -414,4 +414,267 @@ export const STM32F4_GROUPS: readonly SvdPeripheralGroup[] = [
       },
     ],
   },
+  {
+    id: "tim1_f4",
+    name: "TIM1",
+    baseAddr: 0x4001_0000,
+    registers: [
+      {
+        name: "CR1",
+        addr: 0x4001_0000,
+        desc: "控制寄存器 1",
+        fields: [
+          { name: "CEN", lsb: 0, width: 1, desc: "计数器使能" },
+          { name: "DIR", lsb: 4, width: 1, desc: "计数方向" },
+        ],
+      },
+      {
+        name: "SR",
+        addr: 0x4001_0010,
+        desc: "状态寄存器",
+        fields: [
+          { name: "UIF", lsb: 0, width: 1, desc: "更新中断标志" },
+          { name: "CC1IF", lsb: 1, width: 1, desc: "通道 1 比较标志" },
+        ],
+      },
+      {
+        name: "BDTR",
+        addr: 0x4001_0044,
+        desc: "刹车和死区寄存器",
+        fields: [{ name: "MOE", lsb: 15, width: 1, desc: "主输出使能" }],
+      },
+    ],
+  },
+  {
+    id: "tim5_f4",
+    name: "TIM5",
+    baseAddr: 0x4000_0c00,
+    registers: [
+      {
+        name: "CR1",
+        addr: 0x4000_0c00,
+        desc: "控制寄存器 1",
+        fields: [{ name: "CEN", lsb: 0, width: 1, desc: "计数器使能" }],
+      },
+      {
+        name: "CNT",
+        addr: 0x4000_0c24,
+        desc: "32 位计数器",
+        fields: [{ name: "CNT", lsb: 0, width: 32, desc: "当前计数值" }],
+      },
+      {
+        name: "ARR",
+        addr: 0x4000_0c2c,
+        desc: "32 位重装载值",
+        fields: [{ name: "ARR", lsb: 0, width: 32, desc: "重装载周期" }],
+      },
+    ],
+  },
+  {
+    id: "usart6_f4",
+    name: "USART6",
+    baseAddr: 0x4001_1400,
+    registers: [
+      {
+        name: "SR",
+        addr: 0x4001_1400,
+        desc: "状态寄存器",
+        fields: [
+          { name: "RXNE", lsb: 5, width: 1, desc: "读数据非空" },
+          { name: "TC", lsb: 6, width: 1, desc: "发送完成" },
+          { name: "TXE", lsb: 7, width: 1, desc: "发送数据空" },
+        ],
+      },
+      {
+        name: "CR1",
+        addr: 0x4001_140c,
+        desc: "控制寄存器 1",
+        fields: [
+          { name: "RE", lsb: 2, width: 1, desc: "接收使能" },
+          { name: "TE", lsb: 3, width: 1, desc: "发送使能" },
+          { name: "UE", lsb: 13, width: 1, desc: "USART 使能" },
+        ],
+      },
+    ],
+  },
+  {
+    id: "spi3_f4",
+    name: "SPI3",
+    baseAddr: 0x4000_3c00,
+    registers: [
+      {
+        name: "CR1",
+        addr: 0x4000_3c00,
+        desc: "控制寄存器 1",
+        fields: [
+          { name: "MSTR", lsb: 2, width: 1, desc: "主模式" },
+          { name: "SPE", lsb: 6, width: 1, desc: "SPI 使能" },
+        ],
+      },
+      {
+        name: "SR",
+        addr: 0x4000_3c08,
+        desc: "状态寄存器",
+        fields: [
+          { name: "RXNE", lsb: 0, width: 1, desc: "接收非空" },
+          { name: "TXE", lsb: 1, width: 1, desc: "发送空" },
+        ],
+      },
+    ],
+  },
+  {
+    id: "dac_f4",
+    name: "DAC",
+    baseAddr: 0x4000_7400,
+    registers: [
+      {
+        name: "CR",
+        addr: 0x4000_7400,
+        desc: "DAC 控制寄存器",
+        fields: [
+          { name: "EN1", lsb: 0, width: 1, desc: "通道 1 使能" },
+          { name: "TEN1", lsb: 2, width: 1, desc: "通道 1 触发使能" },
+          { name: "EN2", lsb: 16, width: 1, desc: "通道 2 使能" },
+          { name: "TEN2", lsb: 18, width: 1, desc: "通道 2 触发使能" },
+        ],
+      },
+      {
+        name: "DOR1",
+        addr: 0x4000_742c,
+        desc: "通道 1 数据输出寄存器",
+        fields: [{ name: "DACC1DOR", lsb: 0, width: 12, desc: "当前 12 位输出值" }],
+      },
+      {
+        name: "DOR2",
+        addr: 0x4000_7430,
+        desc: "通道 2 数据输出寄存器",
+        fields: [{ name: "DACC2DOR", lsb: 0, width: 12, desc: "当前 12 位输出值" }],
+      },
+    ],
+  },
+  {
+    id: "rng_f4",
+    name: "RNG",
+    baseAddr: 0x5006_0800,
+    registers: [
+      {
+        name: "CR",
+        addr: 0x5006_0800,
+        desc: "RNG 控制寄存器",
+        fields: [
+          { name: "RNGEN", lsb: 2, width: 1, desc: "随机数发生器使能" },
+          { name: "IE", lsb: 3, width: 1, desc: "中断使能" },
+        ],
+      },
+      {
+        name: "SR",
+        addr: 0x5006_0804,
+        desc: "RNG 状态寄存器",
+        fields: [{ name: "DRDY", lsb: 0, width: 1, desc: "数据就绪" }],
+      },
+      {
+        name: "DR",
+        addr: 0x5006_0808,
+        desc: "RNG 数据寄存器 (只读窥视)",
+        fields: [{ name: "RNDATA", lsb: 0, width: 32, desc: "32 位随机数" }],
+      },
+    ],
+  },
+  {
+    id: "can1_f4",
+    name: "CAN1",
+    baseAddr: 0x4000_6400,
+    registers: [
+      {
+        name: "MCR",
+        addr: 0x4000_6400,
+        desc: "主控制寄存器",
+        fields: [
+          { name: "INRQ", lsb: 0, width: 1, desc: "初始化请求" },
+          { name: "SLEEP", lsb: 1, width: 1, desc: "睡眠模式请求" },
+        ],
+      },
+      {
+        name: "MSR",
+        addr: 0x4000_6404,
+        desc: "主状态寄存器",
+        fields: [
+          { name: "INAK", lsb: 0, width: 1, desc: "初始化确认" },
+          { name: "SLAK", lsb: 1, width: 1, desc: "睡眠确认" },
+        ],
+      },
+      {
+        name: "TSR",
+        addr: 0x4000_6408,
+        desc: "发送状态寄存器",
+        fields: [
+          { name: "RQCP0", lsb: 0, width: 1, desc: "邮箱 0 请求完成" },
+          { name: "TME0", lsb: 26, width: 1, desc: "邮箱 0 空" },
+        ],
+      },
+      {
+        name: "RF0R",
+        addr: 0x4000_640c,
+        desc: "接收 FIFO 0 寄存器",
+        fields: [{ name: "FMP0", lsb: 0, width: 2, desc: "挂起报文数" }],
+      },
+    ],
+  },
+  {
+    id: "rtc_f4",
+    name: "RTC",
+    baseAddr: 0x4000_2800,
+    registers: [
+      {
+        name: "TR",
+        addr: 0x4000_2800,
+        desc: "时间寄存器 (BCD)",
+        fields: [{ name: "TIME", lsb: 0, width: 22, desc: "HHMMSS BCD 时间" }],
+      },
+      {
+        name: "DR",
+        addr: 0x4000_2804,
+        desc: "日期寄存器 (BCD)",
+        fields: [{ name: "DATE", lsb: 0, width: 24, desc: "YYMMDD BCD 日期" }],
+      },
+      {
+        name: "ISR",
+        addr: 0x4000_280c,
+        desc: "初始化与状态寄存器",
+        fields: [
+          { name: "RSF", lsb: 5, width: 1, desc: "同步标志" },
+          { name: "ALRAF", lsb: 8, width: 1, desc: "闹钟 A 标志" },
+        ],
+      },
+    ],
+  },
+  {
+    id: "fsmc_f4",
+    name: "FSMC",
+    baseAddr: 0xa000_0000,
+    registers: [
+      {
+        name: "BCR1",
+        addr: 0xa000_0000,
+        desc: "Bank1 片选控制寄存器 1",
+        fields: [
+          { name: "MBKEN", lsb: 0, width: 1, desc: "存储块使能" },
+          { name: "MWID", lsb: 4, width: 2, desc: "数据宽度" },
+        ],
+      },
+      {
+        name: "BTR1",
+        addr: 0xa000_0004,
+        desc: "Bank1 时序寄存器 1",
+        fields: [
+          { name: "ADDSET", lsb: 0, width: 4, desc: "地址建立时间" },
+          { name: "DATAST", lsb: 8, width: 8, desc: "数据建立时间" },
+        ],
+      },
+    ],
+  },
+  STM32_SHARED_GROUPS[7], // PWR
+  STM32_SHARED_GROUPS[8], // CRC
+  STM32_SHARED_GROUPS[9], // WWDG
+  STM32_SHARED_GROUPS[10], // I2C2
 ];

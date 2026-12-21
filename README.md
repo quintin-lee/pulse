@@ -40,7 +40,7 @@ Pulse/
 | **零外部依赖** | 核心仿真/调试 crate（`pulse-core` / `pulse-mcs51` / `pulse-arm-cm` / `pulse-riscv` / `pulse-debug` / `pulse-sim`）无外部依赖，WASM/`no_std` 友好 |
 | **多架构 20 款芯片** | 内置 14 款 MCS-51（AT89/STC89/STC90/STC12/STC15/STC8）、3 款 STM32（F030/F103/F407）、ESP32-C3 及 QEMU 托管 ESP32/ESP32-S3 |
 | **循环准确 8051** | 255 条操作码 const generics 单态化、惰性定时器、4 级中断、8052 Timer 2、Timer 0 Mode 3、UART 全模式（64B RX FIFO）、看门狗与核心总线器件 |
-| **STM32 Cortex-M4F** | Thumb-1/Thumb-2、NVIC、`BASEPRI`/`BASEPRI_MAX`、FPv4-SP 单精度 FPU + `FPCCR.LSPACT` 惰性压栈、128KB SRAM + 64KB CCM RAM、GPIOA–I/EXTI/TIM/USART/I2C/SPI/ADC/DMA/IWDG |
+| **STM32 Cortex-M4F** | Thumb-1/Thumb-2、NVIC、`BASEPRI`/`BASEPRI_MAX`、FPv4-SP 单精度 FPU + `FPCCR.LSPACT` 惰性压栈、128KB SRAM + 64KB CCM RAM、GPIOA–I/EXTI/TIM1–17/USART1–6/I2C1–3/SPI1–3/ADC1–3/DAC/CAN1–2/DMA1–2/FSMC/RNG/CRC/PWR/BKP/FLASH/RTC/IWDG/WWDG |
 | **ESP32-C3 & QEMU Wi-Fi** | 纯 Rust RV32IMC（SYSTIMER/TIMG0/UART0/USB-JTAG/I2C0/SPI2/LEDC/ADC）浏览器直跑；桌面端支持 QEMU Xtensa/RISC-V 下载引导与虚拟 Wi-Fi/SLiRP NAT |
 | **多格式 CLI** | `pulse-cli` 支持 `diff`（s51 差分）、`run`、`disasm`（含 ELF 函数标签与源码注释）、`debug`（多架构交互式调试器 REPL）与 `mcus`（筛选/JSON/详情） |
 | **Wire v2 协议** | 全架构统一 32B+TLV+12B（Wire v2 `"P2"`）零 JSON 二进制帧，WASM 与 Tauri 共用解码 |

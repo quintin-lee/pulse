@@ -1,4 +1,4 @@
-use super::Stm32Variant;
+use super::{Nvic, Stm32Variant};
 
 /// 独立看门狗 IWDG (0x4000_3000..=0x4000_300F)
 #[derive(Debug, Clone)]
@@ -104,16 +104,19 @@ impl Iwdg {
     }
 }
 
-/// 简化 STM32 RTC（基址 `0x4000_2800`）
+/// STM32 RTC（基址 `0x4000_2800`）
 ///
-/// - **F1**：32 位秒计数器 `CNTH`/`CNTL`（偏移 `0x18`/`0x1C`）与 `CRL`（`0x04`，RTOFF=1, RSF=1）
-/// - **F4**：BCD 时间/日期寄存器 `TR`（`0x00`）、`DR`（`0x04`）、`CR`（`0x08`）、`ISR`（`0x0C`）
+/// - **F1**：32 位秒计数器 `CNTH`/`CNTL`（偏移 `0x18`/`0x1C`）、`CRL`（`0x04`）、`CRH`（`0x00`），支持秒/闹钟中断
+/// - **F4/F0**：BCD 时间/日期 `TR`（`0x00`）、`DR`（`0x04`）、`CR`（`0x08`）、`ISR`（`0x0C`）、`PRER`、`WUTR`、`ALRMAR`/`ALRMBR`、`WPR` 与 `BKP0R..BKP19R`
 #[derive(Debug, Clone)]
 pub struct Stm32Rtc {
     variant: Stm32Variant,
     clock_hz: u32,
+    pub irq_num: u8,
     base_seconds: u32,
     base_cycle: u64,
+    last_sec: u32,
+    pub last_now: u64,
     pub f1_crh: u32,
     pub f1_crl: u32,
     pub f1_prl: u32,
@@ -121,15 +124,30 @@ pub struct Stm32Rtc {
     pub f4_dr: u32,
     pub f4_cr: u32,
     pub f4_isr: u32,
+    pub f4_prer: u32,
+    pub f4_wutr: u32,
+    pub f4_alrmar: u32,
+    pub f4_alrmbr: u32,
+    f4_wpr_stage: u8,
+    pub f4_wpr_unlocked: bool,
+    pub f4_bkp: [u32; 20],
 }
 
 impl Stm32Rtc {
     pub fn new(variant: Stm32Variant, clock_hz: u32) -> Self {
+        let irq_num = match variant {
+            Stm32Variant::F0 => 2,
+            Stm32Variant::F1 => 3,
+            Stm32Variant::F4 => 41,
+        };
         Self {
             variant,
             clock_hz: clock_hz.max(1),
+            irq_num,
             base_seconds: 0,
             base_cycle: 0,
+            last_sec: 0,
+            last_now: 0,
             f1_crh: 0,
             f1_crl: 0x0028, // RTOFF | RSF
             f1_prl: 0x7FFF,
@@ -137,18 +155,31 @@ impl Stm32Rtc {
             f4_dr: 0x0026_1220, // 2026-12-20
             f4_cr: 0,
             f4_isr: 0x0000_0027, // RSF | INITS | ALRAWF | ALRBWF | WUTWF
+            f4_prer: 0x007F_00FF,
+            f4_wutr: 0xFFFF,
+            f4_alrmar: 0,
+            f4_alrmbr: 0,
+            f4_wpr_stage: 0,
+            f4_wpr_unlocked: false,
+            f4_bkp: [0; 20],
         }
     }
 
     pub fn reset(&mut self, clock_hz: u32) {
+        // 备份域寄存器 BKP0R..BKP19R 在软复位下保留
         self.clock_hz = clock_hz.max(1);
         self.base_seconds = 0;
         self.base_cycle = 0;
+        self.last_sec = 0;
+        self.last_now = 0;
         self.f1_crh = 0;
         self.f1_crl = 0x0028;
         self.f1_prl = 0x7FFF;
         self.f1_alr = 0xFFFF_FFFF;
         self.f4_cr = 0;
+        self.f4_isr = 0x0000_0027;
+        self.f4_wpr_stage = 0;
+        self.f4_wpr_unlocked = false;
     }
 
     #[inline]
@@ -175,16 +206,62 @@ impl Stm32Rtc {
         (Self::to_bcd(h) << 16) | (Self::to_bcd(m) << 8) | Self::to_bcd(s)
     }
 
-    pub fn read32(&self, off: u32, now: u64) -> u32 {
-        if self.variant == Stm32Variant::F4 {
-            match off {
-                0x00 => self.format_f4_tr(now),
-                0x04 => self.f4_dr,
-                0x08 => self.f4_cr,
-                0x0C => self.f4_isr,
-                _ => 0,
+    fn alarm_a_matches(&self, tr: u32) -> bool {
+        let alrm = self.f4_alrmar;
+        let sec_match = (alrm & (1 << 7)) != 0 || (alrm & 0x7F) == (tr & 0x7F);
+        let min_match = (alrm & (1 << 15)) != 0 || ((alrm >> 8) & 0x7F) == ((tr >> 8) & 0x7F);
+        let hr_match = (alrm & (1 << 23)) != 0 || ((alrm >> 16) & 0x3F) == ((tr >> 16) & 0x3F);
+        let date_match = (alrm & (1 << 31)) != 0 || ((alrm >> 24) & 0x3F) == (self.f4_dr & 0x3F);
+        sec_match && min_match && hr_match && date_match
+    }
+
+    pub fn sync(&mut self, now: u64, nvic: &mut Nvic) {
+        self.last_now = now;
+        let secs = self.current_seconds(now);
+        if secs == self.last_sec {
+            return;
+        }
+        let prev = self.last_sec;
+        self.last_sec = secs;
+        if self.variant == Stm32Variant::F1 {
+            self.f1_crl |= 0x01; // SECF
+            if (self.f1_crh & 0x01) != 0 {
+                nvic.pend(self.irq_num);
             }
+            if self.f1_alr > prev && self.f1_alr <= secs {
+                self.f1_crl |= 0x02; // ALRF
+                if (self.f1_crh & 0x02) != 0 {
+                    nvic.pend(self.irq_num);
+                }
+            }
+        } else if (self.f4_cr & (1 << 8)) != 0 {
+            let tr = self.format_f4_tr(now);
+            if self.alarm_a_matches(tr) {
+                self.f4_isr |= 1 << 8; // ALRAF
+                if (self.f4_cr & (1 << 12)) != 0 {
+                    nvic.pend(self.irq_num);
+                }
+            }
+        }
+    }
+
+    pub fn next_deadline(&self, now: u64) -> u64 {
+        let irq_active = if self.variant == Stm32Variant::F1 {
+            (self.f1_crh & 0x03) != 0
         } else {
+            (self.f4_cr & (1 << 8)) != 0 && (self.f4_cr & (1 << 12)) != 0
+        };
+        if !irq_active {
+            return u64::MAX;
+        }
+        let hz = self.clock_hz as u64;
+        let elapsed = now.saturating_sub(self.base_cycle);
+        let rem = hz - (elapsed % hz);
+        now.saturating_add(rem.max(1))
+    }
+
+    pub fn read32(&self, off: u32, now: u64) -> u32 {
+        if self.variant == Stm32Variant::F1 {
             let secs = self.current_seconds(now);
             match off {
                 0x00 => self.f1_crh,
@@ -197,11 +274,50 @@ impl Stm32Rtc {
                 0x24 => self.f1_alr & 0xFFFF,
                 _ => 0,
             }
+        } else {
+            match off {
+                0x00 => self.format_f4_tr(now),
+                0x04 => self.f4_dr,
+                0x08 => self.f4_cr,
+                0x0C => self.f4_isr,
+                0x10 => self.f4_prer,
+                0x14 => self.f4_wutr,
+                0x1C => self.f4_alrmar,
+                0x20 => self.f4_alrmbr,
+                0x50..=0x9C if (off & 3) == 0 => self.f4_bkp[((off - 0x50) >> 2) as usize],
+                _ => 0,
+            }
         }
     }
 
     pub fn write32(&mut self, off: u32, val: u32, now: u64) {
-        if self.variant == Stm32Variant::F4 {
+        if self.variant == Stm32Variant::F1 {
+            match off {
+                0x00 => self.f1_crh = val & 0x7,
+                0x04 => {
+                    // Preserve CNF (bit 4) and clear SECF/ALRF/OWF when written 0
+                    let keep_flags = self.f1_crl & val & 0x07;
+                    self.f1_crl = (val & 0x10) | keep_flags | 0x0028;
+                }
+                0x08 => self.f1_prl = (self.f1_prl & 0xFFFF) | ((val & 0xF) << 16),
+                0x0C => self.f1_prl = (self.f1_prl & 0xF_0000) | (val & 0xFFFF),
+                0x18 => {
+                    let cur = self.current_seconds(now);
+                    self.base_seconds = (cur & 0xFFFF) | ((val & 0xFFFF) << 16);
+                    self.base_cycle = now;
+                    self.last_sec = self.base_seconds;
+                }
+                0x1C => {
+                    let cur = self.current_seconds(now);
+                    self.base_seconds = (cur & 0xFFFF_0000) | (val & 0xFFFF);
+                    self.base_cycle = now;
+                    self.last_sec = self.base_seconds;
+                }
+                0x20 => self.f1_alr = (self.f1_alr & 0xFFFF) | ((val & 0xFFFF) << 16),
+                0x24 => self.f1_alr = (self.f1_alr & 0xFFFF_0000) | (val & 0xFFFF),
+                _ => {}
+            }
+        } else {
             match off {
                 0x00 => {
                     let h = Self::from_bcd((val >> 16) & 0x3F).min(23);
@@ -209,6 +325,7 @@ impl Stm32Rtc {
                     let s = Self::from_bcd(val & 0x7F).min(59);
                     self.base_seconds = h * 3600 + m * 60 + s;
                     self.base_cycle = now;
+                    self.last_sec = self.base_seconds;
                 }
                 0x04 => self.f4_dr = val,
                 0x08 => self.f4_cr = val,
@@ -218,27 +335,29 @@ impl Stm32Rtc {
                     } else {
                         self.f4_isr &= !((1 << 7) | (1 << 6));
                     }
+                    // ALRAF (8), ALRBF (9), WUTF (10) clear when written 0
+                    let flag_mask = 0x0700;
+                    self.f4_isr = (self.f4_isr & !flag_mask) | (self.f4_isr & val & flag_mask);
                 }
-                _ => {}
-            }
-        } else {
-            match off {
-                0x00 => self.f1_crh = val & 0x7,
-                0x04 => self.f1_crl = (val & 0x10) | 0x0028,
-                0x08 => self.f1_prl = (self.f1_prl & 0xFFFF) | ((val & 0xF) << 16),
-                0x0C => self.f1_prl = (self.f1_prl & 0xF_0000) | (val & 0xFFFF),
-                0x18 => {
-                    let cur = self.current_seconds(now);
-                    self.base_seconds = (cur & 0xFFFF) | ((val & 0xFFFF) << 16);
-                    self.base_cycle = now;
+                0x10 => self.f4_prer = val,
+                0x14 => self.f4_wutr = val & 0xFFFF,
+                0x1C => self.f4_alrmar = val,
+                0x20 => self.f4_alrmbr = val,
+                0x24 => {
+                    let key = val & 0xFF;
+                    if self.f4_wpr_stage == 0 && key == 0xCA {
+                        self.f4_wpr_stage = 1;
+                    } else if self.f4_wpr_stage == 1 && key == 0x53 {
+                        self.f4_wpr_stage = 0;
+                        self.f4_wpr_unlocked = true;
+                    } else {
+                        self.f4_wpr_stage = 0;
+                        self.f4_wpr_unlocked = false;
+                    }
                 }
-                0x1C => {
-                    let cur = self.current_seconds(now);
-                    self.base_seconds = (cur & 0xFFFF_0000) | (val & 0xFFFF);
-                    self.base_cycle = now;
+                0x50..=0x9C if (off & 3) == 0 => {
+                    self.f4_bkp[((off - 0x50) >> 2) as usize] = val;
                 }
-                0x20 => self.f1_alr = (self.f1_alr & 0xFFFF) | ((val & 0xFFFF) << 16),
-                0x24 => self.f1_alr = (self.f1_alr & 0xFFFF_0000) | (val & 0xFFFF),
                 _ => {}
             }
         }

@@ -366,6 +366,10 @@ impl ArmCmMcu {
             self.reset();
             return;
         }
+        if self.periph.wwdg.take_reset_requested() {
+            self.reset();
+            return;
+        }
         while let Some(ch) = self.periph.dma1.take_pending_channel() {
             self.execute_dma1_channel(ch);
         }
@@ -644,7 +648,7 @@ impl McuCore for ArmCmMcu {
         self.total_cycles += cycles as u64;
         if self.scheduler.is_due(self.total_cycles) {
             self.periph.sync_all(self.total_cycles);
-            if self.periph.iwdg.take_reset_requested() {
+            if self.periph.iwdg.take_reset_requested() || self.periph.wwdg.take_reset_requested() {
                 self.reset();
                 return cycles;
             }
@@ -677,7 +681,9 @@ impl McuCore for ArmCmMcu {
                 if next_wake > self.total_cycles {
                     self.total_cycles = next_wake;
                     self.periph.sync_all(self.total_cycles);
-                    if self.periph.iwdg.take_reset_requested() {
+                    if self.periph.iwdg.take_reset_requested()
+                        || self.periph.wwdg.take_reset_requested()
+                    {
                         self.reset();
                         continue;
                     }

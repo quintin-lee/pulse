@@ -292,4 +292,131 @@ export const STM32_SHARED_GROUPS: readonly SvdPeripheralGroup[] = [
       },
     ],
   },
+  {
+    id: "pwr",
+    name: "PWR",
+    baseAddr: 0x4000_7000,
+    registers: [
+      {
+        name: "CR",
+        addr: 0x4000_7000,
+        desc: "电源控制寄存器",
+        fields: [
+          { name: "LPDS", lsb: 0, width: 1, desc: "低功耗深睡眠" },
+          { name: "PDDS", lsb: 1, width: 1, desc: "掉电深睡眠" },
+          { name: "PVDE", lsb: 4, width: 1, desc: "可编程电压检测使能" },
+          { name: "DBP", lsb: 8, width: 1, desc: "解除备份域写保护" },
+          { name: "VOS", lsb: 14, width: 2, desc: "调压器输出电压档位 (F4)" },
+        ],
+      },
+      {
+        name: "CSR",
+        addr: 0x4000_7004,
+        desc: "电源控制/状态寄存器",
+        fields: [
+          { name: "WUF", lsb: 0, width: 1, desc: "唤醒标志" },
+          { name: "SBF", lsb: 1, width: 1, desc: "待机标志" },
+          { name: "EWUP", lsb: 8, width: 1, desc: "WKUP 引脚使能" },
+          { name: "VOSRDY", lsb: 14, width: 1, desc: "调压器输出就绪 (F4)" },
+        ],
+      },
+    ],
+  },
+  {
+    id: "crc",
+    name: "CRC",
+    baseAddr: 0x4002_3000,
+    registers: [
+      {
+        name: "DR",
+        addr: 0x4002_3000,
+        desc: "CRC-32 数据寄存器",
+        fields: [{ name: "DR", lsb: 0, width: 32, desc: "当前 CRC-32 计算结果" }],
+      },
+      {
+        name: "IDR",
+        addr: 0x4002_3004,
+        desc: "独立数据寄存器",
+        fields: [{ name: "IDR", lsb: 0, width: 8, desc: "通用 8 位暂存值" }],
+      },
+      {
+        name: "CR",
+        addr: 0x4002_3008,
+        desc: "控制寄存器",
+        fields: [
+          { name: "RESET", lsb: 0, width: 1, desc: "复位 CRC 计算器" },
+          { name: "REV_IN", lsb: 5, width: 2, desc: "输入位反转 (F0)" },
+          { name: "REV_OUT", lsb: 7, width: 1, desc: "输出位反转 (F0)" },
+        ],
+      },
+    ],
+  },
+  {
+    id: "wwdg",
+    name: "WWDG",
+    baseAddr: 0x4000_2c00,
+    registers: [
+      {
+        name: "CR",
+        addr: 0x4000_2c00,
+        desc: "控制寄存器",
+        fields: [
+          { name: "T", lsb: 0, width: 7, desc: "7 位递减计数值" },
+          { name: "WDGA", lsb: 7, width: 1, desc: "窗口看门狗激活位" },
+        ],
+      },
+      {
+        name: "CFR",
+        addr: 0x4000_2c04,
+        desc: "配置寄存器",
+        fields: [
+          { name: "W", lsb: 0, width: 7, desc: "7 位窗口上限值" },
+          { name: "WDGTB", lsb: 7, width: 2, desc: "预分频时基" },
+          { name: "EWI", lsb: 9, width: 1, desc: "提前唤醒中断使能" },
+        ],
+      },
+      {
+        name: "SR",
+        addr: 0x4000_2c08,
+        desc: "状态寄存器",
+        fields: [{ name: "EWIF", lsb: 0, width: 1, desc: "提前唤醒中断标志" }],
+      },
+    ],
+  },
+  {
+    id: "i2c2",
+    name: "I2C2",
+    baseAddr: 0x4000_5800,
+    registers: [
+      {
+        name: "CR1",
+        addr: 0x4000_5800,
+        desc: "控制寄存器 1",
+        fields: [
+          { name: "PE", lsb: 0, width: 1, desc: "外设使能" },
+          { name: "START", lsb: 8, width: 1, desc: "起始位生成" },
+          { name: "STOP", lsb: 9, width: 1, desc: "停止位生成" },
+        ],
+      },
+      {
+        name: "CR2",
+        addr: 0x4000_5804,
+        desc: "控制寄存器 2",
+        fields: [
+          { name: "FREQ", lsb: 0, width: 6, desc: "外设时钟频率" },
+          { name: "ITEVTEN", lsb: 9, width: 1, desc: "事件中断使能" },
+        ],
+      },
+      {
+        name: "SR1",
+        addr: 0x4000_5814,
+        desc: "状态寄存器 1",
+        fields: [
+          { name: "SB", lsb: 0, width: 1, desc: "起始条件已发送" },
+          { name: "ADDR", lsb: 1, width: 1, desc: "地址已发送" },
+          { name: "TXE", lsb: 7, width: 1, desc: "数据寄存器空" },
+        ],
+      },
+    ],
+  },
 ];

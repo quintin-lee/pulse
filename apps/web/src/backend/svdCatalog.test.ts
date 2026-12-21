@@ -78,13 +78,31 @@ describe("svdCatalog", () => {
         expect(groups.some((g) => g.id === "usart1_f4" && g.baseAddr === 0x4001_1000)).toBe(true);
         expect(groups.some((g) => g.id === "adc1_f4" && g.baseAddr === 0x4001_2000)).toBe(true);
         expect(groups.some((g) => g.id === "scb_fpu_f4" && g.baseAddr === 0xe000_ed00)).toBe(true);
+        expect(groups.some((g) => g.id === "tim1_f4" && g.baseAddr === 0x4001_0000)).toBe(true);
+        expect(groups.some((g) => g.id === "dac_f4" && g.baseAddr === 0x4000_7400)).toBe(true);
+        expect(groups.some((g) => g.id === "rng_f4" && g.baseAddr === 0x5006_0800)).toBe(true);
+        expect(groups.some((g) => g.id === "can1_f4" && g.baseAddr === 0x4000_6400)).toBe(true);
+        expect(groups.some((g) => g.id === "fsmc_f4" && g.baseAddr === 0xa000_0000)).toBe(true);
+        expect(groups.some((g) => g.id === "pwr")).toBe(true);
+        expect(groups.some((g) => g.id === "crc")).toBe(true);
+        expect(groups.some((g) => g.id === "wwdg")).toBe(true);
         expect(groups.some((g) => g.id === "dma1")).toBe(false);
       } else if (prof.arch === "arm-cm" && prof.family === "STM32F0") {
         expect(groups.some((g) => g.id === "rcc_f0" && g.registers.some((r) => r.addr === 0x4002_1014))).toBe(true);
         expect(groups.some((g) => g.id === "i2c1_f0" && g.baseAddr === 0x4000_5400)).toBe(true);
+        expect(groups.some((g) => g.id === "tim1_f0" && g.baseAddr === 0x4001_2c00)).toBe(true);
+        expect(groups.some((g) => g.id === "pwr")).toBe(true);
+        expect(groups.some((g) => g.id === "crc")).toBe(true);
+        expect(groups.some((g) => g.id === "wwdg")).toBe(true);
         expect(groups.some((g) => g.id === "dma1")).toBe(true);
         expect(groups.some((g) => g.id === "iwdg")).toBe(true);
       } else if (prof.arch === "arm-cm") {
+        expect(groups.some((g) => g.id === "tim1_f1" && g.baseAddr === 0x4001_2c00)).toBe(true);
+        expect(groups.some((g) => g.id === "bkp_f1" && g.baseAddr === 0x4000_6c00)).toBe(true);
+        expect(groups.some((g) => g.id === "can1_f1" && g.baseAddr === 0x4000_6400)).toBe(true);
+        expect(groups.some((g) => g.id === "pwr")).toBe(true);
+        expect(groups.some((g) => g.id === "crc")).toBe(true);
+        expect(groups.some((g) => g.id === "wwdg")).toBe(true);
         expect(groups.some((g) => g.id === "dma1")).toBe(true);
         expect(groups.some((g) => g.id === "iwdg")).toBe(true);
       } else if (prof.arch === "riscv32") {

@@ -189,7 +189,39 @@ export const STM32F0_GROUPS: readonly SvdPeripheralGroup[] = [
     ],
   },
   STM32_SHARED_GROUPS[3], // TIM2
+  {
+    id: "tim1_f0",
+    name: "TIM1",
+    baseAddr: 0x4001_2c00,
+    registers: [
+      {
+        name: "CR1",
+        addr: 0x4001_2c00,
+        desc: "控制寄存器 1",
+        fields: [
+          { name: "CEN", lsb: 0, width: 1, desc: "计数器使能" },
+          { name: "DIR", lsb: 4, width: 1, desc: "计数方向 (1=向下)" },
+        ],
+      },
+      {
+        name: "SR",
+        addr: 0x4001_2c10,
+        desc: "状态寄存器",
+        fields: [{ name: "UIF", lsb: 0, width: 1, desc: "更新中断标志" }],
+      },
+      {
+        name: "BDTR",
+        addr: 0x4001_2c44,
+        desc: "刹车和死区寄存器",
+        fields: [{ name: "MOE", lsb: 15, width: 1, desc: "主输出使能" }],
+      },
+    ],
+  },
   STM32_SHARED_GROUPS[4], // SysTick
   STM32_SHARED_GROUPS[5], // DMA1
   STM32_SHARED_GROUPS[6], // IWDG
+  STM32_SHARED_GROUPS[7], // PWR
+  STM32_SHARED_GROUPS[8], // CRC
+  STM32_SHARED_GROUPS[9], // WWDG
+  STM32_SHARED_GROUPS[10], // I2C2
 ];

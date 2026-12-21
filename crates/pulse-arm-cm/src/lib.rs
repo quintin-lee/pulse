@@ -13,4 +13,6 @@ pub use profiles::{
 };
 
 #[cfg(test)]
+mod periph_tests;
+#[cfg(test)]
 mod tests;

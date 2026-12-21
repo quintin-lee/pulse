@@ -169,6 +169,11 @@ impl Nvic {
     }
 
     #[inline(always)]
+    pub fn is_pending(&self, irq: u8) -> bool {
+        irq < 96 && (self.ispr[(irq >> 5) as usize] & (1u32 << (irq & 31))) != 0
+    }
+
+    #[inline(always)]
     pub fn set_active(&mut self, irq: u8, active: bool) {
         if irq < 96 {
             let word = (irq >> 5) as usize;
