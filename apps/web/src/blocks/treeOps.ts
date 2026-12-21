@@ -58,6 +58,7 @@ export function cloneBlockNode(node: BlockNode, reassignIds = false): BlockNode 
   const id = reassignIds ? createBlockId() : node.id;
   switch (node.type) {
     case "repeat":
+    case "for_range":
       return {
         ...node,
         id,
@@ -85,6 +86,8 @@ export function cloneBlockNode(node: BlockNode, reassignIds = false): BlockNode 
     case "led_array_write":
       return { ...node, id, mask: cloneExpr(node.mask) };
     case "seven_seg_show":
+      return { ...node, id, value: cloneExpr(node.value) };
+    case "lcd1602_print_expr":
       return { ...node, id, value: cloneExpr(node.value) };
     case "shift595_write":
       return { ...node, id, value: cloneExpr(node.value) };
@@ -134,7 +137,10 @@ function resolveSlotArray(
   for (const step of path.steps ?? []) {
     const owner = list.find((n) => n.id === step.blockId);
     if (!owner) return null;
-    if (step.branch === "body" && (owner.type === "repeat" || owner.type === "while_cond")) {
+    if (
+      step.branch === "body" &&
+      (owner.type === "repeat" || owner.type === "while_cond" || owner.type === "for_range")
+    ) {
       list = owner.body;
     } else if (step.branch === "thenBody" && owner.type === "if_else") {
       list = owner.thenBody;
@@ -172,7 +178,7 @@ function removeFromList(
       removed = item;
       continue;
     }
-    if (item.type === "repeat" || item.type === "while_cond") {
+    if (item.type === "repeat" || item.type === "while_cond" || item.type === "for_range") {
       const sub = removeFromList(item.body, blockId);
       if (sub.removed) removed = sub.removed;
       out.push({ ...item, body: sub.list });
@@ -218,7 +224,7 @@ export function removeBlockById(
 
 function containsBlockId(node: BlockNode, targetId: string): boolean {
   if (node.id === targetId) return true;
-  if (node.type === "repeat" || node.type === "while_cond") {
+  if (node.type === "repeat" || node.type === "while_cond" || node.type === "for_range") {
     return node.body.some((c) => containsBlockId(c, targetId));
   }
   if (node.type === "if_else") {
@@ -233,7 +239,7 @@ function containsBlockId(node: BlockNode, targetId: string): boolean {
 function findBlockById(list: readonly BlockNode[], id: string): BlockNode | null {
   for (const item of list) {
     if (item.id === id) return item;
-    if (item.type === "repeat" || item.type === "while_cond") {
+    if (item.type === "repeat" || item.type === "while_cond" || item.type === "for_range") {
       const found = findBlockById(item.body, id);
       if (found) return found;
     } else if (item.type === "if_else") {
@@ -289,7 +295,7 @@ function updateInList(
     if (item.id === blockId) {
       return updater(cloneBlockNode(item));
     }
-    if (item.type === "repeat" || item.type === "while_cond") {
+    if (item.type === "repeat" || item.type === "while_cond" || item.type === "for_range") {
       return { ...item, body: updateInList(item.body, blockId, updater) };
     }
     if (item.type === "if_else") {
@@ -333,7 +339,7 @@ function duplicateInList(list: BlockNode[], blockId: string): { list: BlockNode[
       done = true;
       continue;
     }
-    if (item.type === "repeat" || item.type === "while_cond") {
+    if (item.type === "repeat" || item.type === "while_cond" || item.type === "for_range") {
       const sub = duplicateInList(item.body, blockId);
       if (sub.done) done = true;
       out.push({ ...item, body: sub.list });
@@ -373,7 +379,7 @@ function renameCallsInList(list: BlockNode[], oldKey: string, newName: string): 
     if (item.type === "call_func" && sanitizeVarName(item.funcName) === oldKey) {
       return { ...item, funcName: newName };
     }
-    if (item.type === "repeat" || item.type === "while_cond") {
+    if (item.type === "repeat" || item.type === "while_cond" || item.type === "for_range") {
       return { ...item, body: renameCallsInList(item.body, oldKey, newName) };
     }
     if (item.type === "if_else") {
@@ -495,6 +501,13 @@ function collectListVars(list: readonly BlockNode[], out: Set<string>): void {
       case "repeat":
         collectListVars(node.body, out);
         break;
+      case "for_range":
+        out.add(sanitizeVarName(node.varName));
+        collectListVars(node.body, out);
+        break;
+      case "lcd1602_print_expr":
+        collectExprVars(node.value, out);
+        break;
       case "while_cond":
         collectExprVars(node.cond, out);
         collectListVars(node.body, out);
@@ -523,6 +536,9 @@ export function collectVarNames(program: BlockProgram): string[] {
 const VALID_BLOCK_TYPES = new Set<string>([
   "delay_ms",
   "repeat",
+  "for_range",
+  "break_loop",
+  "continue_loop",
   "while_cond",
   "if_else",
   "comment",
@@ -536,6 +552,7 @@ const VALID_BLOCK_TYPES = new Set<string>([
   "led_array_bit",
   "seven_seg_show",
   "lcd1602_print",
+  "lcd1602_print_expr",
   "lcd1602_clear",
   "rgb_led_set",
   "buzzer_beep",
@@ -598,6 +615,23 @@ function isValidBlockList(raw: unknown, depth: number): raw is BlockNode[] {
       return false;
     }
     if (obj.type === "repeat" && !isValidBlockList(obj.body, depth + 1)) {
+      return false;
+    }
+    if (
+      obj.type === "for_range" &&
+      (typeof obj.varName !== "string" ||
+        !obj.varName.trim() ||
+        typeof obj.from !== "number" ||
+        !Number.isFinite(obj.from) ||
+        typeof obj.to !== "number" ||
+        !Number.isFinite(obj.to) ||
+        typeof obj.step !== "number" ||
+        !Number.isFinite(obj.step) ||
+        !isValidBlockList(obj.body, depth + 1))
+    ) {
+      return false;
+    }
+    if (obj.type === "lcd1602_print_expr" && !isValidExpr(obj.value, 0)) {
       return false;
     }
     if (

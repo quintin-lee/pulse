@@ -43,6 +43,17 @@ export type ExprNode =
 export type BlockNode =
   | { id: string; type: "delay_ms"; ms: number }
   | { id: string; type: "repeat"; times: number; body: BlockNode[] }
+  | {
+      id: string;
+      type: "for_range";
+      varName: string;
+      from: number;
+      to: number;
+      step: number;
+      body: BlockNode[];
+    }
+  | { id: string; type: "break_loop" }
+  | { id: string; type: "continue_loop" }
   | { id: string; type: "while_cond"; cond: ExprNode; body: BlockNode[] }
   | {
       id: string;
@@ -74,6 +85,15 @@ export type BlockNode =
       row: 0 | 1;
       col: number;
       text: string;
+    }
+  | {
+      id: string;
+      type: "lcd1602_print_expr";
+      deviceId: string;
+      row: 0 | 1;
+      col: number;
+      label: string;
+      value: ExprNode;
     }
   | { id: string; type: "lcd1602_clear"; deviceId: string }
   | {
@@ -207,6 +227,38 @@ export const BLOCK_CATALOG: ReadonlyArray<BlockMeta> = [
     color: "#f59e0b",
     isContainer: true,
     defaultNode: (_ctx, id) => ({ id, type: "repeat", times: 4, body: [] }),
+  },
+  {
+    type: "for_range",
+    category: "control",
+    label: "计数循环 (for)",
+    color: "#f59e0b",
+    isContainer: true,
+    defaultNode: (_ctx, id) => ({
+      id,
+      type: "for_range",
+      varName: "i",
+      from: 0,
+      to: 7,
+      step: 1,
+      body: [],
+    }),
+  },
+  {
+    type: "break_loop",
+    category: "control",
+    label: "跳出循环 (break)",
+    color: "#f59e0b",
+    isContainer: false,
+    defaultNode: (_ctx, id) => ({ id, type: "break_loop" }),
+  },
+  {
+    type: "continue_loop",
+    category: "control",
+    label: "跳过本次 (continue)",
+    color: "#f59e0b",
+    isContainer: false,
+    defaultNode: (_ctx, id) => ({ id, type: "continue_loop" }),
   },
   {
     type: "while_cond",
@@ -354,6 +406,22 @@ export const BLOCK_CATALOG: ReadonlyArray<BlockMeta> = [
       row: 0,
       col: 0,
       text: "Hello Pulse!",
+    }),
+  },
+  {
+    type: "lcd1602_print_expr",
+    category: "devices",
+    label: "LCD1602 显示数值",
+    color: "#22c55e",
+    isContainer: false,
+    defaultNode: (ctx, id) => ({
+      id,
+      type: "lcd1602_print_expr",
+      deviceId: ctx.lcd1602s[0]?.id ?? "lcd",
+      row: 1,
+      col: 0,
+      label: "Val:",
+      value: { kind: "var", name: "count" },
     }),
   },
   {

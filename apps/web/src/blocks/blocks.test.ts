@@ -251,4 +251,42 @@ describe("boardContext and 8051 C codegen", () => {
     const removed = removeFunctionDef(prog, added.funcId);
     expect(removed.functions).toBeUndefined();
   });
+
+  it("handles for_range, break/continue and lcd1602_print_expr in tree ops and validation", () => {
+    let prog = createEmptyProgram("CtrlFlow");
+    prog = insertBlockAt(prog, { root: "loop" }, 0, {
+      id: "fr1",
+      type: "for_range",
+      varName: "idx",
+      from: 0,
+      to: 5,
+      step: 1,
+      body: [{ id: "brk1", type: "break_loop" }],
+    });
+    prog = insertBlockAt(
+      prog,
+      { root: "loop", steps: [{ blockId: "fr1", branch: "body" }] },
+      0,
+      { id: "cnt1", type: "continue_loop" },
+    );
+    prog = insertBlockAt(prog, { root: "loop" }, 1, {
+      id: "le1",
+      type: "lcd1602_print_expr",
+      deviceId: "lcd",
+      row: 1,
+      col: 0,
+      label: "V=",
+      value: { kind: "var", name: "val" },
+    });
+    expect(collectVarNames(prog)).toEqual(["idx", "val"]);
+    const valid = validateBlockProgram(JSON.parse(JSON.stringify(prog)));
+    expect(valid.ok).toBe(true);
+    const bad = validateBlockProgram({
+      schema: BLOCK_PROGRAM_SCHEMA,
+      name: "Bad",
+      setup: [],
+      loop: [{ id: "f", type: "for_range", varName: "", from: 0, to: 1, step: 1, body: [] }],
+    });
+    expect(bad.ok).toBe(false);
+  });
 });

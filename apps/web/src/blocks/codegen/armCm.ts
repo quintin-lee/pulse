@@ -240,12 +240,16 @@ function scanBlockPins(
         break;
       }
       case "lcd1602_print":
+      case "lcd1602_print_expr":
       case "lcd1602_clear": {
         const dev = ctx.lcd1602s.find((d) => d.id === node.deviceId) ?? ctx.lcd1602s[0];
         recordPortUsage(dev?.data ?? "PA", usedPorts, outPorts);
         recordPinUsage(dev?.rs ?? "PB0", "out", usedPorts, outPins, inPins);
         recordPinUsage(dev?.rw ?? "PB1", "out", usedPorts, outPins, inPins);
         recordPinUsage(dev?.e ?? "PB2", "out", usedPorts, outPins, inPins);
+        if (node.type === "lcd1602_print_expr") {
+          scanExprPins(node.value, ctx, usedPorts, outPins, inPins);
+        }
         break;
       }
       case "seven_seg_show": {
@@ -263,6 +267,7 @@ function scanBlockPins(
         scanExprPins(node.value, ctx, usedPorts, outPins, inPins);
         break;
       case "repeat":
+      case "for_range":
         scanBlockPins(node.body, ctx, usedPorts, outPins, inPins, outPorts);
         break;
       case "while_cond":
@@ -443,6 +448,34 @@ static void pulse_lcd_print(uint8_t row, uint8_t col, const char *s) {
   );
 }
 
+function emitLcdPrintU32Helper(
+  cb: CodeBuilder,
+  dataPortIdx: number,
+  rs: { portIdx: number; bit: number },
+  rw: { portIdx: number; bit: number },
+  en: { portIdx: number; bit: number },
+): void {
+  emitLcdHelper(cb, dataPortIdx, rs, rw, en);
+  cb.addHelper(
+    "lcd1602_print_u32",
+    `static void pulse_lcd_print_u32(uint32_t v) {
+  char buf[11];
+  uint8_t i = 0;
+  if (v == 0UL) {
+    pulse_lcd_write(1, '0');
+    return;
+  }
+  while (v > 0UL) {
+    buf[i++] = (char)('0' + (v % 10UL));
+    v /= 10UL;
+  }
+  while (i > 0) {
+    pulse_lcd_write(1, (uint8_t)buf[--i]);
+  }
+}`,
+  );
+}
+
 function emitBuzzerHelper(cb: CodeBuilder, pin: { portIdx: number; bit: number }, passive: boolean): void {
   cb.addHelper(
     "buzzer",
@@ -573,12 +606,12 @@ function renderExpr(expr: ExprNode, regs: FamilyRegs, ctx: BoardBlockContext, cb
   }
 }
 
-function findFirstLcdInNodes(nodes: readonly BlockNode[]): Extract<BlockNode, { type: "lcd1602_print" | "lcd1602_clear" }> | null {
+function findFirstLcdInNodes(nodes: readonly BlockNode[]): Extract<BlockNode, { type: "lcd1602_print" | "lcd1602_print_expr" | "lcd1602_clear" }> | null {
   for (const node of nodes) {
-    if (node.type === "lcd1602_print" || node.type === "lcd1602_clear") {
+    if (node.type === "lcd1602_print" || node.type === "lcd1602_print_expr" || node.type === "lcd1602_clear") {
       return node;
     }
-    if (node.type === "repeat" || node.type === "while_cond") {
+    if (node.type === "repeat" || node.type === "while_cond" || node.type === "for_range") {
       const found = findFirstLcdInNodes(node.body);
       if (found) return found;
     } else if (node.type === "if_else") {
@@ -595,7 +628,7 @@ function emitNodes(
   nodes: readonly BlockNode[],
   indent: number,
   ctx: BoardBlockContext,
-  state: { lcdInited: boolean; uartInited: boolean; repeatIdx: number; funcSet: Set<string> },
+  state: { lcdInited: boolean; uartInited: boolean; repeatIdx: number; loopDepth: number; funcSet: Set<string> },
 ): void {
   for (const node of nodes) {
     switch (node.type) {
@@ -620,13 +653,52 @@ function emitNodes(
         const times = Math.max(1, Math.min(255, Math.trunc(node.times)));
         const lv = `r_${idx}`;
         cb.emit(indent, `for (uint32_t ${lv} = 0; ${lv} < ${times}UL; ${lv}++) {`, node.id);
+        state.loopDepth++;
         emitNodes(cb, regs, node.body, indent + 1, ctx, state);
+        state.loopDepth--;
         cb.emit(indent, `}`);
         break;
       }
+      case "for_range": {
+        const idx = state.repeatIdx++;
+        const from = clampByte(node.from);
+        const to = clampByte(node.to);
+        const step = Math.max(1, Math.min(255, Math.abs(Math.trunc(node.step)) || 1));
+        const lv = `f_${idx}`;
+        const vIdent = varCIdent(node.varName);
+        const header =
+          from <= to
+            ? `for (int32_t ${lv} = ${from}; ${lv} <= ${to}; ${lv} += ${step}) {`
+            : `for (int32_t ${lv} = ${from}; ${lv} >= ${to}; ${lv} -= ${step}) {`;
+        cb.emit(indent, header, node.id);
+        cb.emit(indent + 1, `${vIdent} = (uint32_t)${lv};`);
+        state.loopDepth++;
+        emitNodes(cb, regs, node.body, indent + 1, ctx, state);
+        state.loopDepth--;
+        cb.emit(indent, `}`);
+        break;
+      }
+      case "break_loop":
+        if (state.loopDepth > 0) {
+          cb.emit(indent, `break;`, node.id);
+        } else {
+          cb.warn("break 必须位于循环积木内部");
+          cb.emit(indent, `/* break outside loop */`, node.id);
+        }
+        break;
+      case "continue_loop":
+        if (state.loopDepth > 0) {
+          cb.emit(indent, `continue;`, node.id);
+        } else {
+          cb.warn("continue 必须位于循环积木内部");
+          cb.emit(indent, `/* continue outside loop */`, node.id);
+        }
+        break;
       case "while_cond":
         cb.emit(indent, `while (${renderExpr(node.cond, regs, ctx, cb)}) {`, node.id);
+        state.loopDepth++;
         emitNodes(cb, regs, node.body, indent + 1, ctx, state);
+        state.loopDepth--;
         cb.emit(indent, `}`);
         break;
       case "if_else":
@@ -751,7 +823,8 @@ function emitNodes(
         break;
       }
       case "lcd1602_clear":
-      case "lcd1602_print": {
+      case "lcd1602_print":
+      case "lcd1602_print_expr": {
         const dev = resolveDeviceOrFallback(
           ctx.lcd1602s,
           node.deviceId,
@@ -763,18 +836,32 @@ function emitNodes(
         const rs = parseStm32Pin(dev.rs) ?? { portLetter: "B", portIdx: 1, bit: 0 };
         const rw = parseStm32Pin(dev.rw) ?? { portLetter: "B", portIdx: 1, bit: 1 };
         const en = parseStm32Pin(dev.e) ?? { portLetter: "B", portIdx: 1, bit: 2 };
-        emitLcdHelper(cb, dp, rs, rw, en);
+        if (node.type === "lcd1602_print_expr") {
+          emitLcdPrintU32Helper(cb, dp, rs, rw, en);
+        } else {
+          emitLcdHelper(cb, dp, rs, rw, en);
+        }
         if (!state.lcdInited) {
           cb.emit(indent, `pulse_lcd_init();`, node.id);
           state.lcdInited = true;
         }
         if (node.type === "lcd1602_clear") {
           cb.emit(indent, `pulse_lcd_write(0, 0x01);`, node.id);
-        } else {
+        } else if (node.type === "lcd1602_print") {
           cb.emit(
             indent,
             `pulse_lcd_print(${node.row ? 1 : 0}, ${Math.max(0, Math.min(15, Math.trunc(node.col)))}, "${escapeCString(node.text)}");`,
             node.id,
+          );
+        } else {
+          cb.emit(
+            indent,
+            `pulse_lcd_print(${node.row ? 1 : 0}, ${Math.max(0, Math.min(15, Math.trunc(node.col)))}, "${escapeCString(node.label)}");`,
+            node.id,
+          );
+          cb.emit(
+            indent,
+            `pulse_lcd_print_u32((uint32_t)(${renderExpr(node.value, regs, ctx, cb)}));`,
           );
         }
         break;
@@ -1003,7 +1090,7 @@ export function generateArmCmC(
     scanBlockPins(f.body, ctx, usedPorts, outPins, inPins, outPorts);
   }
 
-  const state = { lcdInited: false, uartInited: false, repeatIdx: 0, funcSet };
+  const state = { lcdInited: false, uartInited: false, repeatIdx: 0, loopDepth: 0, funcSet };
 
   if (uniqueFuncs.length > 0) {
     for (const f of uniqueFuncs) {
@@ -1044,7 +1131,10 @@ export function generateArmCmC(
 
   emitNodes(cb, regs, program.setup, 1, ctx, state);
   if (!state.lcdInited) {
-    const lcdNode = findFirstLcdInNodes(program.loop);
+    const lcdNode =
+      findFirstLcdInNodes(program.loop) ??
+      uniqueFuncs.map((f) => findFirstLcdInNodes(f.body)).find((x) => x !== null) ??
+      null;
     if (lcdNode) {
       const dev = resolveDeviceOrFallback(
         ctx.lcd1602s,

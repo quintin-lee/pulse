@@ -136,6 +136,35 @@ static void pulse_lcd_print(uint8_t row, uint8_t col, const char *s) {
   );
 }
 
+function emitLcdPrintU8Helper(
+  cb: CodeBuilder,
+  dataPort: string,
+  rsPin: string,
+  rwPin: string,
+  ePin: string,
+  ctx: BoardBlockContext,
+): void {
+  emitLcd1602Helpers(cb, dataPort, rsPin, rwPin, ePin, ctx);
+  cb.addHelper(
+    "lcd1602_print_u8",
+    `static void pulse_lcd_print_u8(uint8_t v) {
+  char buf[4];
+  uint8_t i = 0;
+  if (v == 0) {
+    pulse_lcd_data('0');
+    return;
+  }
+  while (v > 0) {
+    buf[i++] = (char)('0' + (v % 10));
+    v /= 10;
+  }
+  while (i > 0) {
+    pulse_lcd_data((uint8_t)buf[--i]);
+  }
+}`,
+  );
+}
+
 function emitSeg4Helper(
   cb: CodeBuilder,
   segPort: string,
@@ -414,6 +443,7 @@ function scanUartRxInNodes(nodes: readonly BlockNode[]): boolean {
       case "seven_seg_show":
       case "shift595_write":
       case "uart_print_expr":
+      case "lcd1602_print_expr":
         if (exprUsesUartRx(node.value)) return true;
         break;
       case "while_cond":
@@ -423,6 +453,7 @@ function scanUartRxInNodes(nodes: readonly BlockNode[]): boolean {
         if (exprUsesUartRx(node.cond) || scanUartRxInNodes(node.thenBody) || scanUartRxInNodes(node.elseBody)) return true;
         break;
       case "repeat":
+      case "for_range":
         if (scanUartRxInNodes(node.body)) return true;
         break;
       default:
@@ -432,12 +463,12 @@ function scanUartRxInNodes(nodes: readonly BlockNode[]): boolean {
   return false;
 }
 
-function findFirstLcdInNodes(nodes: readonly BlockNode[]): Extract<BlockNode, { type: "lcd1602_print" | "lcd1602_clear" }> | null {
+function findFirstLcdInNodes(nodes: readonly BlockNode[]): Extract<BlockNode, { type: "lcd1602_print" | "lcd1602_print_expr" | "lcd1602_clear" }> | null {
   for (const node of nodes) {
-    if (node.type === "lcd1602_print" || node.type === "lcd1602_clear") {
+    if (node.type === "lcd1602_print" || node.type === "lcd1602_print_expr" || node.type === "lcd1602_clear") {
       return node;
     }
-    if (node.type === "repeat" || node.type === "while_cond") {
+    if (node.type === "repeat" || node.type === "while_cond" || node.type === "for_range") {
       const found = findFirstLcdInNodes(node.body);
       if (found) return found;
     } else if (node.type === "if_else") {
@@ -453,7 +484,7 @@ function emitNodes(
   nodes: readonly BlockNode[],
   indent: number,
   ctx: BoardBlockContext,
-  state: { lcdInited: boolean; uartInited: boolean; repeatIdx: number; funcSet: Set<string> },
+  state: { lcdInited: boolean; uartInited: boolean; repeatIdx: number; loopDepth: number; funcSet: Set<string> },
 ): void {
   for (const node of nodes) {
     switch (node.type) {
@@ -479,13 +510,52 @@ function emitNodes(
         const times = Math.max(1, Math.min(255, Math.trunc(node.times)));
         const loopVar = `r_${idx}`;
         cb.emit(indent, `{ uint8_t ${loopVar}; for (${loopVar} = 0; ${loopVar} < ${times}u; ${loopVar}++) {`, node.id);
+        state.loopDepth++;
         emitNodes(cb, node.body, indent + 1, ctx, state);
+        state.loopDepth--;
         cb.emit(indent, `} }`);
         break;
       }
+      case "for_range": {
+        const idx = state.repeatIdx++;
+        const from = clampByte(node.from);
+        const to = clampByte(node.to);
+        const step = Math.max(1, Math.min(255, Math.abs(Math.trunc(node.step)) || 1));
+        const lv = `f_${idx}`;
+        const vIdent = varCIdent(node.varName);
+        const header =
+          from <= to
+            ? `{ int16_t ${lv}; for (${lv} = ${from}; ${lv} <= ${to}; ${lv} += ${step}) {`
+            : `{ int16_t ${lv}; for (${lv} = ${from}; ${lv} >= ${to}; ${lv} -= ${step}) {`;
+        cb.emit(indent, header, node.id);
+        cb.emit(indent + 1, `${vIdent} = (uint8_t)${lv};`);
+        state.loopDepth++;
+        emitNodes(cb, node.body, indent + 1, ctx, state);
+        state.loopDepth--;
+        cb.emit(indent, `} }`);
+        break;
+      }
+      case "break_loop":
+        if (state.loopDepth > 0) {
+          cb.emit(indent, `break;`, node.id);
+        } else {
+          cb.warn("break 必须位于循环积木内部");
+          cb.emit(indent, `/* break outside loop */`, node.id);
+        }
+        break;
+      case "continue_loop":
+        if (state.loopDepth > 0) {
+          cb.emit(indent, `continue;`, node.id);
+        } else {
+          cb.warn("continue 必须位于循环积木内部");
+          cb.emit(indent, `/* continue outside loop */`, node.id);
+        }
+        break;
       case "while_cond":
         cb.emit(indent, `while (${renderExpr(node.cond, ctx, cb)}) {`, node.id);
+        state.loopDepth++;
         emitNodes(cb, node.body, indent + 1, ctx, state);
+        state.loopDepth--;
         cb.emit(indent, `}`);
         break;
       case "if_else":
@@ -624,6 +694,31 @@ function emitNodes(
           indent,
           `pulse_lcd_print(${node.row ? 1 : 0}, ${col}, "${escapeCString(node.text)}");`,
           node.id,
+        );
+        break;
+      }
+      case "lcd1602_print_expr": {
+        const dev = resolveDeviceOrFallback(
+          ctx.lcd1602s,
+          node.deviceId,
+          { id: node.deviceId, data: "P0", rs: "P2.6", rw: "P2.5", e: "P2.7" },
+          "LCD1602",
+          cb.warnings,
+        );
+        emitLcdPrintU8Helper(cb, dev.data, dev.rs, dev.rw, dev.e, ctx);
+        if (!state.lcdInited) {
+          cb.emit(indent, `pulse_lcd_init();`);
+          state.lcdInited = true;
+        }
+        const col = Math.max(0, Math.min(15, Math.trunc(node.col)));
+        cb.emit(
+          indent,
+          `pulse_lcd_print(${node.row ? 1 : 0}, ${col}, "${escapeCString(node.label)}");`,
+          node.id,
+        );
+        cb.emit(
+          indent,
+          `pulse_lcd_print_u8((uint8_t)(${renderExpr(node.value, ctx, cb)}));`,
         );
         break;
       }
@@ -805,7 +900,7 @@ export function generateMcs51C(
     uniqueFuncs.push({ name: fn.name, ident: funcCIdent(fn.name), body: fn.body });
   }
 
-  const state = { lcdInited: false, uartInited: false, repeatIdx: 0, funcSet };
+  const state = { lcdInited: false, uartInited: false, repeatIdx: 0, loopDepth: 0, funcSet };
   const usesUartRx =
     scanUartRxInNodes(program.setup) ||
     scanUartRxInNodes(program.loop) ||

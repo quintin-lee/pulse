@@ -241,4 +241,79 @@ describe("multi-arch block C codegen and templates", () => {
     expect(esp.code).toContain("static void fn_show_row(void);");
     expect(esp.warnings.length).toBeGreaterThan(0);
   });
+
+  it("generates for_range (asc/desc/255), break/continue and lcd1602_print_expr across archs", () => {
+    const prog: BlockProgram = {
+      schema: BLOCK_PROGRAM_SCHEMA,
+      name: "Ctrl & LCD Num",
+      setup: [{ id: "bad_b", type: "break_loop" }],
+      loop: [
+        {
+          id: "fa",
+          type: "for_range",
+          varName: "i",
+          from: 0,
+          to: 255,
+          step: 5,
+          body: [
+            {
+              id: "if_c",
+              type: "if_else",
+              cond: { kind: "binary", op: "==", left: { kind: "var", name: "i" }, right: { kind: "number", value: 10 } },
+              thenBody: [{ id: "ct", type: "continue_loop" }],
+              elseBody: [],
+            },
+            { id: "br", type: "break_loop" },
+          ],
+        },
+        {
+          id: "fd",
+          type: "for_range",
+          varName: "j",
+          from: 5,
+          to: 0,
+          step: 1,
+          body: [
+            {
+              id: "le",
+              type: "lcd1602_print_expr",
+              deviceId: "lcd",
+              row: 1,
+              col: 0,
+              label: "j=",
+              value: { kind: "var", name: "j" },
+            },
+          ],
+        },
+      ],
+    };
+
+    const mcs = generateBlockC(prog, extractBoardBlockContext(BOARD_PRESETS["classic-stc89c52"], null));
+    expect(mcs.code).toContain("int16_t f_0");
+    expect(mcs.code).toContain("<= 255; f_0 += 5");
+    expect(mcs.code).toContain(">= 0; f_1 -= 1");
+    expect(mcs.code).toContain("continue;");
+    expect(mcs.code).toContain("break;");
+    expect(mcs.code).toContain("pulse_lcd_print_u8(");
+    expect(mcs.warnings.some((w) => w.includes("break"))).toBe(true);
+
+    const armCtx = {
+      ...extractBoardBlockContext(BOARD_PRESETS["minimal-led"], null),
+      arch: "arm-cm" as const,
+      mcuModel: "stm32f103c8t6",
+      stm32Family: "F1" as const,
+      clockHz: 72_000_000,
+      defaultPin: "PA0",
+      defaultPort: "PA",
+    };
+    const arm = generateBlockC(prog, armCtx);
+    expect(arm.code).toContain("int32_t f_0");
+    expect(arm.code).toContain("pulse_lcd_print_u32(");
+    expect(arm.code.indexOf("pulse_lcd_init();")).toBeLessThan(arm.code.indexOf("while (1)"));
+
+    const espCtx = { ...armCtx, arch: "riscv32" as const, mcuModel: "esp32-c3", defaultPin: "GPIO2" };
+    const esp = generateBlockC(prog, espCtx);
+    expect(esp.code).toContain("int32_t f_0");
+    expect(esp.code).toContain("break;");
+  });
 });

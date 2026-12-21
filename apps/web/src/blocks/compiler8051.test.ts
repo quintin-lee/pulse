@@ -257,4 +257,71 @@ describe("offline 8051 direct-to-IHX block compiler", () => {
     verifyIntelHexChecksums(res.hex);
     expect(res.varAddrs.get("k")).toBe(0x30);
   });
+
+  it("compiles for_range (asc/desc/255), break/continue, lcd1602_print_expr and passive buzzer", () => {
+    const ctx = extractBoardBlockContext(BOARD_PRESETS["classic-stc89c52"], null);
+    const prog: BlockProgram = {
+      schema: BLOCK_PROGRAM_SCHEMA,
+      name: "Stage 1 8051",
+      setup: [{ id: "bad_c", type: "continue_loop" }],
+      loop: [
+        {
+          id: "fa",
+          type: "for_range",
+          varName: "i",
+          from: 254,
+          to: 255,
+          step: 1,
+          body: [
+            {
+              id: "le",
+              type: "lcd1602_print_expr",
+              deviceId: "lcd",
+              row: 0,
+              col: 0,
+              label: "I=",
+              value: { kind: "var", name: "i" },
+            },
+          ],
+        },
+        {
+          id: "fd",
+          type: "for_range",
+          varName: "j",
+          from: 5,
+          to: 0,
+          step: 1,
+          body: [
+            {
+              id: "ifb",
+              type: "if_else",
+              cond: { kind: "binary", op: "==", left: { kind: "var", name: "j" }, right: { kind: "number", value: 2 } },
+              thenBody: [{ id: "b1", type: "break_loop" }],
+              elseBody: [{ id: "c1", type: "continue_loop" }],
+            },
+          ],
+        },
+        { id: "bz1", type: "buzzer_beep", deviceId: "buzzer", freqHz: 1000, durationMs: 50 },
+        { id: "bz2", type: "buzzer_beep", deviceId: "buzzer", freqHz: 2000, durationMs: 120 },
+      ],
+    };
+    const res = compileBlocksTo8051(prog, ctx);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    verifyIntelHexChecksums(res.hex);
+    expect(res.warnings.some((w) => w.includes("continue"))).toBe(true);
+    // 确保无源蜂鸣器参数已按不同频率/时长编码进字节码（不再固定常量）
+    const flat = res.hex
+      .trim()
+      .split("\n")
+      .slice(0, -1)
+      .map((l) => l.slice(9, -2))
+      .join("");
+    // 1000Hz @ 11.0592MHz/12T -> halfLoop=230 (0xE6), toggles=100 (0x0064)
+    expect(flat.includes("7DE67E007F64")).toBe(true);
+    // 2000Hz @ 11.0592MHz/12T -> halfLoop=115 (0x73), toggles=480 (0x01E0)
+    expect(flat.includes("7D737E017FE0")).toBe(true);
+    // _buzzer_beep 使用 MOV R4, 0x05 (AC 05) 而非错误操作码 AD 05
+    expect(flat.includes("AC05DCFE")).toBe(true);
+  });
 });

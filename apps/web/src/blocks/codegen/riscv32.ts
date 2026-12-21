@@ -71,6 +71,7 @@ function collectOutputPinMask(
         break;
       }
       case "repeat":
+      case "for_range":
         mask |= collectOutputPinMask(node.body, ctx);
         break;
       case "while_cond":
@@ -249,7 +250,7 @@ function emitNodes(
   nodes: readonly BlockNode[],
   indent: number,
   ctx: BoardBlockContext,
-  state: { repeatIdx: number; funcSet: Set<string> },
+  state: { repeatIdx: number; loopDepth: number; funcSet: Set<string> },
 ): void {
   for (const node of nodes) {
     switch (node.type) {
@@ -274,13 +275,52 @@ function emitNodes(
         const times = Math.max(1, Math.min(255, Math.trunc(node.times)));
         const lv = `r_${idx}`;
         cb.emit(indent, `for (uint32_t ${lv} = 0; ${lv} < ${times}UL; ${lv}++) {`, node.id);
+        state.loopDepth++;
         emitNodes(cb, node.body, indent + 1, ctx, state);
+        state.loopDepth--;
         cb.emit(indent, `}`);
         break;
       }
+      case "for_range": {
+        const idx = state.repeatIdx++;
+        const from = clampByte(node.from);
+        const to = clampByte(node.to);
+        const step = Math.max(1, Math.min(255, Math.abs(Math.trunc(node.step)) || 1));
+        const lv = `f_${idx}`;
+        const vIdent = varCIdent(node.varName);
+        const header =
+          from <= to
+            ? `for (int32_t ${lv} = ${from}; ${lv} <= ${to}; ${lv} += ${step}) {`
+            : `for (int32_t ${lv} = ${from}; ${lv} >= ${to}; ${lv} -= ${step}) {`;
+        cb.emit(indent, header, node.id);
+        cb.emit(indent + 1, `${vIdent} = (uint32_t)${lv};`);
+        state.loopDepth++;
+        emitNodes(cb, node.body, indent + 1, ctx, state);
+        state.loopDepth--;
+        cb.emit(indent, `}`);
+        break;
+      }
+      case "break_loop":
+        if (state.loopDepth > 0) {
+          cb.emit(indent, `break;`, node.id);
+        } else {
+          cb.warn("break 必须位于循环积木内部");
+          cb.emit(indent, `/* break outside loop */`, node.id);
+        }
+        break;
+      case "continue_loop":
+        if (state.loopDepth > 0) {
+          cb.emit(indent, `continue;`, node.id);
+        } else {
+          cb.warn("continue 必须位于循环积木内部");
+          cb.emit(indent, `/* continue outside loop */`, node.id);
+        }
+        break;
       case "while_cond":
         cb.emit(indent, `while (${renderExpr(node.cond, ctx, cb)}) {`, node.id);
+        state.loopDepth++;
         emitNodes(cb, node.body, indent + 1, ctx, state);
+        state.loopDepth--;
         cb.emit(indent, `}`);
         break;
       case "if_else":
@@ -490,6 +530,7 @@ static void pulse_stepper_step(uint8_t steps, uint8_t ccw, uint16_t delay_ms) {
         break;
       case "seven_seg_show":
       case "lcd1602_print":
+      case "lcd1602_print_expr":
       case "lcd1602_clear":
         cb.warn(`ESP32-C3 裸机生成器暂未内置 ${node.type} 驱动，已输出占位注释`);
         cb.emit(indent, `/* TODO: ${node.type} on ESP32-C3 */`, node.id);
@@ -555,7 +596,7 @@ export function generateRiscv32C(
     outMask = (outMask | collectOutputPinMask(f.body, ctx)) >>> 0;
   }
 
-  const state = { repeatIdx: 0, funcSet };
+  const state = { repeatIdx: 0, loopDepth: 0, funcSet };
 
   if (uniqueFuncs.length > 0) {
     for (const f of uniqueFuncs) {

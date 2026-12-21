@@ -192,6 +192,7 @@ interface CompileState {
   needDelay: boolean;
   needUartPuts: boolean;
   needUartPrintU8: boolean;
+  needLcdPrintU8: boolean;
   needSeg4: {
     segSfr: number;
     digSfr: number;
@@ -218,6 +219,7 @@ interface CompileState {
   needKeypad: { portSfr: number } | null;
   funcLabels: Map<string, string>;
   loopCounterDepth: number;
+  loopStack: Array<{ breakLbl: string; continueLbl: string }>;
   warnings: string[];
   cdbLines: string[];
   blockIdToLine?: ReadonlyMap<string, number>;
@@ -636,12 +638,22 @@ function emitStatements(st: CompileState, nodes: readonly BlockNode[]): void {
         const p = parseMcs51Pin(dev.pin);
         if (!p) break;
         st.needBuzzer = { bitAddr: p.bitAddr, passive: dev.passive };
-        if (!dev.passive) {
-          st.needDelay = true;
-        }
         const dur = Math.max(10, Math.min(5000, Math.trunc(node.durationMs)));
-        asm.emit(0x7e, (dur >> 8) & 0xff);
-        asm.emit(0x7f, dur & 0xff);
+        if (dev.passive) {
+          const freq = Math.max(100, Math.min(8000, Math.trunc(node.freqHz)));
+          const halfLoop = Math.max(
+            4,
+            Math.min(250, Math.round(st.ctx.clockHz / (st.ctx.cyclesPerMachine * 4 * freq))),
+          );
+          const toggles = Math.max(4, Math.min(2000, Math.round((freq * dur) / 500)));
+          asm.emit(0x7d, halfLoop); // MOV R5, #halfLoop
+          asm.emit(0x7e, (toggles >> 8) & 0xff); // MOV R6, #hi
+          asm.emit(0x7f, toggles & 0xff); // MOV R7, #lo
+        } else {
+          st.needDelay = true;
+          asm.emit(0x7e, (dur >> 8) & 0xff);
+          asm.emit(0x7f, dur & 0xff);
+        }
         asm.lcall("_buzzer_beep");
         break;
       }
@@ -790,7 +802,8 @@ function emitStatements(st: CompileState, nodes: readonly BlockNode[]): void {
         break;
       }
       case "lcd1602_clear":
-      case "lcd1602_print": {
+      case "lcd1602_print":
+      case "lcd1602_print_expr": {
         const dev = resolveDeviceOrFallback(
           st.ctx.lcd1602s,
           node.deviceId,
@@ -807,13 +820,25 @@ function emitStatements(st: CompileState, nodes: readonly BlockNode[]): void {
         if (node.type === "lcd1602_clear") {
           asm.emit(0x74, 0x01); // MOV A, #0x01
           asm.lcall("_lcd_cmd");
-        } else {
+        } else if (node.type === "lcd1602_print") {
           const addrCmd = (node.row ? 0xc0 : 0x80) + (Math.trunc(node.col) & 0x0f);
           asm.emit(0x74, addrCmd);
           asm.lcall("_lcd_cmd");
           const lbl = internString(st, node.text);
           asm.movDptrLabel(lbl);
           asm.lcall("_lcd_puts");
+        } else {
+          st.needLcdPrintU8 = true;
+          const addrCmd = (node.row ? 0xc0 : 0x80) + (Math.trunc(node.col) & 0x0f);
+          asm.emit(0x74, addrCmd);
+          asm.lcall("_lcd_cmd");
+          if (node.label.length > 0) {
+            const lbl = internString(st, node.label);
+            asm.movDptrLabel(lbl);
+            asm.lcall("_lcd_puts");
+          }
+          emitExpr(st, node.value);
+          asm.lcall("_lcd_print_u8");
         }
         break;
       }
@@ -824,11 +849,15 @@ function emitStatements(st: CompileState, nodes: readonly BlockNode[]): void {
         const counterAddr = 0x50 + st.loopCounterDepth++;
         const times = Math.max(1, Math.min(255, Math.trunc(node.times)));
         const lp = asm.newLabel("REP");
-        asm.emit(0x75, counterAddr, times); // MOV counter, #times
-        asm.label(lp);
-        emitStatements(st, node.body);
+        const contLbl = asm.newLabel("REP_STEP");
         const nextLbl = asm.newLabel("REP_CONT");
         const doneLbl = asm.newLabel("REP_END");
+        asm.emit(0x75, counterAddr, times); // MOV counter, #times
+        asm.label(lp);
+        st.loopStack.push({ breakLbl: doneLbl, continueLbl: contLbl });
+        emitStatements(st, node.body);
+        st.loopStack.pop();
+        asm.label(contLbl);
         asm.djnzDirect(counterAddr, nextLbl);
         asm.ljmp(doneLbl);
         asm.label(nextLbl);
@@ -837,13 +866,78 @@ function emitStatements(st: CompileState, nodes: readonly BlockNode[]): void {
         st.loopCounterDepth--;
         break;
       }
+      case "for_range": {
+        const addr = getVarAddr(st, node.varName);
+        const from = Math.max(0, Math.min(255, Math.trunc(node.from) & 0xff));
+        const to = Math.max(0, Math.min(255, Math.trunc(node.to) & 0xff));
+        const step = Math.max(1, Math.min(255, Math.abs(Math.trunc(node.step)) || 1));
+        const bodyLbl = asm.newLabel("FOR");
+        const contLbl = asm.newLabel("FOR_CONT");
+        const doneLbl = asm.newLabel("FOR_END");
+        asm.emit(0x75, addr, from); // MOV addr, #from
+        asm.label(bodyLbl);
+        st.loopStack.push({ breakLbl: doneLbl, continueLbl: contLbl });
+        emitStatements(st, node.body);
+        st.loopStack.pop();
+        asm.label(contLbl);
+        if (from <= to) {
+          asm.emit(0xe5, addr); // MOV A, addr
+          asm.emit(0x24, step); // ADD A, #step
+          // 溢出 (>255) 时退出：JNC +3 ; LJMP doneLbl
+          asm.emit(0x50, 0x03);
+          asm.ljmp(doneLbl);
+          asm.emit(0xf5, addr); // MOV addr, A
+          // to < A 时退出 (C == 1)
+          asm.emit(0xf5, SFR_B); // MOV B, A
+          asm.emit(0x74, to); // MOV A, #to
+          asm.emit(0xc3, 0x95, SFR_B); // CLR C ; SUBB A, B
+          asm.emit(0x50, 0x03); // JNC +3
+          asm.ljmp(doneLbl);
+        } else {
+          asm.emit(0xe5, addr); // MOV A, addr
+          asm.emit(0xc3, 0x94, step); // CLR C ; SUBB A, #step
+          // 下溢 (<0) 时退出：JNC +3 ; LJMP doneLbl
+          asm.emit(0x50, 0x03);
+          asm.ljmp(doneLbl);
+          asm.emit(0xf5, addr); // MOV addr, A
+          // A < to 时退出 (C == 1)
+          asm.emit(0xc3, 0x94, to); // CLR C ; SUBB A, #to
+          asm.emit(0x50, 0x03); // JNC +3
+          asm.ljmp(doneLbl);
+        }
+        asm.ljmp(bodyLbl);
+        asm.label(doneLbl);
+        break;
+      }
+      case "break_loop": {
+        const top = st.loopStack[st.loopStack.length - 1];
+        if (!top) {
+          st.warnings.push("break 必须位于循环积木内部");
+          asm.emit(0x00); // NOP
+        } else {
+          asm.ljmp(top.breakLbl);
+        }
+        break;
+      }
+      case "continue_loop": {
+        const top = st.loopStack[st.loopStack.length - 1];
+        if (!top) {
+          st.warnings.push("continue 必须位于循环积木内部");
+          asm.emit(0x00); // NOP
+        } else {
+          asm.ljmp(top.continueLbl);
+        }
+        break;
+      }
       case "while_cond": {
         const startLbl = asm.newLabel("WH");
         const endLbl = asm.newLabel("WH_END");
         asm.label(startLbl);
         emitExpr(st, node.cond);
         asm.jzLong(endLbl);
+        st.loopStack.push({ breakLbl: endLbl, continueLbl: startLbl });
         emitStatements(st, node.body);
+        st.loopStack.pop();
         asm.ljmp(startLbl);
         asm.label(endLbl);
         break;
@@ -1020,17 +1114,61 @@ function emitRuntimeHelpers(st: CompileState): void {
     asm.emit(0x22);
   }
 
+  if (st.needLcdPrintU8 && st.needLcd) {
+    const skipH = asm.newLabel("L8_SH");
+    const skipT = asm.newLabel("L8_ST");
+    const doT = asm.newLabel("L8_DT");
+    asm.label("_lcd_print_u8");
+    asm.emit(0x7b, 0x00); // MOV R3, #0
+    asm.emit(0x75, SFR_B, 100); // MOV B, #100
+    asm.emit(0x84); // DIV AB (A=hundreds, B=rem)
+    asm.emit(0x60, 0x00); // JZ skipH
+    const jzH = asm.bytes.length - 1;
+    asm.emit(0x7b, 0x01); // MOV R3, #1
+    asm.emit(0x24, 0x30); // ADD A, #'0'
+    asm.lcall("_lcd_data");
+    asm.label(skipH);
+    asm.bytes[jzH] = (asm.getLabel(skipH) - (jzH + 1)) & 0xff;
+    asm.emit(0xe5, SFR_B); // MOV A, B
+    asm.emit(0x75, SFR_B, 10); // MOV B, #10
+    asm.emit(0x84); // DIV AB (A=tens, B=ones)
+    asm.emit(0xaa, SFR_B); // MOV R2, B (ones)
+    asm.emit(0xc0, SFR_ACC); // PUSH ACC (tens)
+    asm.emit(0x4b); // ORL A, R3
+    asm.jnzLong(doT);
+    asm.emit(0xd0, SFR_ACC); // POP ACC
+    asm.sjmp(skipT);
+    asm.label(doT);
+    asm.emit(0xd0, SFR_ACC); // POP ACC
+    asm.emit(0x24, 0x30); // ADD A, #'0'
+    asm.lcall("_lcd_data");
+    asm.label(skipT);
+    asm.emit(0xea); // MOV A, R2 (ones)
+    asm.emit(0x24, 0x30); // ADD A, #'0'
+    asm.lcall("_lcd_data");
+    asm.emit(0x22); // RET
+  }
+
   if (st.needBuzzer) {
     const { bitAddr, passive } = st.needBuzzer;
     const lp = asm.newLabel("BZ_LP");
+    const done = asm.newLabel("BZ_DONE");
     asm.label("_buzzer_beep");
     if (passive) {
-      asm.emit(0x7c, 0x10); // MOV R4, #16
+      // R5 = half-period DJNZ loop count, R6:R7 = toggle count
+      asm.emit(0xee, 0x4f); // MOV A, R6 ; ORL A, R7
+      asm.jzLong(done);
       asm.label(lp);
       asm.emit(0xb2, bitAddr); // CPL pin
-      asm.emit(0x7d, 0x20); // MOV R5, #32
-      asm.emit(0xdd, 0xfe); // DJNZ R5, -2
-      asm.emit(0xdc, 0xf8); // DJNZ R4, lp (-8 bytes back to CPL bit)
+      asm.emit(0xac, 0x05); // MOV R4, direct(0x05 = R5)
+      asm.emit(0xdc, 0xfe); // DJNZ R4, -2
+      // Decrement 16-bit R6:R7
+      asm.emit(0xef); // MOV A, R7
+      asm.emit(0x70, 0x01, 0x1e); // JNZ +1 ; DEC R6
+      asm.emit(0x1f); // DEC R7
+      asm.emit(0xee, 0x4f); // MOV A, R6 ; ORL A, R7
+      asm.jnzLong(lp);
+      asm.label(done);
       asm.emit(0xc2, bitAddr, 0x22); // CLR pin ; RET
     } else {
       asm.emit(0xd2, bitAddr);
@@ -1194,7 +1332,11 @@ function prescanNodes(
   for (const node of nodes) {
     switch (node.type) {
       case "lcd1602_print":
+      case "lcd1602_print_expr":
       case "lcd1602_clear":
+        if (node.type === "lcd1602_print_expr" && exprUsesUart(node.value)) {
+          flags.usesUart = true;
+        }
         if (!st.needLcd) {
           const dev = resolveDeviceOrFallback(
             ctx.lcd1602s,
@@ -1231,6 +1373,7 @@ function prescanNodes(
         if (exprUsesUart(node.row) || exprUsesUart(node.pattern)) flags.usesUart = true;
         break;
       case "repeat":
+      case "for_range":
         prescanNodes(node.body, ctx, st, flags);
         break;
       case "while_cond":
@@ -1267,6 +1410,7 @@ export function compileBlocksTo8051(
       needDelay: false,
       needUartPuts: false,
       needUartPrintU8: false,
+      needLcdPrintU8: false,
       needSeg4: null,
       needLcd: null,
       needBuzzer: null,
@@ -1276,6 +1420,7 @@ export function compileBlocksTo8051(
       needKeypad: null,
       funcLabels: new Map(),
       loopCounterDepth: 0,
+      loopStack: [],
       warnings: [],
       cdbLines: [],
       blockIdToLine,
