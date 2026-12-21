@@ -197,7 +197,7 @@ function BlockCard({
     <div
       ref={cardRef}
       data-block-id={node.id}
-      className={`block-card${isActive ? " is-active" : ""}${isSelected ? " is-selected" : ""}`}
+      className={`block-card${isActive ? " is-active" : ""}${isSelected ? " is-selected" : ""}${node.disabled ? " is-disabled" : ""}`}
       style={{ borderLeftColor: color }}
       draggable
       onClick={(e) => {
@@ -1799,9 +1799,21 @@ function BlockCard({
           {isContainer && collapsed && (
             <span className="block-collapsed-badge">({childCount} 块)</span>
           )}
+          {node.disabled && <span className="block-disabled-badge">已禁用</span>}
         </div>
 
         <div className="block-actions">
+          <button
+            type="button"
+            className={`block-act-btn${node.disabled ? " active" : ""}`}
+            title={node.disabled ? "启用此积木 (Ctrl+/)" : "禁用此积木，跳过执行 (Ctrl+/)"}
+            onClick={(e) => {
+              e.stopPropagation();
+              set((n) => ({ ...n, disabled: !n.disabled }));
+            }}
+          >
+            {node.disabled ? "启" : "禁"}
+          </button>
           <button
             type="button"
             className="block-act-btn"

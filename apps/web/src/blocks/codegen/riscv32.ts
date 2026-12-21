@@ -36,6 +36,7 @@ function collectOutputPinMask(
     if (n !== null && n < 32) mask |= 1 << n;
   };
   for (const node of nodes) {
+    if (node.disabled) continue;
     switch (node.type) {
       case "pin_write":
       case "pin_toggle":
@@ -831,6 +832,10 @@ function emitNodes(
   state: { repeatIdx: number; loopDepth: number; funcSet: Set<string> },
 ): void {
   for (const node of nodes) {
+    if (node.disabled) {
+      cb.emit(indent, `/* [已禁用] ${node.type} */`, node.id);
+      continue;
+    }
     switch (node.type) {
       case "comment":
         cb.emit(indent, `/* ${node.text.replace(/\*\//g, "* /")} */`, node.id);

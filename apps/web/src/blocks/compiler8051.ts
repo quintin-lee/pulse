@@ -602,6 +602,7 @@ function emitUartInitCode(st: CompileState, baud: 9600 | 115200): void {
 function emitStatements(st: CompileState, nodes: readonly BlockNode[]): void {
   const { asm } = st;
   for (const node of nodes) {
+    if (node.disabled) continue;
     recordCdb(st, node.id);
     switch (node.type) {
       case "comment":
@@ -1763,6 +1764,7 @@ function prescanNodes(
   flags: { usesUart: boolean },
 ): void {
   for (const node of nodes) {
+    if (node.disabled) continue;
     switch (node.type) {
       case "lcd1602_print":
       case "lcd1602_print_expr":

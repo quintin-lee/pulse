@@ -206,6 +206,7 @@ function scanBlockPins(
   outPorts: Set<number>,
 ): void {
   for (const node of nodes) {
+    if (node.disabled) continue;
     switch (node.type) {
       case "pin_write":
       case "pin_toggle":
@@ -1289,6 +1290,7 @@ function renderExpr(expr: ExprNode, regs: FamilyRegs, ctx: BoardBlockContext, cb
 
 function findFirstLcdInNodes(nodes: readonly BlockNode[]): Extract<BlockNode, { type: "lcd1602_print" | "lcd1602_print_expr" | "lcd1602_clear" }> | null {
   for (const node of nodes) {
+    if (node.disabled) continue;
     if (node.type === "lcd1602_print" || node.type === "lcd1602_print_expr" || node.type === "lcd1602_clear") {
       return node;
     }
@@ -1312,6 +1314,10 @@ function emitNodes(
   state: { lcdInited: boolean; uartInited: boolean; repeatIdx: number; loopDepth: number; funcSet: Set<string> },
 ): void {
   for (const node of nodes) {
+    if (node.disabled) {
+      cb.emit(indent, `/* [已禁用] ${node.type} */`, node.id);
+      continue;
+    }
     switch (node.type) {
       case "comment":
         cb.emit(indent, `/* ${node.text.replace(/\*\//g, "* /")} */`, node.id);

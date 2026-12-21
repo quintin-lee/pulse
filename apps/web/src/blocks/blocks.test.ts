@@ -7,6 +7,7 @@ import {
   collectVarNames,
   createEmptyProgram,
   duplicateBlockById,
+  findBlockById,
   insertBlockAt,
   moveBlockTo,
   removeBlockById,
@@ -531,5 +532,58 @@ describe("boardContext and 8051 C codegen", () => {
       reason: "device",
       badge: "未挂载",
     });
+  });
+
+  it("supports disabled flag validation, findBlockById and skipping in codegen", () => {
+    const prog: BlockProgram = {
+      schema: BLOCK_PROGRAM_SCHEMA,
+      name: "DisabledTest",
+      setup: [
+        { id: "s1", type: "pin_write", pin: "P1.0", level: 1, disabled: true },
+      ],
+      loop: [
+        {
+          id: "r1",
+          type: "repeat",
+          times: 2,
+          body: [{ id: "b1", type: "delay_ms", ms: 50, disabled: true }],
+        },
+      ],
+      functions: [
+        {
+          id: "fn1",
+          name: "helper",
+          body: [{ id: "f1", type: "pin_toggle", pin: "P1.1" }],
+        },
+      ],
+    };
+
+    expect(findBlockById(prog, "b1")?.type).toBe("delay_ms");
+    expect(findBlockById(prog, "f1")?.type).toBe("pin_toggle");
+    expect(findBlockById(prog, "missing")).toBeNull();
+
+    const validated = validateBlockProgram(JSON.parse(JSON.stringify(prog)));
+    expect(validated.ok).toBe(true);
+    if (validated.ok) {
+      expect(findBlockById(validated.program, "s1")?.disabled).toBe(true);
+    }
+    expect(
+      validateBlockProgram({
+        schema: BLOCK_PROGRAM_SCHEMA,
+        name: "BadDisabled",
+        setup: [{ id: "x", type: "delay_ms", ms: 10, disabled: "yes" }],
+        loop: [],
+      }).ok,
+    ).toBe(false);
+
+    const c51Ctx = extractBoardBlockContext(BOARD_PRESETS["minimal-led"], null);
+    const armCtx = extractBoardBlockContext(BOARD_PRESETS["stm32f1-st7789-tft"], null);
+    const rvCtx = extractBoardBlockContext(BOARD_PRESETS["esp32c3-gc9a01-dial"], null);
+    for (const ctx of [c51Ctx, armCtx, rvCtx]) {
+      const gen = generateBlockC(prog, ctx);
+      expect(gen.code).toContain("/* [已禁用] pin_write */");
+      expect(gen.code).toContain("/* [已禁用] delay_ms */");
+      expect(gen.code).not.toContain("delay_ms(50");
+    }
   });
 });

@@ -83,7 +83,7 @@ export type ExprNode =
   | { kind: "binary"; op: BinaryOp; left: ExprNode; right: ExprNode }
   | { kind: "unary"; op: UnaryOp; operand: ExprNode };
 
-export type BlockNode =
+export type BlockNode = (
   | { id: string; type: "delay_ms"; ms: number }
   | { id: string; type: "repeat"; times: number; body: BlockNode[] }
   | {
@@ -265,7 +265,8 @@ export type BlockNode =
       label: string;
       value: ExprNode;
       newline: boolean;
-    };
+    }
+) & { disabled?: boolean };
 
 export type BlockType = BlockNode["type"];
 

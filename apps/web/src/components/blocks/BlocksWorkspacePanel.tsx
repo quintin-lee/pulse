@@ -5,10 +5,12 @@ import { generateBlockC } from "../../blocks/codegen";
 import { BLOCK_TEMPLATES } from "../../blocks/templates";
 import {
   addFunctionDef,
+  cloneBlockNode,
   collectVarNames,
   createBlockId,
   createEmptyProgram,
   duplicateBlockById,
+  findBlockById,
   insertBlockAt,
   moveBlockTo,
   removeBlockById,
@@ -85,6 +87,7 @@ export default function BlocksWorkspacePanel({
   const [searchQuery, setSearchQuery] = useState("");
   const [boardOnlyFilter, setBoardOnlyFilter] = useState(false);
   const [selectedBlockId, setSelectedBlockId] = useState<string | null>(null);
+  const [clipboardBlock, setClipboardBlock] = useState<BlockNode | null>(null);
   const [insertTarget, setInsertTarget] = useState<BlockSlotPath>({ root: "loop" });
   const [showPreview, setShowPreview] = useState(false);
   const [tplId, setTplId] = useState("");
@@ -288,6 +291,29 @@ export default function BlocksWorkspacePanel({
     [program, commit],
   );
 
+  const handleCopySelected = useCallback(() => {
+    if (!selectedBlockId) return;
+    const found = findBlockById(program, selectedBlockId);
+    if (!found) return;
+    setClipboardBlock(cloneBlockNode(found, false));
+  }, [program, selectedBlockId]);
+
+  const handlePasteClipboard = useCallback(() => {
+    if (!clipboardBlock) return;
+    const pasted = cloneBlockNode(clipboardBlock, true);
+    const targetList =
+      effectiveInsertTarget.root === "func"
+        ? funcList.find((f) => f.id === effectiveInsertTarget.funcId)?.body ?? []
+        : program[effectiveInsertTarget.root];
+    commit(insertBlockAt(program, effectiveInsertTarget, targetList.length, pasted));
+    setSelectedBlockId(pasted.id);
+  }, [clipboardBlock, effectiveInsertTarget, funcList, program, commit]);
+
+  const handleToggleDisableSelected = useCallback(() => {
+    if (!selectedBlockId) return;
+    handleUpdateBlock(selectedBlockId, (n) => ({ ...n, disabled: !n.disabled }));
+  }, [selectedBlockId, handleUpdateBlock]);
+
   const handleMoveStep = useCallback(
     (slotPath: BlockSlotPath, index: number, delta: -1 | 1) => {
       const list = (() => {
@@ -423,6 +449,16 @@ export default function BlocksWorkspacePanel({
     } else if (e.key.toLowerCase() === "d" && selectedBlockId) {
       e.preventDefault();
       handleDuplicateBlock(selectedBlockId);
+    } else if (e.key.toLowerCase() === "c" && selectedBlockId) {
+      if (window.getSelection()?.toString()) return;
+      e.preventDefault();
+      handleCopySelected();
+    } else if (e.key.toLowerCase() === "v" && clipboardBlock) {
+      e.preventDefault();
+      handlePasteClipboard();
+    } else if (e.key === "/" && selectedBlockId) {
+      e.preventDefault();
+      handleToggleDisableSelected();
     }
   };
 
@@ -507,6 +543,16 @@ export default function BlocksWorkspacePanel({
         >
           重做
         </button>
+        {clipboardBlock && (
+          <button
+            type="button"
+            className="blocks-mini-btn active"
+            onClick={handlePasteClipboard}
+            title={`粘贴积木 (${BLOCK_META_MAP.get(clipboardBlock.type)?.label ?? clipboardBlock.type}) 到当前槽位 (Ctrl+V)`}
+          >
+            粘贴
+          </button>
+        )}
         <button
           type="button"
           className="blocks-mini-btn"

@@ -234,6 +234,32 @@ function removeFromList(
   return { removed, list: out };
 }
 
+function findInList(list: readonly BlockNode[], blockId: string): BlockNode | null {
+  for (const item of list) {
+    if (item.id === blockId) return item;
+    if (item.type === "repeat" || item.type === "while_cond" || item.type === "for_range") {
+      const found = findInList(item.body, blockId);
+      if (found) return found;
+    } else if (item.type === "if_else") {
+      const found = findInList(item.thenBody, blockId) ?? findInList(item.elseBody, blockId);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+export function findBlockById(program: BlockProgram, blockId: string): BlockNode | null {
+  const inMain = findInList(program.setup, blockId) ?? findInList(program.loop, blockId);
+  if (inMain) return inMain;
+  if (program.functions) {
+    for (const fn of program.functions) {
+      const found = findInList(fn.body, blockId);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
 export function removeBlockById(
   program: BlockProgram,
   blockId: string,
@@ -275,34 +301,13 @@ function containsBlockId(node: BlockNode, targetId: string): boolean {
   return false;
 }
 
-function findBlockById(list: readonly BlockNode[], id: string): BlockNode | null {
-  for (const item of list) {
-    if (item.id === id) return item;
-    if (item.type === "repeat" || item.type === "while_cond" || item.type === "for_range") {
-      const found = findBlockById(item.body, id);
-      if (found) return found;
-    } else if (item.type === "if_else") {
-      const found = findBlockById(item.thenBody, id) ?? findBlockById(item.elseBody, id);
-      if (found) return found;
-    }
-  }
-  return null;
-}
-
 export function moveBlockTo(
   program: BlockProgram,
   blockId: string,
   targetSlot: BlockSlotPath,
   index: number,
 ): BlockProgram {
-  let sourceNode =
-    findBlockById(program.setup, blockId) ?? findBlockById(program.loop, blockId);
-  if (!sourceNode && program.functions) {
-    for (const fn of program.functions) {
-      sourceNode = findBlockById(fn.body, blockId);
-      if (sourceNode) break;
-    }
-  }
+  const sourceNode = findBlockById(program, blockId);
   if (!sourceNode) return program;
 
   // 禁止把容器积木拖进自身或自身后代节点，避免成环丢失整棵子树
@@ -702,6 +707,7 @@ function isValidBlockList(raw: unknown, depth: number): raw is BlockNode[] {
     if (!item || typeof item !== "object") return false;
     const obj = item as Record<string, unknown>;
     if (typeof obj.id !== "string" || !obj.id.trim()) return false;
+    if (obj.disabled !== undefined && typeof obj.disabled !== "boolean") return false;
     if (typeof obj.type !== "string" || !VALID_BLOCK_TYPES.has(obj.type)) {
       return false;
     }

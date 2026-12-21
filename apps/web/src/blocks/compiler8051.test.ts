@@ -477,4 +477,32 @@ describe("offline 8051 direct-to-IHX block compiler", () => {
     expect(res.warnings.some((w) => w.includes("tft_print"))).toBe(true);
     expect(res.warnings.some((w) => w.includes("tft_print_expr"))).toBe(true);
   });
+
+  it("skips disabled blocks without emitting warnings or helper code", () => {
+    const ctx = extractBoardBlockContext(BOARD_PRESETS["minimal-led"], null);
+    const prog: BlockProgram = {
+      schema: BLOCK_PROGRAM_SCHEMA,
+      name: "Disabled 8051",
+      setup: [
+        { id: "d0", type: "tft_clear", deviceId: "tft", color: 0, disabled: true },
+        { id: "d1", type: "uart_print", text: "SKIP", newline: true, disabled: true },
+      ],
+      loop: [{ id: "d2", type: "pin_toggle", pin: "P1.0" }],
+    };
+    const gen = generateBlockC(prog, ctx);
+    const res = compileBlocksTo8051(prog, ctx, gen.blockIdToLine, gen.fileName);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    verifyIntelHexChecksums(res.hex);
+    expect(res.warnings).toHaveLength(0);
+    expect(res.romBytes).toBeGreaterThan(0);
+    expect(res.cdb).toContain(gen.fileName);
+    const d0Line = gen.blockIdToLine.get("d0");
+    const d1Line = gen.blockIdToLine.get("d1");
+    const d2Line = gen.blockIdToLine.get("d2");
+    if (d0Line !== undefined) expect(res.cdb).not.toContain(`$${d0Line}$`);
+    if (d1Line !== undefined) expect(res.cdb).not.toContain(`$${d1Line}$`);
+    expect(d2Line).toBeDefined();
+    expect(res.cdb).toContain(`$${d2Line}$`);
+  });
 });
