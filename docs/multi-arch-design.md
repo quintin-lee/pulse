@@ -350,7 +350,7 @@ graph TB
 
 **STM32 caps 能力掩码与外设补全（2026-12）：**
 - **caps 机制**：每个 ARM-CM profile 在 `ArmCmFeatures.caps`（u64）携带能力位（`pulse-arm-cm/src/periph/caps.rs`：CAP_ETH/DCMI/CAN/RNG/OTG_HS/FSMC/P2P/TIM15_17/SPI4/SPI5/I2C4/I2C5/USBPD/LSE/CSS）。`decode_addr` F4 分支按位门控，关闭的地址 unmapped（读 0、写丢弃）。F401/F411 因此不再响应真实硅片不存在的 ETH/DCMI/CAN/RNG/OTG-HS/FSMC 寄存器；CCM 仍由 `ccm_size` 内存侧门控。
-- **TIM15/16/17**：全部 F4 profile 可用（IRQ73/74/75——项目虚拟映射空闲槽，29/30/31 已被 TIM3/TIM4/I2C1_EV 占用；16-bit 基础定时器，无 TRGO/DMA 路由），地址 0x4000_6C00/6D00/6E00（项目虚拟映射空闲槽）。
+- **TIM15/16/17**：全部 F4 profile 可用（IRQ76/74/75——项目虚拟映射空闲槽；73 已被 I2C3_ER 占用且虚拟 I2C4/5 复用该错误向量，29/30/31 已被 TIM3/TIM4/I2C1_EV 占用；16-bit 基础定时器，无 TRGO/DMA 路由），地址 0x4000_6C00/6D00/6E00（项目虚拟映射空闲槽）。
 - **LSE/CSS**（F1/F4，F030 排除）：BDCR.LSEON 写 1 自动置位 LSERDY（沿用 RCC 自动置位就绪标志原则）；LSEDRIVE/LSECS/RTCSEL 保存不推导时钟。CSS 位为项目虚拟布局（CSSD=CR bit20、CSSM=CR bits[22:21]、NSSI=CR bit23 仅 F1）；`ArmCmMcu::simulate_hse_loss()` 为唯一触发路径：清 HSE 位、锁存 CSSD/NSSI、SWS 回退 HSI 并重推时钟树；CSSI 仅 F401/F411 pending（IRQ2），F407（slot2=TSC）与 F1 仅锁存。
 - **ETH 虚拟 PHY**：完整 MII 寄存器组（PHY_BSCR=0x3140、BMSR=0x782D、PHYID1/2=0x88E1/0x5112（Marvell 88E1112）、ANAR=0x01E1、ANLPAR=0x0330、ANER=0x0001、其余 0），MDIO 读写路径不变。
 - **P2P DMA**（仅 F407）：`p2pmd[i]` bits[3:0]=目标流号、bit4=EN；流 i TC 且 EN=1 且目标≠i → 自动启动目标流（要求目标已配置 ndtr>0），目标流不挂 HT/TC 中断。虚拟偏移 0x4002_60D0..0x4002_60EF（RM0090 无 P2PMD 寄存器）；单跳限制（目标流不再级联）；不限制真实流/通道组合。

@@ -2269,7 +2269,7 @@ fn f4_tim15_16_17_up_cc_irqs() {
     const TIM16: u32 = 0x4000_6D00;
     const TIM17: u32 = 0x4000_6E00;
 
-    // TIM15：寄存器写读回 + UP 中断（IRQ73）
+    // TIM15：寄存器写读回 + UP 中断（IRQ76）
     f4.bus_write32(TIM15 + 0x2C, 99); // ARR
     f4.bus_write32(TIM15 + 0x18, (1 << 0) | (1 << 3)); // CCMR1: OC1PE 等
     f4.bus_write32(TIM15 + 0x34, 0x0001); // CCR1 写读回
@@ -2277,7 +2277,7 @@ fn f4_tim15_16_17_up_cc_irqs() {
     f4.bus_write32(TIM15 + 0x0C, 0x0001); // DIER: UIE
     f4.bus_write32(TIM15, 1 << 0); // CR1 CEN
     f4.periph.sync_all(10_000_000); // 推进时间 → UP
-    assert!(f4.periph.nvic.is_pending(73)); // TIM15 UP
+    assert!(f4.periph.nvic.is_pending(76)); // TIM15 UP
 
     // TIM16/TIM17 UP → IRQ74/75
     f4.bus_write32(TIM16 + 0x0C, 0x0001); // DIER UIE
@@ -2293,7 +2293,7 @@ fn f4_tim15_16_17_up_cc_irqs() {
     f401.bus_write32(TIM15 + 0x0C, 0x0001); // DIER UIE
     f401.bus_write32(TIM15, 1 << 0); // CEN
     f401.periph.sync_all(10_000_000);
-    assert!(f401.periph.nvic.is_pending(73));
+    assert!(f401.periph.nvic.is_pending(76));
 }
 
 #[test]
@@ -2468,4 +2468,26 @@ fn f4_virtual_superset_spi45_i2c45_usbpd() {
         mcu.periph.usbpd.set_vbus(1); // 测试钩子注入 VBUS
         assert_ne!(mcu.bus_read32(USBPD + 0x10) & 1, 0); // PWRSTAT VBUS 有效
     }
+}
+
+#[test]
+fn tim15_irq_no_collision_with_i2c3_error() {
+    // I2C3 错误路径仍占 73（I2C3_ER；虚拟 i2c4/5 复用同一向量）
+    let mut m = stm32f4();
+    const I2C3: u32 = 0x4000_5C00;
+    m.periph.i2c3.strict_ack = true;
+    m.bus_write32(I2C3 + 0x04, (1 << 8) | (1 << 9)); // ITERREN | ITEVTEN
+    m.bus_write32(I2C3, (1 << 8) | 1); // START | PE
+    m.bus_write32(I2C3 + 0x10, 0x44); // 0x22 << 1（无slave）
+    assert_ne!(m.bus_read32(I2C3 + 0x14) & (1 << 10), 0); // AF
+    assert!(m.periph.nvic.is_pending(73)); // I2C3_ER
+
+    // TIM15 UP 必须占用独立向量 76，不与 I2C3_ER(73) 冲突
+    let mut m2 = stm32f4();
+    const TIM15: u32 = 0x4000_6C00;
+    m2.bus_write32(TIM15 + 0x0C, 0x0001); // DIER: UIE
+    m2.bus_write32(TIM15, 1 << 0); // CR1 CEN
+    m2.periph.sync_all(10_000_000);
+    assert!(m2.periph.nvic.is_pending(76)); // TIM15 UP → 76
+    assert!(!m2.periph.nvic.is_pending(73)); // 73 保留给 I2C3_ER
 }
