@@ -2421,3 +2421,51 @@ fn dma1_p2p_stream_chaining() {
     f401.bus_write32(DMA1 + 0xD0, 0x11);
     assert_eq!(f401.bus_read32(DMA1 + 0xD0), 0);
 }
+
+#[test]
+fn f4_virtual_superset_spi45_i2c45_usbpd() {
+    for profile in [
+        &crate::profiles::PROFILE_STM32F401CCU6,
+        &crate::profiles::PROFILE_STM32F411CEU6,
+        &crate::profiles::PROFILE_STM32F407ZET6,
+    ] {
+        let mut mcu = ArmCmMcu::with_profile(profile);
+        // SPI4/SPI5 寄存器写读回
+        mcu.bus_write32(0x4001_4C00, 0x0040); // SPI4 CR1 SPE
+        assert_eq!(mcu.bus_read32(0x4001_4C00), 0x0040);
+        mcu.bus_write32(0x4001_5000, 0x0044); // SPI5 CR1 SPE|MSTR
+        assert_eq!(mcu.bus_read32(0x4001_5000), 0x0044);
+        assert_eq!(mcu.bus_read32(0x4001_5008) & 0x02, 0x02); // SPI5 SR TXE
+
+        // I2C4 主发基本序列（镜像 i2c1 严格状态机）
+        const I2C4: u32 = 0x4001_5400;
+        mcu.bus_write32(I2C4 + 0x04, 1 << 9); // CR2 ITEVTEN
+        mcu.bus_write32(I2C4, (1 << 8) | 1); // CR1 START | PE
+        assert_ne!(mcu.bus_read32(I2C4 + 0x14) & 1, 0); // SR1 SB
+        mcu.bus_write32(I2C4 + 0x10, 0xA0); // 地址
+        let sr1 = mcu.bus_read32(I2C4 + 0x14);
+        assert_ne!(sr1 & (1 << 1), 0); // ADDR
+        assert_ne!(sr1 & (1 << 7), 0); // TXE
+        mcu.bus_write32(I2C4 + 0x10, 0x5A); // 数据
+        assert_ne!(mcu.bus_read32(I2C4 + 0x14) & ((1 << 7) | (1 << 2)), 0); // TXE | BTF
+        mcu.bus_write32(I2C4, (1 << 9) | 1); // STOP
+
+        // I2C5 寄存器写读回
+        mcu.bus_write32(0x4001_5800, 1 << 8); // CR1 PE
+        assert_eq!(mcu.bus_read32(0x4001_5800) & (1 << 8), 1 << 8);
+
+        // USB-PD（虚拟超集）
+        const USBPD: u32 = 0x5005_0400;
+        assert_eq!(mcu.bus_read32(USBPD + 0x04) & 1, 1); // CAPR PD3.0 能力位
+        mcu.bus_write32(USBPD + 0x00, 0x0001); // CREG 写读回
+        assert_eq!(mcu.bus_read32(USBPD + 0x00), 0x0001);
+        mcu.bus_write32(USBPD + 0x14, 1); // PDCNTL PD_START
+        assert_ne!(mcu.bus_read32(USBPD + 0x18) & 1, 0); // PDCSTAT PD0_READY
+        mcu.bus_write32(USBPD + 0x14, 2); // PDCNTL PD_OFF
+        assert_eq!(mcu.bus_read32(USBPD + 0x18) & 0x7, 0); // PD0/1/2_READY 全清
+        mcu.bus_write32(USBPD + 0x1C, 0x0000_1234); // EDC 浪涌限值
+        assert_eq!(mcu.bus_read32(USBPD + 0x1C), 0x1234);
+        mcu.periph.usbpd.set_vbus(1); // 测试钩子注入 VBUS
+        assert_ne!(mcu.bus_read32(USBPD + 0x10) & 1, 0); // PWRSTAT VBUS 有效
+    }
+}
