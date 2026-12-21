@@ -290,7 +290,7 @@ impl Stm32Peripherals {
             tim12: BasicTimer::new(12, 43, false),
             tim13: BasicTimer::new(13, 44, false),
             tim14: BasicTimer::new(14, 45, false),
-            tim15: BasicTimer::new(15, 73, false), // 项目虚拟 IRQ 槽（29/30/31 已被 TIM3/TIM4/I2C1_EV 占用）
+            tim15: BasicTimer::new(15, 76, false), // 项目虚拟 IRQ 槽（73 被 I2C3_ER 占用，29/30/31 被 TIM3/TIM4/I2C1_EV 占用，76 空闲）
             tim16: BasicTimer::new(16, 74, false),
             tim17: BasicTimer::new(17, 75, false),
             tim_ext: [
@@ -303,7 +303,7 @@ impl Stm32Peripherals {
             i2c1: I2c1::new_channel(variant, 1, i2c1_irq),
             i2c2: I2c1::new_channel(variant, 2, i2c2_irq),
             i2c3: I2c1::new_channel(variant, 3, i2c3_irq),
-            i2c4: I2c1::new_channel(variant, 4, 72), // 虚拟超集：复用 I2C3 IRQ
+            i2c4: I2c1::new_channel(variant, 4, 72), // 虚拟超集：复用 I2C3 EV=72/ER=73
             i2c5: I2c1::new_channel(variant, 5, 72),
             adc1: Adc1::new(variant),
             adc2: Adc1::new_with_irq(variant, 18),
