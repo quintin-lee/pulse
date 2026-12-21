@@ -12,12 +12,18 @@ export interface DragPayload {
 
 export const BLOCK_DRAG_MIME = "application/x-pulse-block";
 
+export interface CollapseSignal {
+  version: number;
+  collapsed: boolean;
+}
+
 interface BlockListProps {
   nodes: BlockNode[];
   slotPath: BlockSlotPath;
   ctx: BoardBlockContext;
   varNames: string[];
   funcNames: string[];
+  collapseSignal?: CollapseSignal;
   activeBlockId: string | null;
   selectedBlockId: string | null;
   blockIdToAddr: ReadonlyMap<string, number>;
@@ -83,6 +89,7 @@ function BlockCard({
   ctx,
   varNames,
   funcNames,
+  collapseSignal,
   activeBlockId,
   selectedBlockId,
   blockIdToAddr,
@@ -102,6 +109,7 @@ function BlockCard({
   ctx: BoardBlockContext;
   varNames: string[];
   funcNames: string[];
+  collapseSignal?: CollapseSignal;
   activeBlockId: string | null;
   selectedBlockId: string | null;
   blockIdToAddr: ReadonlyMap<string, number>;
@@ -117,13 +125,21 @@ function BlockCard({
   const cardRef = useRef<HTMLDivElement>(null);
   const [collapsed, setCollapsed] = useState(false);
   const isContainer =
-    node.type === "repeat" || node.type === "while_cond" || node.type === "if_else";
+    node.type === "repeat" ||
+    node.type === "for_range" ||
+    node.type === "while_cond" ||
+    node.type === "if_else";
   const childCount =
-    node.type === "repeat" || node.type === "while_cond"
+    node.type === "repeat" || node.type === "for_range" || node.type === "while_cond"
       ? node.body.length
       : node.type === "if_else"
         ? node.thenBody.length + node.elseBody.length
         : 0;
+  useEffect(() => {
+    if (isContainer && collapseSignal && collapseSignal.version > 0) {
+      setCollapsed(collapseSignal.collapsed);
+    }
+  }, [isContainer, collapseSignal?.version, collapseSignal?.collapsed]);
   const meta = BLOCK_META_MAP.get(node.type);
   const color = meta?.color ?? "#64748b";
   const isActive = activeBlockId === node.id;
@@ -238,6 +254,83 @@ function BlockCard({
               <span className="block-kw">次</span>
             </>
           )}
+
+          {node.type === "for_range" && (
+            <>
+              <span className="block-kw">计数</span>
+              <input
+                type="text"
+                className="block-pill-input var"
+                list="pulse-block-vars"
+                value={node.varName}
+                placeholder="i"
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "for_range"
+                      ? { ...n, varName: (e.currentTarget as HTMLInputElement).value }
+                      : n,
+                  )
+                }
+              />
+              <span className="block-kw">从</span>
+              <input
+                type="number"
+                className="block-pill-input num"
+                min={0}
+                max={255}
+                value={node.from}
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "for_range"
+                      ? {
+                          ...n,
+                          from: Math.max(0, Math.min(255, Number((e.currentTarget as HTMLInputElement).value) || 0)),
+                        }
+                      : n,
+                  )
+                }
+              />
+              <span className="block-kw">到</span>
+              <input
+                type="number"
+                className="block-pill-input num"
+                min={0}
+                max={255}
+                value={node.to}
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "for_range"
+                      ? {
+                          ...n,
+                          to: Math.max(0, Math.min(255, Number((e.currentTarget as HTMLInputElement).value) || 0)),
+                        }
+                      : n,
+                  )
+                }
+              />
+              <span className="block-kw">步进</span>
+              <input
+                type="number"
+                className="block-pill-input num"
+                min={1}
+                max={255}
+                value={node.step}
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "for_range"
+                      ? {
+                          ...n,
+                          step: Math.max(1, Math.min(255, Number((e.currentTarget as HTMLInputElement).value) || 1)),
+                        }
+                      : n,
+                  )
+                }
+              />
+            </>
+          )}
+
+          {node.type === "break_loop" && <span className="block-kw">跳出当前循环 (break)</span>}
+          {node.type === "continue_loop" && <span className="block-kw">继续下次循环 (continue)</span>}
 
           {node.type === "while_cond" && (
             <>
@@ -686,6 +779,87 @@ function BlockCard({
             </>
           )}
 
+          {node.type === "lcd1602_print_expr" && (
+            <>
+              <span className="block-kw">LCD数</span>
+              <select
+                className="block-pill-select"
+                value={node.deviceId}
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "lcd1602_print_expr"
+                      ? { ...n, deviceId: (e.currentTarget as HTMLSelectElement).value }
+                      : n,
+                  )
+                }
+              >
+                {ctx.lcd1602s.length > 0 ? (
+                  ctx.lcd1602s.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.id}
+                    </option>
+                  ))
+                ) : (
+                  <option value={node.deviceId}>{node.deviceId}</option>
+                )}
+              </select>
+              <select
+                className="block-pill-select"
+                value={String(node.row)}
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "lcd1602_print_expr"
+                      ? { ...n, row: (e.currentTarget as HTMLSelectElement).value === "1" ? 1 : 0 }
+                      : n,
+                  )
+                }
+              >
+                <option value="0">第1行</option>
+                <option value="1">第2行</option>
+              </select>
+              <input
+                type="number"
+                className="block-pill-input num"
+                min={0}
+                max={15}
+                value={node.col}
+                title="列号 (0-15)"
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "lcd1602_print_expr"
+                      ? {
+                          ...n,
+                          col: Math.max(0, Math.min(15, Number((e.currentTarget as HTMLInputElement).value) || 0)),
+                        }
+                      : n,
+                  )
+                }
+              />
+              <input
+                type="text"
+                className="block-pill-input label"
+                value={node.label}
+                placeholder="前缀"
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "lcd1602_print_expr"
+                      ? { ...n, label: (e.currentTarget as HTMLInputElement).value }
+                      : n,
+                  )
+                }
+              />
+              <ExprEditor
+                value={node.value}
+                ctx={ctx}
+                varNames={varNames}
+                compact
+                onChange={(value) =>
+                  set((n) => (n.type === "lcd1602_print_expr" ? { ...n, value } : n))
+                }
+              />
+            </>
+          )}
+
           {node.type === "rgb_led_set" && (
             <>
               <span className="block-kw">RGB</span>
@@ -846,6 +1020,53 @@ function BlockCard({
             </>
           )}
 
+          {node.type === "at24c02_write" && (
+            <>
+              <span className="block-kw">EEPROM</span>
+              <select
+                className="block-pill-select"
+                value={node.deviceId}
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "at24c02_write"
+                      ? { ...n, deviceId: (e.currentTarget as HTMLSelectElement).value }
+                      : n,
+                  )
+                }
+              >
+                {ctx.at24c02s.length > 0 ? (
+                  ctx.at24c02s.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.id}
+                    </option>
+                  ))
+                ) : (
+                  <option value={node.deviceId}>{node.deviceId}</option>
+                )}
+              </select>
+              <span className="block-kw">地址</span>
+              <ExprEditor
+                value={node.addr}
+                ctx={ctx}
+                varNames={varNames}
+                compact
+                onChange={(addr) =>
+                  set((n) => (n.type === "at24c02_write" ? { ...n, addr } : n))
+                }
+              />
+              <span className="block-kw">写入</span>
+              <ExprEditor
+                value={node.value}
+                ctx={ctx}
+                varNames={varNames}
+                compact
+                onChange={(value) =>
+                  set((n) => (n.type === "at24c02_write" ? { ...n, value } : n))
+                }
+              />
+            </>
+          )}
+
           {node.type === "uart_init" && (
             <>
               <span className="block-kw">串口初始化</span>
@@ -984,7 +1205,8 @@ function BlockCard({
         </div>
       </div>
 
-      {!collapsed && (node.type === "repeat" || node.type === "while_cond") && (
+      {!collapsed &&
+        (node.type === "repeat" || node.type === "for_range" || node.type === "while_cond") && (
         <div className="block-children">
           <BlockList
             nodes={node.body}
@@ -992,6 +1214,7 @@ function BlockCard({
             ctx={ctx}
             varNames={varNames}
             funcNames={funcNames}
+            collapseSignal={collapseSignal}
             activeBlockId={activeBlockId}
             selectedBlockId={selectedBlockId}
             blockIdToAddr={blockIdToAddr}
@@ -1017,6 +1240,7 @@ function BlockCard({
               ctx={ctx}
               varNames={varNames}
               funcNames={funcNames}
+              collapseSignal={collapseSignal}
               activeBlockId={activeBlockId}
               selectedBlockId={selectedBlockId}
               blockIdToAddr={blockIdToAddr}
@@ -1039,6 +1263,7 @@ function BlockCard({
               ctx={ctx}
               varNames={varNames}
               funcNames={funcNames}
+              collapseSignal={collapseSignal}
               activeBlockId={activeBlockId}
               selectedBlockId={selectedBlockId}
               blockIdToAddr={blockIdToAddr}
@@ -1065,6 +1290,7 @@ export default function BlockList({
   ctx,
   varNames,
   funcNames,
+  collapseSignal,
   activeBlockId,
   selectedBlockId,
   blockIdToAddr,
@@ -1101,6 +1327,7 @@ export default function BlockList({
                 ctx={ctx}
                 varNames={varNames}
                 funcNames={funcNames}
+                collapseSignal={collapseSignal}
                 activeBlockId={activeBlockId}
                 selectedBlockId={selectedBlockId}
                 blockIdToAddr={blockIdToAddr}

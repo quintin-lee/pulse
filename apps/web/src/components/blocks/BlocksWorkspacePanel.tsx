@@ -29,7 +29,11 @@ import {
 } from "../../blocks/types";
 import type { BoardConfig } from "../../board/schema";
 import { TOKEN_COLORS, tokenizeCSource } from "../cSyntax";
-import BlockList, { BLOCK_DRAG_MIME, type DragPayload } from "./BlockNodeView";
+import BlockList, {
+  BLOCK_DRAG_MIME,
+  type CollapseSignal,
+  type DragPayload,
+} from "./BlockNodeView";
 
 export interface BlocksWorkspacePanelProps {
   program: BlockProgram;
@@ -83,6 +87,10 @@ export default function BlocksWorkspacePanel({
   const [showPreview, setShowPreview] = useState(false);
   const [tplId, setTplId] = useState("");
   const [importError, setImportError] = useState<string | null>(null);
+  const [collapseSignal, setCollapseSignal] = useState<CollapseSignal>({
+    version: 0,
+    collapsed: false,
+  });
   const undoStackRef = useRef<BlockProgram[]>([]);
   const redoStackRef = useRef<BlockProgram[]>([]);
   const previewRef = useRef<HTMLPreElement>(null);
@@ -127,6 +135,8 @@ export default function BlocksWorkspacePanel({
     if (ctx.dcMotors.length > 0) tags.push("直流电机");
     if (ctx.ledMatrices.length > 0) tags.push("8×8点阵");
     if (ctx.matrixKeypads.length > 0) tags.push("矩阵键盘");
+    if (ctx.ds18b20s.length > 0) tags.push("DS18B20");
+    if (ctx.at24c02s.length > 0) tags.push("AT24C02");
     return tags;
   }, [ctx]);
 
@@ -284,7 +294,10 @@ export default function BlocksWorkspacePanel({
         for (const step of slotPath.steps ?? []) {
           const owner = cur.find((n) => n.id === step.blockId);
           if (!owner) return null;
-          if (step.branch === "body" && (owner.type === "repeat" || owner.type === "while_cond")) {
+          if (
+            step.branch === "body" &&
+            (owner.type === "repeat" || owner.type === "for_range" || owner.type === "while_cond")
+          ) {
             cur = owner.body;
           } else if (step.branch === "thenBody" && owner.type === "if_else") {
             cur = owner.thenBody;
@@ -347,15 +360,35 @@ export default function BlocksWorkspacePanel({
   }, [showPreview, selectedLineNo]);
 
   const handleKeyDown = (e: KeyboardEvent) => {
+    const target = e.target as HTMLElement | null;
+    const isEditable =
+      target !== null &&
+      (target.tagName === "INPUT" ||
+        target.tagName === "TEXTAREA" ||
+        target.tagName === "SELECT");
+    if (e.key === "Escape" && selectedBlockId) {
+      setSelectedBlockId(null);
+      return;
+    }
     const mod = e.ctrlKey || e.metaKey;
-    if (!mod) return;
+    if (!mod) {
+      if (
+        !isEditable &&
+        selectedBlockId &&
+        (e.key === "Delete" || e.key === "Backspace")
+      ) {
+        e.preventDefault();
+        handleRemoveBlock(selectedBlockId);
+        setSelectedBlockId(null);
+      }
+      return;
+    }
     if (e.key === "Enter") {
       e.preventDefault();
       if (!compiling) void onRunProgram(program, generated, ctx);
       return;
     }
-    const target = e.target as HTMLElement | null;
-    if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) {
+    if (isEditable) {
       return;
     }
     if (e.key.toLowerCase() === "z") {
@@ -365,6 +398,9 @@ export default function BlocksWorkspacePanel({
     } else if (e.key.toLowerCase() === "y") {
       e.preventDefault();
       handleRedo();
+    } else if (e.key.toLowerCase() === "d" && selectedBlockId) {
+      e.preventDefault();
+      handleDuplicateBlock(selectedBlockId);
     }
   };
 
@@ -453,6 +489,19 @@ export default function BlocksWorkspacePanel({
           style={{ display: "none" }}
           onChange={(e) => void handleImportBlocksFile(e)}
         />
+        <button
+          type="button"
+          className={`blocks-mini-btn${collapseSignal.collapsed ? " active" : ""}`}
+          onClick={() =>
+            setCollapseSignal((prev) => ({
+              version: prev.version + 1,
+              collapsed: !prev.collapsed,
+            }))
+          }
+          title="批量折叠或展开全部容器积木"
+        >
+          {collapseSignal.collapsed ? "展开全部" : "折叠全部"}
+        </button>
         <button
           type="button"
           className={`blocks-mini-btn${showPreview ? " active" : ""}`}
@@ -613,6 +662,7 @@ export default function BlocksWorkspacePanel({
               ctx={ctx}
               varNames={varNames}
               funcNames={funcNames}
+              collapseSignal={collapseSignal}
               activeBlockId={activeBlockId}
               selectedBlockId={selectedBlockId}
               blockIdToAddr={blockIdToAddr}
@@ -642,6 +692,7 @@ export default function BlocksWorkspacePanel({
               ctx={ctx}
               varNames={varNames}
               funcNames={funcNames}
+              collapseSignal={collapseSignal}
               activeBlockId={activeBlockId}
               selectedBlockId={selectedBlockId}
               blockIdToAddr={blockIdToAddr}
@@ -719,6 +770,7 @@ export default function BlocksWorkspacePanel({
                   ctx={ctx}
                   varNames={varNames}
                   funcNames={funcNames}
+                  collapseSignal={collapseSignal}
                   activeBlockId={activeBlockId}
                   selectedBlockId={selectedBlockId}
                   blockIdToAddr={blockIdToAddr}
