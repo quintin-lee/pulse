@@ -246,4 +246,43 @@ export const STM32F0_GROUPS: readonly SvdPeripheralGroup[] = [
       },
     ],
   },
+  {
+    id: "flash_f0",
+    name: "FLASH",
+    baseAddr: 0x4002_2000,
+    registers: [
+      {
+        name: "ACR",
+        addr: 0x4002_2000,
+        desc: "Flash 访问控制寄存器",
+        fields: [
+          { name: "LATENCY", lsb: 0, width: 3, desc: "读等待周期" },
+          { name: "PRFTBE", lsb: 4, width: 1, desc: "预取缓冲使能" },
+        ],
+      },
+      {
+        name: "SR",
+        addr: 0x4002_200c,
+        desc: "Flash 状态寄存器",
+        fields: [
+          { name: "BSY", lsb: 0, width: 1, desc: "操作忙" },
+          { name: "PGERR", lsb: 2, width: 1, desc: "编程错误" },
+          { name: "EOP", lsb: 5, width: 1, desc: "操作完成" },
+        ],
+      },
+      {
+        name: "CR",
+        addr: 0x4002_2010,
+        desc: "Flash 控制寄存器",
+        fields: [
+          { name: "PG", lsb: 0, width: 1, desc: "编程使能" },
+          { name: "PER", lsb: 1, width: 1, desc: "页擦除" },
+          { name: "MER", lsb: 2, width: 1, desc: "全片擦除" },
+          { name: "STRT", lsb: 6, width: 1, desc: "启动擦除" },
+          { name: "LOCK", lsb: 7, width: 1, desc: "写锁" },
+          { name: "EOPIE", lsb: 12, width: 1, desc: "完成中断使能" },
+        ],
+      },
+    ],
+  },
 ];

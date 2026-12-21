@@ -289,6 +289,19 @@ export const STM32F1_GROUPS: readonly SvdPeripheralGroup[] = [
           { name: "RFOM0", lsb: 5, width: 1, desc: "释放输出邮箱" },
         ],
       },
+      {
+        name: "ESR",
+        addr: 0x4000_6418,
+        desc: "错误状态寄存器",
+        fields: [
+          { name: "EWGF", lsb: 0, width: 1, desc: "错误警告标志" },
+          { name: "EPVF", lsb: 1, width: 1, desc: "错误被动标志" },
+          { name: "BOFF", lsb: 2, width: 1, desc: "总线关闭标志" },
+          { name: "LEC", lsb: 4, width: 3, desc: "最近错误码" },
+          { name: "TEC", lsb: 16, width: 8, desc: "发送错误计数" },
+          { name: "REC", lsb: 24, width: 8, desc: "接收错误计数" },
+        ],
+      },
     ],
   },
   {
@@ -411,6 +424,76 @@ export const STM32F1_GROUPS: readonly SvdPeripheralGroup[] = [
           { name: "DEV_ID", lsb: 0, width: 12, desc: "器件型号 ID" },
           { name: "REV_ID", lsb: 16, width: 16, desc: "版本修订 ID" },
         ],
+      },
+    ],
+  },
+  {
+    id: "flash_f1",
+    name: "FLASH",
+    baseAddr: 0x4002_2000,
+    registers: [
+      {
+        name: "ACR",
+        addr: 0x4002_2000,
+        desc: "Flash 访问控制寄存器",
+        fields: [
+          { name: "LATENCY", lsb: 0, width: 3, desc: "读等待周期" },
+          { name: "PRFTBE", lsb: 4, width: 1, desc: "预取缓冲使能" },
+        ],
+      },
+      {
+        name: "SR",
+        addr: 0x4002_200c,
+        desc: "Flash 状态寄存器",
+        fields: [
+          { name: "BSY", lsb: 0, width: 1, desc: "操作忙" },
+          { name: "PGERR", lsb: 2, width: 1, desc: "编程错误" },
+          { name: "EOP", lsb: 5, width: 1, desc: "操作完成" },
+        ],
+      },
+      {
+        name: "CR",
+        addr: 0x4002_2010,
+        desc: "Flash 控制寄存器",
+        fields: [
+          { name: "PG", lsb: 0, width: 1, desc: "编程使能" },
+          { name: "PER", lsb: 1, width: 1, desc: "页擦除" },
+          { name: "MER", lsb: 2, width: 1, desc: "全片擦除" },
+          { name: "STRT", lsb: 6, width: 1, desc: "启动擦除" },
+          { name: "LOCK", lsb: 7, width: 1, desc: "写锁" },
+          { name: "EOPIE", lsb: 12, width: 1, desc: "完成中断使能" },
+        ],
+      },
+    ],
+  },
+  {
+    id: "core_debug_f1",
+    name: "CoreDebug / DWT / ITM",
+    baseAddr: 0xe000_1000,
+    registers: [
+      {
+        name: "DWT_CTRL",
+        addr: 0xe000_1000,
+        desc: "DWT 控制寄存器",
+        fields: [{ name: "CYCCNTENA", lsb: 0, width: 1, desc: "周期计数器使能" }],
+      },
+      {
+        name: "DWT_CYCCNT",
+        addr: 0xe000_1004,
+        desc: "DWT 周期计数器",
+        fields: [{ name: "CYCCNT", lsb: 0, width: 32, desc: "当前 CPU 周期计数" }],
+      },
+      {
+        name: "DEMCR",
+        addr: 0xe000_edfc,
+        desc: "调试异常与监控控制寄存器",
+        fields: [{ name: "TRCENA", lsb: 24, width: 1, desc: "DWT/ITM 跟踪使能" }],
+      },
+      {
+        name: "ITM_TCR",
+        addr: 0xe000_0e80,
+        desc: "ITM 跟踪控制寄存器",
+        fields: [{ name: "ITMENA", lsb: 0, width: 1, desc: "ITM 使能" }],
       },
     ],
   },

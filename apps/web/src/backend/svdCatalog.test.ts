@@ -88,6 +88,10 @@ describe("svdCatalog", () => {
         expect(groups.some((g) => g.id === "eth_f4" && g.baseAddr === 0x4002_8000)).toBe(true);
         expect(groups.some((g) => g.id === "dcmi_f4" && g.baseAddr === 0x5005_0000)).toBe(true);
         expect(groups.some((g) => g.id === "dbgmcu_f4" && g.baseAddr === 0xe004_2000)).toBe(true);
+        expect(groups.some((g) => g.id === "flash_f4" && g.baseAddr === 0x4002_3c00)).toBe(true);
+        expect(groups.some((g) => g.id === "core_debug_f4" && g.baseAddr === 0xe000_1000)).toBe(true);
+        expect(groups.some((g) => g.id === "mpu_f4" && g.baseAddr === 0xe000_ed90)).toBe(true);
+        expect(groups.some((g) => g.id === "dma1_f4" && g.baseAddr === 0x4002_6000)).toBe(true);
         expect(groups.some((g) => g.id === "pwr")).toBe(true);
         expect(groups.some((g) => g.id === "crc")).toBe(true);
         expect(groups.some((g) => g.id === "wwdg")).toBe(true);
@@ -97,6 +101,7 @@ describe("svdCatalog", () => {
         expect(groups.some((g) => g.id === "i2c1_f0" && g.baseAddr === 0x4000_5400)).toBe(true);
         expect(groups.some((g) => g.id === "tim1_f0" && g.baseAddr === 0x4001_2c00)).toBe(true);
         expect(groups.some((g) => g.id === "dbgmcu_f0" && g.baseAddr === 0x4001_5800)).toBe(true);
+        expect(groups.some((g) => g.id === "flash_f0" && g.baseAddr === 0x4002_2000)).toBe(true);
         expect(groups.some((g) => g.id === "pwr")).toBe(true);
         expect(groups.some((g) => g.id === "crc")).toBe(true);
         expect(groups.some((g) => g.id === "wwdg")).toBe(true);
@@ -109,6 +114,8 @@ describe("svdCatalog", () => {
         expect(groups.some((g) => g.id === "usb_f1" && g.baseAddr === 0x4000_5c00)).toBe(true);
         expect(groups.some((g) => g.id === "sdio_f1" && g.baseAddr === 0x4001_8000)).toBe(true);
         expect(groups.some((g) => g.id === "dbgmcu_f1" && g.baseAddr === 0xe004_2000)).toBe(true);
+        expect(groups.some((g) => g.id === "flash_f1" && g.baseAddr === 0x4002_2000)).toBe(true);
+        expect(groups.some((g) => g.id === "core_debug_f1" && g.baseAddr === 0xe000_1000)).toBe(true);
         expect(groups.some((g) => g.id === "pwr")).toBe(true);
         expect(groups.some((g) => g.id === "crc")).toBe(true);
         expect(groups.some((g) => g.id === "wwdg")).toBe(true);
