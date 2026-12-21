@@ -1803,3 +1803,95 @@ fn fsmc_configurable_tft_rs_and_nand_flash_ecc() {
     assert_eq!(f4.bus_read32(FSMC + 0xA8), 0x0403_0201);
     assert_eq!(f4.bus_read32(FSMC + 0xB0), 0x0807_0605);
 }
+
+#[test]
+fn usb_otg_6ep_dma_host_channels_and_virtual_enumerator() {
+    let mut f4 = stm32f4();
+    const OTG_FS: u32 = 0x5000_0000;
+
+    // 1. 6 IN/OUT endpoints, DIEPTXF5 (0x114), and DMA registers (reg 0x14)
+    f4.bus_write32(OTG_FS + 0x114, 0x0100_0A00);
+    assert_eq!(f4.bus_read32(OTG_FS + 0x114), 0x0100_0A00);
+
+    // IN EP5 (0x9A0) DMA and TX FIFO (0x6000)
+    f4.bus_write32(OTG_FS + 0x9A0 + 0x14, 0x2000_4000);
+    assert_eq!(f4.bus_read32(OTG_FS + 0x9A0 + 0x14), 0x2000_4000);
+    f4.bus_write32(OTG_FS + 0x9A0 + 0x10, 4); // tsiz = 4 bytes
+    f4.bus_write32(OTG_FS + 0x9A0, 1 << 31); // EPENA
+    f4.bus_write32(OTG_FS + 0x6000, 0x4433_2211);
+    assert_eq!(
+        f4.periph.usb_otg_fs.host_pop_tx_packet(),
+        Some((5, vec![0x11, 0x22, 0x33, 0x44]))
+    );
+    assert_ne!(f4.bus_read32(OTG_FS + 0x818) & (1 << 5), 0); // DAINT IEPINT5
+
+    // OUT EP5 (0xBA0) DMA and RX injection
+    f4.bus_write32(OTG_FS + 0xBA0 + 0x14, 0x2000_5000);
+    assert_eq!(f4.bus_read32(OTG_FS + 0xBA0 + 0x14), 0x2000_5000);
+    f4.periph
+        .usb_otg_fs
+        .host_send_cdc_rx(5, &[0xDE, 0xAD], &mut f4.periph.nvic);
+    assert_ne!(f4.bus_read32(OTG_FS + 0x818) & (1 << (16 + 5)), 0); // DAINT OEPINT5
+    assert_eq!(f4.bus_read32(OTG_FS + 0x020) & 0x0F, 5); // GRXSTSP ep=5
+    assert_eq!(f4.bus_read32(OTG_FS + 0x1000) & 0xFFFF, 0xADDE);
+
+    // 2. Host mode port & channels
+    assert_eq!(f4.bus_read32(OTG_FS + 0x404), 0xEA60); // HFIR reset default
+    assert_eq!(f4.bus_read32(OTG_FS + 0x410), 0x0008_0100); // HPTXSTS
+    f4.bus_write32(OTG_FS + 0x008, 1); // GINTMSK global enable
+    f4.bus_write32(OTG_FS + 0x018, (1 << 24) | (1 << 25)); // HPRTINT | HCINT
+    f4.periph
+        .usb_otg_fs
+        .connect_host_device(1, &mut f4.periph.nvic); // FS
+    let hprt = f4.bus_read32(OTG_FS + 0x440);
+    assert_ne!(hprt & (1 << 0), 0); // PCSTS
+    assert_ne!(hprt & (1 << 1), 0); // PCDET
+    assert_eq!((hprt >> 17) & 0x03, 1); // FS
+    assert!(f4.periph.nvic.is_pending(67));
+
+    // W1C PCDET & assert PRST enables port
+    f4.bus_write32(OTG_FS + 0x440, (1 << 1) | (1 << 8));
+    let hprt = f4.bus_read32(OTG_FS + 0x440);
+    assert_eq!(hprt & (1 << 1), 0); // PCDET cleared
+    assert_ne!(hprt & (1 << 2), 0); // PENA set
+    assert_ne!(hprt & (1 << 3), 0); // PENCHNG set
+                                    // Clear PRST and PENCHNG; PENA remains set
+    f4.bus_write32(OTG_FS + 0x440, 1 << 3);
+    let hprt = f4.bus_read32(OTG_FS + 0x440);
+    assert_eq!(hprt & ((1 << 3) | (1 << 8)), 0);
+    assert_ne!(hprt & (1 << 2), 0);
+
+    // Host channel 3 transfer completes & auto-clears CHENA
+    f4.bus_write32(OTG_FS + 0x560 + 0x10, 8); // HCTSIZ3
+    f4.bus_write32(OTG_FS + 0x560 + 0x14, 0x2000_6000); // HCDMA3
+    assert_eq!(f4.bus_read32(OTG_FS + 0x560 + 0x14), 0x2000_6000);
+    f4.bus_write32(OTG_FS + 0x560, 1 << 31); // HCCHAR3.CHENA
+    assert_eq!(f4.bus_read32(OTG_FS + 0x560) & (1 << 31), 0); // auto-cleared
+    assert_eq!(f4.bus_read32(OTG_FS + 0x560 + 0x08) & 0x03, 0x03); // XFRC | CHH
+    assert_ne!(f4.bus_read32(OTG_FS + 0x414) & (1 << 3), 0); // HAINT ch3
+    assert_ne!(f4.bus_read32(OTG_FS + 0x014) & (1 << 25), 0); // GINTSTS.HCINT
+    f4.bus_write32(OTG_FS + 0x560 + 0x08, 0x03); // W1C HCINT3
+    assert_eq!(f4.bus_read32(OTG_FS + 0x414) & (1 << 3), 0);
+
+    // 3. Virtual enumerator helpers
+    f4.periph
+        .usb_otg_fs
+        .host_get_device_descriptor(18, &mut f4.periph.nvic);
+    assert_eq!((f4.bus_read32(OTG_FS + 0x020) >> 17) & 0x0F, 6); // SETUP
+    assert_eq!(f4.bus_read32(OTG_FS + 0x1000), 0x0100_0680);
+    assert_eq!(f4.bus_read32(OTG_FS + 0x1000), 0x0012_0000);
+
+    f4.periph
+        .usb_otg_fs
+        .host_set_address(7, &mut f4.periph.nvic);
+    assert_eq!((f4.bus_read32(OTG_FS + 0x020) >> 17) & 0x0F, 6);
+    assert_eq!(f4.bus_read32(OTG_FS + 0x1000), 0x0007_0500);
+    assert_eq!(f4.bus_read32(OTG_FS + 0x1000), 0);
+
+    f4.periph
+        .usb_otg_fs
+        .host_set_configuration(1, &mut f4.periph.nvic);
+    assert_eq!((f4.bus_read32(OTG_FS + 0x020) >> 17) & 0x0F, 6);
+    assert_eq!(f4.bus_read32(OTG_FS + 0x1000), 0x0001_0900);
+    assert_eq!(f4.bus_read32(OTG_FS + 0x1000), 0);
+}

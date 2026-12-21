@@ -183,6 +183,7 @@ struct OtgInEp {
     ctl: u32,
     int: u32,
     tsiz: u32,
+    pub dma: u32,
     tx_buf: Vec<u8>,
 }
 
@@ -191,6 +192,17 @@ struct OtgOutEp {
     ctl: u32,
     int: u32,
     tsiz: u32,
+    pub dma: u32,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct OtgHostChannel {
+    hcchar: u32,
+    hcsplt: u32,
+    hcint: u32,
+    hcintmsk: u32,
+    hctsiz: u32,
+    hcdma: u32,
 }
 
 /// STM32F4 USB OTG FS / HS 控制器
@@ -210,7 +222,12 @@ pub struct UsbOtg {
     pub dieptxf0: u32,
     pub gccfg: u32,
     pub cid: u32,
-    pub dieptxf: [u32; 4],
+    pub dieptxf: [u32; 5],
+    pub hcfg: u32,
+    pub hfir: u32,
+    pub hfnum: u32,
+    pub haintmsk: u32,
+    pub hprt: u32,
     pub dcfg: u32,
     pub dctl: u32,
     pub dsts: u32,
@@ -219,8 +236,9 @@ pub struct UsbOtg {
     pub daintmsk: u32,
     pub diepempmsk: u32,
     pub pcgcctl: u32,
-    in_eps: [OtgInEp; 4],
-    out_eps: [OtgOutEp; 4],
+    hc: [OtgHostChannel; 8],
+    in_eps: [OtgInEp; 6],
+    out_eps: [OtgOutEp; 6],
     rx_status: VecDeque<u32>,
     rx_fifo: VecDeque<u32>,
     pub tx_packets: VecDeque<(u8, Vec<u8>)>,
@@ -241,7 +259,12 @@ impl UsbOtg {
             dieptxf0: 0x0200_0200,
             gccfg: 0,
             cid: 0x0000_1200,
-            dieptxf: [0x0200_0400; 4],
+            dieptxf: [0x0200_0400; 5],
+            hcfg: 0,
+            hfir: 0xEA60,
+            hfnum: 0,
+            haintmsk: 0,
+            hprt: 0,
             dcfg: 0x0220_0000,
             dctl: 0,
             dsts: 0x0000_0010,
@@ -250,8 +273,9 @@ impl UsbOtg {
             daintmsk: 0,
             diepempmsk: 0,
             pcgcctl: 0,
+            hc: [OtgHostChannel::default(); 8],
             in_eps: core::array::from_fn(|_| OtgInEp::default()),
-            out_eps: [OtgOutEp::default(); 4],
+            out_eps: [OtgOutEp::default(); 6],
             rx_status: VecDeque::new(),
             rx_fifo: VecDeque::new(),
             tx_packets: VecDeque::new(),
@@ -264,7 +288,7 @@ impl UsbOtg {
 
     fn compute_daint(&self) -> u32 {
         let mut d = 0u32;
-        for i in 0..4 {
+        for i in 0..6 {
             if self.in_eps[i].int != 0 {
                 d |= 1 << i;
             }
@@ -273,6 +297,16 @@ impl UsbOtg {
             }
         }
         d
+    }
+
+    fn compute_haint(&self) -> u32 {
+        let mut h = 0u32;
+        for (i, ch) in self.hc.iter().enumerate() {
+            if ch.hcint != 0 {
+                h |= 1 << i;
+            }
+        }
+        h
     }
 
     fn update_irq(&self, nvic: &mut Nvic) {
@@ -304,7 +338,30 @@ impl UsbOtg {
             0x028 => self.dieptxf0,
             0x038 => self.gccfg,
             0x03C => self.cid,
-            0x104..=0x110 => self.dieptxf[((off - 0x104) >> 2) as usize],
+            0x104..=0x114 => self.dieptxf[((off - 0x104) >> 2) as usize],
+            0x400 => self.hcfg,
+            0x404 => self.hfir,
+            0x408 => self.hfnum,
+            0x410 => 0x0008_0100, // HPTXSTS: 8 request queue spaces, 256 words free
+            0x414 => self.compute_haint(),
+            0x418 => self.haintmsk,
+            0x440 => self.hprt,
+            0x500..=0x5FF => {
+                let ch = ((off - 0x500) >> 5) as usize;
+                let reg = (off - 0x500) & 0x1F;
+                if ch >= 8 {
+                    return 0;
+                }
+                match reg {
+                    0x00 => self.hc[ch].hcchar,
+                    0x04 => self.hc[ch].hcsplt,
+                    0x08 => self.hc[ch].hcint,
+                    0x0C => self.hc[ch].hcintmsk,
+                    0x10 => self.hc[ch].hctsiz,
+                    0x14 => self.hc[ch].hcdma,
+                    _ => 0,
+                }
+            }
             0x800 => self.dcfg,
             0x804 => self.dctl,
             0x808 => self.dsts,
@@ -313,35 +370,37 @@ impl UsbOtg {
             0x818 => self.compute_daint(),
             0x81C => self.daintmsk,
             0x834 => self.diepempmsk,
-            0x900..=0x97F => {
+            0x900..=0x9BF => {
                 let ep = ((off - 0x900) >> 5) as usize;
                 let reg = (off - 0x900) & 0x1F;
-                if ep >= 4 {
+                if ep >= 6 {
                     return 0;
                 }
                 match reg {
                     0x00 => self.in_eps[ep].ctl,
                     0x08 => self.in_eps[ep].int,
                     0x10 => self.in_eps[ep].tsiz,
+                    0x14 => self.in_eps[ep].dma,
                     0x18 => 0x0000_0080, // DTXFSTS: 128 free words
                     _ => 0,
                 }
             }
-            0xB00..=0xB7F => {
+            0xB00..=0xBBF => {
                 let ep = ((off - 0xB00) >> 5) as usize;
                 let reg = (off - 0xB00) & 0x1F;
-                if ep >= 4 {
+                if ep >= 6 {
                     return 0;
                 }
                 match reg {
                     0x00 => self.out_eps[ep].ctl,
                     0x08 => self.out_eps[ep].int,
                     0x10 => self.out_eps[ep].tsiz,
+                    0x14 => self.out_eps[ep].dma,
                     _ => 0,
                 }
             }
             0xE00 => self.pcgcctl,
-            0x1000..=0x4FFF => self.rx_fifo.front().copied().unwrap_or(0),
+            0x1000..=0x6FFF => self.rx_fifo.front().copied().unwrap_or(0),
             _ => 0,
         }
     }
@@ -355,7 +414,7 @@ impl UsbOtg {
                 }
                 w
             }
-            0x1000..=0x4FFF => {
+            0x1000..=0x6FFF => {
                 let w = self.rx_fifo.pop_front().unwrap_or(0);
                 if self.rx_fifo.is_empty() && self.rx_status.is_empty() {
                     self.gintsts &= !(1 << 4); // RXFLVL
@@ -399,17 +458,65 @@ impl UsbOtg {
             0x024 => self.grxfsiz = val,
             0x028 => self.dieptxf0 = val,
             0x038 => self.gccfg = val,
-            0x104..=0x110 => self.dieptxf[((off - 0x104) >> 2) as usize] = val,
+            0x104..=0x114 => self.dieptxf[((off - 0x104) >> 2) as usize] = val,
+            0x400 => self.hcfg = val,
+            0x404 => self.hfir = val,
+            0x418 => self.haintmsk = val,
+            0x440 => {
+                // W1C: PCDET (bit 1), PENCHNG (bit 3), POCCHNG (bit 5)
+                let w1c = val & ((1 << 1) | (1 << 3) | (1 << 5));
+                self.hprt &= !w1c;
+                let prev_prst = (self.hprt & (1 << 8)) != 0;
+                let next_prst = (val & (1 << 8)) != 0;
+                let rw_mask = (1 << 8) | (1 << 12) | (0x0F << 13); // PRST | PPWR | PTCTL
+                self.hprt = (self.hprt & !rw_mask) | (val & rw_mask);
+                // PRST enables connected port (and PENA persists when PRST is cleared)
+                if next_prst && !prev_prst && (self.hprt & 1) != 0 {
+                    self.hprt |= (1 << 2) | (1 << 3); // PENA | PENCHNG
+                    self.gintsts |= 1 << 24; // HPRTINT
+                    self.update_irq(nvic);
+                }
+            }
+            0x500..=0x5FF => {
+                let ch = ((off - 0x500) >> 5) as usize;
+                let reg = (off - 0x500) & 0x1F;
+                if ch >= 8 {
+                    return;
+                }
+                match reg {
+                    0x00 => {
+                        self.hc[ch].hcchar = val;
+                        if (val & (1 << 31)) != 0 {
+                            // Auto-clear CHENA, complete transfer immediately
+                            self.hc[ch].hcchar &= !(1 << 31);
+                            self.hc[ch].hcint |= (1 << 0) | (1 << 1); // XFRC | CHH
+                            self.gintsts |= 1 << 25; // HCINT
+                            self.update_irq(nvic);
+                        }
+                    }
+                    0x04 => self.hc[ch].hcsplt = val,
+                    0x08 => {
+                        self.hc[ch].hcint &= !val;
+                        if self.compute_haint() == 0 {
+                            self.gintsts &= !(1 << 25); // HCINT
+                        }
+                    }
+                    0x0C => self.hc[ch].hcintmsk = val,
+                    0x10 => self.hc[ch].hctsiz = val,
+                    0x14 => self.hc[ch].hcdma = val,
+                    _ => {}
+                }
+            }
             0x800 => self.dcfg = val,
             0x804 => self.dctl = val,
             0x810 => self.diepmsk = val,
             0x814 => self.doepmsk = val,
             0x81C => self.daintmsk = val,
             0x834 => self.diepempmsk = val,
-            0x900..=0x97F => {
+            0x900..=0x9BF => {
                 let ep = ((off - 0x900) >> 5) as usize;
                 let reg = (off - 0x900) & 0x1F;
-                if ep >= 4 {
+                if ep >= 6 {
                     return;
                 }
                 match reg {
@@ -425,26 +532,28 @@ impl UsbOtg {
                     }
                     0x08 => self.in_eps[ep].int &= !val,
                     0x10 => self.in_eps[ep].tsiz = val,
+                    0x14 => self.in_eps[ep].dma = val,
                     _ => {}
                 }
             }
-            0xB00..=0xB7F => {
+            0xB00..=0xBBF => {
                 let ep = ((off - 0xB00) >> 5) as usize;
                 let reg = (off - 0xB00) & 0x1F;
-                if ep >= 4 {
+                if ep >= 6 {
                     return;
                 }
                 match reg {
                     0x00 => self.out_eps[ep].ctl = val,
                     0x08 => self.out_eps[ep].int &= !val,
                     0x10 => self.out_eps[ep].tsiz = val,
+                    0x14 => self.out_eps[ep].dma = val,
                     _ => {}
                 }
             }
             0xE00 => self.pcgcctl = val,
-            0x1000..=0x4FFF => {
+            0x1000..=0x6FFF => {
                 let ep = ((off - 0x1000) >> 12) as usize;
-                if ep >= 4 {
+                if ep >= 6 {
                     return;
                 }
                 let xfrsiz = (self.in_eps[ep].tsiz & 0x7_FFFF) as usize;
@@ -469,7 +578,7 @@ impl UsbOtg {
 
     /// 模拟主机向 OUT 端点注入数据包（写入 GRXSTS + RX FIFO 并触发中断）
     pub fn inject_rx_packet(&mut self, ep: u8, pktsts: u8, data: &[u8], nvic: &mut Nvic) {
-        let ep_idx = (ep as usize).min(3);
+        let ep_idx = (ep as usize).min(5);
         let grxsts = (ep_idx as u32 & 0x0F)
             | (((data.len() as u32) & 0x07FF) << 4)
             | (((pktsts as u32) & 0x0F) << 17);
@@ -486,5 +595,57 @@ impl UsbOtg {
             self.out_eps[ep_idx].int |= 1; // XFRC
         }
         self.update_irq(nvic);
+    }
+
+    /// 模拟 Host 模式下连接外部 USB 设备（speed: 0=HS, 1=FS, 2=LS）
+    pub fn connect_host_device(&mut self, speed: u8, nvic: &mut Nvic) {
+        self.hprt = (self.hprt & !(0x03 << 17))
+            | (((speed as u32) & 0x03) << 17)
+            | (1 << 0) // PCSTS
+            | (1 << 1); // PCDET
+        self.gintsts |= (1 << 0) | (1 << 24); // CMOD=Host | HPRTINT
+        self.update_irq(nvic);
+    }
+
+    /// 虚拟主机枚举器：发送 8 字节 SETUP 包到 EP0
+    pub fn host_send_setup(&mut self, setup: &[u8; 8], nvic: &mut Nvic) {
+        self.inject_rx_packet(0, 6, setup, nvic);
+    }
+
+    /// 虚拟主机枚举器：发送 GET_DESCRIPTOR(DEVICE) 请求
+    pub fn host_get_device_descriptor(&mut self, len: u16, nvic: &mut Nvic) {
+        let setup = [
+            0x80,
+            0x06,
+            0x00,
+            0x01,
+            0x00,
+            0x00,
+            (len & 0xFF) as u8,
+            (len >> 8) as u8,
+        ];
+        self.host_send_setup(&setup, nvic);
+    }
+
+    /// 虚拟主机枚举器：发送 SET_ADDRESS 请求
+    pub fn host_set_address(&mut self, addr: u8, nvic: &mut Nvic) {
+        let setup = [0x00, 0x05, addr, 0x00, 0x00, 0x00, 0x00, 0x00];
+        self.host_send_setup(&setup, nvic);
+    }
+
+    /// 虚拟主机枚举器：发送 SET_CONFIGURATION 请求
+    pub fn host_set_configuration(&mut self, config: u8, nvic: &mut Nvic) {
+        let setup = [0x00, 0x09, config, 0x00, 0x00, 0x00, 0x00, 0x00];
+        self.host_send_setup(&setup, nvic);
+    }
+
+    /// 虚拟主机枚举器：向指定 CDC/OUT 端点发送数据包
+    pub fn host_send_cdc_rx(&mut self, ep: u8, data: &[u8], nvic: &mut Nvic) {
+        self.inject_rx_packet(ep, 2, data, nvic);
+    }
+
+    /// 虚拟主机枚举器：弹出设备 IN 端点发出的数据包
+    pub fn host_pop_tx_packet(&mut self) -> Option<(u8, Vec<u8>)> {
+        self.tx_packets.pop_front()
     }
 }
