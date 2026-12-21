@@ -2081,3 +2081,80 @@ fn sdio_dma2_multiblock_transfer_and_image_import_export() {
     assert_eq!(f4.bus_read32(RX_BUF), 0x1000_0000);
     assert_eq!(f4.bus_read32(RX_BUF + 1020), 0x1000_00FF);
 }
+
+#[test]
+fn can_can2sb_shared_filters_busoff_and_dcmi_crop_dma2() {
+    let mut f4 = stm32f4();
+    const CAN1: u32 = 0x4000_6400;
+    const CAN2: u32 = 0x4000_6800;
+    const DCMI: u32 = 0x5005_0000;
+    const DMA2_S1: u32 = 0x4002_6400 + 0x10 + 1 * 0x18;
+    const IMG_BUF: u32 = 0x2000_4000;
+
+    // 1. FMR.CAN2SB = 14 shared filter split: bank 0 for CAN1 (0x100), bank 14 for CAN2 (0x200)
+    f4.bus_write32(CAN1 + 0x00, 0); // leave sleep
+    f4.bus_write32(CAN2 + 0x00, 0);
+    f4.bus_write32(CAN1 + 0x200, (14 << 8) | 1); // FINIT | CAN2SB=14
+    f4.bus_write32(CAN1 + 0x20C, (1 << 0) | (1 << 14)); // FS1R 32-bit
+    f4.bus_write32(CAN1 + 0x240, 0x100 << 21); // bank 0 FR1
+    f4.bus_write32(CAN1 + 0x244, 0x7FF << 21); // bank 0 FR2
+    f4.bus_write32(CAN1 + 0x240 + 14 * 8, 0x200 << 21); // bank 14 FR1
+    f4.bus_write32(CAN1 + 0x240 + 14 * 8 + 4, 0x7FF << 21); // bank 14 FR2
+    f4.bus_write32(CAN1 + 0x21C, (1 << 0) | (1 << 14)); // FA1R
+    f4.bus_write32(CAN1 + 0x200, 14 << 8); // clear FINIT
+
+    f4.bus_write32(CAN1 + 0x184, 4); // DLC=4
+    f4.bus_write32(CAN1 + 0x188, 0xAABB_CCDD);
+    f4.bus_write32(CAN1 + 0x180, (0x200 << 21) | 1); // TXRQ STID 0x200
+    assert_eq!(f4.bus_read32(CAN2 + 0x0C) & 3, 1); // CAN2 FIFO0 received STID 0x200
+    assert_eq!(f4.bus_read32(CAN2 + 0x1B8), 0xAABB_CCDD);
+
+    // CAN1 itself rejects STID 0x200 (belongs to bank 14 >= CAN2SB) and accepts 0x100
+    f4.bus_write32(CAN1 + 0x1C, 1 << 30); // loopback
+    f4.bus_write32(CAN1 + 0x180, (0x200 << 21) | 1);
+    assert_eq!(f4.bus_read32(CAN1 + 0x0C) & 3, 0);
+    f4.bus_write32(CAN1 + 0x180, (0x100 << 21) | 1);
+    assert_eq!(f4.bus_read32(CAN1 + 0x0C) & 3, 1);
+
+    // 2. CAN error counters -> EWGF / EPVF / BOFF + err_irq (22) + ABOM recovery
+    f4.bus_write32(CAN1 + 0x14, (1 << 15) | (1 << 10) | (1 << 9) | (1 << 8));
+    f4.periph.can1.record_tx_error(100, 3, &mut f4.periph.nvic);
+    assert_eq!(f4.periph.can1.tec(), 100);
+    assert_ne!(f4.bus_read32(CAN1 + 0x18) & 1, 0); // EWGF
+    assert!(f4.periph.nvic.is_pending(22));
+    f4.periph.nvic.clear_pend(22);
+    f4.periph.can1.record_tx_error(40, 3, &mut f4.periph.nvic);
+    assert_ne!(f4.bus_read32(CAN1 + 0x18) & 2, 0); // EPVF
+    f4.periph.can1.record_tx_error(120, 3, &mut f4.periph.nvic);
+    assert!(f4.periph.can1.is_bus_off());
+    assert_ne!(f4.bus_read32(CAN1 + 0x18) & 4, 0); // BOFF
+
+    // TX blocked while Bus-Off without ABOM
+    f4.bus_write32(CAN1 + 0x08, 1); // clear RQCP0/TXOK0/TERR0
+    f4.bus_write32(CAN1 + 0x180, (0x100 << 21) | 1);
+    assert_eq!(f4.bus_read32(CAN1 + 0x08) & (1 << 1), 0); // TXOK0 == 0
+    assert_ne!(f4.bus_read32(CAN1 + 0x08) & (1 << 3), 0); // TERR0 == 1
+
+    // Enable ABOM (MCR bit 6) -> auto-recovers on next TX
+    f4.bus_write32(CAN1 + 0x00, 1 << 6);
+    f4.bus_write32(CAN1 + 0x180, (0x100 << 21) | 1);
+    assert!(!f4.periph.can1.is_bus_off());
+    assert_ne!(f4.bus_read32(CAN1 + 0x08) & (1 << 1), 0); // TXOK0 == 1
+
+    // 3. DCMI 2x2 crop of a 4x4 RGB565 image streamed via DMA2 Stream 1 (ch 1)
+    let pixels: Vec<u16> = (0..16).map(|i| 0x1000 + i).collect();
+    // 8-bit EDM=0 -> 2 PCLKs/px: start (1,1) => HOFFCNT=2, VST=1; size 2x2 => CAPCNT=3, VLINE=1
+    f4.bus_write32(DCMI + 0x20, (1 << 16) | 2); // CWSTRT
+    f4.bus_write32(DCMI + 0x24, (1 << 16) | 3); // CWSIZE
+    f4.bus_write32(DCMI + 0x00, (1 << 14) | (1 << 2)); // ENABLE | CROP
+                                                       // Arm DMA2 Stream 1: CH=1, P2M (DIR=0), MINC, PSIZE=32, MSIZE=32, EN
+    f4.bus_write32(DMA2_S1 + 0x04, 2); // 2 words (4 pixels)
+    f4.bus_write32(DMA2_S1 + 0x08, DCMI + 0x28); // DR
+    f4.bus_write32(DMA2_S1 + 0x0C, IMG_BUF);
+    f4.bus_write32(DMA2_S1, (1 << 25) | (2 << 13) | (2 << 11) | (1 << 10) | 1);
+    f4.dcmi_inject_rgb565(4, 4, &pixels);
+    assert_eq!(f4.bus_read32(DMA2_S1 + 0x04), 0); // DMA drained all 2 words
+                                                  // Cropped rows: (1,1)=0x1005, (2,1)=0x1006, (1,2)=0x1009, (2,2)=0x100A
+    assert_eq!(f4.bus_read32(IMG_BUF), 0x1006_1005);
+    assert_eq!(f4.bus_read32(IMG_BUF + 4), 0x100A_1009);
+}

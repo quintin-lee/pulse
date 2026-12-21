@@ -344,8 +344,8 @@ graph TB
   - `SysTick`、`TIM1–TIM17`（含 F4 `TIM12–14`；基础/通用/高级定时器支持向上/向下/中心对齐 `CMS` 计数、`CCxIF` 比较中断、输入捕获 `CCxOF`/`EGR.CCxG`、正交编码器 `SMCR.SMS=1..3`、高级 `BDTR.MOE`/`RCR`/死区/刹车 `BIF` 与 `AOE`、主从 `TRGO` 级联与 32 位 `TIM2`/`TIM5`）；
   - `USART1–3` / `UART4–5` / `USART6`（F4，支持 `IDLE` 中断、`ORE`/`FE`/`PE`/`NE` 错误标志、9 位数据帧、CTS 流控与 `OVER8` 波特率计算）、`I2C1–3`（严格 EV5–EV8_2 状态机、可选 `strict_ack` NACK/错误中断、10 位寻址、SMBus `PEC` 与从机模式，直连虚拟从机总线）、`SPI1–3`（硬件 CRC-8/16、从机模式、TFT 转发）+ `I2S2`/`I2S3` 及 F4 `I2S2ext`/`I2S3ext` 音频流；
   - `ADC1–3` + `ADC_COMMON`（多通道 `SCAN` 序列、注入组 `JSQR`/`JDR`/`JOFR`、模拟看门狗 `AWD`、连续模式 `CONT`、定时器 `TRGO` 触发、F4 多 ADC 同步 `CDR`、内部通道 `TS`/`VREFINT`/`VBAT`）、双通道 12 位 `DAC`（`DHR12R/L/8R`/双通道寄存器 + 软触发/定时器 `TRGO` 触发 + 噪声/三角波发生器 + `DMAUDR` + `PA4/PA5`→ADC 回环）；
-  - `bxCAN`（`CAN1` F1/F4 + `CAN2` F4，3 发送邮箱、2 个 3 深接收 FIFO、28 组 16/32 位掩码/列表滤波器、环回模式与 F4 CAN1↔CAN2 互通）；
-  - `SDIO`（F1/F4 + 内置虚拟 SDHC 卡，支持 `CMD0/2/3/7/8/9/12/13/16/17/18/24/25/55` 与 `ACMD6/41/51` 及 IRQ 49）、`USB`（F1 USB FS Device + 512B PMA，F4 `USB_OTG_FS`/`HS` FIFO 与主机注入接口）、`ETH`（F4 MAC + 虚拟 PHY MDIO + TX/RX DMA 描述符环及 `MACCR.LM` 回环）、`DCMI`（F4 快照/连续捕获与像素注入）；
+  - `bxCAN`（`CAN1` F1/F4 + `CAN2` F4，3 发送邮箱、2 个 3 深接收 FIFO、28 组 16/32 位掩码/列表滤波器、`FMR.CAN2SB` 主从共享滤波器分区、TEC/REC/`EWGF`/`EPVF`/`BOFF` 错误状态与 `ABOM` 自动恢复、环回模式与 F4 CAN1↔CAN2 互通）；
+  - `SDIO`（F1/F4 + 内置虚拟 SDHC 卡，支持 `CMD0/2/3/7/8/9/12/13/16/17/18/24/25/55`、`ACMD6/41/51`、IRQ 49、DMA2 Stream 3/6 自动多块传输及 64KB–16MB 镜像导入导出）、`USB`（F1 USB FS Device + 512B PMA，F4 `USB_OTG_FS`/`HS` 6 组 IN/OUT 端点与 DMA 寄存器、8 通道 Host 模式与 `HPRT` 状态机及虚拟枚举器）、`ETH`（F4 MAC + 虚拟 PHY MDIO + TX/RX DMA 描述符环、`MACCR.LM` 回环、IPv4/ICMP/TCP/UDP 发送校验和卸载、`MACFFR`/`MACA0..3`/CRC32 哈希过滤及 IEEE 1588 PTP 寄存器）、`DCMI`（F4 快照/连续捕获、硬件窗口裁剪 `CWSTRT`/`CWSIZE`、RGB565 像素注入与 DMA2 Stream 1/7 联动）；
   - `DMA1`（F0/F1 通道模式，含 F1 高密度 `DMA2` @ `0x4002_0400`）+ `DMA1/DMA2`（F4 8 Stream 模式，支持硬件请求路由矩阵、逐事件步进、`HTIF`/`HTIE`/`CIRC`、`FCR` 状态与 `DBM`/`CT` 双缓冲乒乓切换）、`RTC`（F1 秒/闹钟中断、F4/F0 BCD/WPR/Alarm A & B/Wakeup Timer `WUTR`+EXTI22/亚秒 `SSR`/闰年日历进位/`BKP0R..BKP19R` 软复位保持）、`CRC-32`（含 F0 `INIT`/`REV_IN`/`REV_OUT`）、`RNG`（F4 `0x5006_0800` + IRQ 80）、`IWDG` + `WWDG`（窗口刷新/提前唤醒 IRQ 0/超窗与欠载复位）。
 
 **ESP32-C3 内核（`crates/pulse-riscv`）：**

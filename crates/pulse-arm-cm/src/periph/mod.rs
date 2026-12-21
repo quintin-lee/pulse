@@ -1227,14 +1227,19 @@ impl Stm32Peripherals {
             PeriphTarget::Can(0) => {
                 if let Some(frame) = self.can1.write32(off, val, &mut self.nvic) {
                     if self.variant == Stm32Variant::F4 {
-                        self.can2.receive_frame(frame, &mut self.nvic);
+                        self.can2.receive_frame_with_shared_filters(
+                            frame,
+                            Some(&self.can1),
+                            &mut self.nvic,
+                        );
                     }
                 }
             }
             PeriphTarget::Can(_) => {
                 if let Some(frame) = self.can2.write32(off, val, &mut self.nvic) {
                     if self.variant == Stm32Variant::F4 {
-                        self.can1.receive_frame(frame, &mut self.nvic);
+                        self.can1
+                            .receive_frame_with_shared_filters(frame, None, &mut self.nvic);
                     }
                 }
             }
@@ -1632,7 +1637,7 @@ impl Stm32Peripherals {
                 }
             }
             PeriphTarget::Dac => dir_mem_to_periph && (self.dac.cr & ((1 << 12) | (1 << 28))) != 0,
-            PeriphTarget::Dcmi => !dir_mem_to_periph && (self.dcmi.cr & 1) != 0,
+            PeriphTarget::Dcmi => !dir_mem_to_periph && (self.dcmi.cr & ((1 << 14) | 1)) != 0,
             PeriphTarget::Sdio => (self.sdio.dctrl & (1 << 3)) != 0,
             _ => false,
         }

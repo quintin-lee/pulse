@@ -27,6 +27,7 @@ pub struct CanController {
     pub tx_irq: u8,
     pub rx0_irq: u8,
     pub rx1_irq: u8,
+    pub err_irq: u8,
     pub mcr: u32,
     pub msr: u32,
     pub tsr: u32,
@@ -53,6 +54,7 @@ impl CanController {
             tx_irq,
             rx0_irq,
             rx1_irq,
+            err_irq: rx1_irq.saturating_add(1),
             mcr: 0x0001_0002, // DBF | SLEEP
             msr: 0x0000_0C02, // RX | SAMP | SLAK
             tsr: 0x1C00_0000, // TME0 | TME1 | TME2
@@ -95,9 +97,66 @@ impl CanController {
         self.rf1r = (self.rf1r & !0x0B) | n1 | if n1 == 3 { 1 << 3 } else { 0 };
     }
 
-    fn match_filter(&self, id_reg: u32) -> Option<(u8, bool)> {
+    #[inline]
+    pub fn can2_start_bank(&self) -> usize {
+        ((self.fmr >> 8) & 0x3F).min(28) as usize
+    }
+
+    #[inline]
+    pub fn tec(&self) -> u8 {
+        ((self.esr >> 16) & 0xFF) as u8
+    }
+
+    #[inline]
+    pub fn rec(&self) -> u8 {
+        ((self.esr >> 24) & 0xFF) as u8
+    }
+
+    #[inline]
+    pub fn is_bus_off(&self) -> bool {
+        (self.esr & (1 << 2)) != 0
+    }
+
+    fn update_esr_flags(&mut self, tec: u8, rec: u8, bus_off: bool, lec: u8, nvic: &mut Nvic) {
+        let ewgf = tec >= 96 || rec >= 96;
+        let epvf = tec >= 128 || rec >= 128;
+        let boff = bus_off || self.is_bus_off();
+        self.esr = ((rec as u32) << 24)
+            | ((tec as u32) << 16)
+            | (((lec as u32) & 0x07) << 4)
+            | if boff { 1 << 2 } else { 0 }
+            | if epvf { 1 << 1 } else { 0 }
+            | if ewgf { 1 << 0 } else { 0 };
+        let err_cond = ((self.ier & (1 << 8)) != 0 && ewgf)
+            || ((self.ier & (1 << 9)) != 0 && epvf)
+            || ((self.ier & (1 << 10)) != 0 && boff)
+            || ((self.ier & (1 << 11)) != 0 && lec != 0);
+        if (self.ier & (1 << 15)) != 0 && err_cond {
+            self.msr |= 1 << 2; // ERRI
+            nvic.pend(self.err_irq);
+        }
+    }
+
+    pub fn record_tx_error(&mut self, delta: u16, lec: u8, nvic: &mut Nvic) {
+        let next = self.tec() as u16 + delta;
+        let boff = next >= 256;
+        let tec = next.min(255) as u8;
+        self.update_esr_flags(tec, self.rec(), boff, lec, nvic);
+    }
+
+    pub fn record_rx_error(&mut self, delta: u8, lec: u8, nvic: &mut Nvic) {
+        let rec = self.rec().saturating_add(delta);
+        self.update_esr_flags(self.tec(), rec, false, lec, nvic);
+    }
+
+    pub fn recover_bus_off(&mut self) {
+        self.esr = 0;
+        self.msr &= !(1 << 2);
+    }
+
+    pub fn match_filter_range(&self, id_reg: u32, start: usize, end: usize) -> Option<(u8, bool)> {
         let mut fmi = 0u8;
-        for bank in 0..28usize {
+        for bank in start.min(28)..end.min(28) {
             let bit = 1u32 << bank;
             if (self.fa1r & bit) == 0 {
                 continue;
@@ -143,10 +202,17 @@ impl CanController {
         None
     }
 
-    pub fn receive_frame(&mut self, mut frame: CanFrame, nvic: &mut Nvic) -> bool {
-        let Some((fmi, to_fifo1)) = self.match_filter(frame.id_reg) else {
-            return false;
-        };
+    fn match_filter(&self, id_reg: u32) -> Option<(u8, bool)> {
+        self.match_filter_range(id_reg, 0, 28)
+    }
+
+    fn push_rx_frame(
+        &mut self,
+        mut frame: CanFrame,
+        fmi: u8,
+        to_fifo1: bool,
+        nvic: &mut Nvic,
+    ) -> bool {
         frame.fmi = fmi;
         if to_fifo1 {
             if self.rx_fifo1.len() >= 3 {
@@ -176,6 +242,37 @@ impl CanController {
             }
         }
         true
+    }
+
+    pub fn receive_frame_with_shared_filters(
+        &mut self,
+        frame: CanFrame,
+        shared_owner: Option<&CanController>,
+        nvic: &mut Nvic,
+    ) -> bool {
+        let matched = if let Some(owner) = shared_owner {
+            let sb = owner.can2_start_bank();
+            if sb > 0 && (owner.fa1r >> sb) != 0 {
+                owner.match_filter_range(frame.id_reg, sb, 28)
+            } else {
+                self.match_filter_range(frame.id_reg, 0, 28)
+            }
+        } else {
+            let sb = self.can2_start_bank();
+            if sb > 0 {
+                self.match_filter_range(frame.id_reg, 0, sb)
+            } else {
+                self.match_filter(frame.id_reg)
+            }
+        };
+        let Some((fmi, to_fifo1)) = matched else {
+            return false;
+        };
+        self.push_rx_frame(frame, fmi, to_fifo1, nvic)
+    }
+
+    pub fn receive_frame(&mut self, frame: CanFrame, nvic: &mut Nvic) -> bool {
+        self.receive_frame_with_shared_filters(frame, None, nvic)
     }
 
     fn read_rx_mailbox(&self, fifo: &VecDeque<CanFrame>, reg: u32) -> u32 {
@@ -255,8 +352,8 @@ impl CanController {
                 }
             }
             0x04 => {
-                // SLAKI (4) & WKUI (3) W1C
-                self.msr &= !(val & 0x18);
+                // SLAKI (4), WKUI (3), ERRI (2) W1C
+                self.msr &= !(val & 0x1C);
             }
             0x08 => {
                 // W1C RQCP0/1/2 (bits 0, 8, 16) clears mailbox status group
@@ -292,6 +389,7 @@ impl CanController {
                 self.sync_rf_flags();
             }
             0x14 => self.ier = val,
+            0x18 => self.esr = (self.esr & !0x70) | (val & 0x70), // LEC writable
             0x1C => self.btr = val,
             0x180..=0x1AC => {
                 let rel = off - 0x180;
@@ -301,6 +399,21 @@ impl CanController {
                     0x00 => {
                         self.tx_mailboxes[mb].tir = val & !1;
                         if (val & 1) != 0 {
+                            if self.is_bus_off() {
+                                if (self.mcr & (1 << 6)) != 0 {
+                                    // ABOM: automatic bus-off recovery
+                                    self.recover_bus_off();
+                                } else {
+                                    let rqcp_bit = 1u32 << (mb * 8);
+                                    let terr_bit = 1u32 << (mb * 8 + 3);
+                                    let tme_bit = 1u32 << (26 + mb);
+                                    self.tsr |= rqcp_bit | terr_bit | tme_bit;
+                                    if (self.ier & 1) != 0 {
+                                        nvic.pend(self.tx_irq);
+                                    }
+                                    return None;
+                                }
+                            }
                             let frame = CanFrame {
                                 id_reg: val & !1,
                                 dlc: (self.tx_mailboxes[mb].tdtr & 0x0F) as u8,

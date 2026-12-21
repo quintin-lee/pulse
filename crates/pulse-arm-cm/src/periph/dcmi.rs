@@ -52,6 +52,57 @@ impl Dcmi {
         }
     }
 
+    /// 当前是否有待 DMA2 搬运的图像数据
+    pub fn has_dma_demand(&self) -> bool {
+        (self.cr & (1 << 14)) != 0 && !self.fifo.is_empty()
+    }
+
+    /// 注入 RGB565 图像帧：若开启 `CR.CROP` 则按 `CWSTRT`/`CWSIZE` 裁剪，再按每字 2 像素（LE）推入 FIFO
+    pub fn inject_image_rgb565(
+        &mut self,
+        width: u16,
+        height: u16,
+        pixels: &[u16],
+        nvic: &mut Nvic,
+    ) {
+        let w = width as usize;
+        let h = height as usize;
+        let (sx, sy, ex, ey) = if (self.cr & (1 << 2)) != 0 {
+            // 8-bit interface (EDM=0) uses 2 PCLKs per RGB565 pixel; 10/12/14-bit uses 1
+            let clocks_per_px = if ((self.cr >> 10) & 0x03) == 0 { 2 } else { 1 };
+            let start_x = ((self.cwstrt & 0x3FFF) as usize) / clocks_per_px;
+            let start_y = ((self.cwstrt >> 16) & 0x1FFF) as usize;
+            let crop_w = (((self.cwsize & 0x3FFF) as usize) + 1) / clocks_per_px;
+            let crop_h = ((self.cwsize >> 16) & 0x3FFF) as usize + 1;
+            (
+                start_x.min(w),
+                start_y.min(h),
+                start_x.saturating_add(crop_w).min(w),
+                start_y.saturating_add(crop_h).min(h),
+            )
+        } else {
+            (0, 0, w, h)
+        };
+        let mut cropped = Vec::with_capacity((ex - sx) * (ey - sy));
+        for y in sy..ey {
+            for x in sx..ex {
+                let idx = y * w + x;
+                if let Some(&px) = pixels.get(idx) {
+                    cropped.push(px);
+                }
+            }
+        }
+        for pair in cropped.chunks(2) {
+            let p0 = pair[0] as u32;
+            let p1 = pair.get(1).copied().unwrap_or(0) as u32;
+            self.fifo.push_back(p0 | (p1 << 16));
+        }
+        self.ris |= (1 << 0) | (1 << 3) | (1 << 4); // FRAME | VSYNC | LINE
+        if (self.ris & self.ier) != 0 {
+            nvic.pend(self.irq_num);
+        }
+    }
+
     pub fn peek32(&self, off: u32) -> u32 {
         match off {
             0x00 => self.cr,

@@ -870,7 +870,27 @@ impl ArmCmMcu {
                 break;
             }
         }
+        for _ in 0..2048 {
+            if !self.periph.dcmi.has_dma_demand() {
+                break;
+            }
+            if !self.trigger_dma_request(crate::periph::DmaRequest::Dcmi) {
+                break;
+            }
+        }
         self.in_streaming_dma = false;
+    }
+
+    pub fn dcmi_inject_frame(&mut self, words: &[u32]) {
+        self.periph.dcmi.inject_frame(words, &mut self.periph.nvic);
+        self.service_streaming_dma();
+    }
+
+    pub fn dcmi_inject_rgb565(&mut self, width: u16, height: u16, pixels: &[u16]) {
+        self.periph
+            .dcmi
+            .inject_image_rgb565(width, height, pixels, &mut self.periph.nvic);
+        self.service_streaming_dma();
     }
 
     fn process_eth_tx_ring(&mut self) {
