@@ -1,6 +1,6 @@
 # Pulse CLI 工具
 
-`pulse-cli` 是 Pulse 的命令行工具集，提供差分测试、多架构无头运行、多架构反汇编与内置型号查询四大子命令（管道下游提前关闭时如 `| head` 会自动识别 `BrokenPipe` 并以退出码 `0` 优雅退出）。
+`pulse-cli` 是 Pulse 的命令行工具集，提供差分测试、多架构无头运行、交互式单步调试 REPL、多架构反汇编与内置型号查询五大子命令（管道下游提前关闭时如 `| head` 会自动识别 `BrokenPipe` 并以退出码 `0` 优雅退出）。
 
 ## 1. 安装依赖
 
@@ -22,6 +22,7 @@ sudo pacman -S sdcc ucsim
 |--------|------|--------------|
 | `diff` | 与参考模拟器逐指令差分比对（MCS-51） | sdcc / s51 |
 | `run` | 无头运行 `.c`/`.ihx`/`.elf`/`.bin`（含 MCS-51 `.bin` 与 ESP `0xE9` 镜像，支持 `--mcu`、`--base-addr`、`--tft`、`--screenshot <out.ppm>`，输出完整 RV32 `t`/`s` 寄存器及 `SpiXfer`/`Fault` 计数） | 仅 `.c` 需 sdcc |
+| `debug` | 交互式多架构单步调试 REPL（支持 `si` / `s` / `n` / `fin` / `c` / `b` / `w` / `regs` / `dasm` / `l` / `x` / `bt` / `locals` / `globals` / `uart` / `reset` 及 `--cmd` 脚本模式） | 仅 `.c` 需 sdcc |
 | `disasm` | 按指定 MCU 型号反汇编 `.ihx`/`.elf`/`.bin` 固件（支持 MCS-51 `.bin`、`--mcu`、`--base-addr`、32 位起始地址） | 无 |
 | `mcus` | 列出或查询内置多架构 MCU 型号（支持 `[ID]`、`--arch`、`--engine`、`--json`，与 `McuProfile::to_json()` 同构） | 无 |
 
@@ -125,6 +126,52 @@ P2=6E  latch=6E  (SFR @ 0xA0)
 P3=FF  latch=FF  (SFR @ 0xB0)
 
 Loaded 271 bytes, executed 50000 cycles in 0 ms
+```
+
+## 4.1 debug — 交互式单步调试 REPL
+
+```bash
+cargo run -p pulse-cli -- debug <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--cdb FILE] [--base-addr HEX] [--uart-rx "..."] [--cmd "c1; c2"]
+```
+
+| 参数 | 说明 | 默认值 |
+|------|------|--------|
+| `fw.c\|fw.ihx\|fw.elf\|fw.bin` | 固件文件（MCS-51 `.c` 自动加 `--debug` 编译并加载 `.cdb`；`.ihx`/`.hex` 自动探测同目录 `.cdb`；`.elf` 自动解析 DWARF） | 必填 |
+| `--mcu ID` | 指定 MCU 型号 | `stc89c52rc` |
+| `--cdb FILE` | 显式指定 SDCC `.cdb` 调试符号文件 | 自动探测 |
+| `--base-addr HEX` | `.bin` 原始二进制固件加载基地址 | 型号默认 `flash_base` |
+| `--uart-rx TEXT` | 进入调试前预注入 UART RX 字节 | 无 |
+| `--cmd "c1; c2"` | 按分号顺序执行批处理调试命令并退出（可多次指定） | 交互式 stdin |
+
+### 常用调试命令
+
+| 命令 | 说明 |
+|------|------|
+| `si [N]` / `stepi [N]` | 指令级单步（默认 1 步，遇到断点/观察点提前停下；空行自动重复上次步进/继续/查看命令） |
+| `s` / `n` / `fin` | 源码级步入 / 步过 / 跳出（需 `.cdb` 或 `.elf` DWARF，缺失时自动回退为指令单步） |
+| `c [max_cycles]` | 继续运行至断点、观察点、异常、休眠、紧死循环或周期上限（默认 `10000000`） |
+| `b <hex\|file:line\|:line>` | 按地址或源码行设置断点 |
+| `d <hex\|all>` / `bl` | 删除单个/全部断点，或列出当前断点 |
+| `w <hex> [len] [w\|r\|rw]` / `dw` | 设置或移除硬件数据观察点（32 位架构支持） |
+| `regs` / `info regs` | 查看多架构 CPU 寄存器与端口/GPIO 电平 |
+| `dasm [addr\|count] [n]` | 反汇编并高亮当前 PC (`=>`) 与断点 (`*`) |
+| `l [line] [radius]` | 列出当前 PC 附近的 C 源码行 |
+| `x [space] <hex> [len]` | 十六进制 + ASCII 转储内存（8051：`iram`/`sfr`/`rom`/`xram`；32 位：`mem`/`flash`/`sram`/`mmio`） |
+| `bt` / `locals [frame]` / `globals` | 查看调用栈、栈帧局部变量与全局符号 |
+| `uart [rx <text>\|clear]` | 查看累计 UART TX 输出、注入 RX 或清空缓冲 |
+| `reset` / `help` / `q` | 复位 MCU、查看帮助或退出 |
+
+### 示例
+
+```bash
+# 交互式调试 8051 固件（自动加载同目录 blink_led.cdb 与 ../src/blink_led.c）
+cargo run -p pulse-cli -- debug apps/web/src/examples/bin/blink_led.ihx
+
+# 脚本化单步调试 STM32F030 固件
+cargo run -p pulse-cli -- debug examples/firmware/stm32f030_blink_uart.bin --mcu stm32f030 --cmd "si 3; regs; c 200000; uart; q"
+
+# 调试 ESP32-C3 固件
+cargo run -p pulse-cli -- debug examples/firmware/esp32c3_oled_rgb_adc.bin --mcu esp32-c3 --cmd "si 2; dasm 6; regs; q"
 ```
 
 ## 5. disasm — 反汇编
