@@ -13,6 +13,7 @@ import {
   removeBlockById,
   removeFunctionDef,
   renameFunctionDef,
+  setProgramBlocksLocked,
   updateBlockById,
   validateBlockProgram,
 } from "./treeOps";
@@ -729,6 +730,60 @@ describe("boardContext and 8051 C codegen", () => {
             value: { kind: "map_range", value: { kind: "number", value: 5 }, inMin: 0, inMax: 10 },
           },
         ],
+      }).ok,
+    ).toBe(false);
+  });
+
+  it("protects locked blocks from removal and moving while allowing inner edits", () => {
+    let prog = createEmptyProgram("LockedSkeleton");
+    prog = insertBlockAt(prog, { root: "loop" }, 0, {
+      id: "lock_rep",
+      type: "repeat",
+      times: 3,
+      locked: true,
+      body: [],
+    });
+    prog = insertBlockAt(prog, { root: "loop" }, 1, {
+      id: "free_d1",
+      type: "delay_ms",
+      ms: 200,
+    });
+
+    // Cannot remove or move locked container
+    const rmAttempt = removeBlockById(prog, "lock_rep");
+    expect(rmAttempt.removed).toBeNull();
+    expect(rmAttempt.program.loop).toHaveLength(2);
+    const mvAttempt = moveBlockTo(prog, "lock_rep", { root: "setup" }, 0);
+    expect(mvAttempt.setup).toHaveLength(0);
+    expect(mvAttempt.loop).toHaveLength(2);
+
+    // Can still insert and remove unlocked child inside locked container
+    prog = insertBlockAt(
+      prog,
+      { root: "loop", steps: [{ blockId: "lock_rep", branch: "body" }] },
+      0,
+      { id: "child_1", type: "delay_ms", ms: 100 },
+    );
+    const container = findBlockById(prog, "lock_rep");
+    expect(container?.type === "repeat" ? container.body.length : -1).toBe(1);
+    const rmChild = removeBlockById(prog, "child_1");
+    expect(rmChild.removed?.id).toBe("child_1");
+
+    // setProgramBlocksLocked toggles locked flag recursively
+    const allLocked = setProgramBlocksLocked(prog, true);
+    const lockedChild = findBlockById(allLocked, "child_1");
+    expect(lockedChild?.locked).toBe(true);
+    const allUnlocked = setProgramBlocksLocked(allLocked, false);
+    expect(findBlockById(allUnlocked, "lock_rep")?.locked).toBeUndefined();
+    expect(findBlockById(allUnlocked, "child_1")?.locked).toBeUndefined();
+
+    // validateBlockProgram rejects non-boolean locked
+    expect(
+      validateBlockProgram({
+        schema: BLOCK_PROGRAM_SCHEMA,
+        name: "BadLock",
+        setup: [],
+        loop: [{ id: "b1", type: "delay_ms", ms: 100, locked: "yes" }],
       }).ok,
     ).toBe(false);
   });

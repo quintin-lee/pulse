@@ -86,6 +86,7 @@ export interface BlocksWorkspacePanelProps {
   onDuplicateDraft?: (id: string) => void;
   onRenameDraft?: (id: string, name: string) => void;
   onDeleteDraft?: (id: string) => void;
+  onOpenShare?: () => void;
 }
 
 const MAX_HISTORY = 50;
@@ -122,6 +123,7 @@ export default function BlocksWorkspacePanel({
   onDuplicateDraft,
   onRenameDraft,
   onDeleteDraft,
+  onOpenShare,
 }: BlocksWorkspacePanelProps) {
   const [activeCategory, setActiveCategory] = useState<BlockCategory>("control");
   const [searchQuery, setSearchQuery] = useState("");
@@ -867,6 +869,16 @@ export default function BlocksWorkspacePanel({
             title={`粘贴积木 (${BLOCK_META_MAP.get(clipboardBlock.type)?.label ?? clipboardBlock.type}) 到当前槽位 (Ctrl+V)`}
           >
             粘贴
+          </button>
+        )}
+        {onOpenShare && (
+          <button
+            type="button"
+            className="blocks-mini-btn active"
+            onClick={onOpenShare}
+            title="生成离线分享链接与二维码（支持锁定填空题骨架）"
+          >
+            分享
           </button>
         )}
         <button

@@ -245,9 +245,9 @@ function BlockCard({
     <div
       ref={cardRef}
       data-block-id={node.id}
-      className={`block-card${isActive ? " is-active" : ""}${isSelected ? " is-selected" : ""}${node.disabled ? " is-disabled" : ""}`}
+      className={`block-card${isActive ? " is-active" : ""}${isSelected ? " is-selected" : ""}${node.disabled ? " is-disabled" : ""}${node.locked ? " is-locked" : ""}`}
       style={{ borderLeftColor: color }}
-      draggable
+      draggable={!node.locked}
       onClick={(e) => {
         e.stopPropagation();
         onSelectBlock(node.id);
@@ -261,6 +261,10 @@ function BlockCard({
         onHoverBlock?.(null);
       }}
       onDragStart={(e) => {
+        if (node.locked) {
+          e.preventDefault();
+          return;
+        }
         e.stopPropagation();
         const payload: DragPayload = { kind: "existing", blockId: node.id };
         e.dataTransfer?.setData(BLOCK_DRAG_MIME, JSON.stringify(payload));
@@ -268,7 +272,7 @@ function BlockCard({
       }}
     >
       <div className="block-row">
-        {onStartTouchDrag && (
+        {onStartTouchDrag && !node.locked && (
           <button
             type="button"
             className="block-touch-handle"
@@ -2268,55 +2272,73 @@ function BlockCard({
           {isContainer && collapsed && (
             <span className="block-collapsed-badge">({childCount} 块)</span>
           )}
+          {node.locked && <span className="block-locked-badge">🔒 已锁定</span>}
           {node.disabled && <span className="block-disabled-badge">已禁用</span>}
         </div>
 
         <div className="block-actions">
-          <button
-            type="button"
-            className={`block-act-btn${node.disabled ? " active" : ""}`}
-            title={node.disabled ? "启用此积木 (Ctrl+/)" : "禁用此积木，跳过执行 (Ctrl+/)"}
-            onClick={(e) => {
-              e.stopPropagation();
-              set((n) => ({ ...n, disabled: !n.disabled }));
-            }}
-          >
-            {node.disabled ? "启" : "禁"}
-          </button>
-          <button
-            type="button"
-            className="block-act-btn"
-            disabled={index === 0}
-            title="上移"
-            onClick={() => onMoveStep(slotPath, index, -1)}
-          >
-            ↑
-          </button>
-          <button
-            type="button"
-            className="block-act-btn"
-            disabled={index >= total - 1}
-            title="下移"
-            onClick={() => onMoveStep(slotPath, index, 1)}
-          >
-            ↓
-          </button>
-          <button
-            type="button"
-            className="block-act-btn"
-            title="复制积木"
-            onClick={() => onDuplicate(node.id)}
-          >
-            +
-          </button>
-          <button
-            type="button"
-            className="block-act-btn danger"
-            title="删除积木"
-            onClick={() => onRemove(node.id)}
-          >
-            ×
-          </button>
+          {uiMode !== "kids" && (
+            <button
+              type="button"
+              className={`block-act-btn${node.locked ? " active" : ""}`}
+              title={node.locked ? "解锁此积木（允许学生移动或删除）" : "锁定此积木（作为填空题骨架）"}
+              onClick={(e) => {
+                e.stopPropagation();
+                set((n) => ({ ...n, locked: !n.locked }));
+              }}
+            >
+              {node.locked ? "🔒" : "🔓"}
+            </button>
+          )}
+          {!node.locked && (
+            <>
+              <button
+                type="button"
+                className={`block-act-btn${node.disabled ? " active" : ""}`}
+                title={node.disabled ? "启用此积木 (Ctrl+/)" : "禁用此积木，跳过执行 (Ctrl+/)"}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  set((n) => ({ ...n, disabled: !n.disabled }));
+                }}
+              >
+                {node.disabled ? "启" : "禁"}
+              </button>
+              <button
+                type="button"
+                className="block-act-btn"
+                disabled={index === 0}
+                title="上移"
+                onClick={() => onMoveStep(slotPath, index, -1)}
+              >
+                ↑
+              </button>
+              <button
+                type="button"
+                className="block-act-btn"
+                disabled={index >= total - 1}
+                title="下移"
+                onClick={() => onMoveStep(slotPath, index, 1)}
+              >
+                ↓
+              </button>
+              <button
+                type="button"
+                className="block-act-btn"
+                title="复制积木"
+                onClick={() => onDuplicate(node.id)}
+              >
+                +
+              </button>
+              <button
+                type="button"
+                className="block-act-btn danger"
+                title="删除积木"
+                onClick={() => onRemove(node.id)}
+              >
+                ×
+              </button>
+            </>
+          )}
         </div>
       </div>
 

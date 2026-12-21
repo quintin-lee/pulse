@@ -233,6 +233,10 @@ function removeFromList(
   const out: BlockNode[] = [];
   for (const item of list) {
     if (item.id === blockId) {
+      if (item.locked) {
+        out.push(item);
+        continue;
+      }
       removed = item;
       continue;
     }
@@ -327,7 +331,7 @@ export function moveBlockTo(
   index: number,
 ): BlockProgram {
   const sourceNode = findBlockById(program, blockId);
-  if (!sourceNode) return program;
+  if (!sourceNode || sourceNode.locked) return program;
 
   // 禁止把容器积木拖进自身或自身后代节点，避免成环丢失整棵子树
   for (const step of targetSlot.steps ?? []) {
@@ -769,6 +773,7 @@ function isValidBlockList(raw: unknown, depth: number): raw is BlockNode[] {
     const obj = item as Record<string, unknown>;
     if (typeof obj.id !== "string" || !obj.id.trim()) return false;
     if (obj.disabled !== undefined && typeof obj.disabled !== "boolean") return false;
+    if (obj.locked !== undefined && typeof obj.locked !== "boolean") return false;
     if (typeof obj.type !== "string" || !VALID_BLOCK_TYPES.has(obj.type)) {
       return false;
     }
@@ -930,6 +935,44 @@ function isValidBlockList(raw: unknown, depth: number): raw is BlockNode[] {
     }
   }
   return true;
+}
+
+export function setProgramBlocksLocked(
+  program: BlockProgram,
+  locked: boolean,
+): BlockProgram {
+  const mapList = (list: BlockNode[]): BlockNode[] =>
+    list.map((item) => {
+      const base: BlockNode =
+        item.type === "repeat" || item.type === "while_cond" || item.type === "for_range"
+          ? { ...item, body: mapList(item.body) }
+          : item.type === "if_else"
+            ? {
+                ...item,
+                thenBody: mapList(item.thenBody),
+                elseBody: mapList(item.elseBody),
+              }
+            : { ...item };
+      if (locked) {
+        return { ...base, locked: true };
+      }
+      const next = { ...base };
+      delete next.locked;
+      return next;
+    });
+  return {
+    ...program,
+    setup: mapList(program.setup),
+    loop: mapList(program.loop),
+    ...(program.functions
+      ? {
+          functions: program.functions.map((fn) => ({
+            ...fn,
+            body: mapList(fn.body),
+          })),
+        }
+      : {}),
+  };
 }
 
 export function validateBlockProgram(raw: unknown):

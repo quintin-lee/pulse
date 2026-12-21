@@ -23,6 +23,7 @@ import { getDeviceDescriptor, getDeviceSize } from "./board/deviceRegistry";
 import type { LoadedBoard } from "./board/loader";
 import { BOARD_PRESETS } from "./board/presets";
 import { parseProjectBundle, serializeProjectBundle } from "./board/projectBundle";
+import { decodeSharePayload } from "./board/shareLink";
 import { EXAMPLE_FIRMWARE } from "./examples/firmware";
 import { STORAGE_KEYS } from "./hooks/storage";
 import type { PaletteCommand } from "./hooks/interactionUtils";
@@ -31,6 +32,7 @@ import type { BoardBuilderModalProps } from "./components/boardBuilder/BoardBuil
 import CommandPaletteModal from "./components/CommandPaletteModal";
 import { IconClose } from "./components/Icons";
 import McuPickerModal from "./components/McuPickerModal";
+import ShareModal from "./components/ShareModal";
 import StatusBar from "./components/StatusBar";
 import TopToolbar, { formatClockMHz } from "./components/TopToolbar";
 import WorkbenchBottomDrawer from "./components/WorkbenchBottomDrawer";
@@ -54,6 +56,7 @@ export default function App() {
 
   const [mcuModalOpen, setMcuModalOpen] = useState(false);
   const [boardBuilderOpen, setBoardBuilderOpen] = useState(false);
+  const [shareModalOpen, setShareModalOpen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [highlightedDeviceId, setHighlightedDeviceId] = useState<string | null>(null);
   const [slowTrace, setSlowTrace] = useState(false);
@@ -298,9 +301,42 @@ export default function App() {
   }, [slowTrace, slowTraceMs, running, dbg.cdbLoaded, backend]);
 
   useEffect(() => {
+    const hash = window.location.hash;
+    if (!hash || !hash.startsWith("#share=")) return;
+    let cancelled = false;
+    void decodeSharePayload(hash).then((payload) => {
+      if (cancelled) return;
+      if (!payload) {
+        pushToast("warning", "分享链接无效或已损坏");
+        return;
+      }
+      const cleanUrl = `${window.location.pathname}${window.location.search}`;
+      window.history.replaceState(null, "", cleanUrl);
+      if (payload.mode === "kids") {
+        layout.changeUiMode("kids");
+      } else if (payload.mode === "pro") {
+        layout.changeUiMode("pro");
+      }
+      if (payload.boardId in BOARD_PRESETS) {
+        void loadBoard(payload.boardId);
+      }
+      setDraftStore((prev) =>
+        createDraft(prev, payload.program.name || "分享作品", payload.program, payload.boardId),
+      );
+      layout.selectRightTab("blocks");
+      pushToast("success", `已打开分享作品 "${payload.program.name}"`);
+    });
+    return () => {
+      cancelled = true;
+    };
+    // 仅在首次挂载时解析分享链接
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
-      const modalBlocking = mcuModalOpen || boardBuilderOpen;
+      const modalBlocking = mcuModalOpen || boardBuilderOpen || shareModalOpen;
       if (mod && e.key.toLowerCase() === "k") {
         if (modalBlocking) return;
         e.preventDefault();
@@ -1194,6 +1230,7 @@ export default function App() {
             setDraftStore((prev) => deleteDraft(prev, id, BLOCK_TEMPLATES[0].build(ctx)));
             pushToast("info", "已删除作品");
           }}
+          onOpenShare={() => setShareModalOpen(true)}
           onSelectRightTab={layout.selectRightTab}
           onManualSnapshotRefresh={handleManualSnapshotRefresh}
           onOpenMcuPicker={() => setMcuModalOpen(true)}
@@ -1245,6 +1282,14 @@ export default function App() {
         backend={backend}
         onClose={() => setMcuModalOpen(false)}
         onApply={(modelId, customClockHz) => void handleSelectMcu(modelId, customClockHz)}
+      />
+
+      <ShareModal
+        open={shareModalOpen}
+        program={blockProgram}
+        boardId={presetId ?? "kids-starter-board"}
+        onClose={() => setShareModalOpen(false)}
+        onNotify={pushToast}
       />
 
       {boardBuilderOpen && BoardBuilderComp && (

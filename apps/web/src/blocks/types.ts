@@ -454,7 +454,7 @@ export type BlockNode = (
       value: ExprNode;
       newline: boolean;
     }
-) & { disabled?: boolean };
+) & { disabled?: boolean; locked?: boolean };
 
 export type BlockType = BlockNode["type"];
 

@@ -72,6 +72,7 @@ interface Props {
   onDuplicateDraft?: (id: string) => void;
   onRenameDraft?: (id: string, name: string) => void;
   onDeleteDraft?: (id: string) => void;
+  onOpenShare?: () => void;
   onSelectRightTab: (tab: RightTab) => void;
   onManualSnapshotRefresh: (snap: CpuSnapshot) => void;
   onOpenMcuPicker: () => void;
@@ -131,6 +132,7 @@ export default function WorkbenchRightPane({
   onDuplicateDraft,
   onRenameDraft,
   onDeleteDraft,
+  onOpenShare,
   onSelectRightTab,
   onManualSnapshotRefresh,
   onOpenMcuPicker,
@@ -292,6 +294,7 @@ export default function WorkbenchRightPane({
               onDuplicateDraft={onDuplicateDraft}
               onRenameDraft={onRenameDraft}
               onDeleteDraft={onDeleteDraft}
+              onOpenShare={onOpenShare}
             />
           ) : (
             <div style={{ padding: 16, fontSize: 12, color: "var(--text-muted)" }}>
