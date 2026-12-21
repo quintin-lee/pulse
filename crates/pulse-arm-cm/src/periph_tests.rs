@@ -643,3 +643,79 @@ fn f4_fsmc_external_sram_and_dma2_double_buffer() {
     assert_eq!(f4.bus_read32(dst1), 0x5566_7788);
     assert_eq!(f4.bus_read32(st0) & (1 << 19), 0); // CT flipped 1 -> 0
 }
+
+#[test]
+fn bit_banding_sram_and_peripheral_f1_f4_only() {
+    let sram_alias = |byte_addr: u32, bit: u32| -> u32 {
+        0x2200_0000 + (byte_addr - 0x2000_0000) * 32 + bit * 4
+    };
+    let periph_alias = |byte_addr: u32, bit: u32| -> u32 {
+        0x4200_0000 + (byte_addr - 0x4000_0000) * 32 + bit * 4
+    };
+
+    // F1 SRAM bit-band (32/16/8-bit) and peripheral bit-band on GPIOA ODR (PA5)
+    let mut f1 = stm32f1();
+    f1.bus_write32(0x2000_0010, 0);
+    f1.bus_write32(sram_alias(0x2000_0010, 3), 1);
+    f1.bus_write16(sram_alias(0x2000_0010, 7), 1);
+    f1.bus_write8(sram_alias(0x2000_0011, 2), 1);
+    assert_eq!(f1.bus_read32(0x2000_0010), 0x0000_0488);
+    assert_eq!(f1.bus_read32(sram_alias(0x2000_0010, 3)), 1);
+    assert_eq!(f1.bus_read16(sram_alias(0x2000_0010, 7)), 1);
+    assert_eq!(f1.bus_read8(sram_alias(0x2000_0011, 2)), 1);
+    assert_eq!(f1.peek8(sram_alias(0x2000_0010, 3)), 1);
+    // Non-aligned byte/halfword alias returns 0 and ignores writes
+    assert_eq!(f1.bus_read8(sram_alias(0x2000_0010, 0) + 1), 0);
+    f1.bus_write8(sram_alias(0x2000_0010, 0) + 1, 1);
+    assert_eq!(f1.bus_read32(0x2000_0010), 0x0000_0488);
+    // Clear bit 3
+    f1.bus_write32(sram_alias(0x2000_0010, 3), 0);
+    assert_eq!(f1.bus_read32(0x2000_0010), 0x0000_0480);
+
+    // F1 GPIOA CRL: PA5 push-pull output (MODE5=11, CNF5=00 -> 0x3 << 20)
+    f1.bus_write32(0x4001_0800, 0x3 << 20);
+    f1.events.clear();
+    let f1_pa5_alias = periph_alias(0x4001_080C, 5);
+    f1.bus_write32(f1_pa5_alias, 1);
+    assert_eq!(f1.bus_read32(0x4001_080C) & (1 << 5), 1 << 5);
+    assert_eq!(f1.bus_read32(f1_pa5_alias), 1);
+    assert!(f1
+        .events
+        .as_slice()
+        .iter()
+        .any(|e| e.kind == EventKind::PinChange && e.pin_or_sub == 5 && e.value == 1));
+    f1.bus_write32(f1_pa5_alias, 0);
+    assert_eq!(f1.bus_read32(0x4001_080C) & (1 << 5), 0);
+
+    // F4 SRAM + GPIOA ODR (PA5) bit-band
+    let mut f4 = stm32f4();
+    f4.bus_write32(0x2000_0020, 0);
+    f4.bus_write32(sram_alias(0x2000_0022, 6), 1);
+    assert_eq!(f4.bus_read32(0x2000_0020), 0x0040_0000);
+    assert_eq!(f4.peek8(sram_alias(0x2000_0022, 6)), 1);
+
+    f4.bus_write32(0x4002_0000, 0x1 << 10); // PA5 output
+    f4.events.clear();
+    let f4_pa5_alias = periph_alias(0x4002_0014, 5);
+    f4.bus_write32(f4_pa5_alias, 1);
+    assert_eq!(f4.bus_read32(0x4002_0014) & (1 << 5), 1 << 5);
+    assert_eq!(f4.bus_read32(f4_pa5_alias), 1);
+    assert!(f4
+        .events
+        .as_slice()
+        .iter()
+        .any(|e| e.kind == EventKind::PinChange && e.pin_or_sub == 5 && e.value == 1));
+    f4.bus_write32(f4_pa5_alias, 0);
+    assert_eq!(f4.bus_read32(0x4002_0014) & (1 << 5), 0);
+
+    // F0 (Cortex-M0) has no bit-banding
+    let mut f0 = stm32f0();
+    f0.bus_write32(0x2000_0010, 0);
+    f0.bus_write32(sram_alias(0x2000_0010, 0), 1);
+    assert_eq!(f0.bus_read32(0x2000_0010), 0);
+    assert_eq!(f0.bus_read32(sram_alias(0x2000_0010, 0)), 0);
+    // TIM2 CR1 @ 0x4000_0000 (within peripheral bit-band range)
+    f0.bus_write32(periph_alias(0x4000_0000, 0), 1);
+    assert_eq!(f0.bus_read32(0x4000_0000), 0);
+    assert_eq!(f0.bus_read32(periph_alias(0x4000_0000, 0)), 0);
+}

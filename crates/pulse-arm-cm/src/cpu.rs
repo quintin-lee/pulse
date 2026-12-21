@@ -110,8 +110,104 @@ impl ArmCmMcu {
         self.watchpoints.clear_hit();
     }
 
+    #[inline]
+    fn decode_bitband(&self, addr: u32) -> Option<(bool, u32, u32)> {
+        if self.periph.variant == Stm32Variant::F0 {
+            return None;
+        }
+        if (0x2200_0000..=0x23FF_FFFF).contains(&addr) {
+            let off = addr - 0x2200_0000;
+            Some((false, 0x2000_0000 + (off >> 5), (off >> 2) & 7))
+        } else if (0x4200_0000..=0x43FF_FFFF).contains(&addr) {
+            let off = addr - 0x4200_0000;
+            Some((true, 0x4000_0000 + (off >> 5), (off >> 2) & 7))
+        } else {
+            None
+        }
+    }
+
+    fn bitband_read(&mut self, addr: u32, width: u32) -> Option<u32> {
+        let aligned = if width == 4 { addr & !3 } else { addr };
+        let (is_periph, target_byte, bit) = self.decode_bitband(aligned)?;
+        if (aligned & 3) != 0 {
+            return Some(0);
+        }
+        if is_periph {
+            let word_addr = target_byte & !3;
+            let word_bit = ((target_byte & 3) * 8) + bit;
+            let v = (self.periph.read32(word_addr, self.total_cycles) >> word_bit) & 1;
+            Some(v)
+        } else if target_byte >= self.profile.ram_base {
+            let idx = (target_byte - self.profile.ram_base) as usize;
+            if idx < self.sram.len() {
+                Some(((self.sram[idx] >> bit) & 1) as u32)
+            } else {
+                Some(0)
+            }
+        } else {
+            Some(0)
+        }
+    }
+
+    fn bitband_peek8(&self, addr: u32) -> Option<u8> {
+        let (is_periph, target_byte, bit) = self.decode_bitband(addr)?;
+        if (addr & 3) != 0 {
+            return Some(0);
+        }
+        if is_periph {
+            let word_addr = target_byte & !3;
+            let word_bit = ((target_byte & 3) * 8) + bit;
+            Some(((self.periph.peek32(word_addr) >> word_bit) & 1) as u8)
+        } else if target_byte >= self.profile.ram_base {
+            let idx = (target_byte - self.profile.ram_base) as usize;
+            if idx < self.sram.len() {
+                Some((self.sram[idx] >> bit) & 1)
+            } else {
+                Some(0)
+            }
+        } else {
+            Some(0)
+        }
+    }
+
+    fn bitband_write(&mut self, addr: u32, val: u32, width: u32) -> bool {
+        let aligned = if width == 4 { addr & !3 } else { addr };
+        let Some((is_periph, target_byte, bit)) = self.decode_bitband(aligned) else {
+            return false;
+        };
+        if (aligned & 3) != 0 {
+            return true;
+        }
+        let set_bit = (val & 1) != 0;
+        if is_periph {
+            let word_addr = target_byte & !3;
+            let word_bit = ((target_byte & 3) * 8) + bit;
+            let cur = self.periph.peek32(word_addr);
+            let mask = 1u32 << word_bit;
+            let next = if set_bit { cur | mask } else { cur & !mask };
+            let off = self.cycle_offset();
+            self.periph
+                .write32(word_addr, next, self.total_cycles, &mut self.events, off);
+            self.after_mmio_write();
+        } else if target_byte >= self.profile.ram_base {
+            let idx = (target_byte - self.profile.ram_base) as usize;
+            if idx < self.sram.len() {
+                let mask = 1u8 << bit;
+                if set_bit {
+                    self.sram[idx] |= mask;
+                } else {
+                    self.sram[idx] &= !mask;
+                }
+            }
+        }
+        true
+    }
+
     pub fn bus_read8(&mut self, addr: u32) -> u8 {
         self.watchpoints.check(addr, 1, false);
+        if let Some(v) = self.bitband_read(addr, 1) {
+            return v as u8;
+        }
         let f_start = self.profile.flash_base;
         let f_end = f_start.saturating_add(self.flash.len() as u32);
         if addr >= f_start && addr < f_end {
@@ -146,6 +242,9 @@ impl ArmCmMcu {
     }
 
     pub fn bus_read16(&mut self, addr: u32) -> u16 {
+        if let Some(v) = self.bitband_read(addr, 2) {
+            return v as u16;
+        }
         if addr >= 0x4000_0000 && !(0x6000_0000..=0x6BFF_FFFF).contains(&addr) {
             let aligned = addr & !1;
             let lo = self.bus_read8(aligned) as u16;
@@ -159,6 +258,9 @@ impl ArmCmMcu {
 
     pub fn bus_read32(&mut self, addr: u32) -> u32 {
         self.watchpoints.check(addr, 4, false);
+        if let Some(v) = self.bitband_read(addr, 4) {
+            return v;
+        }
         let f_start = self.profile.flash_base;
         let f_end = f_start.saturating_add(self.flash.len() as u32);
         if addr >= f_start && addr.saturating_add(3) < f_end {
@@ -256,6 +358,9 @@ impl ArmCmMcu {
 
     /// 无副作用读取（供内存面板/反汇编使用）
     pub fn peek8(&self, addr: u32) -> u8 {
+        if let Some(v) = self.bitband_peek8(addr) {
+            return v;
+        }
         let f_start = self.profile.flash_base;
         let f_end = f_start.saturating_add(self.flash.len() as u32);
         if addr >= f_start && addr < f_end {
@@ -301,6 +406,9 @@ impl ArmCmMcu {
 
     pub fn bus_write8(&mut self, addr: u32, val: u8) {
         self.watchpoints.check(addr, 1, true);
+        if self.bitband_write(addr, val as u32, 1) {
+            return;
+        }
         if !self.ccm.is_empty()
             && addr >= CCM_BASE
             && addr < CCM_BASE.saturating_add(self.ccm.len() as u32)
@@ -332,6 +440,9 @@ impl ArmCmMcu {
 
     pub fn bus_write16(&mut self, addr: u32, val: u16) {
         self.watchpoints.check(addr, 2, true);
+        if self.bitband_write(addr, val as u32, 2) {
+            return;
+        }
         if self.periph.variant == Stm32Variant::F4
             && addr >= 0x6000_0000
             && addr.saturating_add(1) <= 0x6BFF_FFFF
@@ -381,6 +492,9 @@ impl ArmCmMcu {
 
     pub fn bus_write32(&mut self, addr: u32, val: u32) {
         self.watchpoints.check(addr, 4, true);
+        if self.bitband_write(addr, val, 4) {
+            return;
+        }
         if !self.ccm.is_empty()
             && addr >= CCM_BASE
             && addr.saturating_add(3) < CCM_BASE.saturating_add(self.ccm.len() as u32)
