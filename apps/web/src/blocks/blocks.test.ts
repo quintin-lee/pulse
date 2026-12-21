@@ -1,0 +1,166 @@
+import { describe, expect, it } from "vitest";
+import { BOARD_PRESETS } from "../board/presets";
+import { extractBoardBlockContext } from "./boardContext";
+import { generateBlockC } from "./codegen";
+import {
+  collectVarNames,
+  createEmptyProgram,
+  duplicateBlockById,
+  insertBlockAt,
+  moveBlockTo,
+  removeBlockById,
+  updateBlockById,
+  validateBlockProgram,
+} from "./treeOps";
+import { BLOCK_PROGRAM_SCHEMA, type BlockProgram } from "./types";
+
+describe("blocks treeOps", () => {
+  it("supports insert, update, duplicate, remove and var collection", () => {
+    let prog = createEmptyProgram("Demo");
+    prog = insertBlockAt(prog, { root: "setup" }, 0, {
+      id: "v1",
+      type: "var_set",
+      name: "count",
+      value: { kind: "number", value: 1 },
+    });
+    prog = insertBlockAt(prog, { root: "loop" }, 0, {
+      id: "r1",
+      type: "repeat",
+      times: 3,
+      body: [],
+    });
+    prog = insertBlockAt(
+      prog,
+      { root: "loop", steps: [{ blockId: "r1", branch: "body" }] },
+      0,
+      { id: "d1", type: "delay_ms", ms: 100 },
+    );
+
+    expect(collectVarNames(prog)).toEqual(["count"]);
+
+    prog = updateBlockById(prog, "d1", (n) =>
+      n.type === "delay_ms" ? { ...n, ms: 250 } : n,
+    );
+    const r1 = prog.loop[0];
+    expect(r1.type === "repeat" && r1.body[0].type === "delay_ms" ? r1.body[0].ms : 0).toBe(250);
+
+    prog = duplicateBlockById(prog, "v1");
+    expect(prog.setup.length).toBe(2);
+    expect(prog.setup[1].id).not.toBe("v1");
+
+    const { program: afterRemove, removed } = removeBlockById(prog, "v1");
+    expect(removed?.id).toBe("v1");
+    expect(afterRemove.setup.length).toBe(1);
+  });
+
+  it("guards against moving a container block into its own descendant", () => {
+    const prog: BlockProgram = {
+      schema: BLOCK_PROGRAM_SCHEMA,
+      name: "Cycle Guard",
+      setup: [],
+      loop: [
+        {
+          id: "outer",
+          type: "if_else",
+          cond: { kind: "number", value: 1 },
+          thenBody: [{ id: "inner", type: "repeat", times: 2, body: [] }],
+          elseBody: [],
+        },
+      ],
+    };
+    const unchanged = moveBlockTo(
+      prog,
+      "outer",
+      { root: "loop", steps: [{ blockId: "outer", branch: "thenBody" }, { blockId: "inner", branch: "body" }] },
+      0,
+    );
+    expect(unchanged.loop.length).toBe(1);
+    expect(unchanged.loop[0].id).toBe("outer");
+  });
+
+  it("validates well-formed programs and rejects invalid schemas or blocks", () => {
+    const ok = validateBlockProgram({
+      schema: BLOCK_PROGRAM_SCHEMA,
+      name: "Test",
+      setup: [{ id: "a", type: "pin_toggle", pin: "P1.0" }],
+      loop: [],
+    });
+    expect(ok.ok).toBe(true);
+    expect(validateBlockProgram({ schema: "bad/v1", setup: [], loop: [] }).ok).toBe(false);
+    expect(
+      validateBlockProgram({
+        schema: BLOCK_PROGRAM_SCHEMA,
+        name: "Bad",
+        setup: [{ id: "x", type: "unknown_block" }],
+        loop: [],
+      }).ok,
+    ).toBe(false);
+  });
+});
+
+describe("boardContext and 8051 C codegen", () => {
+  it("extracts board-aware peripherals for 8051, STM32 and ESP32 presets", () => {
+    const c51 = extractBoardBlockContext(BOARD_PRESETS["stc12-1t-lab"], null);
+    expect(c51.arch).toBe("mcs51");
+    expect(c51.cyclesPerMachine).toBe(1);
+    expect(c51.ledArrays.length).toBe(1);
+    expect(c51.lcd1602s.length).toBe(1);
+    expect(c51.pushButtons.length).toBe(1);
+    expect(c51.buzzers.length).toBe(1);
+
+    const stmPreset = Object.values(BOARD_PRESETS).find((p) =>
+      p.mcu.model.toLowerCase().startsWith("stm32"),
+    );
+    if (stmPreset) {
+      const arm = extractBoardBlockContext(stmPreset, null);
+      expect(arm.arch).toBe("arm-cm");
+      expect(arm.defaultPin).toBe("PA0");
+    }
+
+    const espPreset = Object.values(BOARD_PRESETS).find((p) =>
+      p.mcu.model.toLowerCase().startsWith("esp32"),
+    );
+    if (espPreset) {
+      const rv = extractBoardBlockContext(espPreset, null);
+      expect(rv.arch).toBe("riscv32");
+      expect(rv.defaultPin).toBe("GPIO2");
+    }
+  });
+
+  it("generates compilable 8051 C code with lineToBlockId mapping and on-demand helpers", () => {
+    const ctx = extractBoardBlockContext(BOARD_PRESETS["stc12-1t-lab"], null);
+    const prog: BlockProgram = {
+      schema: BLOCK_PROGRAM_SCHEMA,
+      name: "Marquee + UART",
+      setup: [
+        { id: "s_uart", type: "uart_init", baud: 9600 },
+        { id: "s_var", type: "var_set", name: "mask", value: { kind: "number", value: 1 } },
+        { id: "s_lcd", type: "lcd1602_print", deviceId: "lcd", row: 0, col: 0, text: "Pulse" },
+      ],
+      loop: [
+        { id: "l_led", type: "led_array_write", deviceId: "led", mask: { kind: "var", name: "mask" } },
+        {
+          id: "l_if",
+          type: "if_else",
+          cond: { kind: "button_pressed", deviceId: "buttons", index: 0 },
+          thenBody: [{ id: "l_bz", type: "buzzer_beep", deviceId: "buzzer", freqHz: 1000, durationMs: 50 }],
+          elseBody: [{ id: "l_pin", type: "pin_toggle", pin: "P1.0" }],
+        },
+        { id: "l_pr", type: "uart_print_expr", label: "m=", value: { kind: "var", name: "mask" }, newline: true },
+        { id: "l_dly", type: "delay_ms", ms: 100 },
+      ],
+    };
+
+    const res = generateBlockC(prog, ctx);
+    expect(res.arch).toBe("mcs51");
+    expect(res.warnings).toEqual([]);
+    expect(res.code).toContain("#include <8052.h>");
+    expect(res.code).toContain("static uint8_t g_mask = 0;");
+    expect(res.code).toContain("pulse_uart_init_9600();");
+    expect(res.code).toContain("pulse_lcd_init();");
+    expect(res.code).toContain("pulse_buzzer_beep(1000u, 50u);");
+    expect(res.code).toContain("P1 = (uint8_t)(~(g_mask));");
+    expect(res.blockIdToLine.get("l_led")).toBeGreaterThan(0);
+    expect(res.lineToBlockId.get(res.blockIdToLine.get("l_led")!)).toBe("l_led");
+  });
+});

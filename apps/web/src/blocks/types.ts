@@ -1,0 +1,412 @@
+import type { BoardBlockContext } from "./boardContext";
+
+export const BLOCK_PROGRAM_SCHEMA = "pulseblocks/v1" as const;
+
+export type BlockTargetArch = "mcs51" | "arm-cm" | "riscv32";
+export type BlockCategory = "control" | "gpio" | "devices" | "uart" | "vars";
+
+export type BinaryOp =
+  | "+"
+  | "-"
+  | "&"
+  | "|"
+  | "^"
+  | "<<"
+  | ">>"
+  | "=="
+  | "!="
+  | "<"
+  | ">"
+  | "<="
+  | ">=";
+
+export type UnaryOp = "~" | "!";
+
+export type ExprNode =
+  | { kind: "number"; value: number; hex?: boolean }
+  | { kind: "var"; name: string }
+  | { kind: "pin_read"; pin: string }
+  | { kind: "port_read"; port: string }
+  | { kind: "button_pressed"; deviceId: string; index: number }
+  | { kind: "binary"; op: BinaryOp; left: ExprNode; right: ExprNode }
+  | { kind: "unary"; op: UnaryOp; operand: ExprNode };
+
+export type BlockNode =
+  | { id: string; type: "delay_ms"; ms: number }
+  | { id: string; type: "repeat"; times: number; body: BlockNode[] }
+  | { id: string; type: "while_cond"; cond: ExprNode; body: BlockNode[] }
+  | {
+      id: string;
+      type: "if_else";
+      cond: ExprNode;
+      thenBody: BlockNode[];
+      elseBody: BlockNode[];
+    }
+  | { id: string; type: "comment"; text: string }
+  | { id: string; type: "var_set"; name: string; value: ExprNode }
+  | { id: string; type: "var_change"; name: string; delta: number }
+  | { id: string; type: "pin_write"; pin: string; level: 0 | 1 }
+  | { id: string; type: "pin_toggle"; pin: string }
+  | { id: string; type: "port_write"; port: string; value: ExprNode }
+  | { id: string; type: "led_array_write"; deviceId: string; mask: ExprNode }
+  | {
+      id: string;
+      type: "led_array_bit";
+      deviceId: string;
+      index: number;
+      on: boolean;
+    }
+  | { id: string; type: "seven_seg_show"; deviceId: string; value: ExprNode }
+  | {
+      id: string;
+      type: "lcd1602_print";
+      deviceId: string;
+      row: 0 | 1;
+      col: number;
+      text: string;
+    }
+  | { id: string; type: "lcd1602_clear"; deviceId: string }
+  | {
+      id: string;
+      type: "rgb_led_set";
+      deviceId: string;
+      r: boolean;
+      g: boolean;
+      b: boolean;
+    }
+  | {
+      id: string;
+      type: "buzzer_beep";
+      deviceId: string;
+      freqHz: number;
+      durationMs: number;
+    }
+  | { id: string; type: "uart_init"; baud: 9600 | 115200 }
+  | { id: string; type: "uart_print"; text: string; newline: boolean }
+  | {
+      id: string;
+      type: "uart_print_expr";
+      label: string;
+      value: ExprNode;
+      newline: boolean;
+    };
+
+export type BlockType = BlockNode["type"];
+
+export interface BlockProgram {
+  schema: typeof BLOCK_PROGRAM_SCHEMA;
+  name: string;
+  setup: BlockNode[];
+  loop: BlockNode[];
+}
+
+export interface GeneratedCResult {
+  arch: BlockTargetArch;
+  fileName: string;
+  code: string;
+  lineToBlockId: Map<number, string>;
+  blockIdToLine: Map<string, number>;
+  warnings: string[];
+}
+
+export interface BlockMeta {
+  type: BlockType;
+  category: BlockCategory;
+  label: string;
+  color: string;
+  isContainer: boolean;
+  defaultNode: (ctx: BoardBlockContext, id: string) => BlockNode;
+}
+
+export const BLOCK_CATEGORY_META: ReadonlyArray<{
+  id: BlockCategory;
+  label: string;
+  color: string;
+}> = [
+  { id: "control", label: "控制", color: "#f59e0b" },
+  { id: "gpio", label: "引脚", color: "#3b82f6" },
+  { id: "devices", label: "外设", color: "#22c55e" },
+  { id: "uart", label: "串口", color: "#06b6d4" },
+  { id: "vars", label: "变量", color: "#a855f7" },
+];
+
+export const BINARY_OPS: ReadonlyArray<BinaryOp> = [
+  "+",
+  "-",
+  "&",
+  "|",
+  "^",
+  "<<",
+  ">>",
+  "==",
+  "!=",
+  "<",
+  ">",
+  "<=",
+  ">=",
+];
+
+export const BLOCK_CATALOG: ReadonlyArray<BlockMeta> = [
+  {
+    type: "delay_ms",
+    category: "control",
+    label: "延时 (ms)",
+    color: "#f59e0b",
+    isContainer: false,
+    defaultNode: (_ctx, id) => ({ id, type: "delay_ms", ms: 200 }),
+  },
+  {
+    type: "repeat",
+    category: "control",
+    label: "重复执行 N 次",
+    color: "#f59e0b",
+    isContainer: true,
+    defaultNode: (_ctx, id) => ({ id, type: "repeat", times: 4, body: [] }),
+  },
+  {
+    type: "while_cond",
+    category: "control",
+    label: "当条件成立时循环",
+    color: "#f59e0b",
+    isContainer: true,
+    defaultNode: (_ctx, id) => ({
+      id,
+      type: "while_cond",
+      cond: { kind: "number", value: 1 },
+      body: [],
+    }),
+  },
+  {
+    type: "if_else",
+    category: "control",
+    label: "如果 / 否则",
+    color: "#f59e0b",
+    isContainer: true,
+    defaultNode: (ctx, id) => ({
+      id,
+      type: "if_else",
+      cond:
+        ctx.pushButtons.length > 0
+          ? {
+              kind: "button_pressed",
+              deviceId: ctx.pushButtons[0].id,
+              index: 0,
+            }
+          : {
+              kind: "binary",
+              op: "==",
+              left: { kind: "var", name: "count" },
+              right: { kind: "number", value: 0 },
+            },
+      thenBody: [],
+      elseBody: [],
+    }),
+  },
+  {
+    type: "comment",
+    category: "control",
+    label: "注释",
+    color: "#64748b",
+    isContainer: false,
+    defaultNode: (_ctx, id) => ({ id, type: "comment", text: "说明" }),
+  },
+  {
+    type: "pin_write",
+    category: "gpio",
+    label: "设置引脚电平",
+    color: "#3b82f6",
+    isContainer: false,
+    defaultNode: (ctx, id) => ({
+      id,
+      type: "pin_write",
+      pin: ctx.defaultPin,
+      level: 0,
+    }),
+  },
+  {
+    type: "pin_toggle",
+    category: "gpio",
+    label: "翻转引脚电平",
+    color: "#3b82f6",
+    isContainer: false,
+    defaultNode: (ctx, id) => ({
+      id,
+      type: "pin_toggle",
+      pin: ctx.defaultPin,
+    }),
+  },
+  {
+    type: "port_write",
+    category: "gpio",
+    label: "写入整个端口",
+    color: "#3b82f6",
+    isContainer: false,
+    defaultNode: (ctx, id) => ({
+      id,
+      type: "port_write",
+      port: ctx.defaultPort,
+      value: { kind: "number", value: 0x55, hex: true },
+    }),
+  },
+  {
+    type: "led_array_write",
+    category: "devices",
+    label: "LED 阵列写入掩码",
+    color: "#22c55e",
+    isContainer: false,
+    defaultNode: (ctx, id) => ({
+      id,
+      type: "led_array_write",
+      deviceId: ctx.ledArrays[0]?.id ?? "led",
+      mask: { kind: "var", name: "mask" },
+    }),
+  },
+  {
+    type: "led_array_bit",
+    category: "devices",
+    label: "LED 阵列单灯开关",
+    color: "#22c55e",
+    isContainer: false,
+    defaultNode: (ctx, id) => ({
+      id,
+      type: "led_array_bit",
+      deviceId: ctx.ledArrays[0]?.id ?? "led",
+      index: 0,
+      on: true,
+    }),
+  },
+  {
+    type: "seven_seg_show",
+    category: "devices",
+    label: "数码管显示数字",
+    color: "#22c55e",
+    isContainer: false,
+    defaultNode: (ctx, id) => ({
+      id,
+      type: "seven_seg_show",
+      deviceId: ctx.sevenSegs[0]?.id ?? "seg4",
+      value: { kind: "var", name: "count" },
+    }),
+  },
+  {
+    type: "lcd1602_print",
+    category: "devices",
+    label: "LCD1602 显示文本",
+    color: "#22c55e",
+    isContainer: false,
+    defaultNode: (ctx, id) => ({
+      id,
+      type: "lcd1602_print",
+      deviceId: ctx.lcd1602s[0]?.id ?? "lcd",
+      row: 0,
+      col: 0,
+      text: "Hello Pulse!",
+    }),
+  },
+  {
+    type: "lcd1602_clear",
+    category: "devices",
+    label: "LCD1602 清屏",
+    color: "#22c55e",
+    isContainer: false,
+    defaultNode: (ctx, id) => ({
+      id,
+      type: "lcd1602_clear",
+      deviceId: ctx.lcd1602s[0]?.id ?? "lcd",
+    }),
+  },
+  {
+    type: "rgb_led_set",
+    category: "devices",
+    label: "RGB 三色灯设置",
+    color: "#22c55e",
+    isContainer: false,
+    defaultNode: (ctx, id) => ({
+      id,
+      type: "rgb_led_set",
+      deviceId: ctx.rgbLeds[0]?.id ?? "rgb",
+      r: true,
+      g: false,
+      b: false,
+    }),
+  },
+  {
+    type: "buzzer_beep",
+    category: "devices",
+    label: "蜂鸣器发声",
+    color: "#22c55e",
+    isContainer: false,
+    defaultNode: (ctx, id) => ({
+      id,
+      type: "buzzer_beep",
+      deviceId: ctx.buzzers[0]?.id ?? "buzzer",
+      freqHz: 1000,
+      durationMs: 120,
+    }),
+  },
+  {
+    type: "uart_init",
+    category: "uart",
+    label: "串口初始化",
+    color: "#06b6d4",
+    isContainer: false,
+    defaultNode: (_ctx, id) => ({ id, type: "uart_init", baud: 9600 }),
+  },
+  {
+    type: "uart_print",
+    category: "uart",
+    label: "串口打印文本",
+    color: "#06b6d4",
+    isContainer: false,
+    defaultNode: (_ctx, id) => ({
+      id,
+      type: "uart_print",
+      text: "Hello Pulse",
+      newline: true,
+    }),
+  },
+  {
+    type: "uart_print_expr",
+    category: "uart",
+    label: "串口打印数值",
+    color: "#06b6d4",
+    isContainer: false,
+    defaultNode: (_ctx, id) => ({
+      id,
+      type: "uart_print_expr",
+      label: "val=",
+      value: { kind: "var", name: "count" },
+      newline: true,
+    }),
+  },
+  {
+    type: "var_set",
+    category: "vars",
+    label: "设置变量",
+    color: "#a855f7",
+    isContainer: false,
+    defaultNode: (_ctx, id) => ({
+      id,
+      type: "var_set",
+      name: "count",
+      value: { kind: "number", value: 0 },
+    }),
+  },
+  {
+    type: "var_change",
+    category: "vars",
+    label: "变量增减",
+    color: "#a855f7",
+    isContainer: false,
+    defaultNode: (_ctx, id) => ({
+      id,
+      type: "var_change",
+      name: "count",
+      delta: 1,
+    }),
+  },
+];
+
+export const BLOCK_META_MAP: ReadonlyMap<BlockType, BlockMeta> = new Map(
+  BLOCK_CATALOG.map((m) => [m.type, m]),
+);

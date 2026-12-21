@@ -1,0 +1,504 @@
+import {
+  resolveDeviceOrFallback,
+  type BoardBlockContext,
+} from "../boardContext";
+import { collectVarNames } from "../treeOps";
+import type { BlockNode, BlockProgram, ExprNode, GeneratedCResult } from "../types";
+import {
+  CodeBuilder,
+  clampByte,
+  escapeCString,
+  formatNumberLiteral,
+  parseMcs51Pin,
+  parseMcs51Port,
+  varCIdent,
+} from "./common";
+
+function emitDelayHelper(cb: CodeBuilder, ctx: BoardBlockContext): void {
+  // 粗略按主频与 12T/6T/1T 计算 1ms 内循环计数
+  const rawLoops = Math.round(
+    (ctx.clockHz / (ctx.cyclesPerMachine * 1000)) / 8,
+  );
+  const innerLoops = Math.max(10, Math.min(2000, rawLoops));
+  cb.addHelper(
+    "delay_ms",
+    `static void pulse_delay_ms(uint16_t ms) {
+  uint16_t i;
+  uint16_t j;
+  for (i = 0; i < ms; i++) {
+    for (j = 0; j < ${innerLoops}u; j++) {
+    }
+  }
+}`,
+  );
+}
+
+function emitUartHelpers(cb: CodeBuilder, baud: 9600 | 115200, ctx: BoardBlockContext): void {
+  const reload = baud === 115200 ? 0xff : ctx.clockHz <= 12_000_000 ? 0xfd : 0xfa;
+  cb.addHelper(
+    `uart_init_${baud}`,
+    `static void pulse_uart_init_${baud}(void) {
+  TMOD = (TMOD & 0x0F) | 0x20;
+  TH1 = 0x${reload.toString(16).toUpperCase().padStart(2, "0")};
+  TL1 = 0x${reload.toString(16).toUpperCase().padStart(2, "0")};
+  TR1 = 1;
+  SCON = 0x50;
+}`,
+  );
+  cb.addHelper(
+    "uart_putc",
+    `static void pulse_uart_putc(uint8_t c) {
+  SBUF = c;
+  while (!TI) {
+  }
+  TI = 0;
+}`,
+  );
+  cb.addHelper(
+    "uart_puts",
+    `static void pulse_uart_puts(const char *s) {
+  while (*s) {
+    pulse_uart_putc((uint8_t)*s++);
+  }
+}`,
+  );
+}
+
+function emitUartPrintU16(cb: CodeBuilder, ctx: BoardBlockContext): void {
+  emitUartHelpers(cb, 9600, ctx);
+  cb.addHelper(
+    "uart_print_u16",
+    `static void pulse_uart_print_u16(uint16_t v) {
+  char buf[6];
+  uint8_t n = 0;
+  if (v == 0) {
+    pulse_uart_putc('0');
+    return;
+  }
+  while (v > 0) {
+    buf[n++] = (char)('0' + (v % 10));
+    v /= 10;
+  }
+  while (n > 0) {
+    pulse_uart_putc((uint8_t)buf[--n]);
+  }
+}`,
+  );
+}
+
+function emitLcd1602Helpers(
+  cb: CodeBuilder,
+  dataPort: string,
+  rsPin: string,
+  rwPin: string,
+  ePin: string,
+  ctx: BoardBlockContext,
+): void {
+  const rs = parseMcs51Pin(rsPin) ?? { port: 2, bit: 6, sfrName: "P2" as const, sfrAddr: 0xa0, bitAddr: 0xa6 };
+  const rw = parseMcs51Pin(rwPin) ?? { port: 2, bit: 5, sfrName: "P2" as const, sfrAddr: 0xa0, bitAddr: 0xa5 };
+  const en = parseMcs51Pin(ePin) ?? { port: 2, bit: 7, sfrName: "P2" as const, sfrAddr: 0xa0, bitAddr: 0xa7 };
+  const dp = parseMcs51Port(dataPort)?.sfrName ?? "P0";
+  emitDelayHelper(cb, ctx);
+  cb.addHelper(
+    "lcd1602",
+    `#define PULSE_LCD_DATA ${dp}
+static void pulse_lcd_pulse(void) {
+  ${en.sfrName}_${en.bit} = 1;
+  pulse_delay_ms(1);
+  ${en.sfrName}_${en.bit} = 0;
+}
+static void pulse_lcd_cmd(uint8_t cmd) {
+  ${rs.sfrName}_${rs.bit} = 0;
+  ${rw.sfrName}_${rw.bit} = 0;
+  PULSE_LCD_DATA = cmd;
+  pulse_lcd_pulse();
+}
+static void pulse_lcd_data(uint8_t ch) {
+  ${rs.sfrName}_${rs.bit} = 1;
+  ${rw.sfrName}_${rw.bit} = 0;
+  PULSE_LCD_DATA = ch;
+  pulse_lcd_pulse();
+}
+static void pulse_lcd_init(void) {
+  pulse_lcd_cmd(0x38);
+  pulse_lcd_cmd(0x0C);
+  pulse_lcd_cmd(0x06);
+  pulse_lcd_cmd(0x01);
+}
+static void pulse_lcd_print(uint8_t row, uint8_t col, const char *s) {
+  uint8_t addr = (uint8_t)((row ? 0xC0 : 0x80) + (col & 0x0F));
+  pulse_lcd_cmd(addr);
+  while (*s) {
+    pulse_lcd_data((uint8_t)*s++);
+  }
+}`,
+  );
+}
+
+function emitSeg4Helper(
+  cb: CodeBuilder,
+  segPort: string,
+  digPortStr: string,
+  segActiveHigh: boolean,
+  digActiveLow: boolean,
+): void {
+  const seg = parseMcs51Port(segPort)?.sfrName ?? "P0";
+  const digMatch = /^P([0-3])/i.exec(digPortStr.trim());
+  const dig = digMatch ? (`P${digMatch[1]}` as "P0" | "P1" | "P2" | "P3") : "P2";
+  cb.addHelper(
+    "seg4",
+    `static const uint8_t PULSE_SEG_LUT[10] = {
+  0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F
+};
+static void pulse_seg4_show(uint16_t val) {
+  uint8_t d = (uint8_t)(val % 10);
+  uint8_t pat = PULSE_SEG_LUT[d];
+  ${seg} = ${segActiveHigh ? "pat" : "(uint8_t)(~pat)"};
+  ${dig} = ${digActiveLow ? "0xFE" : "0x01"};
+}`,
+  );
+}
+
+function emitBuzzerHelper(cb: CodeBuilder, pinStr: string, passive: boolean): void {
+  const pin = parseMcs51Pin(pinStr) ?? { port: 1, bit: 5, sfrName: "P1" as const, sfrAddr: 0x90, bitAddr: 0x95 };
+  cb.addHelper(
+    "buzzer",
+    `static void pulse_buzzer_beep(uint16_t freq, uint16_t ms) {
+  uint16_t i;
+  uint16_t j;
+  ${
+    passive
+      ? `uint16_t cycles = (uint16_t)((freq > 0 ? freq : 1000) / 10);
+  for (i = 0; i < ms; i++) {
+    for (j = 0; j < (cycles > 0 ? cycles : 1); j++) {
+      ${pin.sfrName}_${pin.bit} = !${pin.sfrName}_${pin.bit};
+    }
+  }
+  ${pin.sfrName}_${pin.bit} = 0;`
+      : `(void)freq;
+  ${pin.sfrName}_${pin.bit} = 1;
+  for (i = 0; i < ms; i++) {
+    for (j = 0; j < 100; j++) {}
+  }
+  ${pin.sfrName}_${pin.bit} = 0;`
+  }
+}`,
+  );
+}
+
+function renderExpr(
+  expr: ExprNode,
+  ctx: BoardBlockContext,
+  warnings: string[],
+): string {
+  switch (expr.kind) {
+    case "number":
+      return formatNumberLiteral(expr.value, expr.hex);
+    case "var":
+      return varCIdent(expr.name);
+    case "pin_read": {
+      const p = parseMcs51Pin(expr.pin);
+      if (!p) {
+        warnings.push(`无效的 8051 引脚: ${expr.pin}`);
+        return "0";
+      }
+      return `${p.sfrName}_${p.bit}`;
+    }
+    case "port_read": {
+      const p = parseMcs51Port(expr.port);
+      if (!p) {
+        warnings.push(`无效的 8051 端口: ${expr.port}`);
+        return "0";
+      }
+      return p.sfrName;
+    }
+    case "button_pressed": {
+      const dev = resolveDeviceOrFallback(
+        ctx.pushButtons,
+        expr.deviceId,
+        { id: expr.deviceId, buttons: ["P3.2"], labels: ["K1"], activeLow: true },
+        "按键组",
+        warnings,
+      );
+      const pinStr = dev.buttons[expr.index] ?? dev.buttons[0] ?? "P3.2";
+      const p = parseMcs51Pin(pinStr);
+      if (!p) return "0";
+      return dev.activeLow ? `(!${p.sfrName}_${p.bit})` : `${p.sfrName}_${p.bit}`;
+    }
+    case "unary":
+      return `(${expr.op}${renderExpr(expr.operand, ctx, warnings)})`;
+    case "binary":
+      return `(${renderExpr(expr.left, ctx, warnings)} ${expr.op} ${renderExpr(expr.right, ctx, warnings)})`;
+  }
+}
+
+function emitNodes(
+  cb: CodeBuilder,
+  nodes: readonly BlockNode[],
+  indent: number,
+  ctx: BoardBlockContext,
+  state: { lcdInited: boolean; uartInited: boolean; repeatIdx: number },
+): void {
+  for (const node of nodes) {
+    switch (node.type) {
+      case "comment":
+        cb.emit(indent, `/* ${node.text.replace(/\*\//g, "* /")} */`, node.id);
+        break;
+      case "delay_ms":
+        emitDelayHelper(cb, ctx);
+        cb.emit(indent, `pulse_delay_ms(${Math.max(1, Math.min(60000, Math.trunc(node.ms)))}u);`, node.id);
+        break;
+      case "repeat": {
+        const idx = state.repeatIdx++;
+        const times = Math.max(1, Math.min(255, Math.trunc(node.times)));
+        const loopVar = `r_${idx}`;
+        cb.emit(indent, `{ uint8_t ${loopVar}; for (${loopVar} = 0; ${loopVar} < ${times}u; ${loopVar}++) {`, node.id);
+        emitNodes(cb, node.body, indent + 1, ctx, state);
+        cb.emit(indent, `} }`);
+        break;
+      }
+      case "while_cond":
+        cb.emit(indent, `while (${renderExpr(node.cond, ctx, cb.warnings)}) {`, node.id);
+        emitNodes(cb, node.body, indent + 1, ctx, state);
+        cb.emit(indent, `}`);
+        break;
+      case "if_else":
+        cb.emit(indent, `if (${renderExpr(node.cond, ctx, cb.warnings)}) {`, node.id);
+        emitNodes(cb, node.thenBody, indent + 1, ctx, state);
+        if (node.elseBody.length > 0) {
+          cb.emit(indent, `} else {`);
+          emitNodes(cb, node.elseBody, indent + 1, ctx, state);
+        }
+        cb.emit(indent, `}`);
+        break;
+      case "var_set":
+        cb.emit(
+          indent,
+          `${varCIdent(node.name)} = (uint8_t)(${renderExpr(node.value, ctx, cb.warnings)});`,
+          node.id,
+        );
+        break;
+      case "var_change": {
+        const d = Math.trunc(node.delta);
+        const ident = varCIdent(node.name);
+        cb.emit(
+          indent,
+          d >= 0 ? `${ident} += ${clampByte(d)}u;` : `${ident} -= ${clampByte(-d)}u;`,
+          node.id,
+        );
+        break;
+      }
+      case "pin_write": {
+        const p = parseMcs51Pin(node.pin);
+        if (!p) {
+          cb.warn(`无效的 8051 引脚: ${node.pin}`);
+          break;
+        }
+        cb.emit(indent, `${p.sfrName}_${p.bit} = ${node.level ? 1 : 0};`, node.id);
+        break;
+      }
+      case "pin_toggle": {
+        const p = parseMcs51Pin(node.pin);
+        if (!p) {
+          cb.warn(`无效的 8051 引脚: ${node.pin}`);
+          break;
+        }
+        cb.emit(indent, `${p.sfrName}_${p.bit} = !${p.sfrName}_${p.bit};`, node.id);
+        break;
+      }
+      case "port_write": {
+        const p = parseMcs51Port(node.port);
+        if (!p) {
+          cb.warn(`无效的 8051 端口: ${node.port}`);
+          break;
+        }
+        cb.emit(indent, `${p.sfrName} = (uint8_t)(${renderExpr(node.value, ctx, cb.warnings)});`, node.id);
+        break;
+      }
+      case "led_array_write": {
+        const dev = resolveDeviceOrFallback(
+          ctx.ledArrays,
+          node.deviceId,
+          { id: node.deviceId, port: "P1", activeLow: true },
+          "LED 阵列",
+          cb.warnings,
+        );
+        const port = parseMcs51Port(dev.port)?.sfrName ?? "P1";
+        const exprStr = renderExpr(node.mask, ctx, cb.warnings);
+        cb.emit(
+          indent,
+          dev.activeLow
+            ? `${port} = (uint8_t)(~(${exprStr}));`
+            : `${port} = (uint8_t)(${exprStr});`,
+          node.id,
+        );
+        break;
+      }
+      case "led_array_bit": {
+        const dev = resolveDeviceOrFallback(
+          ctx.ledArrays,
+          node.deviceId,
+          { id: node.deviceId, port: "P1", activeLow: true },
+          "LED 阵列",
+          cb.warnings,
+        );
+        const bit = Math.max(0, Math.min(7, Math.trunc(node.index)));
+        const physLevel = node.on !== dev.activeLow ? 1 : 0;
+        const port = parseMcs51Port(dev.port)?.sfrName ?? "P1";
+        cb.emit(indent, `${port}_${bit} = ${physLevel};`, node.id);
+        break;
+      }
+      case "seven_seg_show": {
+        const dev = resolveDeviceOrFallback(
+          ctx.sevenSegs,
+          node.deviceId,
+          { id: node.deviceId, segments: "P0", digits: "P2.0..3", segActiveHigh: true, digActiveLow: true },
+          "数码管",
+          cb.warnings,
+        );
+        emitSeg4Helper(cb, dev.segments, dev.digits, dev.segActiveHigh, dev.digActiveLow);
+        cb.emit(
+          indent,
+          `pulse_seg4_show((uint16_t)(${renderExpr(node.value, ctx, cb.warnings)}));`,
+          node.id,
+        );
+        break;
+      }
+      case "lcd1602_clear": {
+        const dev = resolveDeviceOrFallback(
+          ctx.lcd1602s,
+          node.deviceId,
+          { id: node.deviceId, data: "P0", rs: "P2.6", rw: "P2.5", e: "P2.7" },
+          "LCD1602",
+          cb.warnings,
+        );
+        emitLcd1602Helpers(cb, dev.data, dev.rs, dev.rw, dev.e, ctx);
+        if (!state.lcdInited) {
+          cb.emit(indent, `pulse_lcd_init();`, node.id);
+          state.lcdInited = true;
+        }
+        cb.emit(indent, `pulse_lcd_cmd(0x01);`, node.id);
+        break;
+      }
+      case "lcd1602_print": {
+        const dev = resolveDeviceOrFallback(
+          ctx.lcd1602s,
+          node.deviceId,
+          { id: node.deviceId, data: "P0", rs: "P2.6", rw: "P2.5", e: "P2.7" },
+          "LCD1602",
+          cb.warnings,
+        );
+        emitLcd1602Helpers(cb, dev.data, dev.rs, dev.rw, dev.e, ctx);
+        if (!state.lcdInited) {
+          cb.emit(indent, `pulse_lcd_init();`);
+          state.lcdInited = true;
+        }
+        const col = Math.max(0, Math.min(15, Math.trunc(node.col)));
+        cb.emit(
+          indent,
+          `pulse_lcd_print(${node.row ? 1 : 0}, ${col}, "${escapeCString(node.text)}");`,
+          node.id,
+        );
+        break;
+      }
+      case "rgb_led_set": {
+        const dev = resolveDeviceOrFallback(
+          ctx.rgbLeds,
+          node.deviceId,
+          { id: node.deviceId, r: "P1.0", g: "P1.1", b: "P1.2", commonAnode: true },
+          "RGB LED",
+          cb.warnings,
+        );
+        const rp = parseMcs51Pin(dev.r);
+        const gp = parseMcs51Pin(dev.g);
+        const bp = parseMcs51Pin(dev.b);
+        const lv = (on: boolean) => (on !== dev.commonAnode ? 1 : 0);
+        if (rp && gp && bp) {
+          cb.emit(
+            indent,
+            `${rp.sfrName}_${rp.bit} = ${lv(node.r)}; ${gp.sfrName}_${gp.bit} = ${lv(node.g)}; ${bp.sfrName}_${bp.bit} = ${lv(node.b)};`,
+            node.id,
+          );
+        } else {
+          cb.warn("RGB LED 引脚格式不支持 8051");
+        }
+        break;
+      }
+      case "buzzer_beep": {
+        const dev = resolveDeviceOrFallback(
+          ctx.buzzers,
+          node.deviceId,
+          { id: node.deviceId, pin: "P1.5", passive: true },
+          "蜂鸣器",
+          cb.warnings,
+        );
+        emitBuzzerHelper(cb, dev.pin, dev.passive);
+        const freq = Math.max(100, Math.min(8000, Math.trunc(node.freqHz)));
+        const dur = Math.max(10, Math.min(5000, Math.trunc(node.durationMs)));
+        cb.emit(indent, `pulse_buzzer_beep(${freq}u, ${dur}u);`, node.id);
+        break;
+      }
+      case "uart_init":
+        emitUartHelpers(cb, node.baud, ctx);
+        cb.emit(indent, `pulse_uart_init_${node.baud}();`, node.id);
+        state.uartInited = true;
+        break;
+      case "uart_print":
+        if (!state.uartInited) {
+          emitUartHelpers(cb, 9600, ctx);
+          cb.emit(indent, `pulse_uart_init_9600();`);
+          state.uartInited = true;
+        }
+        cb.emit(
+          indent,
+          `pulse_uart_puts("${escapeCString(node.text)}${node.newline ? "\\r\\n" : ""}");`,
+          node.id,
+        );
+        break;
+      case "uart_print_expr":
+        if (!state.uartInited) {
+          emitUartHelpers(cb, 9600, ctx);
+          cb.emit(indent, `pulse_uart_init_9600();`);
+          state.uartInited = true;
+        }
+        emitUartPrintU16(cb, ctx);
+        if (node.label) {
+          cb.emit(indent, `pulse_uart_puts("${escapeCString(node.label)}");`, node.id);
+        }
+        cb.emit(
+          indent,
+          `pulse_uart_print_u16((uint16_t)(${renderExpr(node.value, ctx, cb.warnings)}));`,
+          node.id,
+        );
+        if (node.newline) {
+          cb.emit(indent, `pulse_uart_puts("\\r\\n");`);
+        }
+        break;
+    }
+  }
+}
+
+/** 将图形化积木程序生成为可由 SDCC 编译的 8051/STC C 源码 */
+export function generateMcs51C(
+  program: BlockProgram,
+  ctx: BoardBlockContext,
+): GeneratedCResult {
+  const cb = new CodeBuilder();
+  cb.addHeader("<8052.h>");
+  cb.addHeader("<stdint.h>");
+
+  for (const name of collectVarNames(program)) {
+    cb.addGlobal(`static uint8_t g_${name} = 0;`);
+  }
+
+  const state = { lcdInited: false, uartInited: false, repeatIdx: 0 };
+
+  cb.emit(0, "void main(void) {");
+  emitNodes(cb, program.setup, 1, ctx, state);
+  cb.emit(1, "while (1) {");
+  emitNodes(cb, program.loop, 2, ctx, state);
+  cb.emit(1, "}");
+  cb.emit(0, "}");
+
+  return cb.build("mcs51", "blocks_main.c");
+}
