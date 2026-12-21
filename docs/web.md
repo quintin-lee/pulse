@@ -237,7 +237,7 @@ export interface VirtualDevice {
 
 - `ledArray.ts`：LED 阵列，根据端口引脚电平点亮/熄灭。
 - `sevenSeg4.ts`：4 位七段数码管，显示端口数值（支持暂停态手动修改引脚即时刷新）。
-- 内置 **18 套**预设板卡（`board/presets.ts`）：8051/STC 系列 6 套（`minimal-led`、`classic-stc89c52`、`stc12-1t-lab`、`display-lab`、`motor-lab`、`sensor-lab`），32 位 STM32/ESP32 系列 8 套（`stm32f030-lab`、`stm32f103-bluepill`、`stm32f103-oled-lab`、`stm32f407zet6-lab`、`stm32f407zet6-oled-lab`、`esp32-devkitc`、`esp32-s3-iot`、`esp32-c3-supermini`），彩屏 TFT 系列 4 套（`stm32f0-st7735-tft`、`stm32f1-st7789-tft`、`stm32f407-ili9341-fsmc`、`esp32c3-gc9a01-dial`）。
+- 内置 **20 套**预设板卡（`board/presets.ts`）：8051/STC 系列 6 套（`minimal-led`、`classic-stc89c52`、`stc12-1t-lab`、`display-lab`、`motor-lab`、`sensor-lab`），少儿教学系列 2 套（`kids-starter-board`、`kids-maker-board`），32 位 STM32/ESP32 系列 8 套（`stm32f030-lab`、`stm32f103-bluepill`、`stm32f103-oled-lab`、`stm32f407zet6-lab`、`stm32f407zet6-oled-lab`、`esp32-devkitc`、`esp32-s3-iot`、`esp32-c3-supermini`），彩屏 TFT 系列 4 套（`stm32f0-st7735-tft`、`stm32f1-st7789-tft`、`stm32f407-ili9341-fsmc`、`esp32c3-gc9a01-dial`）。
 
 ### 4.8 引脚时间线工具 (`pinTimeline.ts`)
 
@@ -288,8 +288,16 @@ export interface VirtualDevice {
 - **2D / 3D 一键切换与共享状态**：舞台右下角悬浮控制栏支持在 `2D`（默认，适配 / 1:1 缩放）与 `3D`（`斜视` / `俯视` 视角预设）之间切换并持久化到 `localStorage`（`pulse.layout.viewMode`）。切入 3D 时设置 `BoardRenderer.skip2dPaint = true` 跳过主 2D 画布绘制，3D Widget 直接从各 `VirtualDevice` 实例的 `getSnapshot()` / `renderScreenTo()` 读取实时状态并在 60fps WebGL 循环中同步发光、指针旋转、叶片动画及 LCD/分析仪实时纹理。
 - **立体建模与直接交互**：
   - **底板与主控区**：`pcbBuilder.ts` 为每块板卡生成带铜箔走线与板卡名称丝印的绿油阻焊 PCB、FR-4 边层、四角黄铜铜柱与 M3 螺丝，并在后方独立条带预留 **DIP-40 8051 MCU 芯片**（激光丝印型号名）、HC-49S 晶振、USB-C 接口与电源指示灯。
-  - **全部 19 种板载外设**：涵盖 3D 穹顶 LED 与辉光、立体七段码、LCD1602 实时背光屏与电位器、可按压的 4×4 键帽/微动开关/红壳拨码滑块、发声波纹蜂鸣器、8×8 1088AS 点阵、DIP-16 74HC595、28BYJ-48 步进电机及 3D 指针臂、10mm 磨砂混色 RGB LED、三叶直流风扇、EC11 滚花旋转编码器、TO-92 封装 DS18B20、DIP-8 AT24C02、带 CR2032 纽扣电池座的 DS1302，以及 `oled-ssd1306`（SSD1306 OLED 屏）、`ws2812-strip`（RGB 灯带）与 `adc-pot`（可旋转电位器）。
+  - **全部 23 种板载外设**：涵盖 3D 穹顶 LED 与辉光、立体七段码、LCD1602 实时背光屏与电位器、可按压的 4×4 键帽/微动开关/红壳拨码滑块、发声波纹蜂鸣器、8×8 1088AS 点阵、DIP-16 74HC595、28BYJ-48 步进电机及 3D 指针臂、10mm 磨砂混色 RGB LED、三叶直流风扇、EC11 滚花旋转编码器、TO-92 封装 DS18B20、DIP-8 AT24C02、带 CR2032 纽扣电池座的 DS1302、`oled-ssd1306`（SSD1306 OLED 屏）、`ws2812-strip`（RGB 灯带）、`adc-pot`（可旋转电位器）、`tft-lcd`（ST7789/ILI9341/ST7735/GC9A01 彩屏），以及少儿教学外设 `traffic-light`（交通红绿灯）、`servo-sg90`（SG90 蓝壳微型舵机）与 `env-sensor`（光敏/声音/测距环境传感器）。
   - **3D 交互**：通过 `Raycaster` 实现左键直接点击 3D 按键/拨码/矩阵键盘/蜂鸣器/编码器旋钮/总线器件控制按钮（按下器件时自动锁定 `OrbitControls` 避免误转视角）；在编码器或 DS18B20 上滚动滚轮会在 capture 阶段拦截事件，直接调节数值而不缩放相机。
+
+### 4.16 少儿教学外设 (`trafficLight.ts` / `servoSg90.ts` / `envSensor.ts`)
+
+- **交通红绿灯 (`traffic-light`)**：`pins: { red, yellow, green }`，默认低电平点亮；基于 `walkPinTimeline` 计算三色占空比并支持直跑接口 `setDirect()`。
+- **SG90 微型舵机 (`servo-sg90`)**：`pins: { pwm }`，按 500–2500μs 高电平脉宽解码 0°–180° 目标角度（平滑插值），同时支持直跑接口 `setAngleDirect()`。
+- **环境传感器 (`env-sensor`)**：`pins: { pin }`，`props.kind` 支持 `light` / `sound` / `distance`（0–100 滑块，可交互拖动）。8051 按阈值产生数字 DO（`PortInputSource`），32 位板卡同时注入 0–3300mV 模拟电压。
+
+关于教学精简模式、明亮主题、慢动作追踪、离线分享二维码、锁定积木与 8 节互动闯关课，详见 [classroom.md](./classroom.md)。
 
 ## 5. 工作台布局与主应用 (`App.tsx`)
 

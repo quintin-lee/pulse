@@ -56,6 +56,15 @@ Web 与桌面应用工具栏的“选择示例固件 (28)”分组下拉菜单�
   ```
 - **`examples/esp32/wifi_http_demo/`**（详见 [README.md](../examples/esp32/wifi_http_demo/README.md) 与 [pulse_wifi_shim/README.md](../examples/esp32/pulse_wifi_shim/README.md)）：完整 ESP-IDF 虚拟 Wi-Fi HTTP Server 示例项目（集成 `examples/esp32/pulse_wifi_shim` + `OpenETH` + `hostfwd 127.0.0.1:8080 -> 80`），配合预设板卡 **`esp32-devkitc`** 或 **`esp32-s3-iot`** 在桌面端运行。
 
+## 少儿编程积木模板与互动闯关课
+
+图形化积木面板内置 21 套模板（含 4 套少儿编程专属模板），并在工具栏 **「闯关课 (X/8)」** 中提供 8 节可自动判题的互动课程（详见 [classroom.md](./classroom.md)）：
+
+- **`kids-twinkle-piano`**：小星星钢琴曲（`buzzer_note` 演奏音符 + Web Audio 试听）
+- **`kids-matrix-face`**：点阵笑脸与爱心动画（`led_matrix_bitmap` 8×8 可视化画板）
+- **`kids-dice-game`**：电子摇骰子（`wait_until` 等待按键 + `random_range` 随机数 1~6）
+- **`kids-smart-gate`**：智能红绿灯道闸（`env_sensor_read` 光线判断 + `traffic_light_set` + `servo_set_angle`）
+
 ## 编写新示例
 
 新增示例时，请将其放在 `examples/` 目录下，并：
