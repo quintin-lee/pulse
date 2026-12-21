@@ -29,6 +29,7 @@ const SFR_TH1 = 0x8d;
 const SFR_SCON = 0x98;
 const SFR_SBUF = 0x99;
 const BIT_TR1 = 0x8e;
+const BIT_RI = 0x98;
 const BIT_TI = 0x99;
 
 interface Fixup {
@@ -200,6 +201,14 @@ interface CompileState {
   } | null;
   needLcd: { dataSfr: number; rsBit: number; rwBit: number; eBit: number } | null;
   needBuzzer: { bitAddr: number; passive: boolean } | null;
+  needHc595: { serBit: number; sckBit: number; rckBit: number; activeLow: boolean } | null;
+  needStepper: {
+    aBit: number;
+    bBit: number;
+    cBit: number;
+    dBit: number;
+    activeHigh: boolean;
+  } | null;
   loopCounterDepth: number;
   warnings: string[];
   cdbLines: string[];
@@ -284,6 +293,36 @@ function emitExpr(st: CompileState, expr: ExprNode): void {
       }
       break;
     }
+    case "dip_read": {
+      const dev = resolveDeviceOrFallback(
+        st.ctx.dipSwitches,
+        expr.deviceId,
+        { id: expr.deviceId, switches: ["P1.0"] },
+        "拨码开关",
+        st.warnings,
+      );
+      const p = parseMcs51Pin(dev.switches[expr.index] ?? dev.switches[0] ?? "P1.0");
+      if (!p) {
+        asm.emit(0xe4);
+      } else {
+        asm.emit(0xa2, p.bitAddr, 0xe4, 0x33);
+      }
+      break;
+    }
+    case "uart_available":
+      if (!st.uartInited) {
+        emitUartInitCode(st, 9600);
+        st.uartInited = true;
+      }
+      asm.emit(0xa2, BIT_RI, 0xe4, 0x33); // MOV C, RI ; CLR A ; RLC A
+      break;
+    case "uart_read":
+      if (!st.uartInited) {
+        emitUartInitCode(st, 9600);
+        st.uartInited = true;
+      }
+      asm.emit(0xe5, SFR_SBUF, 0xc2, BIT_RI); // MOV A, SBUF ; CLR RI
+      break;
     case "unary":
       emitExpr(st, expr.operand);
       if (expr.op === "~") {
@@ -529,6 +568,66 @@ function emitStatements(st: CompileState, nodes: readonly BlockNode[]): void {
         asm.emit(0x7e, (dur >> 8) & 0xff);
         asm.emit(0x7f, dur & 0xff);
         asm.lcall("_buzzer_beep");
+        break;
+      }
+      case "shift595_write": {
+        const dev = resolveDeviceOrFallback(
+          st.ctx.shift595s,
+          node.deviceId,
+          { id: node.deviceId, ser: "P3.4", sck: "P3.6", rck: "P3.5", activeLow: false },
+          "74HC595",
+          st.warnings,
+        );
+        const ser = parseMcs51Pin(dev.ser)?.bitAddr ?? 0xb4;
+        const sck = parseMcs51Pin(dev.sck)?.bitAddr ?? 0xb6;
+        const rck = parseMcs51Pin(dev.rck)?.bitAddr ?? 0xb5;
+        st.needHc595 = { serBit: ser, sckBit: sck, rckBit: rck, activeLow: dev.activeLow };
+        emitExpr(st, node.value);
+        if (dev.activeLow) asm.emit(0xf4); // CPL A
+        asm.lcall("_hc595_write");
+        break;
+      }
+      case "stepper_step": {
+        const dev = resolveDeviceOrFallback(
+          st.ctx.steppers,
+          node.deviceId,
+          { id: node.deviceId, a: "P1.0", b: "P1.1", c: "P1.2", d: "P1.3", activeHigh: true },
+          "步进电机",
+          st.warnings,
+        );
+        st.needStepper = {
+          aBit: parseMcs51Pin(dev.a)?.bitAddr ?? 0x90,
+          bBit: parseMcs51Pin(dev.b)?.bitAddr ?? 0x91,
+          cBit: parseMcs51Pin(dev.c)?.bitAddr ?? 0x92,
+          dBit: parseMcs51Pin(dev.d)?.bitAddr ?? 0x93,
+          activeHigh: dev.activeHigh,
+        };
+        st.needDelay = true;
+        const steps = Math.max(1, Math.min(255, Math.trunc(node.steps)));
+        const delayMs = Math.max(1, Math.min(200, Math.trunc(node.delayMs)));
+        asm.emit(0x7a, steps); // MOV R2, #steps
+        asm.emit(0x7b, node.dir === "ccw" ? 1 : 0); // MOV R3, #dir
+        asm.emit(0x7e, 0x00, 0x7f, delayMs); // MOV R6, #0 ; MOV R7, #delayMs
+        asm.lcall("_stepper_step");
+        break;
+      }
+      case "dc_motor_set": {
+        const dev = resolveDeviceOrFallback(
+          st.ctx.dcMotors,
+          node.deviceId,
+          { id: node.deviceId, pwm: "P1.7", dir: "P3.7", activeHigh: true },
+          "直流电机",
+          st.warnings,
+        );
+        const pwmPin = parseMcs51Pin(dev.pwm);
+        if (pwmPin) {
+          const high = node.on === dev.activeHigh;
+          asm.emit(high ? 0xd2 : 0xc2, pwmPin.bitAddr);
+        }
+        if (dev.dir) {
+          const dirPin = parseMcs51Pin(dev.dir);
+          if (dirPin) asm.emit(node.forward ? 0xd2 : 0xc2, dirPin.bitAddr);
+        }
         break;
       }
       case "uart_init":
@@ -850,6 +949,79 @@ function emitRuntimeHelpers(st: CompileState): void {
     }
   }
 
+  if (st.needHc595) {
+    const { serBit, sckBit, rckBit } = st.needHc595;
+    const lp = asm.newLabel("HC_LP");
+    asm.label("_hc595_write");
+    asm.emit(0x7a, 0x08); // MOV R2, #8
+    asm.label(lp);
+    asm.emit(0x33); // RLC A (MSB -> C)
+    asm.emit(0x50, 0x04); // JNC +4 (skip SETB + SJMP)
+    asm.emit(0xd2, serBit, 0x80, 0x02); // SETB ser ; SJMP +2
+    asm.emit(0xc2, serBit); // CLR ser
+    asm.emit(0xd2, sckBit, 0xc2, sckBit); // pulse SCK
+    asm.djnzR2(lp);
+    asm.emit(0xd2, rckBit, 0xc2, rckBit, 0x22); // pulse RCK ; RET
+  }
+
+  if (st.needStepper) {
+    const { aBit, bBit, cBit, dBit, activeHigh } = st.needStepper;
+    const lp = asm.newLabel("STP_LP");
+    const ph1 = asm.newLabel("STP_P1");
+    const ph2 = asm.newLabel("STP_P2");
+    const ph3 = asm.newLabel("STP_P3");
+    const settle = asm.newLabel("STP_DLY");
+    const setPhase = (onIdx: number) => {
+      const bits = [aBit, bBit, cBit, dBit];
+      bits.forEach((b, i) => {
+        const on = i === onIdx;
+        const high = on === activeHigh;
+        asm.emit(high ? 0xd2 : 0xc2, b);
+      });
+    };
+    asm.label("_stepper_step");
+    asm.emit(0x78, 0x00); // MOV R0, #0 (phase index)
+    asm.label(lp);
+    asm.emit(0xe8, 0x54, 0x03); // MOV A, R0 ; ANL A, #3
+    asm.emit(0x60, 0x00); // JZ p0 -> fall through
+    asm.bytes.pop();
+    asm.bytes.pop();
+    asm.emit(0x70, 0x00); // JNZ ph1
+    const jnz1 = asm.bytes.length - 1;
+    setPhase(0);
+    asm.sjmp(settle);
+    asm.label(ph1);
+    asm.bytes[jnz1] = (asm.getLabel(ph1) - (jnz1 + 1)) & 0xff;
+    asm.emit(0xb4, 0x01, 0x00); // CJNE A, #1, ph2
+    const cjne1 = asm.bytes.length - 1;
+    setPhase(1);
+    asm.sjmp(settle);
+    asm.label(ph2);
+    asm.bytes[cjne1] = (asm.getLabel(ph2) - (cjne1 + 1)) & 0xff;
+    asm.emit(0xb4, 0x02, 0x00); // CJNE A, #2, ph3
+    const cjne2 = asm.bytes.length - 1;
+    setPhase(2);
+    asm.sjmp(settle);
+    asm.label(ph3);
+    asm.bytes[cjne2] = (asm.getLabel(ph3) - (cjne2 + 1)) & 0xff;
+    setPhase(3);
+    asm.label(settle);
+    // 保护 R2/R3/R0（_delay_ms 使用 R4/R6/R7，保留 R2/R3/R0）
+    asm.emit(0xc0, 0x06, 0xc0, 0x07); // PUSH R6, PUSH R7 (direct 0x06, 0x07)
+    asm.lcall("_delay_ms");
+    asm.emit(0xd0, 0x07, 0xd0, 0x06); // POP R7, POP R6
+    // R3==0 正转 R0++，否则 R0--
+    asm.emit(0xeb, 0x70, 0x03, 0x08, 0x80, 0x01, 0x18); // MOV A, R3 ; JNZ +3 ; INC R0 ; SJMP +1 ; DEC R0
+    const nextLbl = asm.newLabel("STP_NEXT");
+    const doneLbl = asm.newLabel("STP_END");
+    asm.djnzR2(nextLbl);
+    asm.ljmp(doneLbl);
+    asm.label(nextLbl);
+    asm.ljmp(lp);
+    asm.label(doneLbl);
+    asm.emit(0x22);
+  }
+
   for (const s of st.strings) {
     asm.label(s.label);
     asm.emitCString(s.text);
@@ -878,6 +1050,8 @@ export function compileBlocksTo8051(
       needSeg4: null,
       needLcd: null,
       needBuzzer: null,
+      needHc595: null,
+      needStepper: null,
       loopCounterDepth: 0,
       warnings: [],
       cdbLines: [],

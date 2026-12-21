@@ -163,4 +163,43 @@ describe("boardContext and 8051 C codegen", () => {
     expect(res.blockIdToLine.get("l_led")).toBeGreaterThan(0);
     expect(res.lineToBlockId.get(res.blockIdToLine.get("l_led")!)).toBe("l_led");
   });
+
+  it("extracts and generates 74HC595, stepper, dc-motor, dip-switch and UART RX on 8051", () => {
+    const motorCtx = extractBoardBlockContext(BOARD_PRESETS["motor-lab"], null);
+    expect(motorCtx.steppers.length).toBe(1);
+    expect(motorCtx.dcMotors.length).toBe(1);
+    const dispCtx = extractBoardBlockContext(BOARD_PRESETS["display-lab"], null);
+    expect(dispCtx.shift595s.length).toBe(1);
+
+    const prog: BlockProgram = {
+      schema: BLOCK_PROGRAM_SCHEMA,
+      name: "Peripherals",
+      setup: [],
+      loop: [
+        { id: "h", type: "shift595_write", deviceId: "hc595", value: { kind: "number", value: 0xa5, hex: true } },
+        { id: "s", type: "stepper_step", deviceId: "stepper", steps: 8, dir: "ccw", delayMs: 5 },
+        { id: "m", type: "dc_motor_set", deviceId: "motor", on: true, forward: false },
+        {
+          id: "u",
+          type: "if_else",
+          cond: { kind: "uart_available" },
+          thenBody: [{ id: "r", type: "var_set", name: "ch", value: { kind: "uart_read" } }],
+          elseBody: [],
+        },
+        {
+          id: "d",
+          type: "if_else",
+          cond: { kind: "dip_read", deviceId: "dip", index: 0 },
+          thenBody: [{ id: "p", type: "pin_toggle", pin: "P1.0" }],
+          elseBody: [],
+        },
+      ],
+    };
+    const res = generateBlockC(prog, motorCtx);
+    expect(res.code).toContain("pulse_hc595_write((uint8_t)(0xA5))");
+    expect(res.code).toContain("pulse_stepper_step(8u, 1u, 5u)");
+    expect(res.code).toContain("pulse_uart_getc()");
+    expect(res.code).toContain("if (RI)");
+    expect(res.code).toContain("pulse_uart_init_9600();");
+  });
 });

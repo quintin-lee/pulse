@@ -237,11 +237,144 @@ function renderExpr(
       if (!p) return "0";
       return dev.activeLow ? `(!${p.sfrName}_${p.bit})` : `${p.sfrName}_${p.bit}`;
     }
+    case "dip_read": {
+      const dev = resolveDeviceOrFallback(
+        ctx.dipSwitches,
+        expr.deviceId,
+        { id: expr.deviceId, switches: ["P1.0"] },
+        "拨码开关",
+        warnings,
+      );
+      const pinStr = dev.switches[expr.index] ?? dev.switches[0] ?? "P1.0";
+      const p = parseMcs51Pin(pinStr);
+      return p ? `${p.sfrName}_${p.bit}` : "0";
+    }
+    case "uart_available":
+      return "RI";
+    case "uart_read":
+      return "pulse_uart_getc()";
     case "unary":
       return `(${expr.op}${renderExpr(expr.operand, ctx, warnings)})`;
     case "binary":
       return `(${renderExpr(expr.left, ctx, warnings)} ${expr.op} ${renderExpr(expr.right, ctx, warnings)})`;
   }
+}
+
+function emitUartGetc(cb: CodeBuilder, ctx: BoardBlockContext): void {
+  emitUartHelpers(cb, 9600, ctx);
+  cb.addHelper(
+    "uart_getc",
+    `static uint8_t pulse_uart_getc(void) {
+  uint8_t ch = SBUF;
+  RI = 0;
+  return ch;
+}`,
+  );
+}
+
+function emitHc595Helper(
+  cb: CodeBuilder,
+  serPin: string,
+  sckPin: string,
+  rckPin: string,
+  activeLow: boolean,
+): void {
+  const ser = parseMcs51Pin(serPin) ?? { port: 3, bit: 4, sfrName: "P3" as const, sfrAddr: 0xb0, bitAddr: 0xb4 };
+  const sck = parseMcs51Pin(sckPin) ?? { port: 3, bit: 6, sfrName: "P3" as const, sfrAddr: 0xb0, bitAddr: 0xb6 };
+  const rck = parseMcs51Pin(rckPin) ?? { port: 3, bit: 5, sfrName: "P3" as const, sfrAddr: 0xb0, bitAddr: 0xb5 };
+  cb.addHelper(
+    "hc595",
+    `static void pulse_hc595_write(uint8_t val) {
+  uint8_t i;
+  uint8_t data = ${activeLow ? "(uint8_t)(~val)" : "val"};
+  for (i = 0; i < 8u; i++) {
+    ${ser.sfrName}_${ser.bit} = (data & 0x80u) ? 1 : 0;
+    ${sck.sfrName}_${sck.bit} = 1;
+    ${sck.sfrName}_${sck.bit} = 0;
+    data <<= 1;
+  }
+  ${rck.sfrName}_${rck.bit} = 1;
+  ${rck.sfrName}_${rck.bit} = 0;
+}`,
+  );
+}
+
+function emitStepperHelper(
+  cb: CodeBuilder,
+  aPin: string,
+  bPin: string,
+  cPin: string,
+  dPin: string,
+  activeHigh: boolean,
+  ctx: BoardBlockContext,
+): void {
+  const pa = parseMcs51Pin(aPin) ?? { port: 1, bit: 0, sfrName: "P1" as const, sfrAddr: 0x90, bitAddr: 0x90 };
+  const pb = parseMcs51Pin(bPin) ?? { port: 1, bit: 1, sfrName: "P1" as const, sfrAddr: 0x90, bitAddr: 0x91 };
+  const pc = parseMcs51Pin(cPin) ?? { port: 1, bit: 2, sfrName: "P1" as const, sfrAddr: 0x90, bitAddr: 0x92 };
+  const pd = parseMcs51Pin(dPin) ?? { port: 1, bit: 3, sfrName: "P1" as const, sfrAddr: 0x90, bitAddr: 0x93 };
+  emitDelayHelper(cb, ctx);
+  cb.addHelper(
+    "stepper",
+    `static const uint8_t PULSE_STEP_SEQ[4] = { 0x01, 0x02, 0x04, 0x08 };
+static void pulse_stepper_step(uint8_t steps, uint8_t ccw, uint16_t delay_ms) {
+  uint8_t i;
+  for (i = 0; i < steps; i++) {
+    uint8_t ph = PULSE_STEP_SEQ[ccw ? ((3u - (i & 3u)) & 3u) : (i & 3u)];
+    ${pa.sfrName}_${pa.bit} = ${activeHigh ? "(ph & 0x01u) ? 1 : 0" : "(ph & 0x01u) ? 0 : 1"};
+    ${pb.sfrName}_${pb.bit} = ${activeHigh ? "(ph & 0x02u) ? 1 : 0" : "(ph & 0x02u) ? 0 : 1"};
+    ${pc.sfrName}_${pc.bit} = ${activeHigh ? "(ph & 0x04u) ? 1 : 0" : "(ph & 0x04u) ? 0 : 1"};
+    ${pd.sfrName}_${pd.bit} = ${activeHigh ? "(ph & 0x08u) ? 1 : 0" : "(ph & 0x08u) ? 0 : 1"};
+    pulse_delay_ms(delay_ms);
+  }
+}`,
+  );
+}
+
+function exprUsesUartRx(expr: ExprNode): boolean {
+  switch (expr.kind) {
+    case "uart_available":
+    case "uart_read":
+      return true;
+    case "binary":
+      return exprUsesUartRx(expr.left) || exprUsesUartRx(expr.right);
+    case "unary":
+      return exprUsesUartRx(expr.operand);
+    default:
+      return false;
+  }
+}
+
+function scanUartRxInNodes(nodes: readonly BlockNode[]): boolean {
+  for (const node of nodes) {
+    switch (node.type) {
+      case "var_set":
+        if (exprUsesUartRx(node.value)) return true;
+        break;
+      case "port_write":
+        if (exprUsesUartRx(node.value)) return true;
+        break;
+      case "led_array_write":
+        if (exprUsesUartRx(node.mask)) return true;
+        break;
+      case "seven_seg_show":
+      case "shift595_write":
+      case "uart_print_expr":
+        if (exprUsesUartRx(node.value)) return true;
+        break;
+      case "while_cond":
+        if (exprUsesUartRx(node.cond) || scanUartRxInNodes(node.body)) return true;
+        break;
+      case "if_else":
+        if (exprUsesUartRx(node.cond) || scanUartRxInNodes(node.thenBody) || scanUartRxInNodes(node.elseBody)) return true;
+        break;
+      case "repeat":
+        if (scanUartRxInNodes(node.body)) return true;
+        break;
+      default:
+        break;
+    }
+  }
+  return false;
 }
 
 function emitNodes(
@@ -450,6 +583,59 @@ function emitNodes(
         cb.emit(indent, `pulse_buzzer_beep(${freq}u, ${dur}u);`, node.id);
         break;
       }
+      case "shift595_write": {
+        const dev = resolveDeviceOrFallback(
+          ctx.shift595s,
+          node.deviceId,
+          { id: node.deviceId, ser: "P3.4", sck: "P3.6", rck: "P3.5", activeLow: false },
+          "74HC595",
+          cb.warnings,
+        );
+        emitHc595Helper(cb, dev.ser, dev.sck, dev.rck, dev.activeLow);
+        cb.emit(
+          indent,
+          `pulse_hc595_write((uint8_t)(${renderExpr(node.value, ctx, cb.warnings)}));`,
+          node.id,
+        );
+        break;
+      }
+      case "stepper_step": {
+        const dev = resolveDeviceOrFallback(
+          ctx.steppers,
+          node.deviceId,
+          { id: node.deviceId, a: "P1.0", b: "P1.1", c: "P1.2", d: "P1.3", activeHigh: true },
+          "步进电机",
+          cb.warnings,
+        );
+        emitStepperHelper(cb, dev.a, dev.b, dev.c, dev.d, dev.activeHigh, ctx);
+        const steps = Math.max(1, Math.min(255, Math.trunc(node.steps)));
+        const delayMs = Math.max(1, Math.min(200, Math.trunc(node.delayMs)));
+        cb.emit(
+          indent,
+          `pulse_stepper_step(${steps}u, ${node.dir === "ccw" ? 1 : 0}u, ${delayMs}u);`,
+          node.id,
+        );
+        break;
+      }
+      case "dc_motor_set": {
+        const dev = resolveDeviceOrFallback(
+          ctx.dcMotors,
+          node.deviceId,
+          { id: node.deviceId, pwm: "P1.7", dir: "P3.7", activeHigh: true },
+          "直流电机",
+          cb.warnings,
+        );
+        const pwmPin = parseMcs51Pin(dev.pwm);
+        const dirPin = dev.dir ? parseMcs51Pin(dev.dir) : null;
+        if (pwmPin) {
+          const onLevel = node.on === dev.activeHigh ? 1 : 0;
+          const dirPart = dirPin ? ` ${dirPin.sfrName}_${dirPin.bit} = ${node.forward ? 1 : 0};` : "";
+          cb.emit(indent, `${pwmPin.sfrName}_${pwmPin.bit} = ${onLevel};${dirPart}`, node.id);
+        } else {
+          cb.warn("直流电机引脚格式不支持 8051");
+        }
+        break;
+      }
       case "uart_init":
         emitUartHelpers(cb, node.baud, ctx);
         cb.emit(indent, `pulse_uart_init_${node.baud}();`, node.id);
@@ -504,8 +690,16 @@ export function generateMcs51C(
   }
 
   const state = { lcdInited: false, uartInited: false, repeatIdx: 0 };
+  const usesUartRx = scanUartRxInNodes(program.setup) || scanUartRxInNodes(program.loop);
+  if (usesUartRx) {
+    emitUartGetc(cb, ctx);
+  }
 
   cb.emit(0, "void main(void) {");
+  if (usesUartRx && !program.setup.some((n) => n.type === "uart_init")) {
+    cb.emit(1, "pulse_uart_init_9600();");
+    state.uartInited = true;
+  }
   emitNodes(cb, program.setup, 1, ctx, state);
   cb.emit(1, "while (1) {");
   emitNodes(cb, program.loop, 2, ctx, state);

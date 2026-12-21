@@ -27,6 +27,16 @@ function defaultExprForKind(kind: ExprKind, ctx: BoardBlockContext, varNames: st
         deviceId: ctx.pushButtons[0]?.id ?? "buttons",
         index: 0,
       };
+    case "dip_read":
+      return {
+        kind: "dip_read",
+        deviceId: ctx.dipSwitches[0]?.id ?? "dip",
+        index: 0,
+      };
+    case "uart_available":
+      return { kind: "uart_available" };
+    case "uart_read":
+      return { kind: "uart_read" };
     case "unary":
       return { kind: "unary", op: "!", operand: { kind: "var", name: varNames[0] ?? "count" } };
     case "binary":

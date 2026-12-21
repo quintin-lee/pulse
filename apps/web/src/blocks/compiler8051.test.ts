@@ -137,4 +137,22 @@ describe("offline 8051 direct-to-IHX block compiler", () => {
     // 包含 MOV SCON, #0x50 (75 98 50) 说明已自动插入串口初始化
     expect(res.hex.includes("759850") || res.hex.replace(/\s+/g, "").includes("759850")).toBe(true);
   });
+
+  it("compiles shift-595, stepper, dc-motor, dip-switch and UART RX templates", () => {
+    const motorCtx = extractBoardBlockContext(BOARD_PRESETS["motor-lab"], null);
+    const echoTpl = BLOCK_TEMPLATES.find((t) => t.id === "uart-echo")!;
+    const echoRes = compileBlocksTo8051(echoTpl.build(motorCtx), motorCtx);
+    expect(echoRes.ok).toBe(true);
+    if (echoRes.ok) verifyIntelHexChecksums(echoRes.hex);
+
+    const motorTpl = BLOCK_TEMPLATES.find((t) => t.id === "motor-demo")!;
+    const motorRes = compileBlocksTo8051(motorTpl.build(motorCtx), motorCtx);
+    expect(motorRes.ok).toBe(true);
+    if (motorRes.ok) verifyIntelHexChecksums(motorRes.hex);
+
+    const dispCtx = extractBoardBlockContext(BOARD_PRESETS["display-lab"], null);
+    const hcRes = compileBlocksTo8051(motorTpl.build(dispCtx), dispCtx);
+    expect(hcRes.ok).toBe(true);
+    if (hcRes.ok) verifyIntelHexChecksums(hcRes.hex);
+  });
 });

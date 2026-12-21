@@ -30,6 +30,8 @@ interface FamilyRegs {
   usartBrrOff: number;
   usartCr1Off: number;
   usartTxeMask: number;
+  usartRdrOff: number;
+  usartRxneMask: number;
 }
 
 const FAMILY_REGS: Record<"F0" | "F1" | "F4", FamilyRegs> = {
@@ -49,6 +51,8 @@ const FAMILY_REGS: Record<"F0" | "F1" | "F4", FamilyRegs> = {
     usartBrrOff: 0x0c,
     usartCr1Off: 0x00,
     usartTxeMask: 1 << 7,
+    usartRdrOff: 0x24, // RDR
+    usartRxneMask: 1 << 5,
   },
   F1: {
     family: "F1",
@@ -66,6 +70,8 @@ const FAMILY_REGS: Record<"F0" | "F1" | "F4", FamilyRegs> = {
     usartBrrOff: 0x08,
     usartCr1Off: 0x0c,
     usartTxeMask: 1 << 7,
+    usartRdrOff: 0x04,
+    usartRxneMask: 1 << 5,
   },
   F4: {
     family: "F4",
@@ -83,6 +89,8 @@ const FAMILY_REGS: Record<"F0" | "F1" | "F4", FamilyRegs> = {
     usartBrrOff: 0x08,
     usartCr1Off: 0x0c,
     usartTxeMask: 1 << 7,
+    usartRdrOff: 0x04,
+    usartRxneMask: 1 << 5,
   },
 };
 
@@ -131,6 +139,12 @@ function scanExprPins(
     case "button_pressed": {
       const dev = ctx.pushButtons.find((d) => d.id === expr.deviceId) ?? ctx.pushButtons[0];
       const pin = dev?.buttons[expr.index] ?? dev?.buttons[0] ?? "PA0";
+      recordPinUsage(pin, "in", usedPorts, outPins, inPins);
+      break;
+    }
+    case "dip_read": {
+      const dev = ctx.dipSwitches.find((d) => d.id === expr.deviceId) ?? ctx.dipSwitches[0];
+      const pin = dev?.switches[expr.index] ?? dev?.switches[0] ?? "PA0";
       recordPinUsage(pin, "in", usedPorts, outPins, inPins);
       break;
     }
@@ -186,6 +200,28 @@ function scanBlockPins(
       case "buzzer_beep": {
         const dev = ctx.buzzers.find((d) => d.id === node.deviceId) ?? ctx.buzzers[0];
         recordPinUsage(dev?.pin ?? "PA3", "out", usedPorts, outPins, inPins);
+        break;
+      }
+      case "shift595_write": {
+        const dev = ctx.shift595s.find((d) => d.id === node.deviceId) ?? ctx.shift595s[0];
+        recordPinUsage(dev?.ser ?? "PA4", "out", usedPorts, outPins, inPins);
+        recordPinUsage(dev?.sck ?? "PA5", "out", usedPorts, outPins, inPins);
+        recordPinUsage(dev?.rck ?? "PA6", "out", usedPorts, outPins, inPins);
+        scanExprPins(node.value, ctx, usedPorts, outPins, inPins);
+        break;
+      }
+      case "stepper_step": {
+        const dev = ctx.steppers.find((d) => d.id === node.deviceId) ?? ctx.steppers[0];
+        recordPinUsage(dev?.a ?? "PB0", "out", usedPorts, outPins, inPins);
+        recordPinUsage(dev?.b ?? "PB1", "out", usedPorts, outPins, inPins);
+        recordPinUsage(dev?.c ?? "PB2", "out", usedPorts, outPins, inPins);
+        recordPinUsage(dev?.d ?? "PB3", "out", usedPorts, outPins, inPins);
+        break;
+      }
+      case "dc_motor_set": {
+        const dev = ctx.dcMotors.find((d) => d.id === node.deviceId) ?? ctx.dcMotors[0];
+        recordPinUsage(dev?.pwm ?? "PA7", "out", usedPorts, outPins, inPins);
+        if (dev?.dir) recordPinUsage(dev.dir, "out", usedPorts, outPins, inPins);
         break;
       }
       case "lcd1602_print":
@@ -416,7 +452,7 @@ function emitBuzzerHelper(cb: CodeBuilder, pin: { portIdx: number; bit: number }
   );
 }
 
-function renderExpr(expr: ExprNode, ctx: BoardBlockContext, warnings: string[]): string {
+function renderExpr(expr: ExprNode, regs: FamilyRegs, ctx: BoardBlockContext, warnings: string[]): string {
   switch (expr.kind) {
     case "number":
       return formatNumberLiteral(expr.value, expr.hex);
@@ -451,10 +487,25 @@ function renderExpr(expr: ExprNode, ctx: BoardBlockContext, warnings: string[]):
       const bitExpr = `((PULSE_GPIO_IDR(${p.portIdx}) >> ${p.bit}U) & 1UL)`;
       return dev.activeLow ? `(!${bitExpr})` : bitExpr;
     }
+    case "dip_read": {
+      const dev = resolveDeviceOrFallback(
+        ctx.dipSwitches,
+        expr.deviceId,
+        { id: expr.deviceId, switches: ["PA0"] },
+        "拨码开关",
+        warnings,
+      );
+      const p = parseStm32Pin(dev.switches[expr.index] ?? dev.switches[0] ?? "PA0");
+      return p ? `((PULSE_GPIO_IDR(${p.portIdx}) >> ${p.bit}U) & 1UL)` : "0";
+    }
+    case "uart_available":
+      return `((REG32(${hex32(regs.usart1Base + regs.usartSrOff)}) & ${hex32(regs.usartRxneMask)}) != 0UL)`;
+    case "uart_read":
+      return `(REG32(${hex32(regs.usart1Base + regs.usartRdrOff)}) & 0xFFUL)`;
     case "unary":
-      return `(${expr.op}${renderExpr(expr.operand, ctx, warnings)})`;
+      return `(${expr.op}${renderExpr(expr.operand, regs, ctx, warnings)})`;
     case "binary":
-      return `(${renderExpr(expr.left, ctx, warnings)} ${expr.op} ${renderExpr(expr.right, ctx, warnings)})`;
+      return `(${renderExpr(expr.left, regs, ctx, warnings)} ${expr.op} ${renderExpr(expr.right, regs, ctx, warnings)})`;
   }
 }
 
@@ -484,12 +535,12 @@ function emitNodes(
         break;
       }
       case "while_cond":
-        cb.emit(indent, `while (${renderExpr(node.cond, ctx, cb.warnings)}) {`, node.id);
+        cb.emit(indent, `while (${renderExpr(node.cond, regs, ctx, cb.warnings)}) {`, node.id);
         emitNodes(cb, regs, node.body, indent + 1, ctx, state);
         cb.emit(indent, `}`);
         break;
       case "if_else":
-        cb.emit(indent, `if (${renderExpr(node.cond, ctx, cb.warnings)}) {`, node.id);
+        cb.emit(indent, `if (${renderExpr(node.cond, regs, ctx, cb.warnings)}) {`, node.id);
         emitNodes(cb, regs, node.thenBody, indent + 1, ctx, state);
         if (node.elseBody.length > 0) {
           cb.emit(indent, `} else {`);
@@ -500,7 +551,7 @@ function emitNodes(
       case "var_set":
         cb.emit(
           indent,
-          `${varCIdent(node.name)} = (uint32_t)(${renderExpr(node.value, ctx, cb.warnings)});`,
+          `${varCIdent(node.name)} = (uint32_t)(${renderExpr(node.value, regs, ctx, cb.warnings)});`,
           node.id,
         );
         break;
@@ -546,7 +597,7 @@ function emitNodes(
         }
         cb.emit(
           indent,
-          `PULSE_GPIO_ODR(${p.portIdx}) = (PULSE_GPIO_ODR(${p.portIdx}) & ~0xFFUL) | ((uint32_t)(${renderExpr(node.value, ctx, cb.warnings)}) & 0xFFUL);`,
+          `PULSE_GPIO_ODR(${p.portIdx}) = (PULSE_GPIO_ODR(${p.portIdx}) & ~0xFFUL) | ((uint32_t)(${renderExpr(node.value, regs, ctx, cb.warnings)}) & 0xFFUL);`,
           node.id,
         );
         break;
@@ -560,7 +611,7 @@ function emitNodes(
           cb.warnings,
         );
         const p = parseStm32Port(dev.port) ?? { portLetter: "A", portIdx: 0 };
-        const exprStr = renderExpr(node.mask, ctx, cb.warnings);
+        const exprStr = renderExpr(node.mask, regs, ctx, cb.warnings);
         const val = dev.activeLow ? `((uint32_t)(~(${exprStr})) & 0xFFUL)` : `((uint32_t)(${exprStr}) & 0xFFUL)`;
         cb.emit(
           indent,
@@ -604,7 +655,7 @@ function emitNodes(
         emitSeg4Helper(cb, seg, dig, digStart, dev.segActiveHigh, dev.digActiveLow);
         cb.emit(
           indent,
-          `pulse_seg4_show((uint16_t)(${renderExpr(node.value, ctx, cb.warnings)}));`,
+          `pulse_seg4_show((uint16_t)(${renderExpr(node.value, regs, ctx, cb.warnings)}));`,
           node.id,
         );
         break;
@@ -673,6 +724,91 @@ function emitNodes(
         );
         break;
       }
+      case "shift595_write": {
+        const dev = resolveDeviceOrFallback(
+          ctx.shift595s,
+          node.deviceId,
+          { id: node.deviceId, ser: "PA4", sck: "PA5", rck: "PA6", activeLow: false },
+          "74HC595",
+          cb.warnings,
+        );
+        const ser = parseStm32Pin(dev.ser) ?? { portLetter: "A", portIdx: 0, bit: 4 };
+        const sck = parseStm32Pin(dev.sck) ?? { portLetter: "A", portIdx: 0, bit: 5 };
+        const rck = parseStm32Pin(dev.rck) ?? { portLetter: "A", portIdx: 0, bit: 6 };
+        cb.addHelper(
+          "hc595",
+          `static void pulse_hc595_write(uint8_t val) {
+  uint8_t data = ${dev.activeLow ? "(uint8_t)(~val)" : "val"};
+  for (uint8_t i = 0; i < 8U; i++) {
+    PULSE_GPIO_BSRR(${ser.portIdx}) = (data & 0x80U) ? (1UL << ${ser.bit}U) : (1UL << (${ser.bit}U + 16U));
+    PULSE_GPIO_BSRR(${sck.portIdx}) = (1UL << ${sck.bit}U);
+    PULSE_GPIO_BSRR(${sck.portIdx}) = (1UL << (${sck.bit}U + 16U));
+    data <<= 1;
+  }
+  PULSE_GPIO_BSRR(${rck.portIdx}) = (1UL << ${rck.bit}U);
+  PULSE_GPIO_BSRR(${rck.portIdx}) = (1UL << (${rck.bit}U + 16U));
+}`,
+        );
+        cb.emit(
+          indent,
+          `pulse_hc595_write((uint8_t)(${renderExpr(node.value, regs, ctx, cb.warnings)}));`,
+          node.id,
+        );
+        break;
+      }
+      case "stepper_step": {
+        const dev = resolveDeviceOrFallback(
+          ctx.steppers,
+          node.deviceId,
+          { id: node.deviceId, a: "PB0", b: "PB1", c: "PB2", d: "PB3", activeHigh: true },
+          "步进电机",
+          cb.warnings,
+        );
+        const pa = parseStm32Pin(dev.a) ?? { portLetter: "B", portIdx: 1, bit: 0 };
+        const pb = parseStm32Pin(dev.b) ?? { portLetter: "B", portIdx: 1, bit: 1 };
+        const pc = parseStm32Pin(dev.c) ?? { portLetter: "B", portIdx: 1, bit: 2 };
+        const pd = parseStm32Pin(dev.d) ?? { portLetter: "B", portIdx: 1, bit: 3 };
+        const drive = (p: { portIdx: number; bit: number }, mask: number) =>
+          `PULSE_GPIO_BSRR(${p.portIdx}) = ((ph & ${mask}U) ${dev.activeHigh ? "!= 0U" : "== 0U"}) ? (1UL << ${p.bit}U) : (1UL << (${p.bit}U + 16U));`;
+        cb.addHelper(
+          "stepper",
+          `static const uint8_t PULSE_STEP_SEQ[4] = { 0x01, 0x02, 0x04, 0x08 };
+static void pulse_stepper_step(uint8_t steps, uint8_t ccw, uint16_t delay_ms) {
+  for (uint8_t i = 0; i < steps; i++) {
+    uint8_t ph = PULSE_STEP_SEQ[ccw ? ((3U - (i & 3U)) & 3U) : (i & 3U)];
+    ${drive(pa, 1)}
+    ${drive(pb, 2)}
+    ${drive(pc, 4)}
+    ${drive(pd, 8)}
+    pulse_delay_ms(delay_ms);
+  }
+}`,
+        );
+        cb.emit(
+          indent,
+          `pulse_stepper_step(${Math.max(1, Math.min(255, Math.trunc(node.steps)))}U, ${node.dir === "ccw" ? 1 : 0}U, ${Math.max(1, Math.min(200, Math.trunc(node.delayMs)))}U);`,
+          node.id,
+        );
+        break;
+      }
+      case "dc_motor_set": {
+        const dev = resolveDeviceOrFallback(
+          ctx.dcMotors,
+          node.deviceId,
+          { id: node.deviceId, pwm: "PA7", activeHigh: true },
+          "直流电机",
+          cb.warnings,
+        );
+        const pwm = parseStm32Pin(dev.pwm) ?? { portLetter: "A", portIdx: 0, bit: 7 };
+        const high = node.on === dev.activeHigh;
+        const pwmStmt = `PULSE_GPIO_BSRR(${pwm.portIdx}) = (1UL << ${high ? `${pwm.bit}U` : `(${pwm.bit}U + 16U)`});`;
+        const dirP = dev.dir ? parseStm32Pin(dev.dir) : null;
+        const dirStmt = dirP
+          ? ` PULSE_GPIO_BSRR(${dirP.portIdx}) = (1UL << ${node.forward ? `${dirP.bit}U` : `(${dirP.bit}U + 16U)`});`
+          : "";
+        cb.emit(indent, `${pwmStmt}${dirStmt}`, node.id);
+        break;
+      }
       case "uart_init":
         emitUartHelpers(cb, regs, node.baud, ctx);
         cb.emit(indent, `pulse_uart_init_${node.baud}();`, node.id);
@@ -702,7 +838,7 @@ function emitNodes(
         }
         cb.emit(
           indent,
-          `pulse_uart_print_u32((uint32_t)(${renderExpr(node.value, ctx, cb.warnings)}));`,
+          `pulse_uart_print_u32((uint32_t)(${renderExpr(node.value, regs, ctx, cb.warnings)}));`,
           node.id,
         );
         if (node.newline) {

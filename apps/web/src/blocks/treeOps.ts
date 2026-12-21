@@ -84,6 +84,8 @@ export function cloneBlockNode(node: BlockNode, reassignIds = false): BlockNode 
       return { ...node, id, mask: cloneExpr(node.mask) };
     case "seven_seg_show":
       return { ...node, id, value: cloneExpr(node.value) };
+    case "shift595_write":
+      return { ...node, id, value: cloneExpr(node.value) };
     case "uart_print_expr":
       return { ...node, id, value: cloneExpr(node.value) };
     default:
@@ -346,6 +348,9 @@ function collectListVars(list: readonly BlockNode[], out: Set<string>): void {
       case "seven_seg_show":
         collectExprVars(node.value, out);
         break;
+      case "shift595_write":
+        collectExprVars(node.value, out);
+        break;
       case "uart_print_expr":
         collectExprVars(node.value, out);
         break;
@@ -392,6 +397,9 @@ const VALID_BLOCK_TYPES = new Set<string>([
   "lcd1602_clear",
   "rgb_led_set",
   "buzzer_beep",
+  "shift595_write",
+  "stepper_step",
+  "dc_motor_set",
   "uart_init",
   "uart_print",
   "uart_print_expr",
@@ -410,11 +418,15 @@ function isValidExpr(raw: unknown, depth: number): raw is ExprNode {
     case "port_read":
       return typeof obj.port === "string" && obj.port.trim().length > 0;
     case "button_pressed":
+    case "dip_read":
       return (
         typeof obj.deviceId === "string" &&
         typeof obj.index === "number" &&
         Number.isInteger(obj.index)
       );
+    case "uart_available":
+    case "uart_read":
+      return true;
     case "binary":
       return (
         typeof obj.op === "string" &&

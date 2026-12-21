@@ -46,6 +46,35 @@ export interface PushButtonDescriptor {
   activeLow: boolean;
 }
 
+export interface DipSwitchDescriptor {
+  id: string;
+  switches: string[];
+}
+
+export interface Shift595Descriptor {
+  id: string;
+  ser: string;
+  sck: string;
+  rck: string;
+  activeLow: boolean;
+}
+
+export interface StepperDescriptor {
+  id: string;
+  a: string;
+  b: string;
+  c: string;
+  d: string;
+  activeHigh: boolean;
+}
+
+export interface DcMotorDescriptor {
+  id: string;
+  pwm: string;
+  dir?: string;
+  activeHigh: boolean;
+}
+
 export interface BoardBlockContext {
   arch: BlockTargetArch;
   mcuModel: string;
@@ -62,6 +91,10 @@ export interface BoardBlockContext {
   rgbLeds: RgbLedDescriptor[];
   buzzers: BuzzerDescriptor[];
   pushButtons: PushButtonDescriptor[];
+  dipSwitches: DipSwitchDescriptor[];
+  shift595s: Shift595Descriptor[];
+  steppers: StepperDescriptor[];
+  dcMotors: DcMotorDescriptor[];
 }
 
 export function resolveBlockArch(
@@ -105,6 +138,10 @@ export function extractBoardBlockContext(
   const rgbLeds: RgbLedDescriptor[] = [];
   const buzzers: BuzzerDescriptor[] = [];
   const pushButtons: PushButtonDescriptor[] = [];
+  const dipSwitches: DipSwitchDescriptor[] = [];
+  const shift595s: Shift595Descriptor[] = [];
+  const steppers: StepperDescriptor[] = [];
+  const dcMotors: DcMotorDescriptor[] = [];
 
   for (const dev of boardConfig?.devices ?? []) {
     switch (dev.type) {
@@ -159,6 +196,39 @@ export function extractBoardBlockContext(
           activeLow: dev.props?.activeLow ?? true,
         });
         break;
+      case "dip-switch":
+        dipSwitches.push({
+          id: dev.id,
+          switches: dev.pins.switches,
+        });
+        break;
+      case "shift-595":
+        shift595s.push({
+          id: dev.id,
+          ser: dev.pins.ser,
+          sck: dev.pins.sck,
+          rck: dev.pins.rck,
+          activeLow: dev.props?.activeLow ?? false,
+        });
+        break;
+      case "stepper":
+        steppers.push({
+          id: dev.id,
+          a: dev.pins.a,
+          b: dev.pins.b,
+          c: dev.pins.c,
+          d: dev.pins.d,
+          activeHigh: dev.props?.activeHigh ?? true,
+        });
+        break;
+      case "dc-motor":
+        dcMotors.push({
+          id: dev.id,
+          pwm: dev.pins.pwm,
+          dir: dev.pins.dir,
+          activeHigh: dev.props?.activeHigh ?? true,
+        });
+        break;
       default:
         break;
     }
@@ -193,6 +263,10 @@ export function extractBoardBlockContext(
     rgbLeds,
     buzzers,
     pushButtons,
+    dipSwitches,
+    shift595s,
+    steppers,
+    dcMotors,
   };
 }
 

@@ -19,6 +19,7 @@ const GPIO_OUT_W1TC_REG = "0x6000400CUL";
 const GPIO_ENABLE_W1TS_REG = "0x60004024UL";
 const GPIO_IN_REG = "0x6000403CUL";
 const UART0_FIFO_REG = "0x60000000UL";
+const UART0_STATUS_REG = "0x6000001CUL";
 
 function collectOutputPinMask(
   nodes: readonly BlockNode[],
@@ -45,6 +46,27 @@ function collectOutputPinMask(
       case "buzzer_beep": {
         const dev = ctx.buzzers.find((d) => d.id === node.deviceId) ?? ctx.buzzers[0];
         add(dev?.pin ?? "GPIO6");
+        break;
+      }
+      case "shift595_write": {
+        const dev = ctx.shift595s.find((d) => d.id === node.deviceId) ?? ctx.shift595s[0];
+        add(dev?.ser ?? "GPIO4");
+        add(dev?.sck ?? "GPIO5");
+        add(dev?.rck ?? "GPIO6");
+        break;
+      }
+      case "stepper_step": {
+        const dev = ctx.steppers.find((d) => d.id === node.deviceId) ?? ctx.steppers[0];
+        add(dev?.a ?? "GPIO4");
+        add(dev?.b ?? "GPIO5");
+        add(dev?.c ?? "GPIO6");
+        add(dev?.d ?? "GPIO7");
+        break;
+      }
+      case "dc_motor_set": {
+        const dev = ctx.dcMotors.find((d) => d.id === node.deviceId) ?? ctx.dcMotors[0];
+        add(dev?.pwm ?? "GPIO7");
+        if (dev?.dir) add(dev.dir);
         break;
       }
       case "repeat":
@@ -178,6 +200,21 @@ function renderExpr(expr: ExprNode, ctx: BoardBlockContext, warnings: string[]):
       const bitExpr = `((ESP_GPIO_IN >> ${n}U) & 1UL)`;
       return dev.activeLow ? `(!${bitExpr})` : bitExpr;
     }
+    case "dip_read": {
+      const dev = resolveDeviceOrFallback(
+        ctx.dipSwitches,
+        expr.deviceId,
+        { id: expr.deviceId, switches: ["GPIO9"] },
+        "拨码开关",
+        warnings,
+      );
+      const n = parseEsp32Pin(dev.switches[expr.index] ?? dev.switches[0] ?? "GPIO9") ?? 9;
+      return `((ESP_GPIO_IN >> ${n}U) & 1UL)`;
+    }
+    case "uart_available":
+      return `((REG32(${UART0_STATUS_REG}) & 0xFFUL) > 0UL)`;
+    case "uart_read":
+      return `(ESP_UART0_FIFO & 0xFFUL)`;
     case "unary":
       return `(${expr.op}${renderExpr(expr.operand, ctx, warnings)})`;
     case "binary":
@@ -323,6 +360,92 @@ function emitNodes(
           `pulse_buzzer_beep(${Math.max(100, Math.min(8000, Math.trunc(node.freqHz)))}U, ${Math.max(10, Math.min(5000, Math.trunc(node.durationMs)))}U);`,
           node.id,
         );
+        break;
+      }
+      case "shift595_write": {
+        const dev = resolveDeviceOrFallback(
+          ctx.shift595s,
+          node.deviceId,
+          { id: node.deviceId, ser: "GPIO4", sck: "GPIO5", rck: "GPIO6", activeLow: false },
+          "74HC595",
+          cb.warnings,
+        );
+        const ser = parseEsp32Pin(dev.ser) ?? 4;
+        const sck = parseEsp32Pin(dev.sck) ?? 5;
+        const rck = parseEsp32Pin(dev.rck) ?? 6;
+        cb.addHelper(
+          "hc595",
+          `static void pulse_hc595_write(uint8_t val) {
+  uint8_t data = ${dev.activeLow ? "(uint8_t)(~val)" : "val"};
+  for (uint8_t i = 0; i < 8U; i++) {
+    if (data & 0x80U) ESP_GPIO_OUT_W1TS = (1UL << ${ser}U);
+    else ESP_GPIO_OUT_W1TC = (1UL << ${ser}U);
+    ESP_GPIO_OUT_W1TS = (1UL << ${sck}U);
+    ESP_GPIO_OUT_W1TC = (1UL << ${sck}U);
+    data <<= 1;
+  }
+  ESP_GPIO_OUT_W1TS = (1UL << ${rck}U);
+  ESP_GPIO_OUT_W1TC = (1UL << ${rck}U);
+}`,
+        );
+        cb.emit(
+          indent,
+          `pulse_hc595_write((uint8_t)(${renderExpr(node.value, ctx, cb.warnings)}));`,
+          node.id,
+        );
+        break;
+      }
+      case "stepper_step": {
+        const dev = resolveDeviceOrFallback(
+          ctx.steppers,
+          node.deviceId,
+          { id: node.deviceId, a: "GPIO4", b: "GPIO5", c: "GPIO6", d: "GPIO7", activeHigh: true },
+          "步进电机",
+          cb.warnings,
+        );
+        const pa = parseEsp32Pin(dev.a) ?? 4;
+        const pb = parseEsp32Pin(dev.b) ?? 5;
+        const pc = parseEsp32Pin(dev.c) ?? 6;
+        const pd = parseEsp32Pin(dev.d) ?? 7;
+        const drv = (n: number, m: number) =>
+          `if ((ph & ${m}U) ${dev.activeHigh ? "!= 0U" : "== 0U"}) ESP_GPIO_OUT_W1TS = (1UL << ${n}U); else ESP_GPIO_OUT_W1TC = (1UL << ${n}U);`;
+        cb.addHelper(
+          "stepper",
+          `static const uint8_t PULSE_STEP_SEQ[4] = { 0x01, 0x02, 0x04, 0x08 };
+static void pulse_stepper_step(uint8_t steps, uint8_t ccw, uint16_t delay_ms) {
+  for (uint8_t i = 0; i < steps; i++) {
+    uint8_t ph = PULSE_STEP_SEQ[ccw ? ((3U - (i & 3U)) & 3U) : (i & 3U)];
+    ${drv(pa, 1)}
+    ${drv(pb, 2)}
+    ${drv(pc, 4)}
+    ${drv(pd, 8)}
+    pulse_delay_ms(delay_ms);
+  }
+}`,
+        );
+        cb.emit(
+          indent,
+          `pulse_stepper_step(${Math.max(1, Math.min(255, Math.trunc(node.steps)))}U, ${node.dir === "ccw" ? 1 : 0}U, ${Math.max(1, Math.min(200, Math.trunc(node.delayMs)))}U);`,
+          node.id,
+        );
+        break;
+      }
+      case "dc_motor_set": {
+        const dev = resolveDeviceOrFallback(
+          ctx.dcMotors,
+          node.deviceId,
+          { id: node.deviceId, pwm: "GPIO7", activeHigh: true },
+          "直流电机",
+          cb.warnings,
+        );
+        const pwm = parseEsp32Pin(dev.pwm) ?? 7;
+        const high = node.on === dev.activeHigh;
+        const pwmStmt = `${high ? "ESP_GPIO_OUT_W1TS" : "ESP_GPIO_OUT_W1TC"} = (1UL << ${pwm}U);`;
+        const dirN = dev.dir ? parseEsp32Pin(dev.dir) : null;
+        const dirStmt = dirN !== null
+          ? ` ${node.forward ? "ESP_GPIO_OUT_W1TS" : "ESP_GPIO_OUT_W1TC"} = (1UL << ${dirN}U);`
+          : "";
+        cb.emit(indent, `${pwmStmt}${dirStmt}`, node.id);
         break;
       }
       case "seven_seg_show":

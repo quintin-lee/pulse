@@ -269,4 +269,142 @@ export const BLOCK_TEMPLATES: ReadonlyArray<BlockTemplate> = [
       };
     },
   },
+  {
+    id: "uart-echo",
+    label: "串口接收回显",
+    description: "检测串口接收标志，读取字节后打印 rx=<字节值> 并翻转指示灯",
+    build: (ctx) => ({
+      schema: BLOCK_PROGRAM_SCHEMA,
+      name: "串口接收回显",
+      setup: [
+        { id: createBlockId("t"), type: "uart_init", baud: 9600 },
+        { id: createBlockId("t"), type: "uart_print", text: "Echo Ready", newline: true },
+        { id: createBlockId("t"), type: "var_set", name: "ch", value: { kind: "number", value: 0 } },
+      ],
+      loop: [
+        {
+          id: createBlockId("t"),
+          type: "if_else",
+          cond: { kind: "uart_available" },
+          thenBody: [
+            { id: createBlockId("t"), type: "var_set", name: "ch", value: { kind: "uart_read" } },
+            { id: createBlockId("t"), type: "pin_toggle", pin: ctx.defaultPin },
+            {
+              id: createBlockId("t"),
+              type: "uart_print_expr",
+              label: "rx=",
+              value: { kind: "var", name: "ch" },
+              newline: true,
+            },
+          ],
+          elseBody: [],
+        },
+      ],
+    }),
+  },
+  {
+    id: "motor-demo",
+    label: "电机与 74HC595",
+    description: "适配电机/点阵实验板：驱动步进电机正反转、直流电机或 74HC595 移位输出",
+    build: (ctx) => {
+      const hasStepper = ctx.steppers.length > 0;
+      const hasMotor = ctx.dcMotors.length > 0;
+      const has595 = ctx.shift595s.length > 0;
+      return {
+        schema: BLOCK_PROGRAM_SCHEMA,
+        name: "电机与 74HC595",
+        setup: has595
+          ? [{ id: createBlockId("t"), type: "var_set", name: "pat", value: { kind: "number", value: 0x01, hex: true } }]
+          : [],
+        loop: [
+          ...(hasStepper
+            ? [
+                {
+                  id: createBlockId("t"),
+                  type: "stepper_step" as const,
+                  deviceId: ctx.steppers[0].id,
+                  steps: 8,
+                  dir: "cw" as const,
+                  delayMs: 5,
+                },
+                {
+                  id: createBlockId("t"),
+                  type: "stepper_step" as const,
+                  deviceId: ctx.steppers[0].id,
+                  steps: 8,
+                  dir: "ccw" as const,
+                  delayMs: 5,
+                },
+              ]
+            : []),
+          ...(hasMotor
+            ? [
+                {
+                  id: createBlockId("t"),
+                  type: "dc_motor_set" as const,
+                  deviceId: ctx.dcMotors[0].id,
+                  on: true,
+                  forward: true,
+                },
+                { id: createBlockId("t"), type: "delay_ms" as const, ms: 200 },
+                {
+                  id: createBlockId("t"),
+                  type: "dc_motor_set" as const,
+                  deviceId: ctx.dcMotors[0].id,
+                  on: false,
+                  forward: true,
+                },
+              ]
+            : []),
+          ...(has595
+            ? [
+                {
+                  id: createBlockId("t"),
+                  type: "shift595_write" as const,
+                  deviceId: ctx.shift595s[0].id,
+                  value: { kind: "var" as const, name: "pat" },
+                },
+                { id: createBlockId("t"), type: "delay_ms" as const, ms: 120 },
+                {
+                  id: createBlockId("t"),
+                  type: "var_set" as const,
+                  name: "pat",
+                  value: {
+                    kind: "binary" as const,
+                    op: "<<" as const,
+                    left: { kind: "var" as const, name: "pat" },
+                    right: { kind: "number" as const, value: 1 },
+                  },
+                },
+                {
+                  id: createBlockId("t"),
+                  type: "if_else" as const,
+                  cond: {
+                    kind: "binary" as const,
+                    op: "==" as const,
+                    left: { kind: "var" as const, name: "pat" },
+                    right: { kind: "number" as const, value: 0 },
+                  },
+                  thenBody: [
+                    {
+                      id: createBlockId("t"),
+                      type: "var_set" as const,
+                      name: "pat",
+                      value: { kind: "number" as const, value: 1 },
+                    },
+                  ],
+                  elseBody: [],
+                },
+              ]
+            : []),
+          ...(!hasStepper && !hasMotor && !has595
+            ? [
+                { id: createBlockId("t"), type: "pin_toggle" as const, pin: ctx.defaultPin },
+                { id: createBlockId("t"), type: "delay_ms" as const, ms: 200 },
+              ]
+            : []),
+        ],
+      };
+    },
+  },
 ];

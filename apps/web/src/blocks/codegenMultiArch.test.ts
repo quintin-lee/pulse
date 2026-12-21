@@ -74,13 +74,60 @@ describe("multi-arch block C codegen and templates", () => {
     expect(res.blockIdToLine.get("u1")).toBeGreaterThan(0);
   });
 
-  it("builds all 5 starter templates cleanly for classic 8051 board", () => {
+  it("builds all 7 starter templates cleanly for classic 8051 board", () => {
     const ctx = extractBoardBlockContext(BOARD_PRESETS["stc12-1t-lab"], null);
+    expect(BLOCK_TEMPLATES.length).toBe(7);
     for (const tpl of BLOCK_TEMPLATES) {
       const prog = tpl.build(ctx);
       const res = generateBlockC(prog, ctx);
       expect(res.code).toContain("void main(void)");
       expect(res.lineToBlockId.size).toBeGreaterThan(0);
     }
+  });
+
+  it("generates shift-595, stepper, dc-motor and UART RX on STM32 and ESP32-C3", () => {
+    const prog: BlockProgram = {
+      schema: BLOCK_PROGRAM_SCHEMA,
+      name: "Multi Periph",
+      setup: [],
+      loop: [
+        { id: "h", type: "shift595_write", deviceId: "hc595", value: { kind: "number", value: 0x55, hex: true } },
+        { id: "s", type: "stepper_step", deviceId: "stepper", steps: 4, dir: "cw", delayMs: 2 },
+        { id: "m", type: "dc_motor_set", deviceId: "motor", on: true, forward: true },
+        {
+          id: "u",
+          type: "if_else",
+          cond: { kind: "uart_available" },
+          thenBody: [{ id: "r", type: "var_set", name: "rx", value: { kind: "uart_read" } }],
+          elseBody: [],
+        },
+      ],
+    };
+
+    const armCtx = {
+      ...extractBoardBlockContext(BOARD_PRESETS["minimal-led"], null),
+      arch: "arm-cm" as const,
+      mcuModel: "stm32f103c8t6",
+      stm32Family: "F1" as const,
+      clockHz: 72_000_000,
+      defaultPin: "PA0",
+      defaultPort: "PA",
+    };
+    const arm = generateBlockC(prog, armCtx);
+    expect(arm.code).toContain("pulse_hc595_write");
+    expect(arm.code).toContain("pulse_stepper_step");
+    expect(arm.code).toContain("0x00000020UL"); // RXNE bit 5
+
+    const espCtx = {
+      ...armCtx,
+      arch: "riscv32" as const,
+      mcuModel: "esp32-c3",
+      clockHz: 160_000_000,
+      defaultPin: "GPIO2",
+    };
+    const esp = generateBlockC(prog, espCtx);
+    expect(esp.code).toContain("pulse_hc595_write");
+    expect(esp.code).toContain("pulse_stepper_step");
+    expect(esp.code).toContain("0x6000001CUL"); // UART0_STATUS_REG
   });
 });

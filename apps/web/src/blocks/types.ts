@@ -28,6 +28,9 @@ export type ExprNode =
   | { kind: "pin_read"; pin: string }
   | { kind: "port_read"; port: string }
   | { kind: "button_pressed"; deviceId: string; index: number }
+  | { kind: "dip_read"; deviceId: string; index: number }
+  | { kind: "uart_available" }
+  | { kind: "uart_read" }
   | { kind: "binary"; op: BinaryOp; left: ExprNode; right: ExprNode }
   | { kind: "unary"; op: UnaryOp; operand: ExprNode };
 
@@ -80,6 +83,22 @@ export type BlockNode =
       deviceId: string;
       freqHz: number;
       durationMs: number;
+    }
+  | { id: string; type: "shift595_write"; deviceId: string; value: ExprNode }
+  | {
+      id: string;
+      type: "stepper_step";
+      deviceId: string;
+      steps: number;
+      dir: "cw" | "ccw";
+      delayMs: number;
+    }
+  | {
+      id: string;
+      type: "dc_motor_set";
+      deviceId: string;
+      on: boolean;
+      forward: boolean;
     }
   | { id: string; type: "uart_init"; baud: 9600 | 115200 }
   | { id: string; type: "uart_print"; text: string; newline: boolean }
@@ -342,6 +361,48 @@ export const BLOCK_CATALOG: ReadonlyArray<BlockMeta> = [
       deviceId: ctx.buzzers[0]?.id ?? "buzzer",
       freqHz: 1000,
       durationMs: 120,
+    }),
+  },
+  {
+    type: "shift595_write",
+    category: "devices",
+    label: "74HC595 输出字节",
+    color: "#22c55e",
+    isContainer: false,
+    defaultNode: (ctx, id) => ({
+      id,
+      type: "shift595_write",
+      deviceId: ctx.shift595s[0]?.id ?? "hc595",
+      value: { kind: "number", value: 0xaa, hex: true },
+    }),
+  },
+  {
+    type: "stepper_step",
+    category: "devices",
+    label: "步进电机转动",
+    color: "#22c55e",
+    isContainer: false,
+    defaultNode: (ctx, id) => ({
+      id,
+      type: "stepper_step",
+      deviceId: ctx.steppers[0]?.id ?? "stepper",
+      steps: 8,
+      dir: "cw",
+      delayMs: 5,
+    }),
+  },
+  {
+    type: "dc_motor_set",
+    category: "devices",
+    label: "直流电机控制",
+    color: "#22c55e",
+    isContainer: false,
+    defaultNode: (ctx, id) => ({
+      id,
+      type: "dc_motor_set",
+      deviceId: ctx.dcMotors[0]?.id ?? "motor",
+      on: true,
+      forward: true,
     }),
   },
   {
