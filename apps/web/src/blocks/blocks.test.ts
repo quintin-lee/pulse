@@ -322,4 +322,49 @@ describe("boardContext and 8051 C codegen", () => {
       }).ok,
     ).toBe(false);
   });
+
+  it("extracts DS1302 and rotary encoder descriptors and validates their AST", () => {
+    const sensorCtx = extractBoardBlockContext(BOARD_PRESETS["sensor-lab"], null);
+    expect(sensorCtx.ds1302s.length).toBeGreaterThan(0);
+    const motorCtx = extractBoardBlockContext(BOARD_PRESETS["motor-lab"], null);
+    expect(motorCtx.rotaryEncoders.length).toBeGreaterThan(0);
+
+    const prog: BlockProgram = {
+      schema: BLOCK_PROGRAM_SCHEMA,
+      name: "RTC & Encoder",
+      setup: [
+        {
+          id: "t0",
+          type: "ds1302_set_time",
+          deviceId: "ds1302",
+          hour: { kind: "var", name: "hh" },
+          minute: { kind: "var", name: "mm" },
+          second: { kind: "number", value: 0 },
+        },
+      ],
+      loop: [
+        { id: "r0", type: "var_set", name: "sec", value: { kind: "ds1302_read", deviceId: "ds1302", field: "second" } },
+        { id: "e0", type: "var_set", name: "dir", value: { kind: "encoder_step", deviceId: "encoder" } },
+        { id: "b0", type: "var_set", name: "btn", value: { kind: "encoder_button", deviceId: "encoder" } },
+      ],
+    };
+    expect(collectVarNames(prog)).toEqual(["btn", "dir", "hh", "mm", "sec"]);
+    expect(validateBlockProgram(JSON.parse(JSON.stringify(prog))).ok).toBe(true);
+    expect(
+      validateBlockProgram({
+        schema: BLOCK_PROGRAM_SCHEMA,
+        name: "BadRtc",
+        setup: [],
+        loop: [{ id: "x", type: "var_set", name: "v", value: { kind: "ds1302_read", deviceId: "ds1302", field: "invalid" } }],
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateBlockProgram({
+        schema: BLOCK_PROGRAM_SCHEMA,
+        name: "BadSet",
+        setup: [{ id: "x", type: "ds1302_set_time", deviceId: "ds1302", hour: { kind: "number", value: 1 }, minute: null, second: { kind: "number", value: 0 } }],
+        loop: [],
+      }).ok,
+    ).toBe(false);
+  });
 });

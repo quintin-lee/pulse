@@ -101,6 +101,40 @@ export interface At24c02Descriptor {
   addr: number;
 }
 
+export interface Ds1302Descriptor {
+  id: string;
+  rst: string;
+  sclk: string;
+  io: string;
+}
+
+export interface RotaryEncoderDescriptor {
+  id: string;
+  a: string;
+  b: string;
+  sw: string;
+}
+
+export interface AdcPotDescriptor {
+  id: string;
+  pin: string;
+  label: string;
+}
+
+export interface OledSsd1306Descriptor {
+  id: string;
+  scl: string;
+  sda: string;
+  i2cAddr: number;
+}
+
+export interface Ws2812StripDescriptor {
+  id: string;
+  din: string;
+  count: number;
+  channel: number;
+}
+
 export interface BoardBlockContext {
   arch: BlockTargetArch;
   mcuModel: string;
@@ -125,6 +159,11 @@ export interface BoardBlockContext {
   matrixKeypads: MatrixKeypadDescriptor[];
   ds18b20s: Ds18b20Descriptor[];
   at24c02s: At24c02Descriptor[];
+  ds1302s: Ds1302Descriptor[];
+  rotaryEncoders: RotaryEncoderDescriptor[];
+  adcPots: AdcPotDescriptor[];
+  oleds: OledSsd1306Descriptor[];
+  ws2812Strips: Ws2812StripDescriptor[];
 }
 
 export function resolveBlockArch(
@@ -176,6 +215,11 @@ export function extractBoardBlockContext(
   const matrixKeypads: MatrixKeypadDescriptor[] = [];
   const ds18b20s: Ds18b20Descriptor[] = [];
   const at24c02s: At24c02Descriptor[] = [];
+  const ds1302s: Ds1302Descriptor[] = [];
+  const rotaryEncoders: RotaryEncoderDescriptor[] = [];
+  const adcPots: AdcPotDescriptor[] = [];
+  const oleds: OledSsd1306Descriptor[] = [];
+  const ws2812Strips: Ws2812StripDescriptor[] = [];
 
   for (const dev of boardConfig?.devices ?? []) {
     switch (dev.type) {
@@ -298,6 +342,45 @@ export function extractBoardBlockContext(
           addr: Math.max(0, Math.min(7, dev.props?.addr ?? 0)),
         });
         break;
+      case "ds1302":
+        ds1302s.push({
+          id: dev.id,
+          rst: dev.pins.rst,
+          sclk: dev.pins.sclk,
+          io: dev.pins.io,
+        });
+        break;
+      case "rotary-encoder":
+        rotaryEncoders.push({
+          id: dev.id,
+          a: dev.pins.a,
+          b: dev.pins.b,
+          sw: dev.pins.sw,
+        });
+        break;
+      case "adc-pot":
+        adcPots.push({
+          id: dev.id,
+          pin: dev.pins.pin,
+          label: dev.props?.label ?? dev.id,
+        });
+        break;
+      case "oled-ssd1306":
+        oleds.push({
+          id: dev.id,
+          scl: dev.pins.scl,
+          sda: dev.pins.sda,
+          i2cAddr: dev.props?.i2cAddr ?? 0x3c,
+        });
+        break;
+      case "ws2812-strip":
+        ws2812Strips.push({
+          id: dev.id,
+          din: dev.pins.din,
+          count: Math.max(1, Math.min(16, dev.props?.count ?? 8)),
+          channel: dev.props?.channel ?? 0,
+        });
+        break;
       default:
         break;
     }
@@ -340,6 +423,11 @@ export function extractBoardBlockContext(
     matrixKeypads,
     ds18b20s,
     at24c02s,
+    ds1302s,
+    rotaryEncoders,
+    adcPots,
+    oleds,
+    ws2812Strips,
   };
 }
 

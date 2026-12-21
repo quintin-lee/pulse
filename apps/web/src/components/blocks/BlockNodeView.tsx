@@ -1067,6 +1067,63 @@ function BlockCard({
             </>
           )}
 
+          {node.type === "ds1302_set_time" && (
+            <>
+              <span className="block-kw">DS1302</span>
+              <select
+                className="block-pill-select"
+                value={node.deviceId}
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "ds1302_set_time"
+                      ? { ...n, deviceId: (e.currentTarget as HTMLSelectElement).value }
+                      : n,
+                  )
+                }
+              >
+                {ctx.ds1302s.length > 0 ? (
+                  ctx.ds1302s.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.id}
+                    </option>
+                  ))
+                ) : (
+                  <option value={node.deviceId}>{node.deviceId}</option>
+                )}
+              </select>
+              <span className="block-kw">时</span>
+              <ExprEditor
+                value={node.hour}
+                ctx={ctx}
+                varNames={varNames}
+                compact
+                onChange={(hour) =>
+                  set((n) => (n.type === "ds1302_set_time" ? { ...n, hour } : n))
+                }
+              />
+              <span className="block-kw">分</span>
+              <ExprEditor
+                value={node.minute}
+                ctx={ctx}
+                varNames={varNames}
+                compact
+                onChange={(minute) =>
+                  set((n) => (n.type === "ds1302_set_time" ? { ...n, minute } : n))
+                }
+              />
+              <span className="block-kw">秒</span>
+              <ExprEditor
+                value={node.second}
+                ctx={ctx}
+                varNames={varNames}
+                compact
+                onChange={(second) =>
+                  set((n) => (n.type === "ds1302_set_time" ? { ...n, second } : n))
+                }
+              />
+            </>
+          )}
+
           {node.type === "uart_init" && (
             <>
               <span className="block-kw">串口初始化</span>

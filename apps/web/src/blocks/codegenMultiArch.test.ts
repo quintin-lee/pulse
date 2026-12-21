@@ -374,4 +374,55 @@ describe("multi-arch block C codegen and templates", () => {
     expect(esp.code).toContain("pulse_at24c02_write(");
     expect(esp.code).toContain("pulse_at24c02_read(");
   });
+
+  it("generates DS1302 RTC and rotary encoder drivers across mcs51, arm-cm and riscv32, and fixes 1-Wire delay loop", () => {
+    const prog: BlockProgram = {
+      schema: BLOCK_PROGRAM_SCHEMA,
+      name: "RTC & Encoder",
+      setup: [
+        {
+          id: "st1",
+          type: "ds1302_set_time",
+          deviceId: "ds1302",
+          hour: { kind: "number", value: 18 },
+          minute: { kind: "number", value: 30 },
+          second: { kind: "number", value: 0 },
+        },
+      ],
+      loop: [
+        { id: "r1", type: "var_set", name: "sec", value: { kind: "ds1302_read", deviceId: "ds1302", field: "second" } },
+        { id: "r2", type: "var_set", name: "dir", value: { kind: "encoder_step", deviceId: "encoder" } },
+        { id: "r3", type: "var_set", name: "btn", value: { kind: "encoder_button", deviceId: "encoder" } },
+        { id: "r4", type: "var_set", name: "temp", value: { kind: "ds18b20_read_c", deviceId: "ds18b20" } },
+      ],
+    };
+
+    const mcs = generateBlockC(prog, extractBoardBlockContext(BOARD_PRESETS["sensor-lab"], null));
+    expect(mcs.code).toContain("pulse_ds1302_set_time(");
+    expect(mcs.code).toContain("pulse_ds1302_read_field(0x81u, 0x7Fu, 1u)");
+    expect(mcs.code).toContain("pulse_encoder_step()");
+    // When scale === 1 (11.0592MHz 12T), pulse_ow_delay omits the constant for(s=0;s<1u;s++) loop
+    expect(mcs.code).not.toContain("s < 1u;");
+    expect(mcs.code).toContain("__asm nop __endasm;");
+
+    const armCtx = {
+      ...extractBoardBlockContext(BOARD_PRESETS["minimal-led"], null),
+      arch: "arm-cm" as const,
+      mcuModel: "stm32f103c8t6",
+      stm32Family: "F1" as const,
+      clockHz: 72_000_000,
+      defaultPin: "PA0",
+      defaultPort: "PA",
+    };
+    const arm = generateBlockC(prog, armCtx);
+    expect(arm.code).toContain("pulse_ds1302_set_time(");
+    expect(arm.code).toContain("pulse_ds1302_read_field(0x81U, 0x7FU, 1U)");
+    expect(arm.code).toContain("pulse_encoder_step()");
+
+    const espCtx = { ...armCtx, arch: "riscv32" as const, mcuModel: "esp32-c3", defaultPin: "GPIO2" };
+    const esp = generateBlockC(prog, espCtx);
+    expect(esp.code).toContain("pulse_ds1302_set_time(");
+    expect(esp.code).toContain("pulse_ds1302_read_field(0x81U, 0x7FU, 1U)");
+    expect(esp.code).toContain("pulse_encoder_step()");
+  });
 });

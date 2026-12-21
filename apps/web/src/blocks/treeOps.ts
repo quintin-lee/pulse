@@ -1,6 +1,7 @@
 import {
   BLOCK_PROGRAM_SCHEMA,
   BINARY_OPS,
+  DS1302_FIELD_LABELS,
   type BlockFunctionDef,
   type BlockNode,
   type BlockProgram,
@@ -106,6 +107,14 @@ export function cloneBlockNode(node: BlockNode, reassignIds = false): BlockNode 
         id,
         addr: cloneExpr(node.addr),
         value: cloneExpr(node.value),
+      };
+    case "ds1302_set_time":
+      return {
+        ...node,
+        id,
+        hour: cloneExpr(node.hour),
+        minute: cloneExpr(node.minute),
+        second: cloneExpr(node.second),
       };
     case "uart_print_expr":
       return { ...node, id, value: cloneExpr(node.value) };
@@ -511,6 +520,11 @@ function collectListVars(list: readonly BlockNode[], out: Set<string>): void {
         collectExprVars(node.addr, out);
         collectExprVars(node.value, out);
         break;
+      case "ds1302_set_time":
+        collectExprVars(node.hour, out);
+        collectExprVars(node.minute, out);
+        collectExprVars(node.second, out);
+        break;
       case "uart_print_expr":
         collectExprVars(node.value, out);
         break;
@@ -577,6 +591,7 @@ const VALID_BLOCK_TYPES = new Set<string>([
   "dc_motor_set",
   "led_matrix_row",
   "at24c02_write",
+  "ds1302_set_time",
   "uart_init",
   "uart_print",
   "uart_print_expr",
@@ -606,6 +621,15 @@ function isValidExpr(raw: unknown, depth: number): raw is ExprNode {
       return typeof obj.deviceId === "string";
     case "at24c02_read":
       return typeof obj.deviceId === "string" && isValidExpr(obj.addr, depth + 1);
+    case "ds1302_read":
+      return (
+        typeof obj.deviceId === "string" &&
+        typeof obj.field === "string" &&
+        obj.field in DS1302_FIELD_LABELS
+      );
+    case "encoder_step":
+    case "encoder_button":
+      return typeof obj.deviceId === "string";
     case "uart_available":
     case "uart_read":
       return true;
@@ -651,12 +675,23 @@ function isValidBlockList(raw: unknown, depth: number): raw is BlockNode[] {
     ) {
       return false;
     }
+    if (obj.type === "var_set" && !isValidExpr(obj.value, 0)) {
+      return false;
+    }
     if (obj.type === "lcd1602_print_expr" && !isValidExpr(obj.value, 0)) {
       return false;
     }
     if (
       obj.type === "at24c02_write" &&
       (!isValidExpr(obj.addr, 0) || !isValidExpr(obj.value, 0))
+    ) {
+      return false;
+    }
+    if (
+      obj.type === "ds1302_set_time" &&
+      (!isValidExpr(obj.hour, 0) ||
+        !isValidExpr(obj.minute, 0) ||
+        !isValidExpr(obj.second, 0))
     ) {
       return false;
     }

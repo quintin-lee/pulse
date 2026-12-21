@@ -6,6 +6,7 @@ import { collectVarNames, sanitizeVarName } from "../treeOps";
 import type { BlockNode, BlockProgram, ExprNode, GeneratedCResult } from "../types";
 import {
   CodeBuilder,
+  DS1302_FIELD_REGS,
   clampByte,
   escapeCString,
   formatNumberLiteral,
@@ -335,6 +336,40 @@ function renderExpr(
       emitAt24c02Helper(cb, dev.scl, dev.sda, dev.addr);
       return `pulse_at24c02_read((uint8_t)(${renderExpr(expr.addr, ctx, cb)}))`;
     }
+    case "ds1302_read": {
+      const dev = resolveDeviceOrFallback(
+        ctx.ds1302s,
+        expr.deviceId,
+        { id: expr.deviceId, rst: "P3.5", sclk: "P3.6", io: "P3.4" },
+        "DS1302",
+        warnings,
+      );
+      emitDs1302Helper(cb, dev.rst, dev.sclk, dev.io);
+      const spec = DS1302_FIELD_REGS[expr.field];
+      return `pulse_ds1302_read_field(0x${spec.readCmd.toString(16).toUpperCase()}u, 0x${spec.mask.toString(16).toUpperCase()}u, ${spec.bcd ? "1u" : "0u"})`;
+    }
+    case "encoder_step": {
+      const dev = resolveDeviceOrFallback(
+        ctx.rotaryEncoders,
+        expr.deviceId,
+        { id: expr.deviceId, a: "P3.2", b: "P3.4", sw: "P3.3" },
+        "旋转编码器",
+        warnings,
+      );
+      emitEncoderHelper(cb, dev.a, dev.b);
+      return "pulse_encoder_step()";
+    }
+    case "encoder_button": {
+      const dev = resolveDeviceOrFallback(
+        ctx.rotaryEncoders,
+        expr.deviceId,
+        { id: expr.deviceId, a: "P3.2", b: "P3.4", sw: "P3.3" },
+        "旋转编码器",
+        warnings,
+      );
+      const sw = parseMcs51Pin(dev.sw) ?? { port: 3, bit: 3, sfrName: "P3" as const, sfrAddr: 0xb0, bitAddr: 0xb3 };
+      return `(${sw.sfrName}_${sw.bit} ? 0u : 1u)`;
+    }
     case "uart_available":
       return "RI";
     case "uart_read":
@@ -439,11 +474,17 @@ function emitDs18b20Helper(cb: CodeBuilder, dqPin: string, ctx: BoardBlockContex
   cb.addHelper(
     "ds18b20",
     `static void pulse_ow_delay(uint8_t n) {
-  uint8_t s;
+${
+  scale <= 1
+    ? `  while (n--) {
+    __asm nop __endasm;
+  }`
+    : `  uint8_t s;
   while (n--) {
     for (s = 0; s < ${scale}u; s++) {
     }
-  }
+  }`
+}
 }
 static uint8_t pulse_ow_reset(void) {
   uint8_t present;
@@ -586,6 +627,92 @@ static uint8_t pulse_at24c02_read(uint8_t word_addr) {
   );
 }
 
+function emitDs1302Helper(cb: CodeBuilder, rstPin: string, sclkPin: string, ioPin: string): void {
+  const rst = parseMcs51Pin(rstPin) ?? { port: 3, bit: 5, sfrName: "P3" as const, sfrAddr: 0xb0, bitAddr: 0xb5 };
+  const sclk = parseMcs51Pin(sclkPin) ?? { port: 3, bit: 6, sfrName: "P3" as const, sfrAddr: 0xb0, bitAddr: 0xb6 };
+  const io = parseMcs51Pin(ioPin) ?? { port: 3, bit: 4, sfrName: "P3" as const, sfrAddr: 0xb0, bitAddr: 0xb4 };
+  cb.addHelper(
+    "ds1302",
+    `static uint8_t pulse_ds1302_to_bcd(uint8_t v) {
+  return (uint8_t)(((v / 10u) << 4) | (v % 10u));
+}
+static uint8_t pulse_ds1302_from_bcd(uint8_t b) {
+  return (uint8_t)(((b >> 4) * 10u) + (b & 0x0Fu));
+}
+static void pulse_ds1302_write_byte(uint8_t dat) {
+  uint8_t i;
+  for (i = 0; i < 8u; i++) {
+    ${io.sfrName}_${io.bit} = (dat & 0x01u) ? 1 : 0;
+    ${sclk.sfrName}_${sclk.bit} = 1;
+    ${sclk.sfrName}_${sclk.bit} = 0;
+    dat >>= 1;
+  }
+}
+static void pulse_ds1302_write_reg(uint8_t cmd, uint8_t val) {
+  ${rst.sfrName}_${rst.bit} = 0;
+  ${sclk.sfrName}_${sclk.bit} = 0;
+  ${rst.sfrName}_${rst.bit} = 1;
+  pulse_ds1302_write_byte(cmd);
+  pulse_ds1302_write_byte(val);
+  ${rst.sfrName}_${rst.bit} = 0;
+  ${io.sfrName}_${io.bit} = 1;
+}
+static uint8_t pulse_ds1302_read_reg(uint8_t cmd) {
+  uint8_t i;
+  uint8_t dat = 0;
+  ${rst.sfrName}_${rst.bit} = 0;
+  ${sclk.sfrName}_${sclk.bit} = 0;
+  ${rst.sfrName}_${rst.bit} = 1;
+  for (i = 0; i < 7u; i++) {
+    ${io.sfrName}_${io.bit} = (cmd & 0x01u) ? 1 : 0;
+    ${sclk.sfrName}_${sclk.bit} = 1;
+    ${sclk.sfrName}_${sclk.bit} = 0;
+    cmd >>= 1;
+  }
+  ${io.sfrName}_${io.bit} = (cmd & 0x01u) ? 1 : 0;
+  ${sclk.sfrName}_${sclk.bit} = 1;
+  ${io.sfrName}_${io.bit} = 1;
+  for (i = 0; i < 8u; i++) {
+    ${sclk.sfrName}_${sclk.bit} = 0;
+    dat >>= 1;
+    if (${io.sfrName}_${io.bit}) dat |= 0x80u;
+    if (i < 7u) ${sclk.sfrName}_${sclk.bit} = 1;
+  }
+  ${rst.sfrName}_${rst.bit} = 0;
+  return dat;
+}
+static uint8_t pulse_ds1302_read_field(uint8_t cmd, uint8_t mask, uint8_t is_bcd) {
+  uint8_t raw = (uint8_t)(pulse_ds1302_read_reg(cmd) & mask);
+  return is_bcd ? pulse_ds1302_from_bcd(raw) : raw;
+}
+static void pulse_ds1302_set_time(uint8_t h, uint8_t m, uint8_t s) {
+  pulse_ds1302_write_reg(0x8Eu, 0x00u);
+  pulse_ds1302_write_reg(0x80u, (uint8_t)(pulse_ds1302_to_bcd((uint8_t)(s % 60u)) & 0x7Fu));
+  pulse_ds1302_write_reg(0x82u, pulse_ds1302_to_bcd((uint8_t)(m % 60u)));
+  pulse_ds1302_write_reg(0x84u, (uint8_t)(pulse_ds1302_to_bcd((uint8_t)(h % 24u)) & 0x3Fu));
+  pulse_ds1302_write_reg(0x8Eu, 0x80u);
+}`,
+  );
+}
+
+function emitEncoderHelper(cb: CodeBuilder, aPin: string, bPin: string): void {
+  const pa = parseMcs51Pin(aPin) ?? { port: 3, bit: 2, sfrName: "P3" as const, sfrAddr: 0xb0, bitAddr: 0xb2 };
+  const pb = parseMcs51Pin(bPin) ?? { port: 3, bit: 4, sfrName: "P3" as const, sfrAddr: 0xb0, bitAddr: 0xb4 };
+  cb.addHelper(
+    "rotary_encoder",
+    `static uint8_t pulse_enc_prev = 1u;
+static uint8_t pulse_encoder_step(void) {
+  uint8_t a = ${pa.sfrName}_${pa.bit} ? 1u : 0u;
+  uint8_t dir = 0u;
+  if (pulse_enc_prev && !a) {
+    dir = ${pb.sfrName}_${pb.bit} ? 1u : 2u;
+  }
+  pulse_enc_prev = a;
+  return dir;
+}`,
+  );
+}
+
 function exprUsesUartRx(expr: ExprNode): boolean {
   switch (expr.kind) {
     case "uart_available":
@@ -619,6 +746,15 @@ function scanUartRxInNodes(nodes: readonly BlockNode[]): boolean {
         break;
       case "at24c02_write":
         if (exprUsesUartRx(node.addr) || exprUsesUartRx(node.value)) return true;
+        break;
+      case "ds1302_set_time":
+        if (
+          exprUsesUartRx(node.hour) ||
+          exprUsesUartRx(node.minute) ||
+          exprUsesUartRx(node.second)
+        ) {
+          return true;
+        }
         break;
       case "seven_seg_show":
       case "shift595_write":
@@ -1027,6 +1163,25 @@ function emitNodes(
         const aExpr = renderExpr(node.addr, ctx, cb);
         const vExpr = renderExpr(node.value, ctx, cb);
         cb.emit(indent, `pulse_at24c02_write((uint8_t)(${aExpr}), (uint8_t)(${vExpr}));`, node.id);
+        break;
+      }
+      case "ds1302_set_time": {
+        const dev = resolveDeviceOrFallback(
+          ctx.ds1302s,
+          node.deviceId,
+          { id: node.deviceId, rst: "P3.5", sclk: "P3.6", io: "P3.4" },
+          "DS1302",
+          cb.warnings,
+        );
+        emitDs1302Helper(cb, dev.rst, dev.sclk, dev.io);
+        const hExpr = renderExpr(node.hour, ctx, cb);
+        const mExpr = renderExpr(node.minute, ctx, cb);
+        const sExpr = renderExpr(node.second, ctx, cb);
+        cb.emit(
+          indent,
+          `pulse_ds1302_set_time((uint8_t)(${hExpr}), (uint8_t)(${mExpr}), (uint8_t)(${sExpr}));`,
+          node.id,
+        );
         break;
       }
       case "uart_init":

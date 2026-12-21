@@ -6,6 +6,7 @@ import { collectVarNames, sanitizeVarName } from "../treeOps";
 import type { BlockNode, BlockProgram, ExprNode, GeneratedCResult } from "../types";
 import {
   CodeBuilder,
+  DS1302_FIELD_REGS,
   clampByte,
   escapeCString,
   formatNumberLiteral,
@@ -167,6 +168,21 @@ function scanExprPins(
       scanExprPins(expr.addr, ctx, usedPorts, outPins, inPins);
       break;
     }
+    case "ds1302_read": {
+      const dev = ctx.ds1302s.find((d) => d.id === expr.deviceId) ?? ctx.ds1302s[0];
+      recordPinUsage(dev?.rst ?? "PB0", "out", usedPorts, outPins, inPins);
+      recordPinUsage(dev?.sclk ?? "PB1", "out", usedPorts, outPins, inPins);
+      recordPinUsage(dev?.io ?? "PB2", "out", usedPorts, outPins, inPins);
+      break;
+    }
+    case "encoder_step":
+    case "encoder_button": {
+      const dev = ctx.rotaryEncoders.find((d) => d.id === expr.deviceId) ?? ctx.rotaryEncoders[0];
+      recordPinUsage(dev?.a ?? "PA0", "in", usedPorts, outPins, inPins);
+      recordPinUsage(dev?.b ?? "PA1", "in", usedPorts, outPins, inPins);
+      recordPinUsage(dev?.sw ?? "PA2", "in", usedPorts, outPins, inPins);
+      break;
+    }
     case "binary":
       scanExprPins(expr.left, ctx, usedPorts, outPins, inPins);
       scanExprPins(expr.right, ctx, usedPorts, outPins, inPins);
@@ -257,6 +273,16 @@ function scanBlockPins(
         recordPinUsage(dev?.sda ?? "PB7", "out", usedPorts, outPins, inPins);
         scanExprPins(node.addr, ctx, usedPorts, outPins, inPins);
         scanExprPins(node.value, ctx, usedPorts, outPins, inPins);
+        break;
+      }
+      case "ds1302_set_time": {
+        const dev = ctx.ds1302s.find((d) => d.id === node.deviceId) ?? ctx.ds1302s[0];
+        recordPinUsage(dev?.rst ?? "PB0", "out", usedPorts, outPins, inPins);
+        recordPinUsage(dev?.sclk ?? "PB1", "out", usedPorts, outPins, inPins);
+        recordPinUsage(dev?.io ?? "PB2", "out", usedPorts, outPins, inPins);
+        scanExprPins(node.hour, ctx, usedPorts, outPins, inPins);
+        scanExprPins(node.minute, ctx, usedPorts, outPins, inPins);
+        scanExprPins(node.second, ctx, usedPorts, outPins, inPins);
         break;
       }
       case "lcd1602_print":
@@ -650,6 +676,105 @@ static uint8_t pulse_at24c02_read(uint8_t word_addr) {
   );
 }
 
+function emitArmDs1302Helper(
+  cb: CodeBuilder,
+  rstPin: string,
+  sclkPin: string,
+  ioPin: string,
+): void {
+  const rst = parseStm32Pin(rstPin) ?? { portLetter: "B", portIdx: 0, bit: 0 };
+  const sclk = parseStm32Pin(sclkPin) ?? { portLetter: "B", portIdx: 0, bit: 1 };
+  const io = parseStm32Pin(ioPin) ?? { portLetter: "B", portIdx: 0, bit: 2 };
+  cb.addHelper(
+    "ds1302",
+    `static uint8_t pulse_ds1302_to_bcd(uint8_t v) {
+  return (uint8_t)(((v / 10U) << 4) | (v % 10U));
+}
+static uint8_t pulse_ds1302_from_bcd(uint8_t b) {
+  return (uint8_t)(((b >> 4) * 10U) + (b & 0x0FU));
+}
+static void pulse_ds1302_rst(uint8_t high) {
+  PULSE_GPIO_BSRR(${rst.portIdx}) = high ? (1UL << ${rst.bit}U) : (1UL << (${rst.bit}U + 16U));
+}
+static void pulse_ds1302_sclk(uint8_t high) {
+  PULSE_GPIO_BSRR(${sclk.portIdx}) = high ? (1UL << ${sclk.bit}U) : (1UL << (${sclk.bit}U + 16U));
+}
+static void pulse_ds1302_io_out(uint8_t high) {
+  pulse_gpio_mode(${io.portIdx}, ${io.bit}, 1);
+  PULSE_GPIO_BSRR(${io.portIdx}) = high ? (1UL << ${io.bit}U) : (1UL << (${io.bit}U + 16U));
+}
+static void pulse_ds1302_write_byte(uint8_t dat) {
+  for (uint8_t i = 0; i < 8U; i++) {
+    pulse_ds1302_io_out((dat & 0x01U) ? 1U : 0U);
+    pulse_ds1302_sclk(1);
+    pulse_ds1302_sclk(0);
+    dat >>= 1;
+  }
+}
+static void pulse_ds1302_write_reg(uint8_t cmd, uint8_t val) {
+  pulse_ds1302_rst(0);
+  pulse_ds1302_sclk(0);
+  pulse_ds1302_rst(1);
+  pulse_ds1302_write_byte(cmd);
+  pulse_ds1302_write_byte(val);
+  pulse_ds1302_rst(0);
+  pulse_gpio_mode(${io.portIdx}, ${io.bit}, 0);
+}
+static uint8_t pulse_ds1302_read_reg(uint8_t cmd) {
+  uint8_t dat = 0;
+  pulse_ds1302_rst(0);
+  pulse_ds1302_sclk(0);
+  pulse_ds1302_rst(1);
+  for (uint8_t i = 0; i < 7U; i++) {
+    pulse_ds1302_io_out((cmd & 0x01U) ? 1U : 0U);
+    pulse_ds1302_sclk(1);
+    pulse_ds1302_sclk(0);
+    cmd >>= 1;
+  }
+  pulse_ds1302_io_out((cmd & 0x01U) ? 1U : 0U);
+  pulse_ds1302_sclk(1);
+  pulse_gpio_mode(${io.portIdx}, ${io.bit}, 0);
+  for (uint8_t i = 0; i < 8U; i++) {
+    pulse_ds1302_sclk(0);
+    dat >>= 1;
+    if ((PULSE_GPIO_IDR(${io.portIdx}) >> ${io.bit}U) & 1UL) dat |= 0x80U;
+    if (i < 7U) pulse_ds1302_sclk(1);
+  }
+  pulse_ds1302_rst(0);
+  return dat;
+}
+static uint8_t pulse_ds1302_read_field(uint8_t cmd, uint8_t mask, uint8_t is_bcd) {
+  uint8_t raw = (uint8_t)(pulse_ds1302_read_reg(cmd) & mask);
+  return is_bcd ? pulse_ds1302_from_bcd(raw) : raw;
+}
+static void pulse_ds1302_set_time(uint8_t h, uint8_t m, uint8_t s) {
+  pulse_ds1302_write_reg(0x8EU, 0x00U);
+  pulse_ds1302_write_reg(0x80U, (uint8_t)(pulse_ds1302_to_bcd((uint8_t)(s % 60U)) & 0x7FU));
+  pulse_ds1302_write_reg(0x82U, pulse_ds1302_to_bcd((uint8_t)(m % 60U)));
+  pulse_ds1302_write_reg(0x84U, (uint8_t)(pulse_ds1302_to_bcd((uint8_t)(h % 24U)) & 0x3FU));
+  pulse_ds1302_write_reg(0x8EU, 0x80U);
+}`,
+  );
+}
+
+function emitArmEncoderHelper(cb: CodeBuilder, aPin: string, bPin: string): void {
+  const pa = parseStm32Pin(aPin) ?? { portLetter: "A", portIdx: 0, bit: 0 };
+  const pb = parseStm32Pin(bPin) ?? { portLetter: "A", portIdx: 0, bit: 1 };
+  cb.addHelper(
+    "rotary_encoder",
+    `static uint8_t pulse_enc_prev = 1U;
+static uint8_t pulse_encoder_step(void) {
+  uint8_t a = (uint8_t)((PULSE_GPIO_IDR(${pa.portIdx}) >> ${pa.bit}U) & 1UL);
+  uint8_t dir = 0U;
+  if (pulse_enc_prev && !a) {
+    dir = ((PULSE_GPIO_IDR(${pb.portIdx}) >> ${pb.bit}U) & 1UL) ? 1U : 2U;
+  }
+  pulse_enc_prev = a;
+  return dir;
+}`,
+  );
+}
+
 function emitBuzzerHelper(cb: CodeBuilder, pin: { portIdx: number; bit: number }, passive: boolean): void {
   cb.addHelper(
     "buzzer",
@@ -773,6 +898,40 @@ function renderExpr(expr: ExprNode, regs: FamilyRegs, ctx: BoardBlockContext, cb
       );
       emitArmAt24c02Helper(cb, dev.scl, dev.sda, dev.addr, ctx);
       return `pulse_at24c02_read((uint8_t)(${renderExpr(expr.addr, regs, ctx, cb)}))`;
+    }
+    case "ds1302_read": {
+      const dev = resolveDeviceOrFallback(
+        ctx.ds1302s,
+        expr.deviceId,
+        { id: expr.deviceId, rst: "PB0", sclk: "PB1", io: "PB2" },
+        "DS1302",
+        warnings,
+      );
+      emitArmDs1302Helper(cb, dev.rst, dev.sclk, dev.io);
+      const spec = DS1302_FIELD_REGS[expr.field];
+      return `pulse_ds1302_read_field(0x${spec.readCmd.toString(16).toUpperCase()}U, 0x${spec.mask.toString(16).toUpperCase()}U, ${spec.bcd ? "1U" : "0U"})`;
+    }
+    case "encoder_step": {
+      const dev = resolveDeviceOrFallback(
+        ctx.rotaryEncoders,
+        expr.deviceId,
+        { id: expr.deviceId, a: "PA0", b: "PA1", sw: "PA2" },
+        "旋转编码器",
+        warnings,
+      );
+      emitArmEncoderHelper(cb, dev.a, dev.b);
+      return "pulse_encoder_step()";
+    }
+    case "encoder_button": {
+      const dev = resolveDeviceOrFallback(
+        ctx.rotaryEncoders,
+        expr.deviceId,
+        { id: expr.deviceId, a: "PA0", b: "PA1", sw: "PA2" },
+        "旋转编码器",
+        warnings,
+      );
+      const sw = parseStm32Pin(dev.sw) ?? { portLetter: "A", portIdx: 0, bit: 2 };
+      return `(!((PULSE_GPIO_IDR(${sw.portIdx}) >> ${sw.bit}U) & 1UL))`;
     }
     case "uart_available":
       return `((REG32(${hex32(regs.usart1Base + regs.usartSrOff)}) & ${hex32(regs.usartRxneMask)}) != 0UL)`;
@@ -1221,6 +1380,22 @@ static void pulse_stepper_step(uint8_t steps, uint8_t ccw, uint16_t delay_ms) {
         cb.emit(
           indent,
           `pulse_at24c02_write((uint8_t)(${renderExpr(node.addr, regs, ctx, cb)}), (uint8_t)(${renderExpr(node.value, regs, ctx, cb)}));`,
+          node.id,
+        );
+        break;
+      }
+      case "ds1302_set_time": {
+        const dev = resolveDeviceOrFallback(
+          ctx.ds1302s,
+          node.deviceId,
+          { id: node.deviceId, rst: "PB0", sclk: "PB1", io: "PB2" },
+          "DS1302",
+          cb.warnings,
+        );
+        emitArmDs1302Helper(cb, dev.rst, dev.sclk, dev.io);
+        cb.emit(
+          indent,
+          `pulse_ds1302_set_time((uint8_t)(${renderExpr(node.hour, regs, ctx, cb)}), (uint8_t)(${renderExpr(node.minute, regs, ctx, cb)}), (uint8_t)(${renderExpr(node.second, regs, ctx, cb)}));`,
           node.id,
         );
         break;

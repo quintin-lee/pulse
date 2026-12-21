@@ -2,7 +2,7 @@ import {
   resolveDeviceOrFallback,
   type BoardBlockContext,
 } from "./boardContext";
-import { parseMcs51Pin, parseMcs51Port } from "./codegen/common";
+import { DS1302_FIELD_REGS, parseMcs51Pin, parseMcs51Port } from "./codegen/common";
 import { collectVarNames, sanitizeVarName } from "./treeOps";
 import type { BlockNode, BlockProgram, ExprNode } from "./types";
 
@@ -31,6 +31,7 @@ const SFR_SBUF = 0x99;
 const BIT_TR1 = 0x8e;
 const BIT_RI = 0x98;
 const BIT_TI = 0x99;
+const IRAM_ENC_PREV = 0x2f;
 
 interface Fixup {
   pos: number;
@@ -219,6 +220,8 @@ interface CompileState {
   needKeypad: { portSfr: number } | null;
   needDs18b20: { dqBit: number } | null;
   needAt24c02: { sclBit: number; sdaBit: number; devAddr: number } | null;
+  needDs1302: { rstBit: number; sclkBit: number; ioBit: number } | null;
+  needEncoder: { aBit: number; bBit: number } | null;
   funcLabels: Map<string, string>;
   loopCounterDepth: number;
   loopStack: Array<{ breakLbl: string; continueLbl: string }>;
@@ -360,6 +363,54 @@ function emitExpr(st: CompileState, expr: ExprNode): void {
       st.needAt24c02 = { sclBit, sdaBit, devAddr: dev.addr & 7 };
       emitExpr(st, expr.addr);
       asm.lcall("_at24c02_read");
+      break;
+    }
+    case "ds1302_read": {
+      const dev = resolveDeviceOrFallback(
+        st.ctx.ds1302s,
+        expr.deviceId,
+        { id: expr.deviceId, rst: "P3.5", sclk: "P3.6", io: "P3.4" },
+        "DS1302",
+        st.warnings,
+      );
+      const rstBit = parseMcs51Pin(dev.rst)?.bitAddr ?? 0xb5;
+      const sclkBit = parseMcs51Pin(dev.sclk)?.bitAddr ?? 0xb6;
+      const ioBit = parseMcs51Pin(dev.io)?.bitAddr ?? 0xb4;
+      st.needDs1302 = { rstBit, sclkBit, ioBit };
+      const spec = DS1302_FIELD_REGS[expr.field];
+      asm.emit(0x74, spec.readCmd); // MOV A, #readCmd
+      asm.lcall("_ds1302_read_reg");
+      asm.emit(0x54, spec.mask); // ANL A, #mask
+      if (spec.bcd) {
+        asm.lcall("_from_bcd");
+      }
+      break;
+    }
+    case "encoder_step": {
+      const dev = resolveDeviceOrFallback(
+        st.ctx.rotaryEncoders,
+        expr.deviceId,
+        { id: expr.deviceId, a: "P3.2", b: "P3.4", sw: "P3.3" },
+        "旋转编码器",
+        st.warnings,
+      );
+      const aBit = parseMcs51Pin(dev.a)?.bitAddr ?? 0xb2;
+      const bBit = parseMcs51Pin(dev.b)?.bitAddr ?? 0xb4;
+      st.needEncoder = { aBit, bBit };
+      asm.lcall("_encoder_step");
+      break;
+    }
+    case "encoder_button": {
+      const dev = resolveDeviceOrFallback(
+        st.ctx.rotaryEncoders,
+        expr.deviceId,
+        { id: expr.deviceId, a: "P3.2", b: "P3.4", sw: "P3.3" },
+        "旋转编码器",
+        st.warnings,
+      );
+      const swBit = parseMcs51Pin(dev.sw)?.bitAddr ?? 0xb3;
+      // Active-low: SW=0 -> 1, SW=1 -> 0
+      asm.emit(0xa2, swBit, 0xb3, 0xe4, 0x33); // MOV C, sw ; CPL C ; CLR A ; RLC A
       break;
     }
     case "uart_available":
@@ -788,6 +839,29 @@ function emitStatements(st: CompileState, nodes: readonly BlockNode[]): void {
         asm.emit(0xfe); // MOV R6, A (val)
         asm.emit(0xd0, SFR_ACC, 0xfd); // POP ACC ; MOV R5, A (wordAddr)
         asm.lcall("_at24c02_write");
+        break;
+      }
+      case "ds1302_set_time": {
+        const dev = resolveDeviceOrFallback(
+          st.ctx.ds1302s,
+          node.deviceId,
+          { id: node.deviceId, rst: "P3.5", sclk: "P3.6", io: "P3.4" },
+          "DS1302",
+          st.warnings,
+        );
+        const rstBit = parseMcs51Pin(dev.rst)?.bitAddr ?? 0xb5;
+        const sclkBit = parseMcs51Pin(dev.sclk)?.bitAddr ?? 0xb6;
+        const ioBit = parseMcs51Pin(dev.io)?.bitAddr ?? 0xb4;
+        st.needDs1302 = { rstBit, sclkBit, ioBit };
+        emitExpr(st, node.hour);
+        asm.emit(0xc0, SFR_ACC); // PUSH hour
+        emitExpr(st, node.minute);
+        asm.emit(0xc0, SFR_ACC); // PUSH minute
+        emitExpr(st, node.second);
+        asm.emit(0xfd); // MOV R5, A (second)
+        asm.emit(0xd0, SFR_ACC, 0xfc); // POP ACC ; MOV R4, A (minute)
+        asm.emit(0xd0, SFR_ACC, 0xfb); // POP ACC ; MOV R3, A (hour)
+        asm.lcall("_ds1302_set_time");
         break;
       }
       case "uart_init":
@@ -1513,6 +1587,138 @@ function emitRuntimeHelpers(st: CompileState): void {
     asm.emit(0xed, 0x22); // MOV A, R5 ; RET
   }
 
+  if (st.needDs1302) {
+    const { rstBit, sclkBit, ioBit } = st.needDs1302;
+    const txLp = asm.newLabel("RTC_TX");
+    const rdTxLp = asm.newLabel("RTC_RTX");
+    const rdLp = asm.newLabel("RTC_RD");
+    const rdNext = asm.newLabel("RTC_RN");
+    const rdDone = asm.newLabel("RTC_RDN");
+
+    // _to_bcd: A (0..99) -> A (BCD)
+    asm.label("_to_bcd");
+    asm.emit(0x75, SFR_B, 0x0a); // MOV B, #10
+    asm.emit(0x84); // DIV AB (A=tens, B=ones)
+    asm.emit(0xc4, 0x54, 0xf0); // SWAP A ; ANL A, #0xF0
+    asm.emit(0x45, SFR_B); // ORL A, B
+    asm.emit(0x22); // RET
+
+    // _from_bcd: A (BCD) -> A (binary)
+    asm.label("_from_bcd");
+    asm.emit(0xff); // MOV R7, A
+    asm.emit(0xc4, 0x54, 0x0f); // SWAP A ; ANL A, #0x0F (tens)
+    asm.emit(0x75, SFR_B, 0x0a); // MOV B, #10
+    asm.emit(0xa4); // MUL AB
+    asm.emit(0xfe); // MOV R6, A
+    asm.emit(0xef, 0x54, 0x0f); // MOV A, R7 ; ANL A, #0x0F (ones)
+    asm.emit(0x2e, 0x22); // ADD A, R6 ; RET
+
+    // _ds1302_tx_byte: sends A LSB-first (uses R2)
+    asm.label("_ds1302_tx_byte");
+    asm.emit(0x7a, 0x08); // MOV R2, #8
+    asm.label(txLp);
+    asm.emit(0x13); // RRC A
+    asm.emit(0x92, ioBit); // MOV io, C
+    asm.emit(0xd2, sclkBit, 0xc2, sclkBit); // SETB sclk ; CLR sclk
+    asm.djnzR2(txLp);
+    asm.emit(0x22);
+
+    // _ds1302_write_reg: R6 = cmd, R7 = val (preserves R3/R4/R5)
+    asm.label("_ds1302_write_reg");
+    asm.emit(0xc2, rstBit, 0xc2, sclkBit, 0xd2, rstBit);
+    asm.emit(0xee); // MOV A, R6
+    asm.lcall("_ds1302_tx_byte");
+    asm.emit(0xef); // MOV A, R7
+    asm.lcall("_ds1302_tx_byte");
+    asm.emit(0xc2, rstBit, 0xd2, ioBit, 0x22);
+
+    // _ds1302_read_reg: A = cmd, returns raw byte in A
+    asm.label("_ds1302_read_reg");
+    asm.emit(0xc2, rstBit, 0xc2, sclkBit, 0xd2, rstBit);
+    asm.emit(0x7a, 0x07); // MOV R2, #7 (first 7 bits with full SCLK pulse)
+    asm.label(rdTxLp);
+    asm.emit(0x13); // RRC A
+    asm.emit(0x92, ioBit);
+    asm.emit(0xd2, sclkBit, 0xc2, sclkBit);
+    asm.djnzR2(rdTxLp);
+    // 8th cmd bit: raise SCLK only so first falling edge outputs data bit 0
+    asm.emit(0x13); // RRC A
+    asm.emit(0x92, ioBit);
+    asm.emit(0xd2, sclkBit); // SCLK = 1
+    asm.emit(0xd2, ioBit); // release IO for input
+    asm.emit(0xe4, 0x7a, 0x08); // CLR A ; MOV R2, #8
+    asm.label(rdLp);
+    asm.emit(0xc2, sclkBit); // SCLK = 0 (device shifts out bit)
+    asm.emit(0xa2, ioBit); // MOV C, io
+    asm.emit(0x13); // RRC A (LSB-first)
+    asm.djnzR2(rdNext);
+    asm.sjmp(rdDone);
+    asm.label(rdNext);
+    asm.emit(0xd2, sclkBit); // SCLK = 1
+    asm.sjmp(rdLp);
+    asm.label(rdDone);
+    asm.emit(0xc2, rstBit, 0x22);
+
+    // _ds1302_set_time: R3 = h, R4 = m, R5 = s
+    asm.label("_ds1302_set_time");
+    // WP = 0
+    asm.emit(0x7e, 0x8e, 0x7f, 0x00);
+    asm.lcall("_ds1302_write_reg");
+    // sec = to_bcd(s % 60) & 0x7F
+    asm.emit(0xed, 0x75, SFR_B, 0x3c, 0x84, 0xe5, SFR_B);
+    asm.lcall("_to_bcd");
+    asm.emit(0x54, 0x7f, 0xff, 0x7e, 0x80);
+    asm.lcall("_ds1302_write_reg");
+    // min = to_bcd(m % 60)
+    asm.emit(0xec, 0x75, SFR_B, 0x3c, 0x84, 0xe5, SFR_B);
+    asm.lcall("_to_bcd");
+    asm.emit(0xff, 0x7e, 0x82);
+    asm.lcall("_ds1302_write_reg");
+    // hour = to_bcd(h % 24) & 0x3F
+    asm.emit(0xeb, 0x75, SFR_B, 0x18, 0x84, 0xe5, SFR_B);
+    asm.lcall("_to_bcd");
+    asm.emit(0x54, 0x3f, 0xff, 0x7e, 0x84);
+    asm.lcall("_ds1302_write_reg");
+    // WP = 0x80
+    asm.emit(0x7e, 0x8e, 0x7f, 0x80);
+    asm.lcall("_ds1302_write_reg");
+    asm.emit(0x22);
+  }
+
+  if (st.needEncoder) {
+    const { aBit, bBit } = st.needEncoder;
+    const encIdle = asm.newLabel("ENC_IDLE");
+    const encCcw = asm.newLabel("ENC_CCW");
+    const encDone = asm.newLabel("ENC_DONE");
+    // _encoder_step: returns 0 (idle), 1 (CW), 2 (CCW) in A
+    asm.label("_encoder_step");
+    asm.emit(0xa2, aBit, 0xe4, 0x33, 0xfe); // MOV C, a ; CLR A ; RLC A ; MOV R6, A
+    asm.emit(0xe5, IRAM_ENC_PREV); // MOV A, prev
+    asm.emit(0x60, 0x00); // JZ encIdle
+    const jzPrevPos = asm.bytes.length - 1;
+    asm.emit(0xee); // MOV A, R6 (cur a)
+    asm.emit(0x70, 0x00); // JNZ encIdle
+    const jnzCurPos = asm.bytes.length - 1;
+    // falling edge of A: if B==1 -> CW(1) else CCW(2)
+    asm.emit(0x30, bBit, 0x00); // JNB bBit, encCcw
+    const jnbBPos = asm.bytes.length - 1;
+    asm.emit(0x74, 0x01); // MOV A, #1 (CW)
+    asm.sjmp(encDone);
+    asm.label(encCcw);
+    asm.emit(0x74, 0x02); // MOV A, #2 (CCW)
+    asm.sjmp(encDone);
+    asm.label(encIdle);
+    asm.emit(0xe4); // CLR A (0)
+    asm.label(encDone);
+    asm.emit(0x8e, IRAM_ENC_PREV); // MOV IRAM_ENC_PREV, R6
+    asm.emit(0x22);
+    const idlePc = asm.getLabel(encIdle);
+    const ccwPc = asm.getLabel(encCcw);
+    asm.bytes[jzPrevPos] = (idlePc - (jzPrevPos + 1)) & 0xff;
+    asm.bytes[jnzCurPos] = (idlePc - (jnzCurPos + 1)) & 0xff;
+    asm.bytes[jnbBPos] = (ccwPc - (jnbBPos + 1)) & 0xff;
+  }
+
   for (const s of st.strings) {
     asm.label(s.label);
     asm.emitCString(s.text);
@@ -1587,6 +1793,15 @@ function prescanNodes(
       case "at24c02_write":
         if (exprUsesUart(node.addr) || exprUsesUart(node.value)) flags.usesUart = true;
         break;
+      case "ds1302_set_time":
+        if (
+          exprUsesUart(node.hour) ||
+          exprUsesUart(node.minute) ||
+          exprUsesUart(node.second)
+        ) {
+          flags.usesUart = true;
+        }
+        break;
       case "repeat":
       case "for_range":
         prescanNodes(node.body, ctx, st, flags);
@@ -1635,6 +1850,8 @@ export function compileBlocksTo8051(
       needKeypad: null,
       needDs18b20: null,
       needAt24c02: null,
+      needDs1302: null,
+      needEncoder: null,
       funcLabels: new Map(),
       loopCounterDepth: 0,
       loopStack: [],
@@ -1648,6 +1865,7 @@ export function compileBlocksTo8051(
     asm.ljmp("_start");
     asm.label("_start");
     asm.emit(0x75, SFR_SP, 0x5f); // MOV SP, #0x5F
+    asm.emit(0x75, IRAM_ENC_PREV, 0x01); // init encoder prev A = 1
 
     for (const vName of collectVarNames(program)) {
       const addr = getVarAddr(st, vName);

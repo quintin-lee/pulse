@@ -24,6 +24,26 @@ function verifyIntelHexChecksums(hex: string): number {
   return totalBytes;
 }
 
+function parseIntelHexBytes(hex: string): number[] {
+  const out: number[] = [];
+  for (const line of hex.trim().split("\n")) {
+    const len = parseInt(line.slice(1, 3), 16);
+    const type = parseInt(line.slice(7, 9), 16);
+    if (type !== 0) continue;
+    for (let i = 0; i < len; i++) {
+      out.push(parseInt(line.slice(9 + i * 2, 11 + i * 2), 16));
+    }
+  }
+  return out;
+}
+
+function containsSequence(haystack: number[], needle: number[]): boolean {
+  for (let i = 0; i + needle.length <= haystack.length; i++) {
+    if (needle.every((b, j) => haystack[i + j] === b)) return true;
+  }
+  return false;
+}
+
 describe("offline 8051 direct-to-IHX block compiler", () => {
   it("compiles all 5 starter templates with valid Intel HEX checksums and CDB maps", () => {
     const ctx = extractBoardBlockContext(BOARD_PRESETS["stc12-1t-lab"], null);
@@ -360,5 +380,43 @@ describe("offline 8051 direct-to-IHX block compiler", () => {
     verifyIntelHexChecksums(res.hex);
     expect(res.varAddrs.has("temp")).toBe(true);
     expect(res.varAddrs.has("boots")).toBe(true);
+  });
+
+  it("compiles DS1302 RTC and rotary encoder directly to valid 8051 Intel HEX", () => {
+    const ctx = extractBoardBlockContext(BOARD_PRESETS["sensor-lab"], null);
+    const prog: BlockProgram = {
+      schema: BLOCK_PROGRAM_SCHEMA,
+      name: "RTC & Encoder 8051",
+      setup: [
+        {
+          id: "s1",
+          type: "ds1302_set_time",
+          deviceId: "ds1302",
+          hour: { kind: "number", value: 18 },
+          minute: { kind: "number", value: 30 },
+          second: { kind: "number", value: 45 },
+        },
+      ],
+      loop: [
+        { id: "r1", type: "var_set", name: "hh", value: { kind: "ds1302_read", deviceId: "ds1302", field: "hour" } },
+        { id: "r2", type: "var_set", name: "mm", value: { kind: "ds1302_read", deviceId: "ds1302", field: "minute" } },
+        { id: "r3", type: "var_set", name: "ss", value: { kind: "ds1302_read", deviceId: "ds1302", field: "second" } },
+        { id: "e1", type: "var_set", name: "dir", value: { kind: "encoder_step", deviceId: "encoder" } },
+        { id: "b1", type: "var_set", name: "btn", value: { kind: "encoder_button", deviceId: "encoder" } },
+      ],
+    };
+    const res = compileBlocksTo8051(prog, ctx);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    verifyIntelHexChecksums(res.hex);
+    expect(res.varAddrs.has("hh")).toBe(true);
+    expect(res.varAddrs.has("dir")).toBe(true);
+    expect(res.varAddrs.has("btn")).toBe(true);
+    // Verify MOV B, #10 + DIV AB (0x75 0xF0 0x0A 0x84) and MOV B, #10 + MUL AB (0x75 0xF0 0x0A 0xA4)
+    const bytes = parseIntelHexBytes(res.hex);
+    expect(containsSequence(bytes, [0x75, 0xf0, 0x0a, 0x84])).toBe(true);
+    expect(containsSequence(bytes, [0x75, 0xf0, 0x0a, 0xa4])).toBe(true);
+    // Verify IRAM_ENC_PREV init (MOV 0x2F, #0x01)
+    expect(containsSequence(bytes, [0x75, 0x2f, 0x01])).toBe(true);
   });
 });

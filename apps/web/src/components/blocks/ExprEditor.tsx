@@ -1,5 +1,11 @@
 import type { BoardBlockContext } from "../../blocks/boardContext";
-import { BINARY_OPS, type BinaryOp, type ExprNode } from "../../blocks/types";
+import {
+  BINARY_OPS,
+  DS1302_FIELD_LABELS,
+  type BinaryOp,
+  type Ds1302Field,
+  type ExprNode,
+} from "../../blocks/types";
 
 interface Props {
   value: ExprNode;
@@ -49,6 +55,22 @@ function defaultExprForKind(kind: ExprKind, ctx: BoardBlockContext, varNames: st
         deviceId: ctx.at24c02s[0]?.id ?? "eeprom",
         addr: { kind: "number", value: 0, hex: true },
       };
+    case "ds1302_read":
+      return {
+        kind: "ds1302_read",
+        deviceId: ctx.ds1302s[0]?.id ?? "ds1302",
+        field: "second",
+      };
+    case "encoder_step":
+      return {
+        kind: "encoder_step",
+        deviceId: ctx.rotaryEncoders[0]?.id ?? "encoder",
+      };
+    case "encoder_button":
+      return {
+        kind: "encoder_button",
+        deviceId: ctx.rotaryEncoders[0]?.id ?? "encoder",
+      };
     case "uart_available":
       return { kind: "uart_available" };
     case "uart_read":
@@ -88,6 +110,9 @@ export default function ExprEditor({ value, ctx, varNames, onChange, compact = f
         <option value="keypad_scan">矩阵键盘</option>
         <option value="ds18b20_read_c">温度传感器</option>
         <option value="at24c02_read">读 EEPROM</option>
+        <option value="ds1302_read">读时钟</option>
+        <option value="encoder_step">编码器旋转</option>
+        <option value="encoder_button">编码器按键</option>
         <option value="uart_available">串口可读</option>
         <option value="uart_read">读串口</option>
         <option value="binary">运算</option>
@@ -338,6 +363,99 @@ export default function ExprEditor({ value, ctx, varNames, onChange, compact = f
             compact
             onChange={(addr) => onChange({ ...value, addr })}
           />
+        </>
+      )}
+
+      {value.kind === "ds1302_read" && (
+        <>
+          <select
+            className="block-pill-select"
+            value={value.deviceId}
+            onChange={(e) =>
+              onChange({
+                ...value,
+                deviceId: (e.currentTarget as HTMLSelectElement).value,
+              })
+            }
+          >
+            {ctx.ds1302s.length > 0 ? (
+              ctx.ds1302s.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.id}
+                </option>
+              ))
+            ) : (
+              <option value={value.deviceId}>{value.deviceId}</option>
+            )}
+          </select>
+          <select
+            className="block-pill-select"
+            value={value.field}
+            onChange={(e) =>
+              onChange({
+                ...value,
+                field: (e.currentTarget as HTMLSelectElement).value as Ds1302Field,
+              })
+            }
+          >
+            {(Object.keys(DS1302_FIELD_LABELS) as Ds1302Field[]).map((f) => (
+              <option key={f} value={f}>
+                {DS1302_FIELD_LABELS[f]}
+              </option>
+            ))}
+          </select>
+        </>
+      )}
+
+      {value.kind === "encoder_step" && (
+        <>
+          <select
+            className="block-pill-select"
+            value={value.deviceId}
+            onChange={(e) =>
+              onChange({
+                kind: "encoder_step",
+                deviceId: (e.currentTarget as HTMLSelectElement).value,
+              })
+            }
+          >
+            {ctx.rotaryEncoders.length > 0 ? (
+              ctx.rotaryEncoders.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.id}
+                </option>
+              ))
+            ) : (
+              <option value={value.deviceId}>{value.deviceId}</option>
+            )}
+          </select>
+          <span className="block-kw">方向(1顺/2逆)</span>
+        </>
+      )}
+
+      {value.kind === "encoder_button" && (
+        <>
+          <select
+            className="block-pill-select"
+            value={value.deviceId}
+            onChange={(e) =>
+              onChange({
+                kind: "encoder_button",
+                deviceId: (e.currentTarget as HTMLSelectElement).value,
+              })
+            }
+          >
+            {ctx.rotaryEncoders.length > 0 ? (
+              ctx.rotaryEncoders.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.id}
+                </option>
+              ))
+            ) : (
+              <option value={value.deviceId}>{value.deviceId}</option>
+            )}
+          </select>
+          <span className="block-kw">按下</span>
         </>
       )}
 

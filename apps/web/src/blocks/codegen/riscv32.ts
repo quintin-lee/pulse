@@ -6,6 +6,7 @@ import { collectVarNames, sanitizeVarName } from "../treeOps";
 import type { BlockNode, BlockProgram, ExprNode, GeneratedCResult } from "../types";
 import {
   CodeBuilder,
+  DS1302_FIELD_REGS,
   clampByte,
   escapeCString,
   formatNumberLiteral,
@@ -74,6 +75,12 @@ function collectOutputPinMask(
       case "at24c02_write": {
         const dev = ctx.at24c02s.find((d) => d.id === node.deviceId) ?? ctx.at24c02s[0];
         add(dev?.scl ?? "GPIO8");
+        break;
+      }
+      case "ds1302_set_time": {
+        const dev = ctx.ds1302s.find((d) => d.id === node.deviceId) ?? ctx.ds1302s[0];
+        add(dev?.rst ?? "GPIO10");
+        add(dev?.sclk ?? "GPIO11");
         break;
       }
       case "repeat":
@@ -275,6 +282,110 @@ static uint8_t pulse_at24c02_read(uint8_t word_addr) {
   );
 }
 
+function emitEspDs1302Helper(
+  cb: CodeBuilder,
+  rstPin: string,
+  sclkPin: string,
+  ioPin: string,
+): void {
+  const rst = parseEsp32Pin(rstPin) ?? 10;
+  const sclk = parseEsp32Pin(sclkPin) ?? 11;
+  const io = parseEsp32Pin(ioPin) ?? 12;
+  cb.addHelper(
+    "ds1302",
+    `static uint8_t pulse_ds1302_to_bcd(uint8_t v) {
+  return (uint8_t)(((v / 10U) << 4) | (v % 10U));
+}
+static uint8_t pulse_ds1302_from_bcd(uint8_t b) {
+  return (uint8_t)(((b >> 4) * 10U) + (b & 0x0FU));
+}
+static void pulse_ds1302_rst(uint8_t high) {
+  ESP_GPIO_ENABLE_W1TS = (1UL << ${rst}U);
+  if (high) ESP_GPIO_OUT_W1TS = (1UL << ${rst}U);
+  else ESP_GPIO_OUT_W1TC = (1UL << ${rst}U);
+}
+static void pulse_ds1302_sclk(uint8_t high) {
+  ESP_GPIO_ENABLE_W1TS = (1UL << ${sclk}U);
+  if (high) ESP_GPIO_OUT_W1TS = (1UL << ${sclk}U);
+  else ESP_GPIO_OUT_W1TC = (1UL << ${sclk}U);
+}
+static void pulse_ds1302_io_out(uint8_t high) {
+  ESP_GPIO_ENABLE_W1TS = (1UL << ${io}U);
+  if (high) ESP_GPIO_OUT_W1TS = (1UL << ${io}U);
+  else ESP_GPIO_OUT_W1TC = (1UL << ${io}U);
+}
+static void pulse_ds1302_write_byte(uint8_t dat) {
+  for (uint8_t i = 0; i < 8U; i++) {
+    pulse_ds1302_io_out((dat & 0x01U) ? 1U : 0U);
+    pulse_ds1302_sclk(1);
+    pulse_ds1302_sclk(0);
+    dat >>= 1;
+  }
+}
+static void pulse_ds1302_write_reg(uint8_t cmd, uint8_t val) {
+  pulse_ds1302_rst(0);
+  pulse_ds1302_sclk(0);
+  pulse_ds1302_rst(1);
+  pulse_ds1302_write_byte(cmd);
+  pulse_ds1302_write_byte(val);
+  pulse_ds1302_rst(0);
+  ESP_GPIO_ENABLE_W1TC = (1UL << ${io}U);
+}
+static uint8_t pulse_ds1302_read_reg(uint8_t cmd) {
+  uint8_t dat = 0;
+  pulse_ds1302_rst(0);
+  pulse_ds1302_sclk(0);
+  pulse_ds1302_rst(1);
+  for (uint8_t i = 0; i < 7U; i++) {
+    pulse_ds1302_io_out((cmd & 0x01U) ? 1U : 0U);
+    pulse_ds1302_sclk(1);
+    pulse_ds1302_sclk(0);
+    cmd >>= 1;
+  }
+  pulse_ds1302_io_out((cmd & 0x01U) ? 1U : 0U);
+  pulse_ds1302_sclk(1);
+  ESP_GPIO_ENABLE_W1TC = (1UL << ${io}U);
+  for (uint8_t i = 0; i < 8U; i++) {
+    pulse_ds1302_sclk(0);
+    dat >>= 1;
+    if ((ESP_GPIO_IN >> ${io}U) & 1UL) dat |= 0x80U;
+    if (i < 7U) pulse_ds1302_sclk(1);
+  }
+  pulse_ds1302_rst(0);
+  return dat;
+}
+static uint8_t pulse_ds1302_read_field(uint8_t cmd, uint8_t mask, uint8_t is_bcd) {
+  uint8_t raw = (uint8_t)(pulse_ds1302_read_reg(cmd) & mask);
+  return is_bcd ? pulse_ds1302_from_bcd(raw) : raw;
+}
+static void pulse_ds1302_set_time(uint8_t h, uint8_t m, uint8_t s) {
+  pulse_ds1302_write_reg(0x8EU, 0x00U);
+  pulse_ds1302_write_reg(0x80U, (uint8_t)(pulse_ds1302_to_bcd((uint8_t)(s % 60U)) & 0x7FU));
+  pulse_ds1302_write_reg(0x82U, pulse_ds1302_to_bcd((uint8_t)(m % 60U)));
+  pulse_ds1302_write_reg(0x84U, (uint8_t)(pulse_ds1302_to_bcd((uint8_t)(h % 24U)) & 0x3FU));
+  pulse_ds1302_write_reg(0x8EU, 0x80U);
+}`,
+  );
+}
+
+function emitEspEncoderHelper(cb: CodeBuilder, aPin: string, bPin: string): void {
+  const a = parseEsp32Pin(aPin) ?? 0;
+  const b = parseEsp32Pin(bPin) ?? 1;
+  cb.addHelper(
+    "rotary_encoder",
+    `static uint8_t pulse_enc_prev = 1U;
+static uint8_t pulse_encoder_step(void) {
+  uint8_t a = (uint8_t)((ESP_GPIO_IN >> ${a}U) & 1UL);
+  uint8_t dir = 0U;
+  if (pulse_enc_prev && !a) {
+    dir = ((ESP_GPIO_IN >> ${b}U) & 1UL) ? 1U : 2U;
+  }
+  pulse_enc_prev = a;
+  return dir;
+}`,
+  );
+}
+
 function emitUartHelpers(cb: CodeBuilder): void {
   cb.addHelper(
     "uart_puts",
@@ -400,6 +511,40 @@ function renderExpr(expr: ExprNode, ctx: BoardBlockContext, cb: CodeBuilder): st
       );
       emitEspAt24c02Helper(cb, dev.scl, dev.sda, dev.addr, ctx);
       return `pulse_at24c02_read((uint8_t)(${renderExpr(expr.addr, ctx, cb)}))`;
+    }
+    case "ds1302_read": {
+      const dev = resolveDeviceOrFallback(
+        ctx.ds1302s,
+        expr.deviceId,
+        { id: expr.deviceId, rst: "GPIO10", sclk: "GPIO11", io: "GPIO12" },
+        "DS1302",
+        warnings,
+      );
+      emitEspDs1302Helper(cb, dev.rst, dev.sclk, dev.io);
+      const spec = DS1302_FIELD_REGS[expr.field];
+      return `pulse_ds1302_read_field(0x${spec.readCmd.toString(16).toUpperCase()}U, 0x${spec.mask.toString(16).toUpperCase()}U, ${spec.bcd ? "1U" : "0U"})`;
+    }
+    case "encoder_step": {
+      const dev = resolveDeviceOrFallback(
+        ctx.rotaryEncoders,
+        expr.deviceId,
+        { id: expr.deviceId, a: "GPIO0", b: "GPIO1", sw: "GPIO2" },
+        "旋转编码器",
+        warnings,
+      );
+      emitEspEncoderHelper(cb, dev.a, dev.b);
+      return "pulse_encoder_step()";
+    }
+    case "encoder_button": {
+      const dev = resolveDeviceOrFallback(
+        ctx.rotaryEncoders,
+        expr.deviceId,
+        { id: expr.deviceId, a: "GPIO0", b: "GPIO1", sw: "GPIO2" },
+        "旋转编码器",
+        warnings,
+      );
+      const sw = parseEsp32Pin(dev.sw) ?? 2;
+      return `(!((ESP_GPIO_IN >> ${sw}U) & 1UL))`;
     }
     case "uart_available":
       return `((REG32(${UART0_STATUS_REG}) & 0xFFUL) > 0UL)`;
@@ -724,6 +869,22 @@ static void pulse_stepper_step(uint8_t steps, uint8_t ccw, uint16_t delay_ms) {
         cb.emit(
           indent,
           `pulse_at24c02_write((uint8_t)(${renderExpr(node.addr, ctx, cb)}), (uint8_t)(${renderExpr(node.value, ctx, cb)}));`,
+          node.id,
+        );
+        break;
+      }
+      case "ds1302_set_time": {
+        const dev = resolveDeviceOrFallback(
+          ctx.ds1302s,
+          node.deviceId,
+          { id: node.deviceId, rst: "GPIO10", sclk: "GPIO11", io: "GPIO12" },
+          "DS1302",
+          cb.warnings,
+        );
+        emitEspDs1302Helper(cb, dev.rst, dev.sclk, dev.io);
+        cb.emit(
+          indent,
+          `pulse_ds1302_set_time((uint8_t)(${renderExpr(node.hour, ctx, cb)}), (uint8_t)(${renderExpr(node.minute, ctx, cb)}), (uint8_t)(${renderExpr(node.second, ctx, cb)}));`,
           node.id,
         );
         break;

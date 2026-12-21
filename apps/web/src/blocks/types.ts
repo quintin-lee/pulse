@@ -27,6 +27,25 @@ export type BinaryOp =
 
 export type UnaryOp = "~" | "!";
 
+export type Ds1302Field =
+  | "hour"
+  | "minute"
+  | "second"
+  | "year"
+  | "month"
+  | "day"
+  | "weekday";
+
+export const DS1302_FIELD_LABELS: Record<Ds1302Field, string> = {
+  hour: "时",
+  minute: "分",
+  second: "秒",
+  year: "年",
+  month: "月",
+  day: "日",
+  weekday: "星期",
+};
+
 export type ExprNode =
   | { kind: "number"; value: number; hex?: boolean }
   | { kind: "var"; name: string }
@@ -37,6 +56,9 @@ export type ExprNode =
   | { kind: "keypad_scan"; deviceId: string }
   | { kind: "ds18b20_read_c"; deviceId: string }
   | { kind: "at24c02_read"; deviceId: string; addr: ExprNode }
+  | { kind: "ds1302_read"; deviceId: string; field: Ds1302Field }
+  | { kind: "encoder_step"; deviceId: string }
+  | { kind: "encoder_button"; deviceId: string }
   | { kind: "uart_available" }
   | { kind: "uart_read" }
   | { kind: "binary"; op: BinaryOp; left: ExprNode; right: ExprNode }
@@ -142,6 +164,14 @@ export type BlockNode =
       deviceId: string;
       addr: ExprNode;
       value: ExprNode;
+    }
+  | {
+      id: string;
+      type: "ds1302_set_time";
+      deviceId: string;
+      hour: ExprNode;
+      minute: ExprNode;
+      second: ExprNode;
     }
   | { id: string; type: "uart_init"; baud: 9600 | 115200 }
   | { id: string; type: "uart_print"; text: string; newline: boolean }
@@ -542,6 +572,21 @@ export const BLOCK_CATALOG: ReadonlyArray<BlockMeta> = [
       deviceId: ctx.at24c02s[0]?.id ?? "eeprom",
       addr: { kind: "number", value: 0, hex: true },
       value: { kind: "var", name: "count" },
+    }),
+  },
+  {
+    type: "ds1302_set_time",
+    category: "devices",
+    label: "DS1302 设置时间",
+    color: "#22c55e",
+    isContainer: false,
+    defaultNode: (ctx, id) => ({
+      id,
+      type: "ds1302_set_time",
+      deviceId: ctx.ds1302s[0]?.id ?? "ds1302",
+      hour: { kind: "number", value: 12 },
+      minute: { kind: "number", value: 0 },
+      second: { kind: "number", value: 0 },
     }),
   },
   {

@@ -184,3 +184,22 @@ export function parseEsp32Pin(pin: string): number | null {
   if (n < 0 || n > 48) return null;
   return n;
 }
+
+export interface Ds1302RegSpec {
+  readCmd: number;
+  mask: number;
+  bcd: boolean;
+}
+
+export const DS1302_FIELD_REGS: Record<
+  "hour" | "minute" | "second" | "year" | "month" | "day" | "weekday",
+  Ds1302RegSpec
+> = {
+  second: { readCmd: 0x81, mask: 0x7f, bcd: true },
+  minute: { readCmd: 0x83, mask: 0x7f, bcd: true },
+  hour: { readCmd: 0x85, mask: 0x3f, bcd: true },
+  day: { readCmd: 0x87, mask: 0x3f, bcd: true },
+  month: { readCmd: 0x89, mask: 0x1f, bcd: true },
+  weekday: { readCmd: 0x8b, mask: 0x07, bcd: false },
+  year: { readCmd: 0x8d, mask: 0xff, bcd: true },
+};
