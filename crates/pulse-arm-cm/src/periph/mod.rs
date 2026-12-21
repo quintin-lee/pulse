@@ -18,6 +18,7 @@ mod sdio;
 mod timer;
 mod usart;
 mod usb;
+mod usbpd;
 mod wwdg;
 
 pub use adc::{Adc1, AdcCommon};
@@ -46,6 +47,7 @@ pub use sdio::Sdio;
 pub use timer::BasicTimer;
 pub use usart::Usart;
 pub use usb::{UsbFsDev, UsbOtg};
+pub use usbpd::UsbPd;
 pub use wwdg::Wwdg;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,6 +104,8 @@ pub struct Stm32Peripherals {
     pub i2c1: I2c1,
     pub i2c2: I2c1,
     pub i2c3: I2c1,
+    pub i2c4: I2c1,
+    pub i2c5: I2c1,
     pub adc1: Adc1,
     pub adc2: Adc1,
     pub adc3: Adc1,
@@ -110,6 +114,8 @@ pub struct Stm32Peripherals {
     pub spi1: Spi,
     pub spi2: Spi,
     pub spi3: Spi,
+    pub spi4: Spi,
+    pub spi5: Spi,
     pub i2s2ext: Spi,
     pub i2s3ext: Spi,
     pub can1: CanController,
@@ -120,6 +126,7 @@ pub struct Stm32Peripherals {
     pub usb_otg_hs: UsbOtg,
     pub eth: EthMac,
     pub dcmi: Dcmi,
+    pub usbpd: UsbPd,
     pub iwdg: Iwdg,
     pub wwdg: Wwdg,
     pub dma1: Dma1,
@@ -187,6 +194,7 @@ enum PeriphTarget {
     UsbOtg(usize),
     Eth,
     Dcmi,
+    UsbPd,
     Afio(usize),
     Exti,
 }
@@ -295,6 +303,8 @@ impl Stm32Peripherals {
             i2c1: I2c1::new_channel(variant, 1, i2c1_irq),
             i2c2: I2c1::new_channel(variant, 2, i2c2_irq),
             i2c3: I2c1::new_channel(variant, 3, i2c3_irq),
+            i2c4: I2c1::new_channel(variant, 4, 72), // 虚拟超集：复用 I2C3 IRQ
+            i2c5: I2c1::new_channel(variant, 5, 72),
             adc1: Adc1::new(variant),
             adc2: Adc1::new_with_irq(variant, 18),
             adc3: Adc1::new_with_irq(variant, if variant == Stm32Variant::F4 { 18 } else { 47 }),
@@ -303,6 +313,8 @@ impl Stm32Peripherals {
             spi1: Spi::new(0, spi1_irq),
             spi2: Spi::new(1, spi2_irq),
             spi3: Spi::new(2, 51),
+            spi4: Spi::new(5, 51), // 虚拟超集：复用 SPI3 IRQ
+            spi5: Spi::new(6, 51),
             i2s2ext: Spi::new(3, spi2_irq),
             i2s3ext: Spi::new(4, 51),
             can1: CanController::new(19, 20, 21),
@@ -313,6 +325,7 @@ impl Stm32Peripherals {
             usb_otg_hs: UsbOtg::new(77),
             eth: EthMac::new(),
             dcmi: Dcmi::new(),
+            usbpd: UsbPd::new(),
             iwdg: Iwdg::new(clock_hz),
             wwdg: Wwdg::new(),
             dma1: Dma1::new(variant),
@@ -371,6 +384,8 @@ impl Stm32Peripherals {
         self.i2c1.reset();
         self.i2c2.reset();
         self.i2c3.reset();
+        self.i2c4.reset();
+        self.i2c5.reset();
         self.adc1.reset();
         self.adc2.reset();
         self.adc3.reset();
@@ -379,6 +394,8 @@ impl Stm32Peripherals {
         self.spi1.reset();
         self.spi2.reset();
         self.spi3.reset();
+        self.spi4.reset();
+        self.spi5.reset();
         self.i2s2ext.reset();
         self.i2s3ext.reset();
         self.can1.reset();
@@ -389,6 +406,7 @@ impl Stm32Peripherals {
         self.usb_otg_hs.reset();
         self.eth.reset();
         self.dcmi.reset();
+        self.usbpd.reset();
         self.iwdg.reset(clock_hz);
         self.wwdg.reset();
         self.dma1.reset();
@@ -777,6 +795,18 @@ impl Stm32Peripherals {
                 0x4001_4000..=0x4001_40FF => Some((PeriphTarget::TimExt(0), addr - 0x4001_4000)),
                 0x4001_4400..=0x4001_44FF => Some((PeriphTarget::TimExt(1), addr - 0x4001_4400)),
                 0x4001_4800..=0x4001_48FF => Some((PeriphTarget::TimExt(2), addr - 0x4001_4800)),
+                0x4001_4C00..=0x4001_4CFF if caps & CAP_SPI4 != 0 => {
+                    Some((PeriphTarget::Spi(3), addr - 0x4001_4C00))
+                }
+                0x4001_5000..=0x4001_50FF if caps & CAP_SPI5 != 0 => {
+                    Some((PeriphTarget::Spi(4), addr - 0x4001_5000))
+                }
+                0x4001_5400..=0x4001_54FF if caps & CAP_I2C4 != 0 => {
+                    Some((PeriphTarget::I2c(3), addr - 0x4001_5400))
+                }
+                0x4001_5800..=0x4001_58FF if caps & CAP_I2C5 != 0 => {
+                    Some((PeriphTarget::I2c(4), addr - 0x4001_5800))
+                }
                 0x4002_0000..=0x4002_23FF => {
                     let bank = ((addr - 0x4002_0000) / 0x400) as usize;
                     let off = (addr - 0x4002_0000) % 0x400;
@@ -805,6 +835,9 @@ impl Stm32Peripherals {
                 0x5000_0000..=0x5003_FFFF => Some((PeriphTarget::UsbOtg(0), addr - 0x5000_0000)),
                 0x5005_0000..=0x5005_03FF if caps & CAP_DCMI != 0 => {
                     Some((PeriphTarget::Dcmi, addr - 0x5005_0000))
+                }
+                0x5005_0400..=0x5005_04FF if caps & CAP_USBPD != 0 => {
+                    Some((PeriphTarget::UsbPd, addr - 0x5005_0400))
                 }
                 0x5006_0800..=0x5006_08FF if caps & CAP_RNG != 0 => {
                     Some((PeriphTarget::Rng, addr - 0x5006_0800))
@@ -920,7 +953,10 @@ impl Stm32Peripherals {
         match idx {
             0 => &self.i2c1,
             1 => &self.i2c2,
-            _ => &self.i2c3,
+            2 => &self.i2c3,
+            3 => &self.i2c4,
+            4 => &self.i2c5,
+            _ => panic!("i2c index out of range"),
         }
     }
 
@@ -928,7 +964,10 @@ impl Stm32Peripherals {
         match idx {
             0 => &mut self.i2c1,
             1 => &mut self.i2c2,
-            _ => &mut self.i2c3,
+            2 => &mut self.i2c3,
+            3 => &mut self.i2c4,
+            4 => &mut self.i2c5,
+            _ => panic!("i2c index out of range"),
         }
     }
 
@@ -952,7 +991,10 @@ impl Stm32Peripherals {
         match idx {
             0 => &self.spi1,
             1 => &self.spi2,
-            _ => &self.spi3,
+            2 => &self.spi3,
+            3 => &self.spi4,
+            4 => &self.spi5,
+            _ => panic!("spi index out of range"),
         }
     }
 
@@ -960,7 +1002,10 @@ impl Stm32Peripherals {
         match idx {
             0 => &mut self.spi1,
             1 => &mut self.spi2,
-            _ => &mut self.spi3,
+            2 => &mut self.spi3,
+            3 => &mut self.spi4,
+            4 => &mut self.spi5,
+            _ => panic!("spi index out of range"),
         }
     }
 
@@ -1039,6 +1084,7 @@ impl Stm32Peripherals {
             PeriphTarget::UsbOtg(_) => self.usb_otg_hs.peek32(off),
             PeriphTarget::Eth => self.eth.peek32(off),
             PeriphTarget::Dcmi => self.dcmi.peek32(off),
+            PeriphTarget::UsbPd => self.usbpd.peek32(off),
             PeriphTarget::Afio(idx) => self.afio_regs[idx],
             PeriphTarget::Exti => self.exti.read32(off),
         }
@@ -1121,6 +1167,7 @@ impl Stm32Peripherals {
             PeriphTarget::UsbOtg(_) => self.usb_otg_hs.read32(off),
             PeriphTarget::Eth => self.eth.read32(off),
             PeriphTarget::Dcmi => self.dcmi.read32(off),
+            PeriphTarget::UsbPd => self.usbpd.read32(off),
             PeriphTarget::Afio(idx) => self.afio_regs[idx],
             PeriphTarget::Exti => self.exti.read32(off),
         }
@@ -1249,8 +1296,16 @@ impl Stm32Peripherals {
                 self.i2c2
                     .write32_with_irq(off, val, &mut self.nvic, events, cycle_offset)
             }
-            PeriphTarget::I2c(_) => {
+            PeriphTarget::I2c(2) => {
                 self.i2c3
+                    .write32_with_irq(off, val, &mut self.nvic, events, cycle_offset)
+            }
+            PeriphTarget::I2c(3) => {
+                self.i2c4
+                    .write32_with_irq(off, val, &mut self.nvic, events, cycle_offset)
+            }
+            PeriphTarget::I2c(4) => {
+                self.i2c5
                     .write32_with_irq(off, val, &mut self.nvic, events, cycle_offset)
             }
             PeriphTarget::Adc(0) => {
@@ -1311,12 +1366,22 @@ impl Stm32Peripherals {
                     self.forward_spi_to_tft(2, val);
                 }
             }
-            PeriphTarget::Spi(2) | PeriphTarget::Spi(_) => {
+            PeriphTarget::Spi(2) => {
                 self.spi3
                     .write32(off, val, &mut self.nvic, events, cycle_offset);
                 if off == 0x0C {
                     self.forward_spi_to_tft(3, val);
                 }
+            }
+            PeriphTarget::Spi(3) => {
+                // 虚拟 SPI4：不接 TFT 转发、不接 DMA 请求
+                self.spi4
+                    .write32(off, val, &mut self.nvic, events, cycle_offset);
+            }
+            PeriphTarget::Spi(4) => {
+                // 虚拟 SPI5：不接 TFT 转发、不接 DMA 请求
+                self.spi5
+                    .write32(off, val, &mut self.nvic, events, cycle_offset);
             }
             PeriphTarget::I2sExt(0) => {
                 self.i2s2ext
@@ -1352,8 +1417,13 @@ impl Stm32Peripherals {
             PeriphTarget::UsbOtg(_) => self.usb_otg_hs.write32(off, val, &mut self.nvic),
             PeriphTarget::Eth => self.eth.write32(off, val, &mut self.nvic),
             PeriphTarget::Dcmi => self.dcmi.write32(off, val, &mut self.nvic),
+            PeriphTarget::UsbPd => self.usbpd.write32(off, val),
             PeriphTarget::Afio(idx) => self.afio_regs[idx] = val,
             PeriphTarget::Exti => self.exti.write32(off, val, &mut self.nvic),
+            // decode_addr 仅产生 I2c/Spi 索引 0..=4（0..=2 已由上方显式臂处理）
+            PeriphTarget::I2c(_) | PeriphTarget::Spi(_) => {
+                unreachable!("decode_addr 仅产生 I2c/Spi 索引 0..=4")
+            }
         }
     }
 
