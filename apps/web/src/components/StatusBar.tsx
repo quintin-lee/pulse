@@ -16,6 +16,9 @@ interface Props {
   gdbStatus?: GdbServerStatus | null;
   onToggleGdbServer?: () => void;
   onOpenMcuPicker: () => void;
+  onToggleRunPause?: () => void;
+  onJumpToPc?: () => void;
+  onOpenCommandPalette?: () => void;
 }
 
 export default function StatusBar({
@@ -32,6 +35,9 @@ export default function StatusBar({
   gdbStatus = null,
   onToggleGdbServer,
   onOpenMcuPicker,
+  onToggleRunPause,
+  onJumpToPc,
+  onOpenCommandPalette,
 }: Props) {
   const isBpHit = snapshot?.status === 1 && !running;
   const isFault = snapshot?.status === 2 && !running;
@@ -87,28 +93,50 @@ export default function StatusBar({
           flex: 1,
         }}
       >
-        <span
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            gap: 5,
-            color: dotColor,
-            fontWeight: 600,
-            flexShrink: 0,
-          }}
-        >
+        {onToggleRunPause ? (
+          <button
+            type="button"
+            className="status-pill-btn"
+            onClick={onToggleRunPause}
+            title="点击切换运行/暂停 (F5)"
+            style={{ color: dotColor, fontWeight: 600 }}
+          >
+            <span
+              className={running ? "status-dot-pulse" : undefined}
+              style={{
+                width: 7,
+                height: 7,
+                borderRadius: "50%",
+                background: dotColor,
+                display: "inline-block",
+              }}
+            />
+            {stateLabel}
+          </button>
+        ) : (
           <span
-            className={running ? "status-dot-pulse" : undefined}
             style={{
-              width: 7,
-              height: 7,
-              borderRadius: "50%",
-              background: dotColor,
-              display: "inline-block",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 5,
+              color: dotColor,
+              fontWeight: 600,
+              flexShrink: 0,
             }}
-          />
-          {stateLabel}
-        </span>
+          >
+            <span
+              className={running ? "status-dot-pulse" : undefined}
+              style={{
+                width: 7,
+                height: 7,
+                borderRadius: "50%",
+                background: dotColor,
+                display: "inline-block",
+              }}
+            />
+            {stateLabel}
+          </span>
+        )}
         <span style={{ color: "var(--border-strong)" }}>|</span>
         <span
           title={status}
@@ -134,7 +162,19 @@ export default function StatusBar({
           fontVariantNumeric: "tabular-nums",
         }}
       >
-        <span style={{ color: "var(--cyan)" }}>PC {pcHex}</span>
+        {onJumpToPc ? (
+          <button
+            type="button"
+            className="status-pill-btn"
+            onClick={onJumpToPc}
+            title="点击在底部反汇编面板定位当前 PC"
+            style={{ color: "var(--cyan)", fontFamily: "var(--font-mono)" }}
+          >
+            PC {pcHex}
+          </button>
+        ) : (
+          <span style={{ color: "var(--cyan)" }}>PC {pcHex}</span>
+        )}
         <span>周期 {totalCycles.toLocaleString()}</span>
         {!running && stepDeltaCycles > 0 && (
           <span
@@ -192,6 +232,25 @@ export default function StatusBar({
             }}
           >
             {gdbStatus?.running ? `GDB :${gdbStatus.port}` : "GDB off"}
+          </button>
+        )}
+        {onOpenCommandPalette && (
+          <button
+            type="button"
+            className="status-pill-btn"
+            onClick={onOpenCommandPalette}
+            title="打开命令面板与快捷键速查 (Ctrl+K / ?)"
+            style={{
+              padding: "1px 6px",
+              borderRadius: 4,
+              background: "var(--bg-elevated)",
+              border: "1px solid var(--border-subtle)",
+              color: "var(--text-secondary)",
+              fontSize: 10,
+              fontFamily: "var(--font-mono)",
+            }}
+          >
+            Ctrl+K
           </button>
         )}
         <span

@@ -1,15 +1,20 @@
 import type { ComponentType } from "preact";
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { isTauriEnv, type SimulatorBackend } from "./backend/index";
 import { extractBoardBlockContext, type BoardBlockContext } from "./blocks/boardContext";
 import { BLOCK_TEMPLATES } from "./blocks/templates";
 import { validateBlockProgram } from "./blocks/treeOps";
 import type { BlockProgram, GeneratedCResult } from "./blocks/types";
+import { getDeviceDescriptor, getDeviceSize } from "./board/deviceRegistry";
 import type { LoadedBoard } from "./board/loader";
+import { BOARD_PRESETS } from "./board/presets";
 import { parseProjectBundle, serializeProjectBundle } from "./board/projectBundle";
+import { EXAMPLE_FIRMWARE } from "./examples/firmware";
 import { STORAGE_KEYS, writeStored } from "./hooks/storage";
+import type { PaletteCommand } from "./hooks/interactionUtils";
 import Board3DCanvas from "./components/Board3DCanvas";
 import type { BoardBuilderModalProps } from "./components/boardBuilder/BoardBuilderModal";
+import CommandPaletteModal from "./components/CommandPaletteModal";
 import { IconClose } from "./components/Icons";
 import McuPickerModal from "./components/McuPickerModal";
 import StatusBar from "./components/StatusBar";
@@ -20,8 +25,8 @@ import { LogicCaptureBuffer } from "./devices/logicCapture";
 import { useDebuggerState } from "./hooks/useDebuggerState";
 import { useFirmwareActions } from "./hooks/useFirmwareActions";
 import { useSimRuntime } from "./hooks/useSimRuntime";
-import { useToast } from "./hooks/useToast";
-import { useWorkbenchLayout, type BottomTab } from "./hooks/useWorkbenchLayout";
+import { getToastStyle, useToast } from "./hooks/useToast";
+import { useWorkbenchLayout, type BottomTab, type RightTab } from "./hooks/useWorkbenchLayout";
 
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -35,6 +40,8 @@ export default function App() {
 
   const [mcuModalOpen, setMcuModalOpen] = useState(false);
   const [boardBuilderOpen, setBoardBuilderOpen] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [highlightedDeviceId, setHighlightedDeviceId] = useState<string | null>(null);
   const [BoardBuilderComp, setBoardBuilderComp] = useState<ComponentType<BoardBuilderModalProps> | null>(null);
   const [status, setStatus] = useState("初始化…");
   const [running, setRunning] = useState(false);
@@ -75,7 +82,7 @@ export default function App() {
   }, [boardBuilderOpen, BoardBuilderComp]);
 
   const desktopMode = isTauriEnv();
-  const { toast, toastStyle, pushToast, dismissToast } = useToast();
+  const { toasts, pushToast, dismissToast, pauseToast, resumeToast } = useToast();
 
   const layout = useWorkbenchLayout({
     stageRef,
@@ -110,6 +117,7 @@ export default function App() {
     setBoardRev,
     mcuModalOpen,
     boardBuilderOpen,
+    commandPaletteOpen,
     setMcuModalOpen,
     cdbLoaded: dbg.cdbLoaded,
     onBreakpointHitRef: dbg.onBreakpointHitRef,
@@ -153,6 +161,16 @@ export default function App() {
     handleReset,
   } = rt;
 
+  const importProjectTextRef = useRef<(text: string) => Promise<void>>(async () => {});
+  const handleImportBlocksProgram = useCallback(
+    (prog: BlockProgram) => {
+      setBlockProgram(prog);
+      layout.selectRightTab("blocks");
+      pushToast("success", `已导入积木程序 "${prog.name}"`);
+    },
+    [layout.selectRightTab, pushToast],
+  );
+
   const fw = useFirmwareActions({
     desktopMode,
     simRef,
@@ -185,6 +203,8 @@ export default function App() {
     setCompiling: dbg.setCompiling,
     setCompileLog: dbg.setCompileLog,
     onCompiledVarAddrs: setCompiledVarAddrs,
+    onImportProjectText: (text) => importProjectTextRef.current(text),
+    onImportBlocksProgram: handleImportBlocksProgram,
   });
 
   /** 编译输出标签：桌面端常驻，Web 端仅在有日志时出现 */
@@ -198,12 +218,103 @@ export default function App() {
     .toUpperCase()
     .padStart((mcuProfile?.arch ?? "mcs51") !== "mcs51" ? 8 : 4, "0");
 
+  const hasWifiTab = Boolean(mcuProfile?.supportsWifi || mcuProfile?.runtimeEngine === "qemu");
+
   useEffect(() => {
-    const hasWifiTab = Boolean(mcuProfile?.supportsWifi || mcuProfile?.runtimeEngine === "qemu");
     if (layout.rightTab === "wifi" && !hasWifiTab) {
       layout.selectRightTab("regs");
     }
-  }, [layout.rightTab, layout.selectRightTab, mcuProfile?.supportsWifi, mcuProfile?.runtimeEngine]);
+  }, [layout.rightTab, layout.selectRightTab, hasWifiTab]);
+
+  useEffect(() => {
+    if (layout.rightTab !== "pinout" && layout.rightTab !== "blocks") {
+      setHighlightedDeviceId(null);
+    }
+  }, [layout.rightTab]);
+
+  useEffect(() => {
+    setHighlightedDeviceId(null);
+  }, [activeBoardConfig]);
+
+  useEffect(() => {
+    const renderer = boardRef.current?.renderer;
+    if (!renderer) return;
+    if (!highlightedDeviceId || !activeBoardConfig) {
+      renderer.setHighlightRect(null);
+      return;
+    }
+    const dev = activeBoardConfig.devices.find((d) => d.id === highlightedDeviceId);
+    if (!dev) {
+      renderer.setHighlightRect(null);
+      return;
+    }
+    const size = getDeviceSize(dev);
+    const desc = getDeviceDescriptor(dev.type);
+    renderer.setHighlightRect({
+      x: dev.x,
+      y: dev.y,
+      w: size.w,
+      h: size.h,
+      label: `${desc.label} (${dev.id})`,
+      color: desc.color,
+    });
+  }, [highlightedDeviceId, activeBoardConfig, boardRev]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
+      const modalBlocking = mcuModalOpen || boardBuilderOpen;
+      if (mod && e.key.toLowerCase() === "k") {
+        if (modalBlocking) return;
+        e.preventDefault();
+        setCommandPaletteOpen((v) => !v);
+        return;
+      }
+      if (modalBlocking || commandPaletteOpen) return;
+      if (mod && e.key.toLowerCase() === "j") {
+        e.preventDefault();
+        layout.toggleBottomCollapsed();
+        return;
+      }
+      if (e.altKey && !mod && !e.shiftKey && e.key >= "1" && e.key <= "6") {
+        const tabs: RightTab[] = [
+          "regs",
+          "pinout",
+          "blocks",
+          "source",
+          "uart",
+          hasWifiTab ? "wifi" : "help",
+        ];
+        const target = tabs[Number(e.key) - 1];
+        if (target) {
+          e.preventDefault();
+          layout.selectRightTab(target);
+        }
+        return;
+      }
+      if (e.key === "?" && !mod && !e.altKey) {
+        const target = e.target;
+        const typing =
+          target instanceof HTMLInputElement ||
+          target instanceof HTMLTextAreaElement ||
+          target instanceof HTMLSelectElement ||
+          (target instanceof HTMLElement && target.isContentEditable);
+        if (!typing) {
+          e.preventDefault();
+          setCommandPaletteOpen(true);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    mcuModalOpen,
+    boardBuilderOpen,
+    commandPaletteOpen,
+    hasWifiTab,
+    layout.toggleBottomCollapsed,
+    layout.selectRightTab,
+  ]);
 
   const projectInputRef = useRef<HTMLInputElement>(null);
 
@@ -268,43 +379,320 @@ export default function App() {
     pushToast("success", "已导出 .pulseproj 工程文件");
   };
 
+  const importProjectText = useCallback(
+    async (text: string) => {
+      try {
+        const parsed = parseProjectBundle(text);
+        if (!parsed.ok) {
+          pushToast("error", parsed.error);
+          return;
+        }
+        const { bundle } = parsed;
+        if (bundle.mcuId && bundle.mcuId !== mcuProfile?.id) {
+          await handleSelectMcu(bundle.mcuId);
+        }
+        await applyBoardConfig(bundle.boardConfig, null);
+        if (bundle.sourceCode) {
+          dbg.setCFile(bundle.sourceFile);
+          dbg.setCSource(bundle.sourceCode);
+          dbg.setSourceFiles([{ name: bundle.sourceFile, text: bundle.sourceCode }]);
+        }
+        if (bundle.blockProgram) {
+          setBlockProgram(bundle.blockProgram);
+        }
+        if (bundle.programmingMode === "blocks") {
+          layout.selectRightTab("blocks");
+        }
+        dbg.clearBreakpoints();
+        for (const addr of bundle.breakpoints) {
+          dbg.toggleBreakpoint(addr);
+        }
+        pushToast("success", `已导入工程 "${bundle.name}" (${bundle.mcuId})`);
+      } catch (err) {
+        pushToast("error", `导入工程失败: ${String(err)}`);
+      }
+    },
+    [
+      mcuProfile?.id,
+      handleSelectMcu,
+      applyBoardConfig,
+      dbg.setCFile,
+      dbg.setCSource,
+      dbg.setSourceFiles,
+      dbg.clearBreakpoints,
+      dbg.toggleBreakpoint,
+      layout.selectRightTab,
+      pushToast,
+    ],
+  );
+  importProjectTextRef.current = importProjectText;
+
   const handleImportProjectFile = async (e: Event) => {
     const input = e.target as HTMLInputElement;
     const file = input.files?.[0];
     input.value = "";
     if (!file) return;
     try {
-      const text = await file.text();
-      const parsed = parseProjectBundle(text);
-      if (!parsed.ok) {
-        pushToast("error", parsed.error);
-        return;
-      }
-      const { bundle } = parsed;
-      if (bundle.mcuId && bundle.mcuId !== mcuProfile?.id) {
-        await handleSelectMcu(bundle.mcuId);
-      }
-      await applyBoardConfig(bundle.boardConfig, null);
-      if (bundle.sourceCode) {
-        dbg.setCFile(bundle.sourceFile);
-        dbg.setCSource(bundle.sourceCode);
-        dbg.setSourceFiles([{ name: bundle.sourceFile, text: bundle.sourceCode }]);
-      }
-      if (bundle.blockProgram) {
-        setBlockProgram(bundle.blockProgram);
-      }
-      if (bundle.programmingMode === "blocks") {
-        layout.selectRightTab("blocks");
-      }
-      dbg.clearBreakpoints();
-      for (const addr of bundle.breakpoints) {
-        dbg.toggleBreakpoint(addr);
-      }
-      pushToast("success", `已导入工程 "${bundle.name}" (${bundle.mcuId})`);
+      await importProjectText(await file.text());
     } catch (err) {
       pushToast("error", `导入工程失败: ${String(err)}`);
     }
   };
+
+  const paletteCommands = useMemo<PaletteCommand[]>(() => {
+    const ready = backend !== null;
+    const cmds: PaletteCommand[] = [
+      {
+        id: "sim-toggle",
+        group: "仿真控制",
+        label: running ? "暂停仿真" : "运行仿真",
+        shortcut: "F5",
+        keywords: "play pause run stop",
+        disabled: !ready,
+        run: running ? handlePause : handlePlay,
+      },
+      {
+        id: "sim-step",
+        group: "仿真控制",
+        label: dbg.cdbLoaded ? "源码步过" : "单条指令步进",
+        shortcut: "F10",
+        keywords: "step next",
+        disabled: !ready || running,
+        run: () => handleStep(dbg.cdbLoaded),
+      },
+      {
+        id: "sim-reset",
+        group: "仿真控制",
+        label: "复位 MCU 与外设",
+        shortcut: "Shift+F5",
+        keywords: "reset reboot",
+        disabled: !ready,
+        run: handleReset,
+      },
+      {
+        id: "view-2d",
+        group: "视图与布局",
+        label: "切换到 2D 平面开发板",
+        keywords: "canvas 2d board",
+        run: () => layout.changeViewMode("2d"),
+      },
+      {
+        id: "view-3d",
+        group: "视图与布局",
+        label: "切换到 3D 交互开发板",
+        keywords: "three webgl 3d board",
+        run: () => layout.changeViewMode("3d"),
+      },
+      {
+        id: "zoom-in",
+        group: "视图与布局",
+        label: "放大 2D 板卡",
+        shortcut: "Ctrl+滚轮",
+        keywords: "zoom in",
+        disabled: layout.viewMode !== "2d",
+        run: layout.zoomIn,
+      },
+      {
+        id: "zoom-out",
+        group: "视图与布局",
+        label: "缩小 2D 板卡",
+        keywords: "zoom out",
+        disabled: layout.viewMode !== "2d",
+        run: layout.zoomOut,
+      },
+      {
+        id: "zoom-fit",
+        group: "视图与布局",
+        label: "板卡缩放适应舞台",
+        keywords: "fit zoom",
+        disabled: layout.viewMode !== "2d",
+        run: () => layout.changeZoomMode("fit"),
+      },
+      {
+        id: "drawer-toggle",
+        group: "视图与布局",
+        label: layout.bottomCollapsed ? "展开底部抽屉" : "收起底部抽屉",
+        shortcut: "Ctrl+J",
+        keywords: "drawer bottom collapse",
+        run: layout.toggleBottomCollapsed,
+      },
+      {
+        id: "layout-reset",
+        group: "视图与布局",
+        label: "重置工作台布局",
+        keywords: "reset layout default",
+        run: layout.resetLayout,
+      },
+      {
+        id: "tab-regs",
+        group: "右侧面板",
+        label: "切换到寄存器与内存",
+        shortcut: "Alt+1",
+        keywords: "register sfr memory",
+        run: () => layout.selectRightTab("regs"),
+      },
+      {
+        id: "tab-pinout",
+        group: "右侧面板",
+        label: "切换到芯片引脚",
+        shortcut: "Alt+2",
+        keywords: "pinout dip gpio",
+        run: () => layout.selectRightTab("pinout"),
+      },
+      {
+        id: "tab-blocks",
+        group: "右侧面板",
+        label: "切换到图形化积木",
+        shortcut: "Alt+3",
+        keywords: "blocks visual scratch",
+        run: () => layout.selectRightTab("blocks"),
+      },
+      {
+        id: "tab-source",
+        group: "右侧面板",
+        label: "切换到 C 源码调试",
+        shortcut: "Alt+4",
+        keywords: "source code c debug",
+        run: () => layout.selectRightTab("source"),
+      },
+      {
+        id: "tab-uart",
+        group: "右侧面板",
+        label: "切换到串口终端",
+        shortcut: "Alt+5",
+        keywords: "uart serial terminal",
+        run: () => layout.selectRightTab("uart"),
+      },
+      ...(hasWifiTab
+        ? [
+            {
+              id: "tab-wifi",
+              group: "右侧面板",
+              label: "切换到网络 (Wi-Fi)",
+              shortcut: "Alt+6",
+              keywords: "wifi network qemu",
+              run: () => layout.selectRightTab("wifi"),
+            },
+          ]
+        : []),
+      {
+        id: "tab-help",
+        group: "右侧面板",
+        label: "查看使用说明",
+        shortcut: hasWifiTab ? undefined : "Alt+6",
+        keywords: "help docs shortcut",
+        run: () => layout.selectRightTab("help"),
+      },
+      {
+        id: "bot-disasm",
+        group: "底部抽屉",
+        label: "打开反汇编面板",
+        keywords: "disasm assembly pc",
+        run: () => layout.openBottomTab("disasm"),
+      },
+      {
+        id: "bot-logic",
+        group: "底部抽屉",
+        label: "打开逻辑分析仪",
+        keywords: "logic analyzer waveform",
+        run: () => layout.openBottomTab("logic"),
+      },
+      ...(showBuildTab
+        ? [
+            {
+              id: "bot-build",
+              group: "底部抽屉",
+              label: "打开编译输出",
+              keywords: "build compile log",
+              run: () => layout.openBottomTab("build"),
+            },
+          ]
+        : []),
+      {
+        id: "hw-mcu",
+        group: "硬件与工程",
+        label: "打开 MCU 型号选择",
+        keywords: "mcu chip model",
+        disabled: !ready,
+        run: () => setMcuModalOpen(true),
+      },
+      {
+        id: "hw-builder",
+        group: "硬件与工程",
+        label: "打开板卡编辑器",
+        keywords: "board builder edit",
+        disabled: !ready,
+        run: () => setBoardBuilderOpen(true),
+      },
+      {
+        id: "proj-export",
+        group: "硬件与工程",
+        label: "导出工程 (.pulseproj)",
+        keywords: "export save project",
+        disabled: !ready || !activeBoardConfig || !mcuProfile,
+        run: handleExportProject,
+      },
+      {
+        id: "proj-import",
+        group: "硬件与工程",
+        label: "导入工程 (.pulseproj)",
+        keywords: "import open project",
+        disabled: !ready,
+        run: () => projectInputRef.current?.click(),
+      },
+      {
+        id: "fw-open",
+        group: "硬件与工程",
+        label: "加载本地固件",
+        keywords: "open firmware hex ihx elf bin",
+        disabled: !ready,
+        run: () => void fw.handleOpenFirmwareClick(),
+      },
+    ];
+
+    for (const [id, preset] of Object.entries(BOARD_PRESETS)) {
+      const qemuOnly = id === "esp32-devkitc" || id === "esp32-s3-iot";
+      cmds.push({
+        id: `board-${id}`,
+        group: "板卡预设",
+        label: preset.name,
+        subtitle: qemuOnly && !desktopMode ? "仅桌面端 QEMU" : preset.mcu.model,
+        keywords: `board preset ${id} ${preset.mcu.model}`,
+        disabled: !ready || (qemuOnly && !desktopMode),
+        run: () => void loadBoard(id),
+      });
+    }
+
+    for (const ex of EXAMPLE_FIRMWARE) {
+      cmds.push({
+        id: `ex-${ex.id}`,
+        group: `示例 · ${ex.category}`,
+        label: ex.name,
+        subtitle: ex.description,
+        keywords: `example ${ex.id} ${ex.category} ${ex.sourceFile}`,
+        disabled: !ready,
+        run: () => void fw.loadExample(ex.id),
+      });
+    }
+
+    return cmds;
+  }, [
+    backend,
+    running,
+    dbg.cdbLoaded,
+    layout,
+    hasWifiTab,
+    showBuildTab,
+    activeBoardConfig,
+    mcuProfile,
+    desktopMode,
+    handlePlay,
+    handlePause,
+    handleStep,
+    handleReset,
+    loadBoard,
+    fw,
+  ]);
 
   return (
     <div className="app-shell">
@@ -330,6 +718,8 @@ export default function App() {
         onOpenMcuPicker={() => setMcuModalOpen(true)}
         onExportProject={handleExportProject}
         onImportProject={() => projectInputRef.current?.click()}
+        onResetLayout={layout.resetLayout}
+        onOpenCommandPalette={() => setCommandPaletteOpen(true)}
         onClockHzChange={handleClockHzChange}
         onPlay={handlePlay}
         onPause={handlePause}
@@ -350,13 +740,14 @@ export default function App() {
         ref={fw.fileInputRef}
         type="file"
         multiple
-        accept=".json,.hex,.ihx,.elf,.bin,.cdb,.c"
+        accept=".pulseproj,.json,.hex,.ihx,.elf,.bin,.cdb,.c"
         style={{ display: "none" }}
         onChange={fw.handleFileInput}
       />
 
       <main
         className="workspace-main"
+        onDragEnter={fw.handleDragEnter}
         onDragOver={fw.handleDragOver}
         onDragLeave={fw.handleDragLeave}
         onDrop={fw.handleDrop}
@@ -379,7 +770,7 @@ export default function App() {
               pointerEvents: "none",
             }}
           >
-            松手以导入 board.json / .hex / .ihx / .elf / .bin / .cdb / .c
+            松手以导入 .pulseproj / .pulseblocks.json / board.json / .hex / .ihx / .elf / .bin / .cdb / .c
           </div>
         )}
 
@@ -390,6 +781,12 @@ export default function App() {
               className="board-stage"
               ref={stageRef}
               style={{ display: layout.viewMode === "2d" ? undefined : "none" }}
+              onWheel={(e) => {
+                if ((e.ctrlKey || e.metaKey) && layout.viewMode === "2d") {
+                  e.preventDefault();
+                  layout.zoomByWheel(e.deltaY);
+                }
+              }}
             >
               <div className="board-canvas-frame">
                 <canvas ref={canvasRef} className="board-canvas" />
@@ -428,7 +825,31 @@ export default function App() {
                 <span className="zoom-divider" />
                 {layout.viewMode === "2d" ? (
                   <>
-                    <span className="zoom-value">{Math.round(layout.boardScale * 100)}%</span>
+                    <button
+                      type="button"
+                      className="zoom-btn"
+                      onClick={layout.zoomOut}
+                      title="缩小 2D 板卡 (Ctrl+滚轮)"
+                    >
+                      −
+                    </button>
+                    <span
+                      className="zoom-value"
+                      style={{ cursor: "pointer" }}
+                      title="双击复位为适应舞台"
+                      onDblClick={() => layout.changeZoomMode("fit")}
+                    >
+                      {Math.round(layout.boardScale * 100)}%
+                    </span>
+                    <button
+                      type="button"
+                      className="zoom-btn"
+                      onClick={layout.zoomIn}
+                      title="放大 2D 板卡 (Ctrl+滚轮)"
+                    >
+                      +
+                    </button>
+                    <span className="zoom-divider" />
                     <button
                       type="button"
                       className={`zoom-btn${layout.zoomMode === "fit" ? " active" : ""}`}
@@ -478,7 +899,8 @@ export default function App() {
             <div
               className={`split-handle-h${layout.draggingSplit === "h" ? " dragging" : ""}`}
               onPointerDown={() => layout.setDraggingSplit("h")}
-              title="上下拖拽调整底部面板高度"
+              onDblClick={layout.resetBottomRatio}
+              title="上下拖拽调整底部面板高度，双击复位默认"
             />
           )}
 
@@ -519,7 +941,8 @@ export default function App() {
         <div
           className={`split-handle-v${layout.draggingSplit === "v" ? " dragging" : ""}`}
           onPointerDown={() => layout.setDraggingSplit("v")}
-          title="左右拖拽调整检查面板宽度"
+          onDblClick={layout.resetRightRatio}
+          title="左右拖拽调整检查面板宽度，双击复位默认"
         />
 
         {/* 右侧检查工作区 */}
@@ -556,6 +979,7 @@ export default function App() {
           onBlockProgramChange={setBlockProgram}
           onRunBlocksProgram={handleRunBlocksProgram}
           onOpenBlocksAsCSource={handleOpenBlocksAsCSource}
+          onHighlightDevice={setHighlightedDeviceId}
           onSelectRightTab={layout.selectRightTab}
           onManualSnapshotRefresh={handleManualSnapshotRefresh}
           onOpenMcuPicker={() => setMcuModalOpen(true)}
@@ -583,6 +1007,18 @@ export default function App() {
         gdbStatus={gdbStatus}
         onToggleGdbServer={desktopMode ? () => void handleToggleGdbServer() : undefined}
         onOpenMcuPicker={() => setMcuModalOpen(true)}
+        onToggleRunPause={running ? handlePause : handlePlay}
+        onJumpToPc={() => {
+          dbg.setJumpAddrBoth(null);
+          layout.openBottomTab("disasm");
+        }}
+        onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+      />
+
+      <CommandPaletteModal
+        open={commandPaletteOpen}
+        commands={paletteCommands}
+        onClose={() => setCommandPaletteOpen(false)}
       />
 
       <McuPickerModal
@@ -608,32 +1044,42 @@ export default function App() {
         />
       )}
 
-      {toast && toastStyle && (
-        <div
-          className="toast-overlay"
-          style={{
-            background: toastStyle.bg,
-            border: `1px solid ${toastStyle.border}`,
-            color: toastStyle.color,
-          }}
-        >
-          <span style={{ flex: 1 }}>{toast.text}</span>
-          <button
-            type="button"
-            onClick={dismissToast}
-            style={{
-              background: "transparent",
-              border: "none",
-              color: "inherit",
-              cursor: "pointer",
-              padding: 2,
-              display: "flex",
-              alignItems: "center",
-            }}
-            aria-label="关闭通知"
-          >
-            <IconClose size={12} />
-          </button>
+      {toasts.length > 0 && (
+        <div className="toast-stack" aria-live="polite">
+          {toasts.map((t) => {
+            const style = getToastStyle(t.kind);
+            return (
+              <div
+                key={t.id}
+                className="toast-item"
+                style={{
+                  background: style.bg,
+                  border: `1px solid ${style.border}`,
+                  color: style.color,
+                }}
+                onMouseEnter={() => pauseToast(t.id)}
+                onMouseLeave={() => resumeToast(t.id)}
+              >
+                <span style={{ flex: 1 }}>{t.text}</span>
+                <button
+                  type="button"
+                  onClick={() => dismissToast(t.id)}
+                  style={{
+                    background: "transparent",
+                    border: "none",
+                    color: "inherit",
+                    cursor: "pointer",
+                    padding: 2,
+                    display: "flex",
+                    alignItems: "center",
+                  }}
+                  aria-label="关闭通知"
+                >
+                  <IconClose size={12} />
+                </button>
+              </div>
+            );
+          })}
         </div>
       )}
     </div>

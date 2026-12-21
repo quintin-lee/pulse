@@ -1,4 +1,4 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import type { McuProfileInfo } from "../backend/index";
 import { BOARD_PRESETS } from "../board/presets";
 import { EXAMPLE_FIRMWARE } from "../examples/firmware";
@@ -110,6 +110,8 @@ interface Props {
   onOpenMcuPicker: () => void;
   onExportProject?: () => void;
   onImportProject?: () => void;
+  onResetLayout?: () => void;
+  onOpenCommandPalette?: () => void;
   onClockHzChange: (hz: number) => void;
   onPlay: () => void;
   onPause: () => void;
@@ -137,6 +139,8 @@ export default function TopToolbar({
   onOpenMcuPicker,
   onExportProject,
   onImportProject,
+  onResetLayout,
+  onOpenCommandPalette,
   onClockHzChange,
   onPlay,
   onPause,
@@ -144,6 +148,30 @@ export default function TopToolbar({
   onReset,
   onSpeedChange,
 }: Props) {
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!moreOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (moreRef.current && !moreRef.current.contains(e.target as Node)) {
+        setMoreOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMoreOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [moreOpen]);
+
+  const hasMoreMenu = Boolean(
+    onExportProject || onImportProject || onResetLayout || onOpenCommandPalette,
+  );
   const clockOptions = (() => {
     const basePresets =
       mcuProfile?.arch === "arm-cm"
@@ -182,6 +210,8 @@ export default function TopToolbar({
           value={exampleId}
           onChange={onSelectExample}
           disabled={!backendReady}
+          searchable
+          searchPlaceholder="搜索示例名称 / 架构 / 外设…"
           width={tight ? 140 : compact ? 176 : 204}
           title="选择示例模板（自动匹配推荐板卡、芯片与示例固件）"
           options={[
@@ -257,29 +287,87 @@ export default function TopToolbar({
           <IconSliders size={13} />
           <span className="btn-label">编辑板卡</span>
         </button>
-        {onExportProject && (
-          <button
-            type="button"
-            className="btn btn-ghost"
-            onClick={onExportProject}
-            disabled={!backendReady}
-            title="将当前 MCU、自定义板卡、源码与断点打包导出为 .pulseproj 工程文件"
-          >
-            <IconDownload size={13} />
-            <span className="btn-label">导出工程</span>
-          </button>
-        )}
-        {onImportProject && (
-          <button
-            type="button"
-            className="btn btn-ghost"
-            onClick={onImportProject}
-            disabled={!backendReady}
-            title="从 .pulseproj 工程文件恢复 MCU、板卡、源码与断点"
-          >
-            <IconUpload size={13} />
-            <span className="btn-label">导入工程</span>
-          </button>
+        {hasMoreMenu && (
+          <div ref={moreRef} className="toolbar-menu-wrap">
+            <button
+              type="button"
+              className="btn btn-ghost"
+              aria-haspopup="menu"
+              aria-expanded={moreOpen}
+              onClick={() => setMoreOpen((v) => !v)}
+              title="工程导入导出、重置布局与命令面板"
+            >
+              <span className="btn-label">更多</span>
+              <IconChevronDown size={12} />
+            </button>
+            {moreOpen && (
+              <div className="toolbar-menu-popover" role="menu">
+                {onExportProject && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="toolbar-menu-item"
+                    disabled={!backendReady}
+                    onClick={() => {
+                      setMoreOpen(false);
+                      onExportProject();
+                    }}
+                  >
+                    <IconDownload size={13} />
+                    <span>导出工程 (.pulseproj)</span>
+                  </button>
+                )}
+                {onImportProject && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="toolbar-menu-item"
+                    disabled={!backendReady}
+                    onClick={() => {
+                      setMoreOpen(false);
+                      onImportProject();
+                    }}
+                  >
+                    <IconUpload size={13} />
+                    <span>导入工程 (.pulseproj)</span>
+                  </button>
+                )}
+                {(onExportProject || onImportProject) && (onResetLayout || onOpenCommandPalette) && (
+                  <div className="toolbar-menu-sep" />
+                )}
+                {onResetLayout && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="toolbar-menu-item"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      onResetLayout();
+                    }}
+                  >
+                    <IconReset size={13} />
+                    <span>重置工作台布局</span>
+                  </button>
+                )}
+                {onOpenCommandPalette && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="toolbar-menu-item"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      onOpenCommandPalette();
+                    }}
+                  >
+                    <span className="cmd-palette-kbd" style={{ marginRight: 2 }}>
+                      Ctrl+K
+                    </span>
+                    <span>命令面板 &amp; 快捷键</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
         )}
         <button
           type="button"
@@ -325,23 +413,13 @@ export default function TopToolbar({
       <div className="toolbar-group">
         <button
           type="button"
-          className="btn btn-success"
-          onClick={onPlay}
-          disabled={!backendReady || running}
-          title="运行 (F5)"
+          className={`btn ${running ? "btn-danger" : "btn-success"}`}
+          onClick={running ? onPause : onPlay}
+          disabled={!backendReady}
+          title={running ? "暂停仿真 (F5)" : "开始运行 (F5)"}
         >
-          <IconPlay size={12} />
-          <span className="btn-label">运行</span>
-        </button>
-        <button
-          type="button"
-          className="btn btn-danger"
-          onClick={onPause}
-          disabled={!backendReady || !running}
-          title="暂停 (F5)"
-        >
-          <IconPause size={12} />
-          <span className="btn-label">暂停</span>
+          {running ? <IconPause size={12} /> : <IconPlay size={12} />}
+          <span className="btn-label">{running ? "暂停" : "运行"}</span>
         </button>
         <button
           type="button"
