@@ -1488,3 +1488,85 @@ fn rtc_alarm_b_wakeup_timer_ssr_and_leap_year_rollover() {
     f4.total_cycles = 1;
     assert_eq!(f4.bus_read32(RTC + 0x04), 0x0025_C301);
 }
+
+#[test]
+fn usart_idle_errors_9bit_and_cts_flow_control() {
+    let mut f4 = stm32f4();
+    const U1: u32 = 0x4001_1000;
+
+    // 1. IDLE interrupt & SR->DR clear sequence
+    f4.bus_write32(U1 + 0x0C, 1 << 4); // CR1.IDLEIE
+    f4.periph.usart[0].trigger_idle(&mut f4.periph.nvic);
+    assert_ne!(f4.bus_read32(U1) & (1 << 4), 0); // SR read arms clear
+    assert!(f4.periph.nvic.is_pending(37));
+    let _ = f4.bus_read32(U1 + 0x04); // DR read clears IDLE
+    assert_eq!(f4.bus_read32(U1) & (1 << 4), 0);
+
+    // 2. FE | PE errors + EIE/PEIE + SR->DR clear
+    f4.periph.nvic.clear_pend(37);
+    f4.bus_write32(U1 + 0x0C, 1 << 8); // PEIE
+    f4.bus_write32(U1 + 0x14, 1); // EIE
+    f4.periph.usart[0].inject_rx_error(0x03, &mut f4.periph.nvic); // PE | FE
+    assert_eq!(f4.bus_read32(U1) & 0x03, 0x03);
+    assert!(f4.periph.nvic.is_pending(37));
+    let _ = f4.bus_read32(U1 + 0x04);
+    assert_eq!(f4.bus_read32(U1) & 0x03, 0);
+
+    // ORE on FIFO overflow (65th byte)
+    f4.periph.nvic.clear_pend(37);
+    for i in 0..64u8 {
+        assert!(f4.periph.usart[0].inject_rx(i, &mut f4.periph.nvic));
+    }
+    assert!(!f4.periph.usart[0].inject_rx(99, &mut f4.periph.nvic));
+    assert_ne!(f4.bus_read32(U1) & (1 << 3), 0); // ORE
+    assert!(f4.periph.nvic.is_pending(37));
+    // Drain FIFO
+    for _ in 0..64 {
+        let _ = f4.bus_read32(U1 + 0x04);
+    }
+
+    // 3. 9-bit frames (CR1.M bit 12)
+    f4.events.clear();
+    f4.bus_write32(U1 + 0x0C, 1 << 12);
+    assert!(f4.periph.usart[0].inject_rx9(0x1AB, &mut f4.periph.nvic));
+    assert_eq!(f4.bus_read32(U1 + 0x04), 0x1AB);
+    f4.bus_write32(U1 + 0x04, 0x155);
+    assert!(f4
+        .events
+        .as_slice()
+        .iter()
+        .any(|e| e.kind == EventKind::UartTx && e.value == 0x155));
+
+    // 4. CTSE | CTSIE flow control
+    f4.events.clear();
+    f4.periph.nvic.clear_pend(37);
+    f4.bus_write32(U1 + 0x14, (1 << 9) | (1 << 10)); // CTSE | CTSIE
+    f4.periph.usart[0].set_cts(true, &mut f4.periph.nvic, &mut f4.events, 0);
+    assert_ne!(f4.bus_read32(U1) & (1 << 9), 0); // CTS flag
+    assert!(f4.periph.nvic.is_pending(37));
+    f4.bus_write32(U1 + 0x04, b'X' as u32);
+    f4.bus_write32(U1 + 0x04, b'Y' as u32);
+    assert!(f4
+        .events
+        .as_slice()
+        .iter()
+        .all(|e| e.kind != EventKind::UartTx));
+    assert_eq!(f4.periph.usart[0].pending_tx.len(), 2);
+    f4.periph.usart[0].set_cts(false, &mut f4.periph.nvic, &mut f4.events, 1);
+    let tx: Vec<u32> = f4
+        .events
+        .as_slice()
+        .iter()
+        .filter(|e| e.kind == EventKind::UartTx)
+        .map(|e| e.value)
+        .collect();
+    assert_eq!(tx, vec![b'X' as u32, b'Y' as u32]);
+
+    // 5. Baud rate calculation (OVER8=0 and OVER8=1)
+    f4.bus_write32(U1 + 0x0C, 0); // OVER8=0
+    f4.bus_write32(U1 + 0x08, 0x02D9); // 729 -> 84MHz / 729 = 115226
+    assert_eq!(f4.periph.usart[0].baud_rate(84_000_000), 115_226);
+    f4.bus_write32(U1 + 0x0C, 1 << 15); // OVER8=1
+    f4.bus_write32(U1 + 0x08, 0x05B2); // div = (0x5B0 >> 1) | 2 = 730 -> 168M/730 = 230136
+    assert_eq!(f4.periph.usart[0].baud_rate(84_000_000), 230_136);
+}
