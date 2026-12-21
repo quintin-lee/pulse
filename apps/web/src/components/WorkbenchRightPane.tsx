@@ -2,6 +2,7 @@ import type { ComponentType } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import type { CpuSnapshot, McuProfileInfo, SimulatorBackend } from "../backend/index";
 import type { BoardBlockContext } from "../blocks/boardContext";
+import type { BlockDraftStore } from "../blocks/draftStore";
 import type { BlockProgram, GeneratedCResult } from "../blocks/types";
 import type { BoardConfig } from "../board/schema";
 import type { SdccDiagnostic } from "./cSyntax";
@@ -65,6 +66,12 @@ interface Props {
   onSlowTraceMsChange?: (ms: number) => void;
   onOpenBlocksAsCSource: (generated: GeneratedCResult) => void;
   onHighlightDevice?: (deviceId: string | null) => void;
+  draftStore?: BlockDraftStore;
+  onSelectDraft?: (id: string) => void;
+  onCreateDraft?: (name: string) => void;
+  onDuplicateDraft?: (id: string) => void;
+  onRenameDraft?: (id: string, name: string) => void;
+  onDeleteDraft?: (id: string) => void;
   onSelectRightTab: (tab: RightTab) => void;
   onManualSnapshotRefresh: (snap: CpuSnapshot) => void;
   onOpenMcuPicker: () => void;
@@ -118,6 +125,12 @@ export default function WorkbenchRightPane({
   onSlowTraceMsChange,
   onOpenBlocksAsCSource,
   onHighlightDevice,
+  draftStore,
+  onSelectDraft,
+  onCreateDraft,
+  onDuplicateDraft,
+  onRenameDraft,
+  onDeleteDraft,
   onSelectRightTab,
   onManualSnapshotRefresh,
   onOpenMcuPicker,
@@ -273,6 +286,12 @@ export default function WorkbenchRightPane({
               onSlowTraceMsChange={onSlowTraceMsChange}
               onOpenAsCSource={onOpenBlocksAsCSource}
               onHighlightDevice={onHighlightDevice}
+              draftStore={draftStore}
+              onSelectDraft={onSelectDraft}
+              onCreateDraft={onCreateDraft}
+              onDuplicateDraft={onDuplicateDraft}
+              onRenameDraft={onRenameDraft}
+              onDeleteDraft={onDeleteDraft}
             />
           ) : (
             <div style={{ padding: 16, fontSize: 12, color: "var(--text-muted)" }}>

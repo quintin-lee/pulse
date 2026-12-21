@@ -9,6 +9,8 @@ export const STORAGE_KEYS = {
   viewMode: "pulse.layout.viewMode",
   speed: "pulse.sim.speed",
   blockProgram: "pulse.blocks.program",
+  blockDrafts: "pulse.blocks.drafts",
+  activeBlockDraftId: "pulse.blocks.activeDraftId",
   uiMode: "pulse.ui.mode",
   theme: "pulse.ui.theme",
   largeFont: "pulse.ui.largeFont",

@@ -7,6 +7,7 @@ import {
   programHasNonAsciiText,
 } from "../../blocks/friendlyMessages";
 import { BLOCK_TEMPLATES } from "../../blocks/templates";
+import type { BlockDraftStore } from "../../blocks/draftStore";
 import { SLOW_TRACE_SPEEDS, diffWatchVars } from "../../blocks/traceUtils";
 import {
   addFunctionDef,
@@ -79,6 +80,12 @@ export interface BlocksWorkspacePanelProps {
   onSlowTraceMsChange?: (ms: number) => void;
   onOpenAsCSource: (generated: GeneratedCResult) => void;
   onHighlightDevice?: (deviceId: string | null) => void;
+  draftStore?: BlockDraftStore;
+  onSelectDraft?: (id: string) => void;
+  onCreateDraft?: (name: string) => void;
+  onDuplicateDraft?: (id: string) => void;
+  onRenameDraft?: (id: string, name: string) => void;
+  onDeleteDraft?: (id: string) => void;
 }
 
 const MAX_HISTORY = 50;
@@ -109,6 +116,12 @@ export default function BlocksWorkspacePanel({
   onSlowTraceMsChange,
   onOpenAsCSource,
   onHighlightDevice,
+  draftStore,
+  onSelectDraft,
+  onCreateDraft,
+  onDuplicateDraft,
+  onRenameDraft,
+  onDeleteDraft,
 }: BlocksWorkspacePanelProps) {
   const [activeCategory, setActiveCategory] = useState<BlockCategory>("control");
   const [searchQuery, setSearchQuery] = useState("");
@@ -120,6 +133,20 @@ export default function BlocksWorkspacePanel({
   const [showPreview, setShowPreview] = useState(false);
   const [tplId, setTplId] = useState("");
   const [importError, setImportError] = useState<string | null>(null);
+  const [draftsOpen, setDraftsOpen] = useState(false);
+  const [newDraftName, setNewDraftName] = useState("");
+  const [touchDrag, setTouchDrag] = useState<{
+    payload: DragPayload;
+    label: string;
+    startX: number;
+    startY: number;
+    x: number;
+    y: number;
+    active: boolean;
+  } | null>(null);
+  const hoverDropRef = useRef<Element | null>(null);
+  const touchDragMovedRef = useRef(false);
+  const draftsWrapRef = useRef<HTMLDivElement>(null);
   const [collapseSignal, setCollapseSignal] = useState<CollapseSignal>({
     version: 0,
     collapsed: false,
@@ -424,6 +451,91 @@ export default function BlocksWorkspacePanel({
     [program, commit],
   );
 
+  useEffect(() => {
+    if (!draftsOpen) return;
+    const onDown = (e: PointerEvent) => {
+      if (draftsWrapRef.current && !draftsWrapRef.current.contains(e.target as Node)) {
+        setDraftsOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", onDown);
+    return () => document.removeEventListener("pointerdown", onDown);
+  }, [draftsOpen]);
+
+  const handleStartTouchDrag = useCallback(
+    (payload: DragPayload, label: string, clientX: number, clientY: number) => {
+      touchDragMovedRef.current = false;
+      setTouchDrag({
+        payload,
+        label,
+        startX: clientX,
+        startY: clientY,
+        x: clientX,
+        y: clientY,
+        active: false,
+      });
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!touchDrag) return;
+    const clearHover = () => {
+      hoverDropRef.current?.classList.remove("over");
+      hoverDropRef.current = null;
+    };
+    const onMove = (e: PointerEvent) => {
+      const dx = e.clientX - touchDrag.startX;
+      const dy = e.clientY - touchDrag.startY;
+      const active = touchDrag.active || Math.hypot(dx, dy) >= 6;
+      if (active) {
+        touchDragMovedRef.current = true;
+        const el = document.elementFromPoint(e.clientX, e.clientY);
+        const zone = el?.closest(".block-dropzone") ?? null;
+        if (zone !== hoverDropRef.current) {
+          clearHover();
+          if (zone) {
+            zone.classList.add("over");
+            hoverDropRef.current = zone;
+          }
+        }
+      }
+      setTouchDrag((prev) =>
+        prev ? { ...prev, x: e.clientX, y: e.clientY, active } : null,
+      );
+    };
+    const onUp = (e: PointerEvent) => {
+      clearHover();
+      if (touchDrag.active || Math.hypot(e.clientX - touchDrag.startX, e.clientY - touchDrag.startY) >= 6) {
+        const el = document.elementFromPoint(e.clientX, e.clientY);
+        const zone = el?.closest(".block-dropzone") as HTMLElement | null;
+        const slotRaw = zone?.dataset.dropSlot;
+        const idxRaw = zone?.dataset.dropIndex;
+        if (slotRaw && idxRaw !== undefined) {
+          try {
+            const slot = JSON.parse(slotRaw) as BlockSlotPath;
+            const idx = Number(idxRaw);
+            if (Number.isFinite(idx)) {
+              handleDropPayload(touchDrag.payload, slot, idx);
+            }
+          } catch {
+            // ignore invalid drop target metadata
+          }
+        }
+      }
+      setTouchDrag(null);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+    return () => {
+      clearHover();
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+    };
+  }, [touchDrag, handleDropPayload]);
+
   const handleLoadTemplate = (id: string) => {
     setTplId(id);
     const tpl = BLOCK_TEMPLATES.find((t) => t.id === id);
@@ -628,6 +740,104 @@ export default function BlocksWorkspacePanel({
             ))
           )}
         </select>
+
+        {draftStore && onSelectDraft && onCreateDraft && (
+          <div ref={draftsWrapRef} className="blocks-drafts-wrap">
+            <button
+              type="button"
+              className={`blocks-mini-btn${draftsOpen ? " active" : ""}`}
+              onClick={() => setDraftsOpen((v) => !v)}
+              title="管理本地多个积木作品草稿"
+            >
+              作品 ({draftStore.drafts.length})
+            </button>
+            {draftsOpen && (
+              <div className="blocks-drafts-popover">
+                <div className="blocks-drafts-new-row">
+                  <input
+                    type="text"
+                    className="blocks-search-input"
+                    placeholder="新作品名称…"
+                    value={newDraftName}
+                    onInput={(e) => setNewDraftName((e.currentTarget as HTMLInputElement).value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        onCreateDraft(newDraftName);
+                        setNewDraftName("");
+                        setDraftsOpen(false);
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="blocks-mini-btn active"
+                    onClick={() => {
+                      onCreateDraft(newDraftName);
+                      setNewDraftName("");
+                      setDraftsOpen(false);
+                    }}
+                  >
+                    新建
+                  </button>
+                </div>
+                <div className="blocks-drafts-list">
+                  {draftStore.drafts.map((d) => {
+                    const isCur = d.id === draftStore.activeId;
+                    const count = d.program.setup.length + d.program.loop.length;
+                    return (
+                      <div key={d.id} className={`blocks-draft-item${isCur ? " active" : ""}`}>
+                        <button
+                          type="button"
+                          className="blocks-draft-select"
+                          onClick={() => {
+                            onSelectDraft(d.id);
+                            setDraftsOpen(false);
+                          }}
+                        >
+                          <span className="name">{d.name}</span>
+                          <span className="meta">{count} 块</span>
+                        </button>
+                        {onRenameDraft && (
+                          <button
+                            type="button"
+                            className="block-act-btn"
+                            title="重命名作品"
+                            onClick={() => {
+                              const next = window.prompt("重命名作品：", d.name);
+                              if (next && next.trim()) onRenameDraft(d.id, next.trim());
+                            }}
+                          >
+                            ✎
+                          </button>
+                        )}
+                        {onDuplicateDraft && (
+                          <button
+                            type="button"
+                            className="block-act-btn"
+                            title="复制作品"
+                            onClick={() => onDuplicateDraft(d.id)}
+                          >
+                            ⎘
+                          </button>
+                        )}
+                        {onDeleteDraft && (
+                          <button
+                            type="button"
+                            className="block-act-btn danger"
+                            title="删除作品"
+                            onClick={() => onDeleteDraft(d.id)}
+                          >
+                            ×
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="blocks-toolbar-spacer" />
 
@@ -843,7 +1053,23 @@ export default function BlocksWorkspacePanel({
                   e.dataTransfer?.setData(BLOCK_DRAG_MIME, JSON.stringify(payload));
                   if (e.dataTransfer) e.dataTransfer.effectAllowed = "copy";
                 }}
-                onClick={() => handleQuickAdd(meta.type)}
+                onPointerDown={(e) => {
+                  if (e.pointerType === "touch" || e.pointerType === "pen") {
+                    handleStartTouchDrag(
+                      { kind: "palette", blockType: meta.type },
+                      meta.label,
+                      e.clientX,
+                      e.clientY,
+                    );
+                  }
+                }}
+                onClick={() => {
+                  if (touchDragMovedRef.current) {
+                    touchDragMovedRef.current = false;
+                    return;
+                  }
+                  handleQuickAdd(meta.type);
+                }}
                 title={
                   avail.reason === "arch"
                     ? "当前 8051 目标不支持此积木，仅适合 STM32/ESP32 32位板卡"
@@ -908,6 +1134,7 @@ export default function BlocksWorkspacePanel({
               onDuplicate={handleDuplicateBlock}
               onMoveStep={handleMoveStep}
               onDropPayload={handleDropPayload}
+              onStartTouchDrag={handleStartTouchDrag}
               emptyHint="拖入初始化积木（如串口初始化、变量初值）"
             />
           </div>
@@ -940,6 +1167,7 @@ export default function BlocksWorkspacePanel({
               onDuplicate={handleDuplicateBlock}
               onMoveStep={handleMoveStep}
               onDropPayload={handleDropPayload}
+              onStartTouchDrag={handleStartTouchDrag}
               emptyHint="拖入主循环积木（如点亮 LED、延时、串口打印）"
             />
           </div>
@@ -1020,6 +1248,7 @@ export default function BlocksWorkspacePanel({
                   onDuplicate={handleDuplicateBlock}
                   onMoveStep={handleMoveStep}
                   onDropPayload={handleDropPayload}
+                  onStartTouchDrag={handleStartTouchDrag}
                   emptyHint="拖入此子程序执行的积木，可在主循环用“调用子程序”调用"
                 />
               </div>
@@ -1071,6 +1300,14 @@ export default function BlocksWorkspacePanel({
           </div>
         )}
       </div>
+      {touchDrag?.active && (
+        <div
+          className="block-touch-ghost"
+          style={{ left: `${touchDrag.x + 12}px`, top: `${touchDrag.y - 16}px` }}
+        >
+          {touchDrag.label}
+        </div>
+      )}
     </div>
   );
 }

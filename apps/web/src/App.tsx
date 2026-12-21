@@ -6,14 +6,25 @@ import { BLOCK_TEMPLATES } from "./blocks/templates";
 import { resolveTraceDeviceId } from "./blocks/traceUtils";
 import { WebBlockRunner, createBoardRunnerHost } from "./blocks/webRunner";
 import { programUsesBuzzer } from "./blocks/friendlyMessages";
-import { validateBlockProgram } from "./blocks/treeOps";
+import {
+  createDraft,
+  deleteDraft,
+  duplicateDraft,
+  getActiveDraft,
+  loadDraftStore,
+  renameDraft,
+  saveDraftStore,
+  selectDraft,
+  updateActiveDraftProgram,
+  type BlockDraftStore,
+} from "./blocks/draftStore";
 import type { BlockProgram, GeneratedCResult } from "./blocks/types";
 import { getDeviceDescriptor, getDeviceSize } from "./board/deviceRegistry";
 import type { LoadedBoard } from "./board/loader";
 import { BOARD_PRESETS } from "./board/presets";
 import { parseProjectBundle, serializeProjectBundle } from "./board/projectBundle";
 import { EXAMPLE_FIRMWARE } from "./examples/firmware";
-import { STORAGE_KEYS, writeStored } from "./hooks/storage";
+import { STORAGE_KEYS } from "./hooks/storage";
 import type { PaletteCommand } from "./hooks/interactionUtils";
 import Board3DCanvas from "./components/Board3DCanvas";
 import type { BoardBuilderModalProps } from "./components/boardBuilder/BoardBuilderModal";
@@ -67,18 +78,23 @@ export default function App() {
   const [running, setRunning] = useState(false);
   /** 每次重建板卡渲染器自增，用于触发画布缩放重算 */
   const [boardRev, setBoardRev] = useState(0);
-  const [blockProgram, setBlockProgram] = useState<BlockProgram>(() => {
+  const [draftStore, setDraftStore] = useState<BlockDraftStore>(() => {
+    const fallback = BLOCK_TEMPLATES[0].build(extractBoardBlockContext(null, null));
     try {
-      const saved = window.localStorage.getItem(STORAGE_KEYS.blockProgram);
-      if (saved) {
-        const parsed = validateBlockProgram(JSON.parse(saved));
-        if (parsed.ok) return parsed.program;
-      }
+      return loadDraftStore(
+        fallback,
+        window.localStorage.getItem(STORAGE_KEYS.blockProgram),
+        window.localStorage.getItem(STORAGE_KEYS.blockDrafts),
+        window.localStorage.getItem(STORAGE_KEYS.activeBlockDraftId),
+      );
     } catch {
-      // 忽略损坏的本地草稿，回退到默认流水灯模板
+      return loadDraftStore(fallback);
     }
-    return BLOCK_TEMPLATES[0].build(extractBoardBlockContext(null, null));
   });
+  const blockProgram = useMemo(() => getActiveDraft(draftStore).program, [draftStore]);
+  const setBlockProgram = useCallback((next: BlockProgram) => {
+    setDraftStore((prev) => updateActiveDraftProgram(prev, next));
+  }, []);
   const [lastBlockLineMap, setLastBlockLineMap] = useState<ReadonlyMap<number, string>>(
     () => new Map(),
   );
@@ -88,11 +104,11 @@ export default function App() {
 
   useEffect(() => {
     try {
-      writeStored(STORAGE_KEYS.blockProgram, JSON.stringify(blockProgram));
+      saveDraftStore(draftStore);
     } catch {
       // 忽略序列化或存储空间限制
     }
-  }, [blockProgram]);
+  }, [draftStore]);
 
   useEffect(() => {
     if (!boardBuilderOpen || BoardBuilderComp) return;
@@ -1152,6 +1168,32 @@ export default function App() {
           onSlowTraceMsChange={setSlowTraceMs}
           onOpenBlocksAsCSource={handleOpenBlocksAsCSource}
           onHighlightDevice={setHighlightedDeviceId}
+          draftStore={draftStore}
+          onSelectDraft={(id) => {
+            stopWebRunner();
+            setDraftStore((prev) => selectDraft(prev, id));
+          }}
+          onCreateDraft={(name) => {
+            stopWebRunner();
+            const ctx = extractBoardBlockContext(activeBoardConfig, mcuProfile);
+            setDraftStore((prev) =>
+              createDraft(prev, name, BLOCK_TEMPLATES[0].build(ctx), presetId),
+            );
+            pushToast("success", `已新建作品 "${name.trim() || "我的作品"}"`);
+          }}
+          onDuplicateDraft={(id) => {
+            setDraftStore((prev) => duplicateDraft(prev, id));
+            pushToast("success", "已复制当前作品");
+          }}
+          onRenameDraft={(id, nextName) => {
+            setDraftStore((prev) => renameDraft(prev, id, nextName));
+          }}
+          onDeleteDraft={(id) => {
+            stopWebRunner();
+            const ctx = extractBoardBlockContext(activeBoardConfig, mcuProfile);
+            setDraftStore((prev) => deleteDraft(prev, id, BLOCK_TEMPLATES[0].build(ctx)));
+            pushToast("info", "已删除作品");
+          }}
           onSelectRightTab={layout.selectRightTab}
           onManualSnapshotRefresh={handleManualSnapshotRefresh}
           onOpenMcuPicker={() => setMcuModalOpen(true)}

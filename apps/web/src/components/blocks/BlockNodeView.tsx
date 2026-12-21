@@ -106,6 +106,7 @@ interface BlockListProps {
   onDuplicate: (blockId: string) => void;
   onMoveStep: (slotPath: BlockSlotPath, index: number, delta: -1 | 1) => void;
   onDropPayload: (payload: DragPayload, targetSlot: BlockSlotPath, index: number) => void;
+  onStartTouchDrag?: (payload: DragPayload, label: string, clientX: number, clientY: number) => void;
   emptyHint?: string;
 }
 
@@ -127,6 +128,8 @@ function DropZone({
   return (
     <div
       className={`block-dropzone${large ? " large" : ""}${over ? " over" : ""}`}
+      data-drop-slot={JSON.stringify(slotPath)}
+      data-drop-index={String(index)}
       onDragOver={(e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -174,6 +177,7 @@ function BlockCard({
   onDuplicate,
   onMoveStep,
   onDropPayload,
+  onStartTouchDrag,
 }: {
   node: BlockNode;
   index: number;
@@ -196,6 +200,7 @@ function BlockCard({
   onDuplicate: (blockId: string) => void;
   onMoveStep: (slotPath: BlockSlotPath, index: number, delta: -1 | 1) => void;
   onDropPayload: (payload: DragPayload, targetSlot: BlockSlotPath, index: number) => void;
+  onStartTouchDrag?: (payload: DragPayload, label: string, clientX: number, clientY: number) => void;
 }) {
   const cardRef = useRef<HTMLDivElement>(null);
   const [collapsed, setCollapsed] = useState(false);
@@ -263,6 +268,26 @@ function BlockCard({
       }}
     >
       <div className="block-row">
+        {onStartTouchDrag && (
+          <button
+            type="button"
+            className="block-touch-handle"
+            title="拖拽移动积木（触屏/鼠标均支持）"
+            aria-label="拖拽移动积木"
+            onPointerDown={(e) => {
+              if (e.button !== 0 && e.pointerType === "mouse") return;
+              e.stopPropagation();
+              onStartTouchDrag(
+                { kind: "existing", blockId: node.id },
+                meta?.label ?? node.type,
+                e.clientX,
+                e.clientY,
+              );
+            }}
+          >
+            ⋮⋮
+          </button>
+        )}
         {bpAddr !== undefined && onToggleBlockBreakpoint && (
           <button
             type="button"
@@ -2318,6 +2343,7 @@ function BlockCard({
             onDuplicate={onDuplicate}
             onMoveStep={onMoveStep}
             onDropPayload={onDropPayload}
+            onStartTouchDrag={onStartTouchDrag}
             emptyHint="拖入或移动循环体内的积木"
           />
         </div>
@@ -2346,6 +2372,7 @@ function BlockCard({
               onDuplicate={onDuplicate}
               onMoveStep={onMoveStep}
               onDropPayload={onDropPayload}
+              onStartTouchDrag={onStartTouchDrag}
               emptyHint="条件成立时执行"
             />
           </div>
@@ -2371,6 +2398,7 @@ function BlockCard({
               onDuplicate={onDuplicate}
               onMoveStep={onMoveStep}
               onDropPayload={onDropPayload}
+              onStartTouchDrag={onStartTouchDrag}
               emptyHint="条件不成立时执行（可空）"
             />
           </div>
@@ -2400,6 +2428,7 @@ export default function BlockList({
   onDuplicate,
   onMoveStep,
   onDropPayload,
+  onStartTouchDrag,
   emptyHint = "拖拽左侧积木到此处，或点击积木快捷添加",
 }: BlockListProps) {
   return (
@@ -2439,6 +2468,7 @@ export default function BlockList({
                 onDuplicate={onDuplicate}
                 onMoveStep={onMoveStep}
                 onDropPayload={onDropPayload}
+                onStartTouchDrag={onStartTouchDrag}
               />
               <DropZone slotPath={slotPath} index={idx + 1} onDropPayload={onDropPayload} />
             </div>
