@@ -1120,3 +1120,102 @@ fn rcc_clock_tree_timer_scaling_and_rstr_resets() {
     f0.bus_write32(0x4002_1004, (10 << 18) | 2);
     assert_eq!(f0.periph.rcc.clock_tree().sysclk_hz, 48_000_000);
 }
+
+#[test]
+fn pwr_sleep_stop_and_standby_modes() {
+    use crate::periph::LowPowerMode;
+    use pulse_core::arch::PinLevel;
+    use pulse_core::machine::McuCore;
+
+    const SCB_SCR: u32 = 0xE000_ED10;
+    const PWR_CR: u32 = 0x4000_7000;
+    const PWR_CSR: u32 = 0x4000_7004;
+    const EXTI_IMR: u32 = 0x4001_3C00;
+    const EXTI_RTSR: u32 = 0x4001_3C08;
+    const NVIC_ISER0: u32 = 0xE000_E100;
+
+    let setup_wfi = |mcu: &mut ArmCmMcu| {
+        let base = mcu.profile.flash_base;
+        let set_vec = |m: &mut ArmCmMcu, exc: usize, addr: u32| {
+            let off = exc * 4;
+            m.flash[off..off + 4].copy_from_slice(&addr.to_le_bytes());
+        };
+        set_vec(mcu, 0, 0x2001_0000);
+        set_vec(mcu, 1, base + 0x41);
+        set_vec(mcu, 16 + 6, base + 0x101); // EXTI0 ISR
+        let off = 0x40usize;
+        mcu.flash[off..off + 2].copy_from_slice(&0xBF30u16.to_le_bytes()); // WFI
+        mcu.flash[off + 2..off + 4].copy_from_slice(&0xE7FEu16.to_le_bytes()); // B .
+        mcu.flash[0x100..0x102].copy_from_slice(&0xE7FEu16.to_le_bytes()); // EXTI0 loop
+        mcu.reset();
+    };
+
+    // 1. Stop mode: freezes SysTick/TIM2, wakes on EXTI0 rising edge on PA0
+    let mut f4 = stm32f4();
+    setup_wfi(&mut f4);
+    f4.bus_write32(0xE000_E014, 1000); // SysTick RVR
+    f4.bus_write32(0xE000_E010, 0x07); // ENABLE | TICKINT | CLKSOURCE
+    f4.bus_write32(0x4000_002C, 5000); // TIM2 ARR
+    f4.bus_write32(0x4000_0000, 1); // TIM2 CEN
+    f4.bus_write32(EXTI_IMR, 1); // EXTI0
+    f4.bus_write32(EXTI_RTSR, 1); // rising
+    f4.bus_write32(NVIC_ISER0, 1 << 6); // enable EXTI0 IRQ
+    f4.bus_write32(SCB_SCR, 1 << 2); // SLEEPDEEP
+    f4.bus_write32(PWR_CR, 0); // PDDS = 0 -> Stop
+    f4.step(); // execute WFI
+    assert_eq!(f4.power_mode, LowPowerMode::Stop);
+    let tim_cnt_before = f4.periph.tim[0].cnt;
+    f4.run_cycles(5000);
+    assert_eq!(f4.power_mode, LowPowerMode::Stop);
+    assert_eq!(f4.periph.tim[0].cnt, tim_cnt_before); // TIM2 stayed frozen
+    assert_eq!(f4.periph.systick.csr & (1 << 16), 0); // SysTick did not wrap
+                                                      // Rising edge on PA0 wakes Stop and enters EXTI0 ISR
+    f4.set_pin_input(0, PinLevel::Low);
+    f4.set_pin_input(0, PinLevel::High);
+    assert_eq!(f4.power_mode, LowPowerMode::Active);
+    assert_eq!(f4.bus_read32(0xE000_E010) & (1 << 16), 0); // resynced after Stop
+    f4.step();
+    assert_eq!(f4.regs.current_exception(), 16 + 6);
+
+    // 2. Standby mode: EWUP wake on PA0 resets SRAM, preserves Backup SRAM, sets SBF|WUF
+    let mut f4 = stm32f4();
+    setup_wfi(&mut f4);
+    f4.bus_write32(0x2000_0100, 0xAAAA_5555); // SRAM sentinel
+    f4.bus_write32(0x4002_4000, 0x1234_5678); // Backup SRAM sentinel
+    f4.bus_write32(PWR_CSR, 1 << 8); // EWUP
+    f4.bus_write32(PWR_CR, 1 << 1); // PDDS = 1 -> Standby
+    f4.bus_write32(SCB_SCR, 1 << 2); // SLEEPDEEP
+    f4.step(); // WFI
+    assert_eq!(f4.power_mode, LowPowerMode::Standby);
+    f4.run_cycles(1000);
+    assert_eq!(f4.power_mode, LowPowerMode::Standby);
+    f4.set_pin_input(0, PinLevel::Low);
+    f4.set_pin_input(0, PinLevel::High);
+    assert_eq!(f4.power_mode, LowPowerMode::Active);
+    assert_eq!(f4.regs.pc(), 0x0800_0040); // reset vector reloaded
+    assert_eq!(f4.bus_read32(0x2000_0100), 0); // SRAM cleared
+    assert_eq!(f4.bus_read32(0x4002_4000), 0x1234_5678); // Backup SRAM kept
+    assert_eq!(f4.bus_read32(PWR_CSR) & 0x03, 0x03); // SBF | WUF
+
+    // 3. Standby wake via RTC Alarm A (F4)
+    let mut f4 = stm32f4();
+    setup_wfi(&mut f4);
+    f4.periph.rtc.set_clock_hz(100);
+    f4.bus_write32(0x4002_4000, 0xCAFE_BABE);
+    // Unlock RTC WPR and program Alarm A for 00:00:01 (date masked)
+    f4.bus_write32(0x4000_2824, 0xCA);
+    f4.bus_write32(0x4000_2824, 0x53);
+    f4.bus_write32(0x4000_281C, (1 << 31) | 0x01); // ALRMAR: MSK4 | sec=1
+    f4.bus_write32(0x4000_2808, (1 << 12) | (1 << 8)); // ALRAIE | ALRAE
+    f4.bus_write32(PWR_CR, 1 << 1); // PDDS = 1
+    f4.bus_write32(SCB_SCR, 1 << 2); // SLEEPDEEP
+    f4.step();
+    assert_eq!(f4.power_mode, LowPowerMode::Standby);
+    // After entering Standby, simulate reset firmware path that stays awake (B .)
+    f4.flash[0x40..0x42].copy_from_slice(&0xE7FEu16.to_le_bytes());
+    f4.run_cycles(500);
+    assert_eq!(f4.power_mode, LowPowerMode::Active);
+    assert_eq!(f4.regs.pc(), 0x0800_0040);
+    assert_eq!(f4.bus_read32(0x4002_4000), 0xCAFE_BABE);
+    assert_eq!(f4.bus_read32(PWR_CSR) & 0x03, 0x03);
+}

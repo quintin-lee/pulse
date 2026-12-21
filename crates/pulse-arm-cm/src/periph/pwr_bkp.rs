@@ -2,6 +2,16 @@ use std::collections::BTreeMap;
 
 use super::Stm32Variant;
 
+/// STM32 低功耗运行模式（由 `SCB.SCR.SLEEPDEEP` + `PWR.CR.PDDS` + `WFI/WFE` 决定）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LowPowerMode {
+    #[default]
+    Active,
+    Sleep,
+    Stop,
+    Standby,
+}
+
 /// PWR 电源控制外设 (0x4000_7000..=0x4000_70FF，F0/F1/F4)
 #[derive(Debug, Clone)]
 pub struct Pwr {
@@ -27,6 +37,16 @@ impl Pwr {
     #[inline]
     pub fn dbp_enabled(&self) -> bool {
         (self.cr & (1 << 8)) != 0
+    }
+
+    #[inline]
+    pub fn pdds_enabled(&self) -> bool {
+        (self.cr & (1 << 1)) != 0
+    }
+
+    #[inline]
+    pub fn ewup_enabled(&self) -> bool {
+        (self.csr & (1 << 8)) != 0
     }
 
     pub fn set_wakeup_flag(&mut self) {

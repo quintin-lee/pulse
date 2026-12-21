@@ -37,6 +37,7 @@ pub struct ArmCmMcu {
     pub watchpoints: WatchpointTable,
     pub events: EventV2Buffer,
     pub sleeping: bool,
+    pub power_mode: crate::periph::LowPowerMode,
     pub faulted: Option<u32>,
     pub bkpt_hit_pending: bool,
     pub exclusive_active: bool,
@@ -87,6 +88,7 @@ impl ArmCmMcu {
             watchpoints: WatchpointTable::new(),
             events: EventV2Buffer::new(),
             sleeping: false,
+            power_mode: crate::periph::LowPowerMode::Active,
             faulted: None,
             bkpt_hit_pending: false,
             exclusive_active: false,
@@ -111,6 +113,7 @@ impl ArmCmMcu {
         self.scheduler.clear();
         self.events.clear();
         self.sleeping = false;
+        self.power_mode = crate::periph::LowPowerMode::Active;
         self.faulted = None;
         self.bkpt_hit_pending = false;
         self.exclusive_active = false;
@@ -1041,9 +1044,43 @@ impl ArmCmMcu {
         self.bypass_mpu = prev_bypass;
     }
 
+    pub fn enter_sleep(&mut self) {
+        self.periph.sync_all(self.total_cycles);
+        let sleepdeep = (self.periph.scb.scr & (1 << 2)) != 0;
+        self.power_mode = if !sleepdeep {
+            crate::periph::LowPowerMode::Sleep
+        } else if self.periph.pwr.pdds_enabled() {
+            crate::periph::LowPowerMode::Standby
+        } else {
+            crate::periph::LowPowerMode::Stop
+        };
+        self.sleeping = true;
+        self.refresh_scheduler();
+    }
+
+    pub fn wake_from_stop(&mut self) {
+        self.periph.resync_clocks_after_stop(self.total_cycles);
+        self.power_mode = crate::periph::LowPowerMode::Active;
+        self.sleeping = false;
+        self.refresh_scheduler();
+    }
+
+    pub fn wake_from_standby(&mut self) {
+        self.reset();
+        self.periph.pwr.set_standby_flag();
+        self.periph.pwr.set_wakeup_flag();
+    }
+
     #[inline(always)]
     fn refresh_scheduler(&mut self) {
-        let next = self.periph.next_deadline(self.total_cycles);
+        let next = if matches!(
+            self.power_mode,
+            crate::periph::LowPowerMode::Stop | crate::periph::LowPowerMode::Standby
+        ) {
+            self.periph.next_low_power_deadline(self.total_cycles)
+        } else {
+            self.periph.next_deadline(self.total_cycles)
+        };
         self.scheduler.reset_to(next);
     }
 
@@ -1185,6 +1222,38 @@ impl McuCore for ArmCmMcu {
         if self.faulted.is_some() {
             return 1;
         }
+        if self.power_mode == crate::periph::LowPowerMode::Standby {
+            self.total_cycles += 1;
+            if self.scheduler.is_due(self.total_cycles) {
+                self.periph.sync_low_power(self.total_cycles);
+                if self.periph.iwdg.take_reset_requested() {
+                    self.reset();
+                    return 1;
+                }
+                if self.periph.nvic.is_pending(self.periph.rtc.irq_num) {
+                    self.wake_from_standby();
+                    return 1;
+                }
+                self.refresh_scheduler();
+            }
+            return 1;
+        }
+        if self.power_mode == crate::periph::LowPowerMode::Stop {
+            self.total_cycles += 1;
+            if self.scheduler.is_due(self.total_cycles) {
+                self.periph.sync_low_power(self.total_cycles);
+                if self.periph.iwdg.take_reset_requested() {
+                    self.reset();
+                    return 1;
+                }
+                self.refresh_scheduler();
+            }
+            if self.periph.has_stop_wakeup() {
+                self.wake_from_stop();
+                let _ = check_and_enter_exception(self);
+            }
+            return 1;
+        }
         let cycles = if self.sleeping { 1 } else { step_thumb(self) };
         self.total_cycles += cycles as u64;
         if self.scheduler.is_due(self.total_cycles) {
@@ -1213,6 +1282,46 @@ impl McuCore for ArmCmMcu {
 
             if self.sleeping {
                 // WFI/WFE 周期快进至最近定时事件或帧末尾
+                let deep = matches!(
+                    self.power_mode,
+                    crate::periph::LowPowerMode::Stop | crate::periph::LowPowerMode::Standby
+                );
+                if deep {
+                    self.periph.sync_low_power(self.total_cycles);
+                    self.refresh_scheduler();
+                    if self.power_mode == crate::periph::LowPowerMode::Standby {
+                        if self.periph.nvic.is_pending(self.periph.rtc.irq_num) {
+                            self.wake_from_standby();
+                            continue;
+                        }
+                    } else if self.periph.has_stop_wakeup() {
+                        self.wake_from_stop();
+                        let _ = check_and_enter_exception(self);
+                        continue;
+                    }
+                    let next_wake = self.scheduler.wfi_skip_target(self.total_cycles, target);
+                    if next_wake > self.total_cycles {
+                        self.total_cycles = next_wake;
+                        self.periph.sync_low_power(self.total_cycles);
+                        if self.periph.iwdg.take_reset_requested() {
+                            self.reset();
+                            continue;
+                        }
+                        if self.power_mode == crate::periph::LowPowerMode::Standby {
+                            if self.periph.nvic.is_pending(self.periph.rtc.irq_num) {
+                                self.wake_from_standby();
+                            }
+                        } else if self.periph.has_stop_wakeup() {
+                            self.wake_from_stop();
+                            let _ = check_and_enter_exception(self);
+                        }
+                        self.refresh_scheduler();
+                        continue;
+                    } else {
+                        self.total_cycles = target;
+                        break;
+                    }
+                }
                 self.periph.sync_all(self.total_cycles);
                 self.refresh_scheduler();
                 if check_and_enter_exception(self) {
@@ -1363,8 +1472,31 @@ impl McuCore for ArmCmMcu {
             } else {
                 PinLevel::Low
             };
+            let old_pa0 = if bank == 0 && bit == 0 {
+                self.periph
+                    .gpio
+                    .first()
+                    .map(|g| (g.compute_pins() & 1) != 0)
+                    .unwrap_or(false)
+            } else {
+                false
+            };
             self.periph
                 .set_pin_input(bank, bit, level, &mut self.events, off);
+            if self.power_mode == crate::periph::LowPowerMode::Standby
+                && bank == 0
+                && bit == 0
+                && !old_pa0
+                && matches!(level, PinLevel::High)
+                && self.periph.pwr.ewup_enabled()
+            {
+                self.wake_from_standby();
+                return;
+            }
+            if self.power_mode == crate::periph::LowPowerMode::Stop && self.periph.has_stop_wakeup()
+            {
+                self.wake_from_stop();
+            }
         }
     }
 
@@ -1372,8 +1504,32 @@ impl McuCore for ArmCmMcu {
         let bank = (pin_id / 16) as usize;
         let bit = (pin_id % 16) as u8;
         let off = self.cycle_offset();
+        let old_high = if bank == 0 && bit == 0 {
+            self.periph
+                .gpio
+                .first()
+                .map(|g| (g.compute_pins() & 1) != 0)
+                .unwrap_or(false)
+        } else {
+            false
+        };
         self.periph
             .set_pin_input(bank, bit, level, &mut self.events, off);
+        if self.power_mode == crate::periph::LowPowerMode::Standby && bank == 0 && bit == 0 {
+            let new_high = self
+                .periph
+                .gpio
+                .first()
+                .map(|g| (g.compute_pins() & 1) != 0)
+                .unwrap_or(false);
+            if !old_high && new_high && self.periph.pwr.ewup_enabled() {
+                self.wake_from_standby();
+                return;
+            }
+        }
+        if self.power_mode == crate::periph::LowPowerMode::Stop && self.periph.has_stop_wakeup() {
+            self.wake_from_stop();
+        }
     }
 
     fn uart_inject_rx(&mut self, byte: u8) -> bool {

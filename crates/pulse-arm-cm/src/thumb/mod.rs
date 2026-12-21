@@ -36,6 +36,15 @@ pub(crate) fn flush_lazy_fp_state(mcu: &mut ArmCmMcu) {
 }
 
 pub fn check_and_enter_exception(mcu: &mut ArmCmMcu) -> bool {
+    if mcu.power_mode == crate::periph::LowPowerMode::Standby {
+        return false;
+    }
+    if mcu.power_mode == crate::periph::LowPowerMode::Stop {
+        if !mcu.periph.has_stop_wakeup() {
+            return false;
+        }
+        mcu.wake_from_stop();
+    }
     let icsr = mcu.periph.scb.icsr;
     let systick_pending = (icsr & (1 << 26)) != 0;
     let pendsv_pending = (icsr & (1 << 28)) != 0;
@@ -45,6 +54,7 @@ pub fn check_and_enter_exception(mcu: &mut ArmCmMcu) -> bool {
     // ARMv7-M §B1.5.18: WFI/WFE wakes on any pending enabled exception even when masked by PRIMASK/BASEPRI
     if mcu.sleeping && (systick_pending || pendsv_pending || nvic_pending) {
         mcu.sleeping = false;
+        mcu.power_mode = crate::periph::LowPowerMode::Active;
     }
 
     if (mcu.regs.primask & 1) != 0 || (mcu.regs.faultmask & 1) != 0 {
@@ -101,6 +111,7 @@ pub fn check_and_enter_exception(mcu: &mut ArmCmMcu) -> bool {
     };
 
     mcu.sleeping = false;
+    mcu.power_mode = crate::periph::LowPowerMode::Active;
     enter_exception(mcu, exc);
     true
 }
@@ -293,6 +304,9 @@ pub(super) fn return_from_exception(mcu: &mut ArmCmMcu, exc_return: u32) {
         0
     });
     mcu.bypass_mpu = prev_bypass;
+    if !mcu.regs.in_handler && (mcu.periph.scb.scr & (1 << 1)) != 0 {
+        mcu.enter_sleep();
+    }
 }
 
 /// 执行单条 Thumb / Thumb-2 指令，返回消耗周期数

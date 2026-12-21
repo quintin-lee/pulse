@@ -486,7 +486,7 @@ pub(super) fn exec_misc_sp_adr(mcu: &mut ArmCmMcu, pc: u32, hw1: u16) -> u8 {
             let hint = (hw1 >> 4) & 0x0F;
             if hint == 2 || hint == 3 {
                 // WFE / WFI
-                mcu.sleeping = true;
+                mcu.enter_sleep();
             }
             1
         }

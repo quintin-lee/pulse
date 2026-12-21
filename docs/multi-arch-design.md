@@ -337,8 +337,8 @@ graph TB
 - **核心调试与保护**：F1/F4 实现 `CoreDebug`（`DEMCR.TRCENA`）、`DWT`（`CYCCNT` 周期计数）与 `ITM`（`STIM0..31` SWO 输出经 `EventKind::Swo` 上报）；F4 实现 8 区域 `MPU`（含子区域、`XN` 与 `PRIVDEFENA`）及 `MemManage` / `HardFault` 异常升级。
 - **启动与异常**：复位自动读取 `0x0800_0000`（`MSP`）与 `0x0800_0004`（`PC | 1`），完整实现异常进栈（基本 8 字与扩展 26 字浮点帧）、`BASEPRI`/`BASEPRI_MAX` 屏蔽、`WFI` 在被屏蔽挂起中断上的唤醒及 `EXC_RETURN`（`0xFFFF_FFE1/9/D` 与 `0xFFFF_FFF1/9/D`）返回。
 - **完整外设集**：
-  - `RCC` + `FLASH`（`ACR` / `KEYR` / `OPTKEYR` / `SR` / `CR` / `OPTCR` 解锁序列与 `EOP`）：**MUST** 自动置位 `HSIRDY` / `HSERDY` / `PLLRDY` / `SWS` 并响应外设时钟门控，避免 STM32Cube HAL `SystemClock_Config()` 死等；
-  - `PWR`（`CR`/`CSR`，F4 `VOS`/`VOSRDY`/`BRE`/`BRR`）+ `BKP`（F1 42 个 16 位软复位保持寄存器）+ `FSMC`（F1 高密度/F4 `BCR`/`BTR`/`BWTR` + Bank1 NE1–NE3 分页外扩 SRAM `0x6000_0000..=0x6BFF_FFFF` + NE4 16-bit 8080 TFT）；
+  - `RCC`（实时推导 `SYSCLK`/`HCLK`/`PCLK1`/`PCLK2`/`TIMCLK` 驱动定时器分频 + `RSTR` 外设软复位与 `BDRST` 备份域复位）+ `FLASH`（`ACR` / `KEYR` / `OPTKEYR` / `SR` / `CR` / `OPTCR` 解锁、真实页/扇区/全片擦除与按位 NOR 编程及 `PGERR`/`PGPERR`/`EOPIE`）：**MUST** 自动置位 `HSIRDY` / `HSERDY` / `PLLRDY` / `SWS`，避免 STM32Cube HAL `SystemClock_Config()` 死等；
+  - `PWR`（`CR`/`CSR`，F4 `VOS`/`VOSRDY`/`BRE`/`BRR`，联动 `SCB.SCR.SLEEPDEEP`/`SLEEPONEXIT` 与 `WFI`/`WFE` 实现 Sleep/Stop/Standby 低功耗与 PA0 `EWUP`/EXTI/RTC 唤醒）+ `BKP`（F1 42 个 16 位软复位保持寄存器）+ `FSMC`（F1 高密度/F4 `BCR`/`BTR`/`BWTR` + Bank1 NE1–NE3 分页外扩 SRAM `0x6000_0000..=0x6BFF_FFFF` + NE4 16-bit 8080 TFT）；
   - `DBGMCU`（F0/F1/F4 `IDCODE`/`CR`/冻结寄存器）+ 系统存储区出厂只读信息（96-bit UID、Flash 容量 KB 及 F4 `VREFINT_CAL`/`TS_CAL1`/`TS_CAL2`）；
   - `GPIOA–I`（支持 `CRL/CRH` 与 `MODER` 双变体、`IDR`/`ODR`/`BSRR`/`BRR`）+ `AFIO/SYSCFG` + `EXTI`；
   - `SysTick`、`TIM1–TIM17`（含 F4 `TIM12–14`；基础/通用/高级定时器支持向上/向下计数、`CCxIF` 比较中断、输入捕获 `CCxOF`/`EGR.CCxG`、正交编码器 `SMCR.SMS=1..3`、高级 `BDTR.MOE` 门控与 32 位 `TIM2`/`TIM5`）；

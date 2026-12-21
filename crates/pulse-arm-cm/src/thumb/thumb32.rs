@@ -104,7 +104,7 @@ pub(super) fn exec_thumb32(mcu: &mut ArmCmMcu, pc: u32, hw1: u16, hw2: u16) -> u
         match hw2 & 0x00FF {
             0x02 | 0x03 => {
                 // WFE.W / WFI.W
-                mcu.sleeping = true;
+                mcu.enter_sleep();
             }
             _ => {}
         }

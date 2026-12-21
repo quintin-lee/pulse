@@ -34,7 +34,7 @@ pub use gpio::GpioBank;
 use pulse_core::arch::PinLevel;
 use pulse_core::display::SpiTftBinding;
 use pulse_core::events::EventV2Buffer;
-pub use pwr_bkp::{Bkp, FlashCtrl, FlashOp, FsmcCtrl, Pwr};
+pub use pwr_bkp::{Bkp, FlashCtrl, FlashOp, FsmcCtrl, LowPowerMode, Pwr};
 pub use rcc::{ClockTree, Rcc};
 pub use rtc_wdt::{Iwdg, Stm32Rtc};
 pub use sdio::Sdio;
@@ -441,6 +441,44 @@ impl Stm32Peripherals {
         d = d.min(self.rtc.next_deadline(now));
         d = d.min(self.iwdg.next_deadline(now));
         d.min(self.wwdg.next_deadline(now))
+    }
+
+    /// Stop/Standby 模式下仅同步保持运行域的外设（RTC 与 IWDG）
+    pub fn sync_low_power(&mut self, now: u64) {
+        self.rtc.sync(now, &mut self.nvic);
+        let _ = self.iwdg.sync(now);
+    }
+
+    pub fn next_low_power_deadline(&self, now: u64) -> u64 {
+        self.rtc
+            .next_deadline(now)
+            .min(self.iwdg.next_deadline(now))
+    }
+
+    /// 从 Stop 模式唤醒时重置被冻结时钟外设的同步基准，避免时间跳变
+    pub fn resync_clocks_after_stop(&mut self, now: u64) {
+        self.systick.last_sync = now;
+        self.dwt.last_sync = now;
+        self.wwdg.last_sync = now;
+        self.tim1.last_sync = now;
+        for t in &mut self.tim {
+            t.last_sync = now;
+        }
+        self.tim5.last_sync = now;
+        self.tim6.last_sync = now;
+        self.tim7.last_sync = now;
+        self.tim8.last_sync = now;
+        self.tim12.last_sync = now;
+        self.tim13.last_sync = now;
+        self.tim14.last_sync = now;
+        for t in &mut self.tim_ext {
+            t.last_sync = now;
+        }
+    }
+
+    #[inline]
+    pub fn has_stop_wakeup(&self) -> bool {
+        self.exti.pr != 0 || self.nvic.is_pending(self.rtc.irq_num)
     }
 
     #[inline]
