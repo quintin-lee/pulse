@@ -7,6 +7,7 @@ import {
   programHasNonAsciiText,
 } from "../../blocks/friendlyMessages";
 import { BLOCK_TEMPLATES } from "../../blocks/templates";
+import { SLOW_TRACE_SPEEDS, diffWatchVars } from "../../blocks/traceUtils";
 import {
   addFunctionDef,
   cloneBlockNode,
@@ -66,6 +67,14 @@ export interface BlocksWorkspacePanelProps {
     generated: GeneratedCResult,
     ctx: BoardBlockContext,
   ) => Promise<void>;
+  slowTrace?: boolean;
+  slowTraceMs?: number;
+  onToggleSlowTrace?: (
+    program: BlockProgram,
+    generated: GeneratedCResult,
+    ctx: BoardBlockContext,
+  ) => Promise<void>;
+  onSlowTraceMsChange?: (ms: number) => void;
   onOpenAsCSource: (generated: GeneratedCResult) => void;
   onHighlightDevice?: (deviceId: string | null) => void;
 }
@@ -90,6 +99,10 @@ export default function BlocksWorkspacePanel({
   onToggleWideMode,
   onSyncBreakpoint,
   onRunProgram,
+  slowTrace = false,
+  slowTraceMs = 450,
+  onToggleSlowTrace,
+  onSlowTraceMsChange,
   onOpenAsCSource,
   onHighlightDevice,
 }: BlocksWorkspacePanelProps) {
@@ -209,6 +222,17 @@ export default function BlocksWorkspacePanel({
     }
     return items.sort((a, b) => a.addr - b.addr);
   }, [compiledVarAddrs, lastSnapshot]);
+
+  const prevVarsRef = useRef<Map<string, number>>(new Map());
+  const changedVars = useMemo(
+    () => diffWatchVars(prevVarsRef.current, liveVars),
+    [liveVars],
+  );
+  useEffect(() => {
+    const next = new Map<string, number>();
+    for (const item of liveVars) next.set(item.name, item.val);
+    prevVarsRef.current = next;
+  }, [liveVars]);
 
   const commit = useCallback(
     (next: BlockProgram) => {
@@ -524,6 +548,38 @@ export default function BlocksWorkspacePanel({
           {runBtnLabel}
         </button>
 
+        {onToggleSlowTrace && ctx.arch === "mcs51" && (
+          <>
+            <button
+              type="button"
+              className={`btn btn-slow-trace${slowTrace ? " active" : " btn-ghost"}`}
+              style={{ padding: "4px 8px", fontSize: 12 }}
+              disabled={compiling}
+              onClick={() => void onToggleSlowTrace(program, generated, ctx)}
+              title="按积木逐块慢速执行，同步高亮当前积木、变量变化和板载外设"
+            >
+              {slowTrace ? "停止追踪" : "慢动作"}
+            </button>
+            {onSlowTraceMsChange && (
+              <select
+                className="blocks-select"
+                style={{ maxWidth: 96 }}
+                value={String(slowTraceMs)}
+                title="慢动作演示每步间隔"
+                onChange={(e) =>
+                  onSlowTraceMsChange(Number((e.currentTarget as HTMLSelectElement).value) || 450)
+                }
+              >
+                {SLOW_TRACE_SPEEDS.map((sp) => (
+                  <option key={sp.ms} value={String(sp.ms)}>
+                    {sp.label}
+                  </option>
+                ))}
+              </select>
+            )}
+          </>
+        )}
+
         <select
           className="blocks-select"
           value={tplId}
@@ -693,7 +749,10 @@ export default function BlocksWorkspacePanel({
         <div className="blocks-watch-bar" title="来自内置 8051 编译器 IRAM 映射的实时变量值">
           <span className="blocks-watch-title">监视:</span>
           {liveVars.map((v) => (
-            <span key={v.name} className="blocks-watch-item">
+            <span
+              key={v.name}
+              className={`blocks-watch-item${changedVars.has(v.name) ? " is-changed" : ""}`}
+            >
               <span className="name">{v.name}</span>=<span>{v.val}</span>
               <span className="hex"> (0x{v.u16.toString(16).toUpperCase().padStart(4, "0")})</span>
             </span>

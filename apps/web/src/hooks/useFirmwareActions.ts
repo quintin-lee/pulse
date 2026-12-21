@@ -735,11 +735,13 @@ export function useFirmwareActions({
       program: BlockProgram,
       generated: GeneratedCResult,
       ctx: BoardBlockContext,
-    ): Promise<void> => {
+      options?: { startPaused?: boolean },
+    ): Promise<boolean> => {
       const sim = simRef.current;
-      if (!sim) return;
+      if (!sim) return false;
+      const startPaused = Boolean(options?.startPaused);
 
-      const runBuiltin8051 = async (fallbackReason?: string) => {
+      const runBuiltin8051 = async (fallbackReason?: string): Promise<boolean> => {
         const res = compileBlocksTo8051(
           program,
           ctx,
@@ -751,7 +753,7 @@ export function useFirmwareActions({
           setCompileLog({ title: "内置 8051 积木编译失败", ok: false, text: friendlyError });
           setStatus(`积木编译失败: ${friendlyError}`);
           pushToast("error", `积木编译失败: ${friendlyError}`);
-          return;
+          return false;
         }
         try {
           setRunning(false);
@@ -784,13 +786,19 @@ export function useFirmwareActions({
                 }
               : null,
           );
-          sim.play();
-          setRunning(true);
-          const msg = `积木已直译运行 (${res.romBytes} 字节 8051 机器码 · 含单步映射)`;
-          setStatus(msg);
-          pushToast("success", msg);
+          if (startPaused) {
+            setRunning(false);
+            void sim.stepSource(1);
+            setStatus(`慢动作追踪就绪 (${res.romBytes} 字节)`);
+          } else {
+            sim.play();
+            setRunning(true);
+            const msg = `积木已直译运行 (${res.romBytes} 字节 8051 机器码 · 含单步映射)`;
+            setStatus(msg);
+            pushToast("success", msg);
+          }
 
-          if (programUsesBuzzer(program) && boardRef.current?.hasMutedBuzzer()) {
+          if (!startPaused && programUsesBuzzer(program) && boardRef.current?.hasMutedBuzzer()) {
             pushToast("warning", "程序包含声音，但蜂鸣器当前静音哦", {
               label: "开启声音",
               onClick: () => {
@@ -809,30 +817,37 @@ export function useFirmwareActions({
                 void loadBoard(targetBoardId);
               },
             });
-          } else if (asciiHint) {
+          } else if (asciiHint && !startPaused) {
             pushToast("info", asciiHint);
           }
+          return true;
         } catch (err) {
           const msg = `积木固件加载失败: ${err instanceof Error ? err.message : String(err)}`;
           setStatus(msg);
           pushToast("error", msg);
+          return false;
         }
       };
 
       if (desktopMode && sim.saveAndCompileC) {
         const ok = await handleSaveAndCompileC(generated.fileName, generated.code, null);
         if (ok) {
-          sim.play();
-          setRunning(true);
+          if (startPaused) {
+            setRunning(false);
+            void sim.stepSource(1);
+          } else {
+            sim.play();
+            setRunning(true);
+          }
+          return true;
         } else if (ctx.arch === "mcs51") {
-          await runBuiltin8051("未检测到 sdcc，已自动回退至内置 8051 编译器直译运行");
+          return await runBuiltin8051("未检测到 sdcc，已自动回退至内置 8051 编译器直译运行");
         }
-        return;
+        return false;
       }
 
       if (ctx.arch === "mcs51") {
-        await runBuiltin8051();
-        return;
+        return await runBuiltin8051();
       }
 
       setCFile(generated.fileName);
@@ -842,6 +857,7 @@ export function useFirmwareActions({
       const msg = `已生成 ${ctx.arch === "arm-cm" ? "STM32" : "ESP32-C3"} C 代码至“源码”页（桌面端可直接调用本地 GCC 编译运行）`;
       setStatus(msg);
       pushToast("warning", msg);
+      return false;
     },
     [
       simRef,

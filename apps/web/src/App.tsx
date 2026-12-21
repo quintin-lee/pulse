@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks"
 import { isTauriEnv, type SimulatorBackend } from "./backend/index";
 import { extractBoardBlockContext, type BoardBlockContext } from "./blocks/boardContext";
 import { BLOCK_TEMPLATES } from "./blocks/templates";
+import { resolveTraceDeviceId } from "./blocks/traceUtils";
 import { validateBlockProgram } from "./blocks/treeOps";
 import type { BlockProgram, GeneratedCResult } from "./blocks/types";
 import { getDeviceDescriptor, getDeviceSize } from "./board/deviceRegistry";
@@ -42,6 +43,9 @@ export default function App() {
   const [boardBuilderOpen, setBoardBuilderOpen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [highlightedDeviceId, setHighlightedDeviceId] = useState<string | null>(null);
+  const [slowTrace, setSlowTrace] = useState(false);
+  const [slowTraceMs, setSlowTraceMs] = useState(450);
+  const slowTraceBusyRef = useRef(false);
   const [BoardBuilderComp, setBoardBuilderComp] = useState<ComponentType<BoardBuilderModalProps> | null>(null);
   const [status, setStatus] = useState("初始化…");
   const [running, setRunning] = useState(false);
@@ -234,31 +238,29 @@ export default function App() {
 
   useEffect(() => {
     setHighlightedDeviceId(null);
+    setSlowTrace(false);
   }, [activeBoardConfig]);
 
   useEffect(() => {
-    const renderer = boardRef.current?.renderer;
-    if (!renderer) return;
-    if (!highlightedDeviceId || !activeBoardConfig) {
-      renderer.setHighlightRect(null);
-      return;
+    if (running || layout.rightTab !== "blocks" || lastSnapshot?.status === 1) {
+      if (slowTrace) setSlowTrace(false);
     }
-    const dev = activeBoardConfig.devices.find((d) => d.id === highlightedDeviceId);
-    if (!dev) {
-      renderer.setHighlightRect(null);
-      return;
-    }
-    const size = getDeviceSize(dev);
-    const desc = getDeviceDescriptor(dev.type);
-    renderer.setHighlightRect({
-      x: dev.x,
-      y: dev.y,
-      w: size.w,
-      h: size.h,
-      label: `${desc.label} (${dev.id})`,
-      color: desc.color,
-    });
-  }, [highlightedDeviceId, activeBoardConfig, boardRev]);
+  }, [running, layout.rightTab, lastSnapshot?.status, slowTrace]);
+
+  useEffect(() => {
+    if (!slowTrace || running || !dbg.cdbLoaded || !backend) return;
+    const timer = window.setInterval(() => {
+      if (slowTraceBusyRef.current) return;
+      slowTraceBusyRef.current = true;
+      void Promise.resolve(backend.stepSource(1)).finally(() => {
+        slowTraceBusyRef.current = false;
+      });
+    }, Math.max(120, slowTraceMs));
+    return () => {
+      window.clearInterval(timer);
+      slowTraceBusyRef.current = false;
+    };
+  }, [slowTrace, slowTraceMs, running, dbg.cdbLoaded, backend]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -340,13 +342,65 @@ export default function App() {
     return lastBlockLineMap.get(loc.line) ?? null;
   }, [running, dbg.cdbLoaded, dbg.addrToLoc, lastSnapshot, lastBlockLineMap]);
 
+  const traceDeviceId = useMemo(
+    () =>
+      layout.rightTab === "blocks" ? resolveTraceDeviceId(blockProgram, activeBlockId) : null,
+    [layout.rightTab, blockProgram, activeBlockId],
+  );
+
+  useEffect(() => {
+    const renderer = boardRef.current?.renderer;
+    if (!renderer) return;
+    const targetId = highlightedDeviceId ?? traceDeviceId;
+    if (!targetId || !activeBoardConfig) {
+      renderer.setHighlightRect(null);
+      return;
+    }
+    const dev = activeBoardConfig.devices.find((d) => d.id === targetId);
+    if (!dev) {
+      renderer.setHighlightRect(null);
+      return;
+    }
+    const size = getDeviceSize(dev);
+    const desc = getDeviceDescriptor(dev.type);
+    const fromTrace = !highlightedDeviceId && traceDeviceId === targetId;
+    renderer.setHighlightRect({
+      x: dev.x,
+      y: dev.y,
+      w: size.w,
+      h: size.h,
+      label: fromTrace ? `▶ 正在执行 · ${desc.label}` : `${desc.label} (${dev.id})`,
+      color: fromTrace ? "#f59e0b" : desc.color,
+    });
+  }, [highlightedDeviceId, traceDeviceId, activeBoardConfig, boardRev]);
+
   const handleRunBlocksProgram = async (
     prog: BlockProgram,
     generated: GeneratedCResult,
     ctx: BoardBlockContext,
   ) => {
+    setSlowTrace(false);
     setLastBlockLineMap(generated.lineToBlockId);
     await fw.handleRunBlocksProgram(prog, generated, ctx);
+  };
+
+  const handleToggleSlowTrace = async (
+    prog: BlockProgram,
+    generated: GeneratedCResult,
+    ctx: BoardBlockContext,
+  ) => {
+    if (slowTrace) {
+      setSlowTrace(false);
+      pushToast("info", "已停止慢动作追踪");
+      return;
+    }
+    setLastBlockLineMap(generated.lineToBlockId);
+    handlePause();
+    const ok = await fw.handleRunBlocksProgram(prog, generated, ctx, { startPaused: true });
+    if (ok) {
+      setSlowTrace(true);
+      pushToast("info", "已开启慢动作追踪：积木与硬件将同步高亮");
+    }
   };
 
   const handleOpenBlocksAsCSource = (generated: GeneratedCResult) => {
@@ -1008,6 +1062,10 @@ export default function App() {
           onToggleBlocksWideMode={layout.toggleBlocksWideMode}
           onBlockProgramChange={setBlockProgram}
           onRunBlocksProgram={handleRunBlocksProgram}
+          slowTrace={slowTrace}
+          slowTraceMs={slowTraceMs}
+          onToggleSlowTrace={handleToggleSlowTrace}
+          onSlowTraceMsChange={setSlowTraceMs}
           onOpenBlocksAsCSource={handleOpenBlocksAsCSource}
           onHighlightDevice={setHighlightedDeviceId}
           onSelectRightTab={layout.selectRightTab}

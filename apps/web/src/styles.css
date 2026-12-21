@@ -1626,6 +1626,25 @@ option:checked {
   font-size: 10px;
 }
 
+.btn-slow-trace.active {
+  background: #d97706;
+  border-color: #fbbf24;
+  color: #fff;
+}
+
+.blocks-watch-item.is-changed {
+  background: rgba(245, 158, 11, 0.25);
+  border-color: #f59e0b;
+  color: #fde68a;
+  transition: background 0.25s ease, border-color 0.25s ease;
+}
+
+:root[data-theme="light"] .blocks-watch-item.is-changed {
+  background: #fef3c7;
+  border-color: #d97706;
+  color: #78350f;
+}
+
 .block-matrix-editor {
   display: flex;
   flex-direction: column;

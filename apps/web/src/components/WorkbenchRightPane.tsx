@@ -53,6 +53,14 @@ interface Props {
     generated: GeneratedCResult,
     ctx: BoardBlockContext,
   ) => Promise<void>;
+  slowTrace?: boolean;
+  slowTraceMs?: number;
+  onToggleSlowTrace?: (
+    program: BlockProgram,
+    generated: GeneratedCResult,
+    ctx: BoardBlockContext,
+  ) => Promise<void>;
+  onSlowTraceMsChange?: (ms: number) => void;
   onOpenBlocksAsCSource: (generated: GeneratedCResult) => void;
   onHighlightDevice?: (deviceId: string | null) => void;
   onSelectRightTab: (tab: RightTab) => void;
@@ -100,6 +108,10 @@ export default function WorkbenchRightPane({
   onToggleBlocksWideMode,
   onBlockProgramChange,
   onRunBlocksProgram,
+  slowTrace = false,
+  slowTraceMs = 450,
+  onToggleSlowTrace,
+  onSlowTraceMsChange,
   onOpenBlocksAsCSource,
   onHighlightDevice,
   onSelectRightTab,
@@ -249,6 +261,10 @@ export default function WorkbenchRightPane({
               onToggleWideMode={onToggleBlocksWideMode}
               onSyncBreakpoint={onSyncBreakpoint}
               onRunProgram={onRunBlocksProgram}
+              slowTrace={slowTrace}
+              slowTraceMs={slowTraceMs}
+              onToggleSlowTrace={onToggleSlowTrace}
+              onSlowTraceMsChange={onSlowTraceMsChange}
               onOpenAsCSource={onOpenBlocksAsCSource}
               onHighlightDevice={onHighlightDevice}
             />
