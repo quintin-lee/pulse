@@ -429,12 +429,16 @@ pub struct Spi {
     pub cr2: u32,
     pub sr: u32,
     pub rx_data: u16,
+    pub tx_data: u16,
     pub crcpr: u32,
     pub rxcrcr: u32,
     pub txcrcr: u32,
     pub i2scfgr: u32,
     pub i2spr: u32,
     pub rx_fifo: VecDeque<u8>,
+    pub i2s_tx_samples: VecDeque<i16>,
+    pub i2s_rx_samples: VecDeque<i16>,
+    chside: bool,
 }
 
 impl Spi {
@@ -446,12 +450,16 @@ impl Spi {
             cr2: 0,
             sr: 0x0002, // TXE = 1
             rx_data: 0x00FF,
+            tx_data: 0,
             crcpr: 0x0007,
             rxcrcr: 0,
             txcrcr: 0,
             i2scfgr: 0,
             i2spr: 0x0002,
             rx_fifo: VecDeque::new(),
+            i2s_tx_samples: VecDeque::new(),
+            i2s_rx_samples: VecDeque::new(),
+            chside: false,
         }
     }
 
@@ -460,12 +468,82 @@ impl Spi {
         self.cr2 = 0;
         self.sr = 0x0002;
         self.rx_data = 0x00FF;
+        self.tx_data = 0;
         self.crcpr = 0x0007;
         self.rxcrcr = 0;
         self.txcrcr = 0;
         self.i2scfgr = 0;
         self.i2spr = 0x0002;
         self.rx_fifo.clear();
+        self.i2s_tx_samples.clear();
+        self.i2s_rx_samples.clear();
+        self.chside = false;
+    }
+
+    #[inline(always)]
+    fn is_i2s_active(&self) -> bool {
+        (self.i2scfgr & ((1 << 11) | (1 << 10))) == ((1 << 11) | (1 << 10))
+    }
+
+    fn spi_crc_step(mut crc: u16, data: u16, poly: u16, is_16bit: bool) -> u16 {
+        if is_16bit {
+            crc ^= data;
+            for _ in 0..16 {
+                crc = if (crc & 0x8000) != 0 {
+                    (crc << 1) ^ poly
+                } else {
+                    crc << 1
+                };
+            }
+            crc
+        } else {
+            let mut c = (crc as u8) ^ (data as u8);
+            let p = poly as u8;
+            for _ in 0..8 {
+                c = if (c & 0x80) != 0 {
+                    (c << 1) ^ p
+                } else {
+                    c << 1
+                };
+            }
+            c as u16
+        }
+    }
+
+    pub fn slave_transfer(&mut self, master_word: u16, nvic: &mut Nvic) -> u16 {
+        let out = self.tx_data;
+        self.rx_data = master_word;
+        if (self.cr1 & (1 << 13)) != 0 {
+            let is_16bit = (self.cr1 & (1 << 11)) != 0;
+            self.txcrcr =
+                Self::spi_crc_step(self.txcrcr as u16, out, self.crcpr as u16, is_16bit) as u32;
+            self.rxcrcr =
+                Self::spi_crc_step(self.rxcrcr as u16, master_word, self.crcpr as u16, is_16bit)
+                    as u32;
+        }
+        self.sr |= 0x0003; // RXNE | TXE
+        if (self.cr2 & ((1 << 6) | (1 << 7))) != 0 {
+            nvic.pend(self.irq);
+        }
+        out
+    }
+
+    pub fn take_i2s_tx_samples(&mut self) -> Vec<i16> {
+        self.i2s_tx_samples.drain(..).collect()
+    }
+
+    pub fn inject_i2s_rx(&mut self, samples: &[i16], nvic: &mut Nvic) {
+        for &s in samples {
+            if self.i2s_rx_samples.len() < 4096 {
+                self.i2s_rx_samples.push_back(s);
+            }
+        }
+        if !self.i2s_rx_samples.is_empty() {
+            self.sr |= 1; // RXNE
+            if (self.cr2 & (1 << 6)) != 0 {
+                nvic.pend(self.irq);
+            }
+        }
     }
 
     pub fn inject_rx(&mut self, byte: u8) {
@@ -492,6 +570,19 @@ impl Spi {
     pub fn read32(&mut self, off: u32) -> u32 {
         match off {
             0x0C => {
+                if self.is_i2s_active() {
+                    let s = self.i2s_rx_samples.pop_front().unwrap_or(0);
+                    if self.i2s_rx_samples.is_empty() {
+                        self.sr &= !1;
+                    }
+                    self.chside = !self.chside;
+                    if self.chside {
+                        self.sr |= 1 << 2;
+                    } else {
+                        self.sr &= !(1 << 2);
+                    }
+                    return (s as u16) as u32;
+                }
                 self.sr &= !1; // 读 DR 清除 RXNE
                 self.rx_data as u32
             }
@@ -508,17 +599,92 @@ impl Spi {
         cycle_offset: u32,
     ) {
         match off {
-            0x00 => self.cr1 = val,
+            0x00 => {
+                if (self.cr1 & (1 << 13)) != 0 && (val & (1 << 13)) == 0 {
+                    self.rxcrcr = 0;
+                    self.txcrcr = 0;
+                }
+                self.cr1 = val;
+            }
             0x04 => self.cr2 = val,
+            0x08 => {
+                // CRCERR (bit 4) is rc_w0
+                self.sr = (self.sr & !(1 << 4)) | (self.sr & val & (1 << 4));
+            }
             0x0C => {
+                if self.is_i2s_active() {
+                    if self.i2s_tx_samples.len() < 4096 {
+                        self.i2s_tx_samples.push_back((val & 0xFFFF) as i16);
+                    }
+                    self.chside = !self.chside;
+                    if self.chside {
+                        self.sr |= 1 << 2;
+                    } else {
+                        self.sr &= !(1 << 2);
+                    }
+                    self.sr |= 1 << 1; // TXE
+                    if (self.cr2 & (1 << 7)) != 0 {
+                        nvic.pend(self.irq);
+                    }
+                    return;
+                }
+                // Slave mode preload: only when explicitly enabled (SPE=1) and MSTR=0
+                if (self.cr1 & (1 << 6)) != 0 && (self.cr1 & (1 << 2)) == 0 {
+                    self.tx_data = (val & 0xFFFF) as u16;
+                    self.sr &= !(1 << 1); // TXE cleared until master clocks out
+                    return;
+                }
+                let crcen = (self.cr1 & (1 << 13)) != 0;
+                let crcnext = (self.cr1 & (1 << 12)) != 0;
+                let is_16bit = (self.cr1 & (1 << 11)) != 0;
+                let tx_word = if crcen && crcnext {
+                    self.cr1 &= !(1 << 12);
+                    self.txcrcr as u16
+                } else {
+                    (val & 0xFFFF) as u16
+                };
                 events.push(
                     cycle_offset,
                     EventKind::SpiXfer,
                     self.channel,
                     0,
-                    val & 0xFFFF,
+                    tx_word as u32,
                 );
-                self.rx_data = self.rx_fifo.pop_front().map(u16::from).unwrap_or(0xFF);
+                let rx_word = if is_16bit {
+                    let hi = self.rx_fifo.pop_front().map(u16::from).unwrap_or(0xFF);
+                    let lo = self.rx_fifo.pop_front().map(u16::from).unwrap_or(0xFF);
+                    if self.rx_fifo.is_empty() && hi == 0xFF && lo == 0xFF {
+                        0xFF
+                    } else {
+                        (hi << 8) | lo
+                    }
+                } else {
+                    self.rx_fifo.pop_front().map(u16::from).unwrap_or(0xFF)
+                };
+                self.rx_data = rx_word;
+                if crcen {
+                    if crcnext {
+                        if rx_word != (self.rxcrcr as u16) {
+                            self.sr |= 1 << 4; // CRCERR
+                            if (self.cr2 & (1 << 5)) != 0 {
+                                nvic.pend(self.irq);
+                            }
+                        }
+                    } else {
+                        self.txcrcr = Self::spi_crc_step(
+                            self.txcrcr as u16,
+                            tx_word,
+                            self.crcpr as u16,
+                            is_16bit,
+                        ) as u32;
+                        self.rxcrcr = Self::spi_crc_step(
+                            self.rxcrcr as u16,
+                            rx_word,
+                            self.crcpr as u16,
+                            is_16bit,
+                        ) as u32;
+                    }
+                }
                 self.sr |= 0x0003; // RXNE | TXE
                 if (self.cr2 & ((1 << 6) | (1 << 7))) != 0 {
                     nvic.pend(self.irq);

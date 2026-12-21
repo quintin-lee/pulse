@@ -99,6 +99,8 @@ pub struct Stm32Peripherals {
     pub spi1: Spi,
     pub spi2: Spi,
     pub spi3: Spi,
+    pub i2s2ext: Spi,
+    pub i2s3ext: Spi,
     pub can1: CanController,
     pub can2: CanController,
     pub sdio: Sdio,
@@ -162,6 +164,7 @@ enum PeriphTarget {
     AdcCommon,
     Dac,
     Spi(usize),
+    I2sExt(usize),
     Can(usize),
     Sdio,
     UsbFs,
@@ -274,6 +277,8 @@ impl Stm32Peripherals {
             spi1: Spi::new(0, spi1_irq),
             spi2: Spi::new(1, spi2_irq),
             spi3: Spi::new(2, 51),
+            i2s2ext: Spi::new(3, spi2_irq),
+            i2s3ext: Spi::new(4, 51),
             can1: CanController::new(19, 20, 21),
             can2: CanController::new(63, 64, 65),
             sdio: Sdio::new(),
@@ -344,6 +349,8 @@ impl Stm32Peripherals {
         self.spi1.reset();
         self.spi2.reset();
         self.spi3.reset();
+        self.i2s2ext.reset();
+        self.i2s3ext.reset();
         self.can1.reset();
         self.can2.reset();
         self.sdio.reset();
@@ -692,7 +699,9 @@ impl Stm32Peripherals {
                 0x4000_1800..=0x4000_18FF => Some((PeriphTarget::Tim12, addr - 0x4000_1800)),
                 0x4000_1C00..=0x4000_1CFF => Some((PeriphTarget::Tim13, addr - 0x4000_1C00)),
                 0x4000_2000..=0x4000_20FF => Some((PeriphTarget::Tim14, addr - 0x4000_2000)),
+                0x4000_3400..=0x4000_34FF => Some((PeriphTarget::I2sExt(0), addr - 0x4000_3400)),
                 0x4000_3C00..=0x4000_3CFF => Some((PeriphTarget::Spi(2), addr - 0x4000_3C00)),
+                0x4000_4000..=0x4000_40FF => Some((PeriphTarget::I2sExt(1), addr - 0x4000_4000)),
                 0x4000_4C00..=0x4000_4CFF => Some((PeriphTarget::Usart(3), addr - 0x4000_4C00)),
                 0x4000_5000..=0x4000_50FF => Some((PeriphTarget::Usart(4), addr - 0x4000_5000)),
                 0x4000_5C00..=0x4000_5CFF => Some((PeriphTarget::I2c(2), addr - 0x4000_5C00)),
@@ -942,6 +951,8 @@ impl Stm32Peripherals {
             }
             PeriphTarget::Dac => self.dac.peek32(off),
             PeriphTarget::Spi(i) => self.spi_ref(i).peek32(off),
+            PeriphTarget::I2sExt(0) => self.i2s2ext.peek32(off),
+            PeriphTarget::I2sExt(_) => self.i2s3ext.peek32(off),
             PeriphTarget::Can(0) => self.can1.peek32(off),
             PeriphTarget::Can(_) => self.can2.peek32(off),
             PeriphTarget::Sdio => self.sdio.peek32(off),
@@ -1014,6 +1025,8 @@ impl Stm32Peripherals {
             }
             PeriphTarget::Dac => self.dac.read32(off),
             PeriphTarget::Spi(i) => self.spi_mut(i).read32(off),
+            PeriphTarget::I2sExt(0) => self.i2s2ext.read32(off),
+            PeriphTarget::I2sExt(_) => self.i2s3ext.read32(off),
             PeriphTarget::Can(0) => self.can1.read32(off),
             PeriphTarget::Can(_) => self.can2.read32(off),
             PeriphTarget::Sdio => self.sdio.read32(off, &mut self.nvic),
@@ -1196,12 +1209,20 @@ impl Stm32Peripherals {
                     self.forward_spi_to_tft(2, val);
                 }
             }
-            PeriphTarget::Spi(_) => {
+            PeriphTarget::Spi(2) | PeriphTarget::Spi(_) => {
                 self.spi3
                     .write32(off, val, &mut self.nvic, events, cycle_offset);
                 if off == 0x0C {
                     self.forward_spi_to_tft(3, val);
                 }
+            }
+            PeriphTarget::I2sExt(0) => {
+                self.i2s2ext
+                    .write32(off, val, &mut self.nvic, events, cycle_offset);
+            }
+            PeriphTarget::I2sExt(_) => {
+                self.i2s3ext
+                    .write32(off, val, &mut self.nvic, events, cycle_offset);
             }
             PeriphTarget::Can(0) => {
                 if let Some(frame) = self.can1.write32(off, val, &mut self.nvic) {

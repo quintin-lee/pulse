@@ -1654,3 +1654,70 @@ fn i2c_strict_ev_state_machine_nack_10bit_pec_and_slave() {
     assert_eq!(f4.bus_read32(I2C1 + 0x10), 0xDE);
     assert_eq!(f4.bus_read32(I2C1 + 0x10), 0xAD);
 }
+
+#[test]
+fn spi_hardware_crc_slave_mode_and_i2s_audio_streaming() {
+    let mut f4 = stm32f4();
+    const SPI1: u32 = 0x4001_3000;
+    const SPI2: u32 = 0x4000_3800;
+    const I2S2EXT: u32 = 0x4000_3400;
+
+    // 1. SPI1 8-bit hardware CRC
+    let crc8 = |bytes: &[u8], poly: u8| -> u8 {
+        let mut crc = 0u8;
+        for &b in bytes {
+            crc ^= b;
+            for _ in 0..8 {
+                crc = if (crc & 0x80) != 0 {
+                    (crc << 1) ^ poly
+                } else {
+                    crc << 1
+                };
+            }
+        }
+        crc
+    };
+    f4.bus_write32(SPI1 + 0x10, 0x07); // CRCPR
+    f4.bus_write32(SPI1 + 0x04, 1 << 5); // CR2.ERRIE
+    f4.bus_write32(SPI1, (1 << 13) | (1 << 6) | (1 << 2)); // CRCEN | SPE | MSTR
+    f4.bus_write32(SPI1 + 0x0C, 0xA5);
+    f4.bus_write32(SPI1 + 0x0C, 0x5A);
+    assert_eq!(f4.bus_read32(SPI1 + 0x18) as u8, crc8(&[0xA5, 0x5A], 0x07));
+    // Trigger CRC phase with mismatched RX CRC -> CRCERR + IRQ 35
+    f4.periph.spi1.inject_rx(0x00);
+    f4.bus_write32(SPI1, (1 << 13) | (1 << 12) | (1 << 6) | (1 << 2)); // CRCNEXT
+    f4.bus_write32(SPI1 + 0x0C, 0x00);
+    assert_ne!(f4.bus_read32(SPI1 + 0x08) & (1 << 4), 0); // CRCERR
+    assert!(f4.periph.nvic.is_pending(35));
+    f4.bus_write32(SPI1 + 0x08, 0); // clear CRCERR
+    assert_eq!(f4.bus_read32(SPI1 + 0x08) & (1 << 4), 0);
+    // Disable CRCEN resets TXCRCR/RXCRCR
+    f4.bus_write32(SPI1, (1 << 6) | (1 << 2));
+    assert_eq!(f4.bus_read32(SPI1 + 0x18), 0);
+    assert_eq!(f4.bus_read32(SPI1 + 0x14), 0);
+
+    // 2. SPI2 slave mode
+    f4.bus_write32(SPI2 + 0x04, 1 << 6); // RXNEIE
+    f4.bus_write32(SPI2, 1 << 6); // SPE=1, MSTR=0
+    f4.bus_write32(SPI2 + 0x0C, 0x55); // preload TX
+    let out = f4.periph.spi2.slave_transfer(0xAA, &mut f4.periph.nvic);
+    assert_eq!(out, 0x55);
+    assert_eq!(f4.bus_read32(SPI2 + 0x0C), 0xAA);
+    assert!(f4.periph.nvic.is_pending(36));
+
+    // 3. F4 I2S2 TX stereo + I2S2ext RX stereo
+    f4.bus_write32(SPI2 + 0x1C, (1 << 11) | (1 << 10)); // I2SMOD | I2SE
+    let ch0 = f4.bus_read32(SPI2 + 0x08) & (1 << 2);
+    f4.bus_write32(SPI2 + 0x0C, 1000u16 as u32);
+    let ch1 = f4.bus_read32(SPI2 + 0x08) & (1 << 2);
+    assert_ne!(ch0, ch1);
+    f4.bus_write32(SPI2 + 0x0C, (-1000i16 as u16) as u32);
+    assert_eq!(f4.periph.spi2.take_i2s_tx_samples(), vec![1000, -1000]);
+
+    f4.bus_write32(I2S2EXT + 0x1C, (1 << 11) | (1 << 10));
+    f4.periph
+        .i2s2ext
+        .inject_i2s_rx(&[200, -200], &mut f4.periph.nvic);
+    assert_eq!(f4.bus_read32(I2S2EXT + 0x0C) as u16 as i16, 200);
+    assert_eq!(f4.bus_read32(I2S2EXT + 0x0C) as u16 as i16, -200);
+}
