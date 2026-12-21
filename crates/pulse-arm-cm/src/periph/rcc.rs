@@ -1,5 +1,14 @@
 use super::Stm32Variant;
 
+/// 项目虚拟 CR 位布局（与芯片 RM 不完全一致，沿用 write_cr 自动置位约定）
+pub const CR_HSEON: u32 = 1 << 16;
+pub const CR_HSERDY: u32 = 1 << 17;
+pub const CR_HSEBYP: u32 = 1 << 18;
+/// CSS 安全系统位（虚拟扩展，位于空闲区 20..=23；不在 write_cr rdy_mask 内）
+pub const CR_CSSD: u32 = 1 << 20;
+pub const CR_CSSM: u32 = 0x3 << 21;
+pub const CR_NSSI: u32 = 1 << 23; // 仅 F1 语义
+
 /// RCC 推导出的实时总线时钟树（Hz）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClockTree {
@@ -15,6 +24,8 @@ pub struct ClockTree {
 #[derive(Debug, Clone)]
 pub struct Rcc {
     pub variant: Stm32Variant,
+    /// Profile 能力掩码（由 Stm32Peripherals.caps 注入；reset 后需重设）
+    pub caps: u64,
     pub hse_hz: u32,
     pub hsi_hz: u32,
     pub clock_dirty: bool,
@@ -45,6 +56,7 @@ impl Rcc {
     pub fn new(variant: Stm32Variant) -> Self {
         Self {
             variant,
+            caps: 0,
             hse_hz: 8_000_000,
             hsi_hz: if variant == Stm32Variant::F4 {
                 16_000_000
@@ -331,6 +343,9 @@ impl Rcc {
                     if (val & 1) != 0 {
                         b |= 1 << 1;
                     }
+                    if self.caps & super::caps::CAP_LSE != 0 && (val & (1 << 8)) != 0 {
+                        b |= 1 << 4; // LSEON → LSERDY 自动置位
+                    }
                     self.bdcr = b;
                 }
                 0x74 => {
@@ -364,6 +379,9 @@ impl Rcc {
                 let mut b = val;
                 if (val & 1) != 0 {
                     b |= 1 << 1;
+                }
+                if self.caps & super::caps::CAP_LSE != 0 && (val & (1 << 8)) != 0 {
+                    b |= 1 << 4; // LSEON → LSERDY
                 }
                 self.bdcr = b;
             }

@@ -2275,15 +2275,15 @@ fn f4_tim15_16_17_up_cc_irqs() {
     f4.bus_write32(TIM15 + 0x34, 0x0001); // CCR1 写读回
     assert_eq!(f4.bus_read32(TIM15 + 0x34) & 0xFFFF, 1);
     f4.bus_write32(TIM15 + 0x0C, 0x0001); // DIER: UIE
-    f4.bus_write32(TIM15, (1 << 0)); // CR1 CEN
+    f4.bus_write32(TIM15, 1 << 0); // CR1 CEN
     f4.periph.sync_all(10_000_000); // 推进时间 → UP
     assert!(f4.periph.nvic.is_pending(73)); // TIM15 UP
 
     // TIM16/TIM17 UP → IRQ74/75
     f4.bus_write32(TIM16 + 0x0C, 0x0001); // DIER UIE
-    f4.bus_write32(TIM16, (1 << 0)); // CEN
+    f4.bus_write32(TIM16, 1 << 0); // CEN
     f4.bus_write32(TIM17 + 0x0C, 0x0001);
-    f4.bus_write32(TIM17, (1 << 0));
+    f4.bus_write32(TIM17, 1 << 0);
     f4.periph.sync_all(20_000_000);
     assert!(f4.periph.nvic.is_pending(74));
     assert!(f4.periph.nvic.is_pending(75));
@@ -2291,7 +2291,60 @@ fn f4_tim15_16_17_up_cc_irqs() {
     // F401 上同址可用（CAP_TIM15_17 全 F4）
     let mut f401 = ArmCmMcu::with_profile(&crate::profiles::PROFILE_STM32F401CCU6);
     f401.bus_write32(TIM15 + 0x0C, 0x0001); // DIER UIE
-    f401.bus_write32(TIM15, (1 << 0)); // CEN
+    f401.bus_write32(TIM15, 1 << 0); // CEN
     f401.periph.sync_all(10_000_000);
     assert!(f401.periph.nvic.is_pending(73));
+}
+
+#[test]
+fn rcc_lse_and_css_fallback() {
+    // F401：LSEON → LSERDY 自动置位；LSEDRIVE/LSECS 保存
+    let mut f401 = ArmCmMcu::with_profile(&crate::profiles::PROFILE_STM32F401CCU6);
+    const RCC4: u32 = 0x4002_3800;
+    f401.bus_write32(RCC4 + 0x70, 1 << 8); // BDCR LSEON
+    let bdcr = f401.bus_read32(RCC4 + 0x70);
+    assert_ne!(bdcr & (1 << 4), 0); // LSERDY
+    f401.bus_write32(RCC4 + 0x70, (1 << 8) | (3 << 10) | (3 << 12)); // LSEON|LSEDRIVE|LSECS
+    let bdcr = f401.bus_read32(RCC4 + 0x70);
+    assert_eq!((bdcr >> 10) & 3, 3);
+    assert_eq!((bdcr >> 12) & 3, 3);
+
+    // F401：HSE 使能 → CSSM=3 → simulate_hse_loss → CSSD、HSERDY 清、SWS=HSI、IRQ2 pending
+    f401.bus_write32(RCC4, 1 << 16); // CR HSEON（项目虚拟位：HSE=16/17）
+    assert_ne!(f401.bus_read32(RCC4) & (1 << 17), 0); // HSERDY
+    f401.bus_write32(RCC4, (1 << 16) | (3 << 21)); // + CSSM=3（虚拟位 CSSM=22:21）
+    f401.simulate_hse_loss();
+    let cr = f401.bus_read32(RCC4);
+    assert_ne!(cr & (1 << 20), 0); // CSSD（虚拟位 bit20）
+    assert_eq!(cr & (1 << 16), 0); // HSEON 清
+    assert_eq!(cr & (1 << 17), 0); // HSERDY 清
+    assert_eq!(f401.bus_read32(RCC4 + 0x08) & 0x03, 0); // CFGR SWS=HSI
+    assert!(f401.periph.nvic.is_pending(2)); // CSSI（F401/F411 = IRQ2）
+    assert_eq!(f401.clock_hz, 16_000_000); // F4 HSI 回退
+
+    // F407：HSE 丢失但无 CSSI 向量（slot2=TSC）→ 仅锁存 CSSD
+    let mut f4 = stm32f4();
+    f4.bus_write32(RCC4, 1 << 16);
+    f4.bus_write32(RCC4, (1 << 16) | (3 << 21));
+    f4.simulate_hse_loss();
+    let cr = f4.bus_read32(RCC4);
+    assert_ne!(cr & (1 << 20), 0); // CSSD
+    assert!(!f4.periph.nvic.is_pending(2)); // 无 CSSI pending
+
+    // F1：CSSD + NSSI（虚拟位 bit23）锁存、无 pending；HSI 8MHz 回退
+    let mut f1 = stm32f1();
+    const RCC1: u32 = 0x4002_1000;
+    f1.bus_write32(RCC1, 1 << 16); // HSEON
+    f1.bus_write32(RCC1, (1 << 16) | (3 << 21)); // CSSM=3
+    f1.simulate_hse_loss();
+    let cr = f1.bus_read32(RCC1);
+    assert_ne!(cr & (1 << 20), 0); // CSSD
+    assert_ne!(cr & (1 << 23), 0); // NSSI（F1）
+    assert!(!f1.periph.nvic.is_pending(2));
+    assert_eq!(f1.clock_hz, 8_000_000); // F1 HSI
+
+    // F030：无 CAP_LSE → LSEON 不置位 LSERDY
+    let mut f0 = stm32f0();
+    f0.bus_write32(0x4002_1020, 1 << 8); // F0 BDCR@RCC+0x20
+    assert_eq!(f0.bus_read32(0x4002_1020) & (1 << 4), 0);
 }
