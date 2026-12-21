@@ -833,6 +833,20 @@ export default function App() {
           ]
         : []),
       {
+        id: "classroom-lessons",
+        group: "教学与积木",
+        label: "打开互动闯关课（8 关）",
+        keywords: "lesson classroom kids course 闯关 课程 教学",
+        run: () => setLessonsModalOpen(true),
+      },
+      {
+        id: "classroom-share",
+        group: "教学与积木",
+        label: "分享积木作品（链接 / 二维码）",
+        keywords: "share qr link classroom 分享 二维码 作业",
+        run: () => setShareModalOpen(true),
+      },
+      {
         id: "hw-mcu",
         group: "硬件与工程",
         label: "打开 MCU 型号选择",

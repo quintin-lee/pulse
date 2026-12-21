@@ -437,13 +437,16 @@ export default function WorkbenchRightPane({
               <strong>芯片引脚与连线：</strong> 在“芯片引脚”标签页查看实时引脚电平与板卡外设连线映射（8051 DIP-40 / STM32 / ESP32），支持悬停外设高亮引脚与 2D 器件，并在暂停态翻转输出位
             </li>
             <li>
-              <strong>图形化积木与 C 源码联动：</strong> “积木”页支持 8051 离线直译（含单步映射、断点与 IRAM 观察）及多架构 C 生成；“源码”页支持语法高亮、内置编辑器（桌面端 Ctrl+S 编译重载、Web 端应用/导出 .c），反汇编与 C 行可双向跳转
+              <strong>图形化积木与 C 源码联动：</strong> “积木”页支持 8051 16 位有符号离线直译（含单步映射、断点、IRAM 观察与慢动作追踪）、32 位浏览器直跑及多架构 C 生成（内置 21 套模板），并提供触控拖拽与多作品草稿本；“源码”页支持语法高亮、内置编辑器（桌面端 Ctrl+S 编译重载、Web 端应用/导出 .c），反汇编与 C 行可双向跳转
+            </li>
+            <li>
+              <strong>少儿课堂与互动闯关：</strong> 支持一键切换教学模式（<code>?mode=kids</code>）、明亮护眼主题与投影大字号，内置 8 关自动批改互动闯关课（含锁定填空积木与阶梯提示），并支持离线链接 / 二维码作品分享
             </li>
             <li>
               <strong>多通道逻辑分析仪与板卡编辑器：</strong> 底部抽屉是统一主逻辑分析仪入口（支持多架构跨端口波形采集、边沿触发与 A/B 游标测频），也可在反汇编与编译器输出间切换；顶部“编辑板卡”按需懒加载，支持拖拽编排外设并导出 board.json
             </li>
             <li>
-              <strong>虚拟外设：</strong> 共 20 类板载外设由 <code>deviceRegistry</code> 单源注册（逻辑分析仪已收敛至底部抽屉），3D 视图对未定制器件自动提供通用封装占位；全架构统一采用 Wire v2 (<code>"P2"</code>) 二进制帧通信
+              <strong>虚拟外设：</strong> 共 23 类板载外设由 <code>deviceRegistry</code> 单源注册（新增红绿灯、SG90 舵机、光/声/距离环境传感器；逻辑分析仪已收敛至底部抽屉），内置 20 套预设板卡，3D 视图对未定制器件自动提供通用封装占位；全架构统一采用 Wire v2 (<code>"P2"</code>) 二进制帧通信
             </li>
             <li>
               <strong>统一拖拽导入：</strong> 支持直接拖拽 <code>.pulseproj</code> / <code>.pulseblocks.json</code> / <code>board.json</code> / <code>.hex</code> / <code>.ihx</code> / <code>.elf</code> / <code>.bin</code> / <code>.cdb</code> / <code>.c</code> 到窗口，多文件同时拖入会自动按依赖顺序处理（避免 <code>.cdb</code> 被覆盖）；桌面端支持多架构工具链编译及固件变更热重载

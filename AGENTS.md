@@ -33,8 +33,9 @@ cargo run -p pulse-cli -- diff tests/firmware/alu_stress.c 5000 # 差分测试�
 - 二进制帧协议（Wire v1 404B+8B 与 Wire v2 `"P2"`） → `docs/wire.md`
 - 操作码分派表与指令编码 → `docs/opcodes.md`
 - 系统架构与设计决策 → `docs/architecture.md`
-- CLI 差分测试 / 多架构运行 / `mcus` 查询 → `docs/cli.md`
-- Web 前端与虚拟外设 → `docs/web.md`
+- CLI 差分测试 / 多架构运行 / `mcus` 查询 / `debug` 交互式调试器 → `docs/cli.md`
+- Web 前端、图形化积木与虚拟外设 → `docs/web.md`
+- 少儿编程课堂、互动闯关课与分享链接 → `docs/classroom.md`
 - Tauri 桌面应用 → `docs/desktop.md`
 - 示例代码 → `docs/examples.md`
 - 多架构扩展（STM32 / ESP32 / QEMU 桥接） → `docs/multi-arch-design.md`

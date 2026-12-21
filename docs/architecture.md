@@ -220,16 +220,16 @@ pulse-core (零第三方依赖: McuCore / SimSession / Wire v2 / EventScheduler 
   ├── pulse-qemu-bridge (桌面端 Espressif QEMU QMP/GDB/UART/OpenETH+SLiRP 桥接与下载托管)
   └── pulse-sim (多架构门面与 20 款 MCU_PROFILES 注册表，零外部依赖)
         ├── pulse-wasm (wasm-bindgen 0.2)
-        ├── pulse-cli (差分测试 / 多架构无头运行 / 反汇编 / mcus 查询)
+        ├── pulse-cli (差分测试 / 多架构无头运行 / 反汇编 / mcus 查询 / 交互式调试器 debug)
         └── apps/desktop/src-tauri (tauri, notify, serde, pulse-qemu-bridge, gdb_server, toolchain)
-              └── apps/web (Vite, Preact, TypeScript, Three.js 3D 视图, 零依赖积木编程与内置 8051 直译器, Vitest)
+              └── apps/web (Vite, Preact, TypeScript, Three.js 3D 视图, 零依赖积木编程、内置 8051 直译器、32 位浏览器直跑器、少儿课堂闯关与分享, Vitest)
 ```
 
 详见多架构演进完整说明：[docs/multi-arch-design.md](./multi-arch-design.md)。
 
 ## 6. 测试策略
 
-- **单元测试（Rust 311+ 个 + Web 14 个测试套件）**：
+- **单元测试（Rust 323 个 + Web 27 个测试套件（138 个用例））**：
   - 8051（255 指令、定时器/Timer2、UART、4 级中断、外部总线器件、反汇编、`.cdb` 源码单步与局部变量）
   - ARM Cortex-M0/M3/M4F（Thumb-1/2、NVIC/`BASEPRI`/`WFI`、FPv4-SP 单精度 FPU + `FPCCR.LSPACT` 惰性压栈与 `FPDSCR`、SysTick、GPIOA–I/USART/TIM/I2C1/SPI1/ADC1/DMA1/IWDG）
   - RISC-V RV32IMC（ESP32-C3 ALU/M/C/CSR/SYSTIMER/TIMG0/GPIO/UART0/USB-JTAG/I2C0/SPI2/LEDC/ADC/WFI）
