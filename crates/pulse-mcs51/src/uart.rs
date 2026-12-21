@@ -114,9 +114,13 @@ impl Mcu {
                 _ => None,
             };
         }
+        let cycles_per_mc = self.profile.clock_mode.cycles_per_machine() as u64;
         match mode {
-            0 => Some(8),
-            2 => Some(if smod { 29 } else { 59 }),
+            0 => Some(((8 * 12) / cycles_per_mc).max(1)),
+            2 => {
+                let osc_cycles = if smod { 352u64 } else { 704u64 };
+                Some(((osc_cycles + cycles_per_mc / 2) / cycles_per_mc).max(1))
+            }
             _ => None,
         }
     }
@@ -296,8 +300,9 @@ impl Mcu {
             if self.profile.features.mcs51_or_default().has_1t_timers {
                 return Some((t2_ticks * 2).saturating_sub(self.t2_sub as u64).max(1));
             }
-            // Timer 2 波特率模式每 12T 机器周期走 6 ticks，向上取整为机器周期
-            return Some(t2_ticks.div_ceil(6).max(1));
+            // Timer 2 波特率模式每机器周期走 cycles_per_machine/2 ticks（12T 为 6，6T 为 3）
+            let t2_ticks_per_mc = (self.profile.clock_mode.cycles_per_machine() as u64 / 2).max(1);
+            return Some(t2_ticks.div_ceil(t2_ticks_per_mc).max(1));
         }
 
         let tmod = self.sfr[(TMOD - 0x80) as usize];

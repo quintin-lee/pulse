@@ -422,8 +422,14 @@ pub(super) fn exec_misc_sp_adr(mcu: &mut ArmCmMcu, pc: u32, hw1: u16) -> u8 {
             (count as u8).saturating_add(1)
         }
         0x6 => {
-            // CPSID / CPSIE
-            mcu.regs.primask = if (hw1 & 0x10) != 0 { 1 } else { 0 };
+            // CPSID / CPSIE (bit 4: 1=disable, 0=enable; bit 1: I=PRIMASK, bit 0: F=FAULTMASK)
+            let val = if (hw1 & 0x10) != 0 { 1 } else { 0 };
+            if (hw1 & 0x02) != 0 {
+                mcu.regs.primask = val;
+            }
+            if (hw1 & 0x01) != 0 {
+                mcu.regs.faultmask = val;
+            }
             1
         }
         0xA => {

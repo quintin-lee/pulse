@@ -15,6 +15,7 @@ pub struct I2c1 {
     pub target_addr: u16,
     last_dr_byte: Option<u8>,
     tx_start: bool,
+    busy: bool,
     pub read_mode: bool,
     pub rx_fifo: VecDeque<u8>,
     pub bus: I2cSlaveBus,
@@ -29,6 +30,7 @@ impl I2c1 {
             target_addr: 0x3C,
             last_dr_byte: None,
             tx_start: false,
+            busy: false,
             read_mode: false,
             rx_fifo: VecDeque::new(),
             bus: I2cSlaveBus::default(),
@@ -41,6 +43,7 @@ impl I2c1 {
         self.target_addr = 0x3C;
         self.last_dr_byte = None;
         self.tx_start = false;
+        self.busy = false;
         self.read_mode = false;
         self.rx_fifo.clear();
         self.bus.reset_protocol();
@@ -70,7 +73,7 @@ impl I2c1 {
                 };
                 0x87 | rxne
             }
-            (Stm32Variant::F1 | Stm32Variant::F4, 0x18) => 0x03, // MSL | BUSY
+            (Stm32Variant::F1 | Stm32Variant::F4, 0x18) if self.busy => 0x03, // MSL | BUSY
             _ => 0,
         }
     }
@@ -141,11 +144,13 @@ impl I2c1 {
                 if (val & (1 << 9)) != 0 {
                     self.last_dr_byte = None;
                     self.read_mode = false;
+                    self.busy = false;
                 }
                 if (val & (1 << 8)) != 0 {
                     self.last_dr_byte = None;
                     self.tx_start = true;
                     self.read_mode = false;
+                    self.busy = true;
                 }
             }
             (Stm32Variant::F1 | Stm32Variant::F4, 0x04) => self.cr2 = val,

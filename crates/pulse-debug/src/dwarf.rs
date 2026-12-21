@@ -187,7 +187,29 @@ fn skip_v5_form(r: &mut Reader<'_>, form: u64, strs: DebugStrTables<'_>) -> Opti
             Some(None)
         }
         0x16 => {
-            let _ = r.read_u32()?;
+            let real_form = r.read_uleb128()?;
+            if real_form == 0x16 {
+                return None;
+            }
+            skip_v5_form(r, real_form, strs)
+        }
+        0x27 | 0x2B => {
+            // DW_FORM_strx3 / DW_FORM_addrx3
+            let _ = r.read_bytes(3)?;
+            Some(None)
+        }
+        0x29 => {
+            // DW_FORM_addrx1
+            let _ = r.read_u8()?;
+            Some(None)
+        }
+        0x2A => {
+            // DW_FORM_addrx2
+            let _ = r.read_u16()?;
+            Some(None)
+        }
+        0x2C => {
+            // DW_FORM_addrx4
             let _ = r.read_u32()?;
             Some(None)
         }
@@ -416,8 +438,8 @@ pub fn parse_debug_line_with_strs(
                         let Some(f) = r.read_uleb128() else { break };
                         state.file_idx = f as usize;
                     }
-                    5 | 10 => {
-                        // set_column / set_isa
+                    5 | 12 => {
+                        // DW_LNS_set_column / DW_LNS_set_isa
                         if r.read_uleb128().is_none() {
                             break;
                         }
@@ -437,10 +459,8 @@ pub fn parse_debug_line_with_strs(
                         let Some(adv) = r.read_u16() else { break };
                         state.address = state.address.wrapping_add(adv as u32);
                     }
-                    11 | 12 => {
-                        if r.read_uleb128().is_none() {
-                            break;
-                        }
+                    10 | 11 => {
+                        // DW_LNS_set_prologue_end / DW_LNS_set_epilogue_begin (0 operands)
                     }
                     _ => {
                         let argc = std_lengths.get((op - 1) as usize).copied().unwrap_or(0);
@@ -571,7 +591,8 @@ fn read_dwarf_attr<'a>(
             Some(AttrValue::Block(r.read_bytes(len)?))
         }
         0x0B => Some(AttrValue::UInt(r.read_u8()? as u64)),
-        0x0C | 0x25 => {
+        0x0C | 0x25 | 0x29 => {
+            // DW_FORM_flag / DW_FORM_strx1 / DW_FORM_addrx1
             let _ = r.read_u8()?;
             Some(AttrValue::Other)
         }
@@ -605,8 +626,8 @@ fn read_dwarf_attr<'a>(
             let _ = r.read_uleb128()?;
             Some(AttrValue::Other)
         }
-        0x17 | 0x28 => {
-            // DW_FORM_sec_offset / DW_FORM_strp_sup
+        0x17 | 0x28 | 0x2C => {
+            // DW_FORM_sec_offset / DW_FORM_strx4 / DW_FORM_addrx4
             let _ = r.read_u32()?;
             Some(AttrValue::Other)
         }
@@ -619,8 +640,13 @@ fn read_dwarf_attr<'a>(
             // DW_FORM_flag_present
             Some(AttrValue::Other)
         }
-        0x1A | 0x1B | 0x22 | 0x23 | 0x27 => {
+        0x1A | 0x1B | 0x22 | 0x23 => {
             let _ = r.read_uleb128()?;
+            Some(AttrValue::Other)
+        }
+        0x27 | 0x2B => {
+            // DW_FORM_strx3 / DW_FORM_addrx3
+            let _ = r.read_bytes(3)?;
             Some(AttrValue::Other)
         }
         0x1E => {
@@ -644,7 +670,8 @@ fn read_dwarf_attr<'a>(
             // DW_FORM_implicit_const
             Some(AttrValue::UInt(implicit_const.unwrap_or(0) as u64))
         }
-        0x26 => {
+        0x26 | 0x2A => {
+            // DW_FORM_strx2 / DW_FORM_addrx2
             let _ = r.read_u16()?;
             Some(AttrValue::Other)
         }
@@ -716,11 +743,15 @@ pub fn parse_debug_info_locals(
         }
         let Some(version) = hdr.read_u16() else { break };
         let (abbrev_off, address_size) = if version == 5 {
-            let Some(_unit_type) = hdr.read_u8() else {
+            let Some(unit_type) = hdr.read_u8() else {
                 break;
             };
             let Some(addr_sz) = hdr.read_u8() else { break };
             let Some(ab_off) = hdr.read_u32() else { break };
+            if unit_type == 0x04 || unit_type == 0x05 {
+                // DW_UT_skeleton / DW_UT_split_compile carry an 8-byte dwo_id
+                let Some(_) = hdr.read_bytes(8) else { break };
+            }
             (ab_off as usize, addr_sz as usize)
         } else if (2..=4).contains(&version) {
             let Some(ab_off) = hdr.read_u32() else { break };

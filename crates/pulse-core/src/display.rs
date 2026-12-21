@@ -303,12 +303,16 @@ impl MipiDcsDisplay {
             param_len: 0,
             pixel_buf: [0; 3],
             pixel_len: 0,
-            col_start: 0,
-            col_end: config.width.saturating_sub(1),
-            row_start: 0,
-            row_end: config.height.saturating_sub(1),
-            cursor_x: 0,
-            cursor_y: 0,
+            col_start: config.x_offset,
+            col_end: config
+                .x_offset
+                .saturating_add(config.width.saturating_sub(1)),
+            row_start: config.y_offset,
+            row_end: config
+                .y_offset
+                .saturating_add(config.height.saturating_sub(1)),
+            cursor_x: config.x_offset,
+            cursor_y: config.y_offset,
             madctl: if config.bgr_default { MADCTL_BGR } else { 0 },
             colmod: 0x55, // 默认 RGB565
             sleeping: true,
@@ -616,7 +620,18 @@ impl MipiDcsDisplay {
             let idx = py as usize * self.config.width as usize + px as usize;
             if idx < self.framebuffer.len() && self.framebuffer[idx] != rgb565 {
                 self.framebuffer[idx] = rgb565;
-                self.mark_pixel_dirty(px, py);
+                let tfa = self.vscroll_tfa;
+                let vsa = self.vscroll_vsa;
+                let vsp = self.vscroll_start;
+                let dirty_y = if vsp != 0 && vsa > 0 && py >= tfa && py < tfa.saturating_add(vsa) {
+                    let rel = (py - tfa) as usize;
+                    let vsa_u = vsa as usize;
+                    let scroll_off = (vsp.saturating_sub(tfa) as usize) % vsa_u;
+                    tfa + ((rel + vsa_u - scroll_off) % vsa_u) as u16
+                } else {
+                    py
+                };
+                self.mark_pixel_dirty(px, dirty_y);
             }
         }
         if self.cursor_x < self.col_end {
@@ -634,11 +649,16 @@ impl MipiDcsDisplay {
     fn map_cursor_to_panel(&self, raw_x: u16, raw_y: u16) -> Option<(u16, u16)> {
         let w = self.config.width;
         let h = self.config.height;
-        let x0 = raw_x.checked_sub(self.config.x_offset)?;
-        let y0 = raw_y.checked_sub(self.config.y_offset)?;
         let mv = (self.madctl & MADCTL_MV) != 0;
         let mx = (self.madctl & MADCTL_MX) != 0;
         let my = (self.madctl & MADCTL_MY) != 0;
+        let (ox, oy) = if mv {
+            (self.config.y_offset, self.config.x_offset)
+        } else {
+            (self.config.x_offset, self.config.y_offset)
+        };
+        let x0 = raw_x.checked_sub(ox)?;
+        let y0 = raw_y.checked_sub(oy)?;
 
         let (lx, ly) = if mv { (y0, x0) } else { (x0, y0) };
         if lx >= w || ly >= h {
@@ -988,5 +1008,51 @@ mod tests {
                 10, 20, 30, 255, 40, 50, 60, 128,
             ]
         );
+    }
+
+    #[test]
+    fn new_initializes_window_with_offsets_and_vscroll_marks_screen_row_dirty() {
+        let cfg = TftConfig {
+            controller: TftController::St7735,
+            width: 4,
+            height: 8,
+            x_offset: 2,
+            y_offset: 3,
+            round: false,
+            bgr_default: false,
+            invert_default: false,
+        };
+        let mut disp = MipiDcsDisplay::new(cfg);
+        disp.write_cmd(CMD_SLPOUT);
+        disp.write_cmd(CMD_DISPON);
+        // Write a pixel immediately after new() without issuing CASET/RASET.
+        disp.write_cmd(CMD_RAMWR);
+        disp.write_data16(0x07E0);
+        let rgba = disp.render_rgba();
+        assert_eq!(&rgba[0..4], &[0, 255, 0, 255]);
+
+        // Scroll VSA=8 with VSP=2 -> framebuffer row 2 is shown at visual row 0.
+        disp.write_cmd(CMD_VSCRDEF);
+        for b in [0, 0, 0, 8, 0, 0] {
+            disp.write_data(b);
+        }
+        disp.write_cmd(CMD_VSCRSADD);
+        disp.write_data(0);
+        disp.write_data(2);
+        let _ = disp.take_dirty_rgba();
+
+        disp.write_cmd(CMD_CASET);
+        for b in [0, 2, 0, 5] {
+            disp.write_data(b);
+        }
+        disp.write_cmd(CMD_RASET);
+        for b in [0, 5, 0, 5] {
+            disp.write_data(b);
+        }
+        disp.write_cmd(CMD_RAMWR);
+        disp.write_data16(0xF800);
+        let (rect, dirty_rgba) = disp.take_dirty_rgba().expect("expected dirty rect");
+        assert_eq!(rect.y, 0);
+        assert_eq!(&dirty_rgba[0..4], &[255, 0, 0, 255]);
     }
 }

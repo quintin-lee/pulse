@@ -790,51 +790,53 @@ L:Ldemo.page_test$tmp$1_0$40:100
 
     #[test]
     fn eval_locals_32_handles_sram_fbreg_reg32_and_skips_8051_locs() {
-        let mut m = DebugMap::default();
-        m.locals = vec![
-            LocalVar {
-                name: "s".into(),
-                func: "foo".into(),
-                location: LocalVarLocation::Sram(0x2000_0010),
-                size: 4,
-                is_param: false,
-            },
-            LocalVar {
-                name: "p".into(),
-                func: "foo".into(),
-                location: LocalVarLocation::FbReg(-4),
-                size: 4,
-                is_param: true,
-            },
-            LocalVar {
-                name: "q".into(),
-                func: "foo".into(),
-                location: LocalVarLocation::FbReg(8),
-                size: 2,
-                is_param: false,
-            },
-            LocalVar {
-                name: "r".into(),
-                func: "foo".into(),
-                location: LocalVarLocation::Reg32(10),
-                size: 4,
-                is_param: true,
-            },
-            LocalVar {
-                name: "ignored_direct".into(),
-                func: "foo".into(),
-                location: LocalVarLocation::Direct(0x25),
-                size: 1,
-                is_param: false,
-            },
-            LocalVar {
-                name: "ignored_regs".into(),
-                func: "foo".into(),
-                location: LocalVarLocation::Regs(vec![6, 7]),
-                size: 2,
-                is_param: false,
-            },
-        ];
+        let m = DebugMap {
+            locals: vec![
+                LocalVar {
+                    name: "s".into(),
+                    func: "foo".into(),
+                    location: LocalVarLocation::Sram(0x2000_0010),
+                    size: 4,
+                    is_param: false,
+                },
+                LocalVar {
+                    name: "p".into(),
+                    func: "foo".into(),
+                    location: LocalVarLocation::FbReg(-4),
+                    size: 4,
+                    is_param: true,
+                },
+                LocalVar {
+                    name: "q".into(),
+                    func: "foo".into(),
+                    location: LocalVarLocation::FbReg(8),
+                    size: 2,
+                    is_param: false,
+                },
+                LocalVar {
+                    name: "r".into(),
+                    func: "foo".into(),
+                    location: LocalVarLocation::Reg32(10),
+                    size: 4,
+                    is_param: true,
+                },
+                LocalVar {
+                    name: "ignored_direct".into(),
+                    func: "foo".into(),
+                    location: LocalVarLocation::Direct(0x25),
+                    size: 1,
+                    is_param: false,
+                },
+                LocalVar {
+                    name: "ignored_regs".into(),
+                    func: "foo".into(),
+                    location: LocalVarLocation::Regs(vec![6, 7]),
+                    size: 2,
+                    is_param: false,
+                },
+            ],
+            ..Default::default()
+        };
 
         let locals = m.eval_locals_32(
             "foo",

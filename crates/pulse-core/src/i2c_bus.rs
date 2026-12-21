@@ -175,11 +175,14 @@ impl Cst816sSlave {
     pub fn set_touch(&mut self, pressed: bool, x: u16, y: u16) {
         let cx = x & 0x0FFF;
         let cy = y & 0x0FFF;
+        let was_pressed = self.pressed;
         self.pressed = pressed;
         if pressed {
             self.x = cx;
             self.y = cy;
-            self.pending_tap = Some((cx, cy));
+            if !was_pressed || self.pending_tap.is_some() {
+                self.pending_tap = Some((cx, cy));
+            }
         } else if self.pending_tap.is_none() {
             self.x = cx;
             self.y = cy;
@@ -212,7 +215,7 @@ impl Cst816sSlave {
             0xA7 => 0xB5,
             _ => 0x00,
         };
-        if cur_reg == 0x06 && !self.pressed {
+        if cur_reg == 0x06 {
             self.pending_tap = None;
         }
         self.reg_ptr = cur_reg.wrapping_add(1);
@@ -378,5 +381,26 @@ mod tests {
         bus.write_byte(0x15, 0xA7);
         bus.begin_read(0x15);
         assert_eq!(bus.read_byte(0x15), 0xB5);
+    }
+
+    #[test]
+    fn cst816s_hold_read_release_has_no_phantom_touch() {
+        let mut touch = Cst816sSlave::default();
+        touch.set_touch(true, 100, 120);
+        touch.write_byte(0x01);
+        assert_eq!(touch.read_byte(), 0x05); // GestureID
+        assert_eq!(touch.read_byte(), 1); // FingerNum
+        let _ = (
+            touch.read_byte(),
+            touch.read_byte(),
+            touch.read_byte(),
+            touch.read_byte(),
+        );
+        // Move while held after tap was already consumed should not re-arm pending_tap.
+        touch.set_touch(true, 105, 125);
+        touch.set_touch(false, 105, 125);
+        touch.write_byte(0x01);
+        assert_eq!(touch.read_byte(), 0x00);
+        assert_eq!(touch.read_byte(), 0);
     }
 }

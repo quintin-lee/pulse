@@ -2106,3 +2106,101 @@ fn stm32_usart3_and_rtc_f1_f4() {
     f4.total_cycles += 168_000_000 * 5;
     assert_eq!(f4.bus_read32(0x4000_2800), 0x0012_3501);
 }
+
+#[test]
+fn arm_cm_stkalign_icsr_vectactive_and_cps_faultmask() {
+    let mut mcu = ArmCmMcu::with_profile(&PROFILE_STM32F407ZET6);
+    let orig_sp = 0x2000_1004u32; // 4-byte aligned (not 8-byte)
+    mcu.regs.msp = orig_sp;
+    mcu.regs.r[13] = orig_sp;
+    mcu.regs.set_pc(0x0800_0100);
+    mcu.write_loaded_region(0x0800_0000 + 15 * 4, &0x0800_0201u32.to_le_bytes())
+        .unwrap();
+
+    crate::thumb::enter_exception(&mut mcu, 15);
+    assert_eq!(mcu.regs.sp() & 7, 0);
+    assert_eq!(mcu.periph.scb.read32(0x04) & 0x1FF, 15); // VECTACTIVE = 15
+
+    // Set FAULTMASK via CPSID f (0xB671) and clear via CPSIE f (0xB661) without touching PRIMASK
+    let mut code = Vec::new();
+    code.extend_from_slice(&0xB671u16.to_le_bytes()); // CPSID f
+    code.extend_from_slice(&0xB661u16.to_le_bytes()); // CPSIE f
+    code.extend_from_slice(&0xB672u16.to_le_bytes()); // CPSID i
+    mcu.write_loaded_region(0x0800_0200, &code).unwrap();
+    mcu.step();
+    assert_eq!(mcu.regs.faultmask, 1);
+    assert_eq!(mcu.regs.primask, 0);
+    mcu.step();
+    assert_eq!(mcu.regs.faultmask, 0);
+    mcu.step();
+    assert_eq!(mcu.regs.primask, 1);
+
+    // Return from exception must restore exact 4-byte-aligned SP and clear VECTACTIVE
+    let exc_ret = mcu.regs.r[14];
+    mcu.bus_write32(0x0800_0206, 0);
+    mcu.regs.faultmask = 1;
+    // Use BX LR to return
+    mcu.write_loaded_region(0x0800_0206, &0x4770u16.to_le_bytes())
+        .unwrap();
+    mcu.regs.r[14] = exc_ret;
+    mcu.step();
+    assert_eq!(mcu.regs.sp(), orig_sp);
+    assert_eq!(mcu.periph.scb.read32(0x04) & 0x1FF, 0);
+    assert_eq!(mcu.regs.faultmask, 0);
+}
+
+#[test]
+fn arm_cm_thumb2_lsr32_asr32_unaligned_sram_ldrex_strex_and_f4_dma1() {
+    let mut mcu = ArmCmMcu::with_profile(&PROFILE_STM32F407ZET6);
+    mcu.regs.r[0] = 0x8000_0001;
+    let mut code = Vec::new();
+    // LSR.W r1, r0, #0 (encodes LSR #32): 0xEA4F 0x0110
+    code.extend_from_slice(&0xEA4Fu16.to_le_bytes());
+    code.extend_from_slice(&0x0110u16.to_le_bytes());
+    // ASR.W r2, r0, #0 (encodes ASR #32): 0xEA4F 0x0220
+    code.extend_from_slice(&0xEA4Fu16.to_le_bytes());
+    code.extend_from_slice(&0x0220u16.to_le_bytes());
+    // LDREX r4, [r3, #0]: 0xE853 0x4F00
+    code.extend_from_slice(&0xE853u16.to_le_bytes());
+    code.extend_from_slice(&0x4F00u16.to_le_bytes());
+    // STREX r5, r6, [r3, #0]: 0xE843 0x6500
+    code.extend_from_slice(&0xE843u16.to_le_bytes());
+    code.extend_from_slice(&0x6500u16.to_le_bytes());
+    // Second STREX without LDREX must fail (r7 = 1): 0xE843 0x6700
+    code.extend_from_slice(&0xE843u16.to_le_bytes());
+    code.extend_from_slice(&0x6700u16.to_le_bytes());
+    mcu.write_loaded_region(0x0800_0100, &code).unwrap();
+    mcu.regs.set_pc(0x0800_0100);
+    mcu.regs.r[3] = 0x2000_0100;
+    mcu.regs.r[6] = 0xCAFE_BABE;
+    mcu.bus_write32(0x2000_0100, 0x1122_3344);
+    for _ in 0..5 {
+        mcu.step();
+    }
+    assert_eq!(mcu.regs.r[1], 0);
+    assert_eq!(mcu.regs.r[2], 0xFFFF_FFFF);
+    assert_eq!(mcu.regs.r[4], 0x1122_3344);
+    assert_eq!(mcu.regs.r[5], 0);
+    assert_eq!(mcu.bus_read32(0x2000_0100), 0xCAFE_BABE);
+    assert_eq!(mcu.regs.r[7], 1);
+
+    // Unaligned SRAM 32-bit write/read
+    mcu.bus_write32(0x2000_0201, 0x1234_5678);
+    assert_eq!(mcu.bus_read32(0x2000_0201), 0x1234_5678);
+    assert_eq!(mcu.bus_read8(0x2000_0201), 0x78);
+
+    // F4 DMA1 (0x4002_6000) M2M word copy
+    mcu.bus_write32(0x2000_0300, 0xAABB_CCDD);
+    mcu.bus_write32(0x4002_6014, 1); // S0NDTR
+    mcu.bus_write32(0x4002_6018, 0x2000_0300); // S0PAR
+    mcu.bus_write32(0x4002_601C, 0x2000_0320); // S0M0AR
+    mcu.bus_write32(0x4002_6010, (2 << 6) | (2 << 11) | (2 << 13) | 1);
+    assert_eq!(mcu.bus_read32(0x2000_0320), 0xAABB_CCDD);
+
+    // I2C1 F4 SR2.BUSY tracks START/STOP
+    assert_eq!(mcu.bus_read32(0x4000_5418) & 0x02, 0);
+    mcu.bus_write32(0x4000_5400, 1 << 8); // START
+    assert_ne!(mcu.bus_read32(0x4000_5418) & 0x02, 0);
+    mcu.bus_write32(0x4000_5400, 1 << 9); // STOP
+    assert_eq!(mcu.bus_read32(0x4000_5418) & 0x02, 0);
+}

@@ -39,6 +39,7 @@ pub struct Esp32C3Mcu {
     pub halted: bool,
     pub faulted: Option<u32>,
     pub bkpt_hit_pending: bool,
+    pub entry_pc: u32,
 }
 
 impl Default for Esp32C3Mcu {
@@ -71,6 +72,7 @@ impl Esp32C3Mcu {
             halted: false,
             faulted: None,
             bkpt_hit_pending: false,
+            entry_pc: profile.flash_base,
         }
     }
 
@@ -346,8 +348,8 @@ impl Esp32C3Mcu {
             total += self.write_segment_at(load_addr, &img[cursor..end]);
             cursor = end;
         }
+        self.entry_pc = entry;
         self.reset();
-        self.regs.pc = entry;
         Ok(total)
     }
 }
@@ -381,7 +383,7 @@ impl McuCore for Esp32C3Mcu {
 
     fn reset(&mut self) {
         self.regs = Rv32Regs::new();
-        self.regs.pc = self.profile.flash_base;
+        self.regs.pc = self.entry_pc;
         self.regs.set_reg(2, INITIAL_SP);
         let mut preserved_i2c_bus = std::mem::take(&mut self.periph.i2c0_bus);
         preserved_i2c_bus.reset_protocol();
@@ -417,8 +419,8 @@ impl McuCore for Esp32C3Mcu {
                         };
                     total += self.write_segment_at(target, seg.data);
                 }
+                self.entry_pc = img.entry;
                 self.reset();
-                self.regs.pc = img.entry;
                 Ok(total)
             }
             FirmwareImage::RawBin { data, base_addr } => {
@@ -429,8 +431,8 @@ impl McuCore for Esp32C3Mcu {
                         self.profile.flash_base
                     };
                 let n = self.write_segment_at(target, data);
+                self.entry_pc = target;
                 self.reset();
-                self.regs.pc = target;
                 Ok(n)
             }
             FirmwareImage::EspFlashImage(data) => self.load_esp_image(data),
@@ -469,7 +471,6 @@ impl McuCore for Esp32C3Mcu {
         self.periph.clear_events();
         self.frame_start_cycles = self.total_cycles;
         let end = self.total_cycles.saturating_add(budget);
-        let mut first = true;
         while self.total_cycles < end {
             if self.halted {
                 return RunStatus::Halted;
@@ -478,12 +479,6 @@ impl McuCore for Esp32C3Mcu {
                 self.push_debug_event(EventKind::Fault, pc);
                 return RunStatus::Fault(pc);
             }
-            if !first && self.breakpoints.contains(&self.regs.pc) {
-                let pc = self.regs.pc;
-                self.push_debug_event(EventKind::BreakpointHit, pc);
-                return RunStatus::BreakpointHit(pc);
-            }
-            first = false;
             trigger_irq_if_enabled(self);
             let before = self.total_cycles;
             let c = step_instruction(self, end) as u64;
@@ -508,6 +503,11 @@ impl McuCore for Esp32C3Mcu {
                 return RunStatus::Fault(pc);
             }
             if self.halted {
+                let pc = self.regs.pc;
+                self.push_debug_event(EventKind::BreakpointHit, pc);
+                return RunStatus::BreakpointHit(pc);
+            }
+            if self.breakpoints.contains(&self.regs.pc) {
                 let pc = self.regs.pc;
                 self.push_debug_event(EventKind::BreakpointHit, pc);
                 return RunStatus::BreakpointHit(pc);
@@ -552,8 +552,9 @@ impl McuCore for Esp32C3Mcu {
             }
             let ins16 = self.fetch_u16(self.regs.pc);
             let is_call = if (ins16 & 3) != 3 {
-                // C.JALR (1001 rs1 00000 10)
-                (ins16 & 0xF07F) == 0x9002 && ((ins16 >> 7) & 0x1F) != 0
+                // C.JALR (1001 rs1 00000 10) or C.JAL (001 imm[11|4|9:8|10|6|7|3:1|5] 01)
+                ((ins16 & 0xF07F) == 0x9002 && ((ins16 >> 7) & 0x1F) != 0)
+                    || (ins16 & 0xE003) == 0x2001
             } else {
                 let ins32 = self.fetch_u32(self.regs.pc);
                 let op = ins32 & 0x7F;

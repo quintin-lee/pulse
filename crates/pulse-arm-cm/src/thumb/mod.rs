@@ -132,7 +132,9 @@ pub fn enter_exception(mcu: &mut ArmCmMcu, exc: u16) {
     let has_fp_frame =
         mcu.periph.variant == crate::periph::Stm32Variant::F4 && (mcu.regs.control & 0x04) != 0;
     let frame_size = if has_fp_frame { 104u32 } else { 32u32 };
-    let frame_sp = mcu.regs.sp().wrapping_sub(frame_size) & !0x07;
+    let pre_sp = mcu.regs.sp().wrapping_sub(frame_size);
+    let align_bit = (pre_sp & 4) != 0;
+    let frame_sp = pre_sp & !0x07;
     let base_exc_return = if mcu.regs.in_handler {
         0xFFFF_FFF1u32
     } else if mcu.regs.using_psp() {
@@ -146,9 +148,10 @@ pub fn enter_exception(mcu: &mut ArmCmMcu, exc: u16) {
         base_exc_return
     };
     mcu.regs.set_sp(frame_sp);
+    mcu.exclusive_active = false;
 
     let ret_pc = mcu.regs.pc();
-    let xpsr = mcu.regs.packed_xpsr();
+    let xpsr = mcu.regs.packed_xpsr() | if align_bit { 1 << 9 } else { 0 };
     mcu.bus_write32(frame_sp, mcu.regs.r[0]);
     mcu.bus_write32(frame_sp.wrapping_add(4), mcu.regs.r[1]);
     mcu.bus_write32(frame_sp.wrapping_add(8), mcu.regs.r[2]);
@@ -188,6 +191,7 @@ pub fn enter_exception(mcu: &mut ArmCmMcu, exc: u16) {
     mcu.regs.in_handler = true;
     mcu.regs.it_state = 0;
     mcu.regs.set_current_exception(exc);
+    mcu.periph.scb.set_vectactive(exc);
     mcu.regs.r[13] = mcu.regs.msp;
 
     let vec_addr = mcu.periph.scb.vtor.wrapping_add((exc as u32) * 4);
@@ -221,6 +225,7 @@ pub(super) fn return_from_exception(mcu: &mut ArmCmMcu, exc_return: u32) {
     mcu.regs.r[14] = mcu.bus_read32(frame_sp.wrapping_add(20));
     let ret_pc = mcu.bus_read32(frame_sp.wrapping_add(24));
     let xpsr = mcu.bus_read32(frame_sp.wrapping_add(28));
+    let align_pad = if (xpsr & (1 << 9)) != 0 { 4u32 } else { 0 };
     if has_fp_frame {
         if (mcu.periph.scb.fpccr & FPCCR_LSPACT) != 0 {
             // Handler never touched the FPU: live S0..S15 and FPSCR are still intact.
@@ -233,16 +238,25 @@ pub(super) fn return_from_exception(mcu: &mut ArmCmMcu, exc_return: u32) {
             mcu.regs.fpscr = mcu.bus_read32(fp_base.wrapping_add(64));
         }
         mcu.regs.control |= 0x04;
-        mcu.regs.set_sp(frame_sp.wrapping_add(104));
+        mcu.regs.set_sp(frame_sp.wrapping_add(104 + align_pad));
     } else {
         mcu.regs.control &= !0x04;
-        mcu.regs.set_sp(frame_sp.wrapping_add(32));
+        mcu.regs.set_sp(frame_sp.wrapping_add(32 + align_pad));
+    }
+    mcu.exclusive_active = false;
+    if cur_exc != 2 {
+        mcu.regs.faultmask = 0;
     }
     mcu.regs.set_pc(ret_pc);
     mcu.regs.set_xpsr_preserving_t(xpsr);
     if !mcu.regs.in_handler {
         mcu.regs.set_current_exception(0);
     }
+    mcu.periph.scb.set_vectactive(if mcu.regs.in_handler {
+        mcu.regs.current_exception()
+    } else {
+        0
+    });
 }
 
 /// 执行单条 Thumb / Thumb-2 指令，返回消耗周期数

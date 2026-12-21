@@ -529,9 +529,10 @@ pub struct Dma2Stream {
     pub fcr: u32,
 }
 
-/// STM32F407 DMA2 控制器 (0x4002_6400..=0x4002_64FF，8 Stream)
+/// STM32F407 DMA1/DMA2 控制器 (DMA1: 0x4002_6000, DMA2: 0x4002_6400，8 Stream)
 #[derive(Debug, Clone)]
 pub struct Dma2 {
+    pub is_dma1: bool,
     pub lisr: u32,
     pub hisr: u32,
     pub streams: [Dma2Stream; 8],
@@ -546,7 +547,16 @@ impl Default for Dma2 {
 
 impl Dma2 {
     pub fn new() -> Self {
+        Self::new_with_kind(false)
+    }
+
+    pub fn new_dma1() -> Self {
+        Self::new_with_kind(true)
+    }
+
+    pub fn new_with_kind(is_dma1: bool) -> Self {
         Self {
+            is_dma1,
             lisr: 0,
             hisr: 0,
             streams: [Dma2Stream::default(); 8],
@@ -555,7 +565,8 @@ impl Dma2 {
     }
 
     pub fn reset(&mut self) {
-        *self = Self::new();
+        let is_dma1 = self.is_dma1;
+        *self = Self::new_with_kind(is_dma1);
     }
 
     fn flag_shift(stream: usize) -> u32 {
@@ -648,10 +659,18 @@ impl Dma2 {
         }
         // TCIE (bit 4)
         if (self.streams[st].cr & (1 << 4)) != 0 {
-            let irq = match st {
-                0..=4 => 56 + st as u8,
-                5..=7 => 68 + (st - 5) as u8,
-                _ => return,
+            let irq = if self.is_dma1 {
+                match st {
+                    0..=6 => 11 + st as u8,
+                    7 => 47,
+                    _ => return,
+                }
+            } else {
+                match st {
+                    0..=4 => 56 + st as u8,
+                    5..=7 => 68 + (st - 5) as u8,
+                    _ => return,
+                }
             };
             nvic.pend(irq);
         }

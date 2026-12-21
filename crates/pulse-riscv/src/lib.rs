@@ -214,8 +214,9 @@ mod tests {
         mcu.bus_write32(0x600C_2000 + 16 * 4, 2);
         mcu.bus_write32(0x600C_2000 + 32 * 4, 5);
         mcu.bus_write32(0x600C_2000 + 0x104, (1 << 2) | (1 << 5));
-        mcu.bus_write32(0x600C_2000 + 0x118 + 2 * 4, 2);
-        mcu.bus_write32(0x600C_2000 + 0x118 + 5 * 4, 9);
+        // Priority registers follow ESP32-C3 TRM: CPU_INT_PRI_1 is at 0x118 -> 0x118 + (line - 1) * 4
+        mcu.bus_write32(0x600C_2000 + 0x118 + 4, 2); // line 2
+        mcu.bus_write32(0x600C_2000 + 0x118 + 16, 9); // line 5
 
         // Arm both GPIO2 rising edge and TIMG0 alarm
         mcu.bus_write32(0x6000_4074 + 2 * 4, 1 << 7 | (1 << 13)); // GPIO2 rising + INT_ENA
@@ -230,7 +231,7 @@ mod tests {
         assert_eq!(mcu.periph.highest_pending_cpu_irq(), Some(5));
 
         // Priority 0 disables line 5 -> falls back to line 2
-        mcu.bus_write32(0x600C_2000 + 0x118 + 5 * 4, 0);
+        mcu.bus_write32(0x600C_2000 + 0x118 + 16, 0);
         assert_eq!(mcu.periph.highest_pending_cpu_irq(), Some(2));
     }
 
@@ -561,7 +562,7 @@ mod tests {
             .periph
             .events
             .iter()
-            .any(|e| e.kind == EventKind::UartTx && e.channel == 1 && e.value == b'A' as u32));
+            .any(|e| e.kind == EventKind::UartTx && e.channel == 2 && e.value == b'A' as u32));
 
         // RMT Ch0 RAM: 编码 1 字节 0xA5 (1010_0101), bit=1 => d0=80,d1=45; bit=0 => d0=40,d1=85
         let bits = 0xA5u8;
@@ -582,5 +583,58 @@ mod tests {
             .iter()
             .any(|e| e.kind == EventKind::SpiXfer && e.channel == 3 && e.value == 0xA5));
         assert_ne!(mcu.bus_read32(0x6001_6038) & 1, 0); // CH0_TX_END
+    }
+
+    #[test]
+    fn esp32c3_io_mux_base_entry_reset_boundary_bp_uart1_rx_and_c_jal() {
+        use pulse_core::debug_map::{DebugMap, SourceStepMode};
+        let mut mcu = Esp32C3Mcu::new();
+        // IO_MUX_PIN_CTRL (0x6000_9000) must not underflow
+        mcu.bus_write32(0x6000_9000, 0x1234);
+        assert_eq!(mcu.bus_read32(0x6000_9000), 0x1234);
+
+        // UART1 RX FIFO pop
+        mcu.periph.uart1_rx.push_back(b'Q');
+        assert_eq!(mcu.bus_read32(0x6001_0000), b'Q' as u32);
+        assert_eq!(mcu.bus_read32(0x6001_0000), 0);
+
+        // reset() preserves loaded entry PC
+        let mut code = Vec::new();
+        emit32(&mut code, i_type(1, 0, 0, 10, 0x13)); // ADDI a0, zero, 1 at 0x4200_0100
+        emit32(&mut code, i_type(2, 0, 0, 11, 0x13)); // ADDI a1, zero, 2 at 0x4200_0104
+        mcu.load_firmware(FirmwareImage::RawBin {
+            data: &code,
+            base_addr: 0x4200_0100,
+        })
+        .unwrap();
+        assert_eq!(mcu.pc(), 0x4200_0100);
+        // Breakpoint hit at exact budget boundary (1 cycle)
+        mcu.set_breakpoint(0x4200_0104, true);
+        assert_eq!(mcu.run_cycles(1), RunStatus::BreakpointHit(0x4200_0104));
+        mcu.reset();
+        assert_eq!(mcu.pc(), 0x4200_0100);
+
+        // C.JAL is recognized as a call by step_source(Over)
+        let mut call_code = Vec::new();
+        // 0x4200_0000: C.JAL +4 -> 0x4200_0004 (encoding: 0x2011)
+        emit16(&mut call_code, 0x2011);
+        // 0x4200_0002: C.NOP
+        emit16(&mut call_code, 0x0001);
+        // 0x4200_0004: C.ADDI a0, 7 ; C.JR ra (0x8082)
+        emit16(&mut call_code, 0x051D);
+        emit16(&mut call_code, 0x8082);
+        mcu.set_breakpoint(0x4200_0104, false);
+        mcu.load_firmware(FirmwareImage::RawBin {
+            data: &call_code,
+            base_addr: 0x4200_0000,
+        })
+        .unwrap();
+        let mut dbg = DebugMap::default();
+        dbg.add_line(0x4200_0000, "main.c".to_string(), 1);
+        dbg.add_line(0x4200_0002, "main.c".to_string(), 2);
+        dbg.add_line(0x4200_0004, "main.c".to_string(), 10);
+        mcu.step_source(&dbg, SourceStepMode::Over, 20);
+        assert_eq!(mcu.pc(), 0x4200_0002);
+        assert_eq!(mcu.regs.reg(10), 7);
     }
 }

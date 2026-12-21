@@ -318,7 +318,9 @@ impl Mcu {
                 self.t2_sub = (sum % 2) as u8;
                 sum / 2
             } else {
-                delta.saturating_mul(6)
+                let t2_ticks_per_mc =
+                    (self.profile.clock_mode.cycles_per_machine() as u64 / 2).max(1);
+                delta.saturating_mul(t2_ticks_per_mc)
             };
             if ticks == 0 {
                 return 0;

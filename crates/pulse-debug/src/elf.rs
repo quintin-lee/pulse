@@ -305,6 +305,19 @@ impl<'a> ElfImage<'a> {
                             MemSpace::Flash
                         }
                     }
+                    ElfMachine::Xtensa => {
+                        if (0x3FF0_0000..0x3FF8_0000).contains(&st_value) || st_value >= 0x6000_0000
+                        {
+                            MemSpace::Mmio
+                        } else if (0x3FB0_0000..0x4000_0000).contains(&st_value)
+                            || (0x4007_0000..0x400C_0000).contains(&st_value)
+                            || (0x4037_0000..0x4040_0000).contains(&st_value)
+                        {
+                            MemSpace::Sram
+                        } else {
+                            MemSpace::Flash
+                        }
+                    }
                     _ => {
                         if st_value >= 0x4000_0000 {
                             MemSpace::Mmio

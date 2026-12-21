@@ -317,6 +317,10 @@ impl Scb {
         self.icsr |= 1 << 28;
     }
 
+    pub fn set_vectactive(&mut self, exc: u16) {
+        self.icsr = (self.icsr & !0x1FF) | ((exc as u32) & 0x1FF);
+    }
+
     pub fn read32(&self, off: u32) -> u32 {
         match off {
             0x00 => self.cpuid,

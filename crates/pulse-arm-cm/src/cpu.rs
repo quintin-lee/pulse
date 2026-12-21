@@ -38,6 +38,7 @@ pub struct ArmCmMcu {
     pub sleeping: bool,
     pub faulted: Option<u32>,
     pub bkpt_hit_pending: bool,
+    pub exclusive_active: bool,
 }
 
 impl ArmCmMcu {
@@ -75,6 +76,7 @@ impl ArmCmMcu {
             sleeping: false,
             faulted: None,
             bkpt_hit_pending: false,
+            exclusive_active: false,
         };
         mcu.reset();
         mcu
@@ -96,6 +98,7 @@ impl ArmCmMcu {
         self.sleeping = false;
         self.faulted = None;
         self.bkpt_hit_pending = false;
+        self.exclusive_active = false;
 
         let base = self.profile.flash_base;
         let msp = self.bus_read32(base) & !0x03;
@@ -166,19 +169,23 @@ impl ArmCmMcu {
     }
 
     pub fn bus_read16(&mut self, addr: u32) -> u16 {
-        let aligned = addr & !1;
-        let lo = self.bus_read8(aligned) as u16;
-        let hi = self.bus_read8(aligned.wrapping_add(1)) as u16;
+        if addr >= 0x4000_0000 {
+            let aligned = addr & !1;
+            let lo = self.bus_read8(aligned) as u16;
+            let hi = self.bus_read8(aligned.wrapping_add(1)) as u16;
+            return lo | (hi << 8);
+        }
+        let lo = self.bus_read8(addr) as u16;
+        let hi = self.bus_read8(addr.wrapping_add(1)) as u16;
         lo | (hi << 8)
     }
 
     pub fn bus_read32(&mut self, addr: u32) -> u32 {
         self.check_watchpoint(addr, 4, false);
-        let aligned = addr & !3;
         let f_start = self.profile.flash_base;
         let f_end = f_start.saturating_add(self.flash.len() as u32);
-        if aligned >= f_start && aligned.saturating_add(3) < f_end {
-            let i = (aligned - f_start) as usize;
+        if addr >= f_start && addr.saturating_add(3) < f_end {
+            let i = (addr - f_start) as usize;
             return u32::from_le_bytes([
                 self.flash[i],
                 self.flash[i + 1],
@@ -186,8 +193,8 @@ impl ArmCmMcu {
                 self.flash[i + 3],
             ]);
         }
-        if aligned.saturating_add(3) < self.flash.len() as u32 {
-            let i = aligned as usize;
+        if addr.saturating_add(3) < self.flash.len() as u32 {
+            let i = addr as usize;
             return u32::from_le_bytes([
                 self.flash[i],
                 self.flash[i + 1],
@@ -196,10 +203,10 @@ impl ArmCmMcu {
             ]);
         }
         if !self.ccm.is_empty()
-            && aligned >= CCM_BASE
-            && aligned.saturating_add(3) < CCM_BASE.saturating_add(self.ccm.len() as u32)
+            && addr >= CCM_BASE
+            && addr.saturating_add(3) < CCM_BASE.saturating_add(self.ccm.len() as u32)
         {
-            let i = (aligned - CCM_BASE) as usize;
+            let i = (addr - CCM_BASE) as usize;
             return u32::from_le_bytes([
                 self.ccm[i],
                 self.ccm[i + 1],
@@ -209,8 +216,8 @@ impl ArmCmMcu {
         }
         let r_start = self.profile.ram_base;
         let r_end = r_start.saturating_add(self.sram.len() as u32);
-        if aligned >= r_start && aligned.saturating_add(3) < r_end {
-            let i = (aligned - r_start) as usize;
+        if addr >= r_start && addr.saturating_add(3) < r_end {
+            let i = (addr - r_start) as usize;
             return u32::from_le_bytes([
                 self.sram[i],
                 self.sram[i + 1],
@@ -218,8 +225,8 @@ impl ArmCmMcu {
                 self.sram[i + 3],
             ]);
         }
-        if aligned >= 0x4000_0000 {
-            return self.periph.read32(aligned, self.total_cycles);
+        if addr >= 0x4000_0000 {
+            return self.periph.read32(addr & !3, self.total_cycles);
         }
         0
     }
@@ -307,29 +314,28 @@ impl ArmCmMcu {
         if addr >= 0x4000_0000 {
             let aligned = addr & !3;
             let shift = (addr & 3) * 8;
-            let cur = self.periph.read32(aligned, self.total_cycles);
+            let cur = self.periph.peek32(aligned);
             let next = (cur & !(0xFF << shift)) | ((val as u32) << shift);
             let off = self.cycle_offset();
             self.periph
                 .write32(aligned, next, self.total_cycles, &mut self.events, off);
-            self.refresh_scheduler();
+            self.after_mmio_write();
         }
     }
 
     pub fn bus_write16(&mut self, addr: u32, val: u16) {
-        let a = addr & !1;
-        self.check_watchpoint(a, 2, true);
-        if (0x6C00_0000..=0x6FFF_FFFF).contains(&a)
+        self.check_watchpoint(addr, 2, true);
+        if (0x6C00_0000..=0x6FFF_FFFF).contains(&addr)
             && self.periph.variant == crate::periph::Stm32Variant::F4
         {
-            self.periph.write_fsmc_tft16(a, val);
+            self.periph.write_fsmc_tft16(addr & !1, val);
             return;
         }
         if !self.ccm.is_empty()
-            && a >= CCM_BASE
-            && a.saturating_add(1) < CCM_BASE.saturating_add(self.ccm.len() as u32)
+            && addr >= CCM_BASE
+            && addr.saturating_add(1) < CCM_BASE.saturating_add(self.ccm.len() as u32)
         {
-            let i = (a - CCM_BASE) as usize;
+            let i = (addr - CCM_BASE) as usize;
             let b = val.to_le_bytes();
             self.ccm[i] = b[0];
             self.ccm[i + 1] = b[1];
@@ -337,60 +343,68 @@ impl ArmCmMcu {
         }
         let r_start = self.profile.ram_base;
         let r_end = r_start.saturating_add(self.sram.len() as u32);
-        if a >= r_start && a.saturating_add(1) < r_end {
-            let i = (a - r_start) as usize;
+        if addr >= r_start && addr.saturating_add(1) < r_end {
+            let i = (addr - r_start) as usize;
             let b = val.to_le_bytes();
             self.sram[i] = b[0];
             self.sram[i + 1] = b[1];
             return;
         }
-        if a >= 0x4000_0000 {
+        if addr >= 0x4000_0000 {
+            let a = addr & !1;
             let aligned = a & !3;
             let shift = (a & 2) * 8;
-            let cur = self.periph.read32(aligned, self.total_cycles);
+            let cur = self.periph.peek32(aligned);
             let next = (cur & !(0xFFFF << shift)) | ((val as u32) << shift);
             let off = self.cycle_offset();
             self.periph
                 .write32(aligned, next, self.total_cycles, &mut self.events, off);
-            self.refresh_scheduler();
+            self.after_mmio_write();
         }
     }
 
     pub fn bus_write32(&mut self, addr: u32, val: u32) {
-        let aligned = addr & !3;
-        self.check_watchpoint(aligned, 4, true);
+        self.check_watchpoint(addr, 4, true);
         if !self.ccm.is_empty()
-            && aligned >= CCM_BASE
-            && aligned.saturating_add(3) < CCM_BASE.saturating_add(self.ccm.len() as u32)
+            && addr >= CCM_BASE
+            && addr.saturating_add(3) < CCM_BASE.saturating_add(self.ccm.len() as u32)
         {
-            let i = (aligned - CCM_BASE) as usize;
+            let i = (addr - CCM_BASE) as usize;
             self.ccm[i..i + 4].copy_from_slice(&val.to_le_bytes());
             return;
         }
         let r_start = self.profile.ram_base;
         let r_end = r_start.saturating_add(self.sram.len() as u32);
-        if aligned >= r_start && aligned.saturating_add(3) < r_end {
-            let i = (aligned - r_start) as usize;
+        if addr >= r_start && addr.saturating_add(3) < r_end {
+            let i = (addr - r_start) as usize;
             self.sram[i..i + 4].copy_from_slice(&val.to_le_bytes());
             return;
         }
-        if aligned >= 0x4000_0000 {
+        if addr >= 0x4000_0000 {
+            let aligned = addr & !3;
             let off = self.cycle_offset();
             self.periph
                 .write32(aligned, val, self.total_cycles, &mut self.events, off);
-            if self.periph.scb.sysreset_requested {
-                self.periph.scb.sysreset_requested = false;
-                self.reset();
-                return;
-            }
-            while let Some(ch) = self.periph.dma1.take_pending_channel() {
-                self.execute_dma1_channel(ch);
-            }
-            while let Some(st) = self.periph.dma2.take_pending_stream() {
-                self.execute_dma2_stream(st);
-            }
-            self.refresh_scheduler();
+            self.after_mmio_write();
         }
+    }
+
+    fn after_mmio_write(&mut self) {
+        if self.periph.scb.sysreset_requested {
+            self.periph.scb.sysreset_requested = false;
+            self.reset();
+            return;
+        }
+        while let Some(ch) = self.periph.dma1.take_pending_channel() {
+            self.execute_dma1_channel(ch);
+        }
+        while let Some(st) = self.periph.dma1_f4.take_pending_stream() {
+            self.execute_dma_stream(st, true);
+        }
+        while let Some(st) = self.periph.dma2.take_pending_stream() {
+            self.execute_dma_stream(st, false);
+        }
+        self.refresh_scheduler();
     }
 
     fn execute_dma1_channel(&mut self, ch: usize) {
@@ -450,8 +464,12 @@ impl ArmCmMcu {
         self.periph.dma1.complete_channel(ch, &mut self.periph.nvic);
     }
 
-    fn execute_dma2_stream(&mut self, st: usize) {
-        let stream = self.periph.dma2.streams[st];
+    fn execute_dma_stream(&mut self, st: usize, is_dma1: bool) {
+        let stream = if is_dma1 {
+            self.periph.dma1_f4.streams[st]
+        } else {
+            self.periph.dma2.streams[st]
+        };
         let cr = stream.cr;
         let count = stream.ndtr.min(65535);
         let mut par = stream.par;
@@ -502,10 +520,15 @@ impl ArmCmMcu {
                 m0ar = m0ar.wrapping_add(msize);
             }
         }
+        let dma = if is_dma1 {
+            &mut self.periph.dma1_f4
+        } else {
+            &mut self.periph.dma2
+        };
         if (cr & (1 << 8)) == 0 {
-            self.periph.dma2.streams[st].ndtr = 0;
+            dma.streams[st].ndtr = 0;
         }
-        self.periph.dma2.complete_stream(st, &mut self.periph.nvic);
+        dma.complete_stream(st, &mut self.periph.nvic);
     }
 
     #[inline(always)]
@@ -514,7 +537,11 @@ impl ArmCmMcu {
         self.scheduler.reset_to(next);
     }
 
-    fn write_loaded_region(&mut self, base: u32, data: &[u8]) -> Result<(), FirmwareError> {
+    pub(crate) fn write_loaded_region(
+        &mut self,
+        base: u32,
+        data: &[u8],
+    ) -> Result<(), FirmwareError> {
         let f_start = self.profile.flash_base;
         let f_end = f_start.saturating_add(self.flash.len() as u32);
         let Some(end) = base.checked_add(data.len() as u32) else {

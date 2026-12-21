@@ -41,7 +41,7 @@ pub fn encode_hex(bytes: &[u8]) -> String {
 
 /// 解码偶数长度十六进制字符串为字节数组；非法字符或奇数长度返回 `None`
 pub fn decode_hex(hex: &str) -> Option<Vec<u8>> {
-    if !hex.len().is_multiple_of(2) {
+    if !hex.is_ascii() || !hex.len().is_multiple_of(2) {
         return None;
     }
     let mut out = Vec::with_capacity(hex.len() / 2);
@@ -76,6 +76,8 @@ mod tests {
         assert_eq!(decode_hex(&encoded).as_deref(), Some(&sample[..]));
         assert_eq!(decode_hex("ABC"), None);
         assert_eq!(decode_hex("zz"), None);
+        assert_eq!(decode_hex("aéa"), None);
+        assert_eq!(decode_hex("中文"), None);
         assert_eq!(decode_hex(""), Some(Vec::new()));
     }
 }

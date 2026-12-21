@@ -118,6 +118,10 @@ pub fn load_intel_hex_into_region(
             .wrapping_add(addr_lo as u8)
             .wrapping_add(rec_type);
 
+        let mut pending_data: Option<(usize, usize, [u8; 255])> = None;
+        let mut pending_base: Option<u32> = None;
+        let mut is_eof = false;
+
         match rec_type {
             0x00 => {
                 let offset = (addr_hi << 8) + addr_lo;
@@ -129,19 +133,16 @@ pub fn load_intel_hex_into_region(
                     return Err(HexError::AddressOverflow(line_no + 1));
                 }
                 let local_start = (full - base_addr) as usize;
-                for i in 0..count {
+                let mut rec_data = [0u8; 255];
+                for (i, slot) in rec_data.iter_mut().take(count).enumerate() {
                     let b = parse_u8(9 + i * 2)?;
                     sum = sum.wrapping_add(b);
-                    buf[local_start + i] = b;
+                    *slot = b;
                 }
-                loaded_bytes += count;
+                pending_data = Some((local_start, count, rec_data));
             }
             0x01 => {
-                let checksum = parse_u8(9 + count * 2)?;
-                if sum.wrapping_add(checksum) != 0 {
-                    return Err(HexError::BadChecksum(line_no + 1));
-                }
-                break;
+                is_eof = true;
             }
             0x02 => {
                 // 扩展段地址：count 必须为 2，数据为 16 位段号，base = seg << 4
@@ -152,7 +153,7 @@ pub fn load_intel_hex_into_region(
                 let seg_lo = parse_u8(11)? as u32;
                 sum = sum.wrapping_add(seg_hi as u8).wrapping_add(seg_lo as u8);
                 let seg = (seg_hi << 8) | seg_lo;
-                base = seg << 4;
+                pending_base = Some(seg << 4);
             }
             0x04 => {
                 // 扩展线性地址：count 必须为 2，数据为 32 位地址的高 16 位，base = lin << 16
@@ -163,7 +164,7 @@ pub fn load_intel_hex_into_region(
                 let lin_lo = parse_u8(11)? as u32;
                 sum = sum.wrapping_add(lin_hi as u8).wrapping_add(lin_lo as u8);
                 let lin = (lin_hi << 8) | lin_lo;
-                base = lin << 16;
+                pending_base = Some(lin << 16);
             }
             _ => {
                 for i in 0..count {
@@ -175,6 +176,17 @@ pub fn load_intel_hex_into_region(
         let checksum = parse_u8(9 + count * 2)?;
         if sum.wrapping_add(checksum) != 0 {
             return Err(HexError::BadChecksum(line_no + 1));
+        }
+
+        if let Some((local_start, len, rec_data)) = pending_data {
+            buf[local_start..local_start + len].copy_from_slice(&rec_data[..len]);
+            loaded_bytes += len;
+        }
+        if let Some(next_base) = pending_base {
+            base = next_base;
+        }
+        if is_eof {
+            break;
         }
     }
 
@@ -323,5 +335,19 @@ mod tests {
         assert!(FirmwareImage::from_bytes("uf2", &[], 0)
             .unwrap_err()
             .contains("uf2"));
+    }
+
+    #[test]
+    fn bad_checksum_does_not_mutate_destination_buffer() {
+        let mut rom = [0xAAu8; 65536];
+        let mut bad = make_hex_line(&[0x11, 0x22, 0x33], 0x00, 0x0004);
+        // Flip the final checksum hex nibble
+        let last = bad.pop().unwrap();
+        bad.push(if last == '0' { '1' } else { '0' });
+        assert_eq!(
+            load_intel_hex(&bad, &mut rom),
+            Err(HexError::BadChecksum(1))
+        );
+        assert_eq!(&rom[4..7], &[0xAA, 0xAA, 0xAA]);
     }
 }

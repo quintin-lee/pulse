@@ -46,6 +46,7 @@ pub struct Stm32Peripherals {
     pub spi2: Spi,
     pub iwdg: Iwdg,
     pub dma1: Dma1,
+    pub dma1_f4: Dma2,
     pub dma2: Dma2,
     pub tft: Option<SpiTftBinding>,
 }
@@ -89,6 +90,7 @@ impl Stm32Peripherals {
             spi2: Spi::new(1, spi2_irq),
             iwdg: Iwdg::new(clock_hz),
             dma1: Dma1::new(variant),
+            dma1_f4: Dma2::new_dma1(),
             dma2: Dma2::new(),
             tft: None,
         }
@@ -118,6 +120,7 @@ impl Stm32Peripherals {
         self.spi2.reset();
         self.iwdg.reset(clock_hz);
         self.dma1.reset();
+        self.dma1_f4.reset();
         self.dma2.reset();
         if let Some(tft) = &mut self.tft {
             tft.display.reset();
@@ -191,6 +194,7 @@ impl Stm32Peripherals {
                 }
                 0x4002_3800..=0x4002_38FF => self.rcc.read32(addr - 0x4002_3800),
                 0x4002_3C00 => self.flash_acr,
+                0x4002_6000..=0x4002_60FF => self.dma1_f4.peek32(addr - 0x4002_6000),
                 0x4002_6400..=0x4002_64FF => self.dma2.peek32(addr - 0x4002_6400),
                 0x4000_0000..=0x4000_00FF => self.tim[0].peek32(addr - 0x4000_0000),
                 0x4000_0400..=0x4000_04FF => self.tim[1].peek32(addr - 0x4000_0400),
@@ -272,6 +276,7 @@ impl Stm32Peripherals {
                 }
                 0x4002_3800..=0x4002_38FF => self.rcc.read32(addr - 0x4002_3800),
                 0x4002_3C00 => self.flash_acr,
+                0x4002_6000..=0x4002_60FF => self.dma1_f4.read32(addr - 0x4002_6000),
                 0x4002_6400..=0x4002_64FF => self.dma2.read32(addr - 0x4002_6400),
                 0x4000_0000..=0x4000_00FF => {
                     self.tim[0].read32(addr - 0x4000_0000, now, &mut self.nvic)
@@ -380,6 +385,7 @@ impl Stm32Peripherals {
                 }
                 0x4002_3800..=0x4002_38FF => self.rcc.write32(addr - 0x4002_3800, val),
                 0x4002_3C00 => self.flash_acr = val,
+                0x4002_6000..=0x4002_60FF => self.dma1_f4.write32(addr - 0x4002_6000, val),
                 0x4002_6400..=0x4002_64FF => self.dma2.write32(addr - 0x4002_6400, val),
                 0x4000_0000..=0x4000_00FF => self.tim[0].write32(
                     addr - 0x4000_0000,

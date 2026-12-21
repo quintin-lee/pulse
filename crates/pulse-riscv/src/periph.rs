@@ -20,6 +20,7 @@ pub struct Esp32C3Peripherals {
     pub gpio_func_in_sel: [u32; 128],
     pub gpio_func_out_sel: [u32; ESP32C3_PIN_COUNT],
     pub analog_mv: [u16; ESP32C3_PIN_COUNT],
+    pub io_mux_pin_ctrl: u32,
     pub io_mux: [u32; ESP32C3_PIN_COUNT],
 
     // UART0 (0x6000_0000)
@@ -61,6 +62,7 @@ pub struct Esp32C3Peripherals {
     pub cpu_int_enable: u32,
     pub cpu_int_type: u32,
     pub cpu_int_prio: [u32; 32],
+    pub cpu_int_thresh: u32,
     pending_src_mask: u64,
 
     // SYSTEM (0x600C_0000) & RTC_CNTL (0x6000_8000)
@@ -131,6 +133,7 @@ impl Esp32C3Peripherals {
             gpio_func_in_sel: [0; 128],
             gpio_func_out_sel: [0x80; ESP32C3_PIN_COUNT],
             analog_mv: [1650; ESP32C3_PIN_COUNT],
+            io_mux_pin_ctrl: 0,
             io_mux: [0; ESP32C3_PIN_COUNT],
 
             uart0_rx: VecDeque::new(),
@@ -167,6 +170,7 @@ impl Esp32C3Peripherals {
             cpu_int_enable: 0,
             cpu_int_type: 0,
             cpu_int_prio: [1; 32],
+            cpu_int_thresh: 0,
             pending_src_mask: 0,
 
             system_cpu_per_conf: 1, // 160MHz PLL
@@ -387,7 +391,7 @@ impl Esp32C3Peripherals {
                 continue;
             }
             let prio = self.cpu_int_prio[line as usize] & 0x0F;
-            if prio == 0 {
+            if prio == 0 || (self.cpu_int_thresh > 0 && prio < (self.cpu_int_thresh & 0x0F)) {
                 continue;
             }
             let cand = (prio, line);
@@ -439,7 +443,8 @@ impl Esp32C3Peripherals {
                 0xA8 => self.rtc_cntl_wdt_protect,
                 _ => 0x8000_0000,
             },
-            0x6000_9000..=0x6000_9FFF => {
+            0x6000_9000 => self.io_mux_pin_ctrl,
+            0x6000_9004..=0x6000_9FFF => {
                 let idx = (((addr - 0x6000_9004) / 4) as usize).min(ESP32C3_PIN_COUNT - 1);
                 self.io_mux[idx]
             }
@@ -575,9 +580,11 @@ impl Esp32C3Peripherals {
                     self.cpu_int_enable
                 } else if off == 0x108 {
                     self.cpu_int_type
-                } else if (0x118..0x198).contains(&off) {
-                    let line = ((off - 0x118) / 4) as usize;
-                    self.cpu_int_prio[line & 31]
+                } else if (0x118..0x194).contains(&off) {
+                    let line = 1 + ((off - 0x118) / 4) as usize;
+                    self.cpu_int_prio[line]
+                } else if off == 0x194 {
+                    self.cpu_int_thresh
                 } else {
                     0
                 }
@@ -591,6 +598,9 @@ impl Esp32C3Peripherals {
         match addr {
             0x6000_0000..=0x6000_03FF if (addr & 0xFF) == 0x00 => {
                 self.uart0_rx.pop_front().unwrap_or(0) as u32
+            }
+            0x6001_0000..=0x6001_0FFF if (addr & 0xFF) == 0x00 => {
+                self.uart1_rx.pop_front().unwrap_or(0) as u32
             }
             0x6001_3000..=0x6001_3FFF if (addr & 0xFF) == 0x1C => {
                 self.i2c0_rx_fifo
@@ -670,7 +680,8 @@ impl Esp32C3Peripherals {
                 _ => {}
             },
             // IO_MUX
-            0x6000_9000..=0x6000_9FFF => {
+            0x6000_9000 => self.io_mux_pin_ctrl = val,
+            0x6000_9004..=0x6000_9FFF => {
                 let idx = (((addr - 0x6000_9004) / 4) as usize).min(ESP32C3_PIN_COUNT - 1);
                 self.io_mux[idx] = val;
             }
@@ -887,7 +898,7 @@ impl Esp32C3Peripherals {
                     self.push_event(EventV2 {
                         cycle_offset: cyc_off,
                         kind: EventKind::UartTx,
-                        channel: 1,
+                        channel: 2,
                         pin_or_sub: 0,
                         value: val & 0xFF,
                     });
@@ -944,9 +955,11 @@ impl Esp32C3Peripherals {
                     self.cpu_int_enable = val;
                 } else if off == 0x108 {
                     self.cpu_int_type = val;
-                } else if (0x118..0x198).contains(&off) {
-                    let line = ((off - 0x118) / 4) as usize;
-                    self.cpu_int_prio[line & 31] = val;
+                } else if (0x118..0x194).contains(&off) {
+                    let line = 1 + ((off - 0x118) / 4) as usize;
+                    self.cpu_int_prio[line] = val;
+                } else if off == 0x194 {
+                    self.cpu_int_thresh = val;
                 }
             }
             _ => {}

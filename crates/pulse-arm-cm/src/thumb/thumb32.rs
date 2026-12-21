@@ -91,8 +91,76 @@ pub(super) fn exec_thumb32(mcu: &mut ArmCmMcu, pc: u32, hw1: u16, hw2: u16) -> u
         return 4;
     }
 
-    // DSB / DMB / ISB
+    // DSB / DMB / ISB / CLREX
     if hw1 == 0xF3BF && (hw2 & 0xFF00) == 0x8F00 {
+        if (hw2 & 0x00F0) == 0x0020 {
+            mcu.exclusive_active = false;
+        }
+        return 2;
+    }
+
+    // 32-bit Hints (NOP.W / YIELD.W / WFE.W / WFI.W / SEV.W)
+    if hw1 == 0xF3AF && (hw2 & 0xD000) == 0x8000 {
+        match hw2 & 0x00FF {
+            0x02 | 0x03 => {
+                // WFE.W / WFI.W
+                mcu.sleeping = true;
+            }
+            _ => {}
+        }
+        return 1;
+    }
+
+    // LDREX / STREX (32-bit word): 1110 1000 010L Rn | Rt Rd imm8
+    if (hw1 & 0xFFE0) == 0xE840 {
+        let is_load = (hw1 & 0x0010) != 0;
+        let rn = (hw1 & 0x0F) as usize;
+        let rt = ((hw2 >> 12) & 0x0F) as usize;
+        let rd = ((hw2 >> 8) & 0x0F) as usize;
+        let imm = ((hw2 & 0xFF) as u32) << 2;
+        let addr = mcu.regs.reg(rn).wrapping_add(imm);
+        if is_load {
+            let val = mcu.bus_read32(addr);
+            mcu.regs.set_reg(rt, val);
+            mcu.exclusive_active = true;
+        } else if mcu.exclusive_active {
+            mcu.bus_write32(addr, mcu.regs.reg(rt));
+            mcu.exclusive_active = false;
+            mcu.regs.set_reg(rd, 0);
+        } else {
+            mcu.regs.set_reg(rd, 1);
+        }
+        return 2;
+    }
+
+    // LDREXB / STREXB / LDREXH / STREXH: 1110 1000 110L Rn | Rt 1111 010 sz Rd
+    if (hw1 & 0xFFE0) == 0xE8C0 && (hw2 & 0x00E0) == 0x0040 {
+        let is_load = (hw1 & 0x0010) != 0;
+        let is_half = (hw2 & 0x0010) != 0;
+        let rn = (hw1 & 0x0F) as usize;
+        let rt = ((hw2 >> 12) & 0x0F) as usize;
+        let rd = (hw2 & 0x0F) as usize;
+        let addr = mcu.regs.reg(rn);
+        if is_load {
+            let val = if is_half {
+                mcu.bus_read16(addr) as u32
+            } else {
+                mcu.bus_read8(addr) as u32
+            };
+            mcu.regs.set_reg(rt, val);
+            mcu.exclusive_active = true;
+        } else if mcu.exclusive_active {
+            let val = mcu.regs.reg(rt);
+            if is_half {
+                mcu.bus_write16(addr, val as u16);
+            } else {
+                mcu.bus_write8(addr, val as u8);
+            }
+            mcu.exclusive_active = false;
+            mcu.regs.set_reg(rd, 0);
+        } else {
+            mcu.regs.set_reg(rd, 1);
+        }
         return 2;
     }
 
@@ -424,11 +492,14 @@ pub(super) fn exec_thumb32(mcu: &mut ArmCmMcu, pc: u32, hw1: u16, hw2: u16) -> u
                 _ => mcu.bus_read32(addr),
             };
             if rt == 15 {
-                if mcu.regs.in_handler && val >= EXC_BASE_RETURN {
-                    return_from_exception(mcu, val);
-                } else {
-                    mcu.regs.set_pc(val);
+                if size == 2 {
+                    if mcu.regs.in_handler && val >= EXC_BASE_RETURN {
+                        return_from_exception(mcu, val);
+                    } else {
+                        mcu.regs.set_pc(val);
+                    }
                 }
+                // size 0/1 with Rt=15 encodes PLD/PLI hint: do not branch
             } else {
                 mcu.regs.set_reg(rt, val);
             }
@@ -544,6 +615,23 @@ pub(super) fn exec_thumb32(mcu: &mut ArmCmMcu, pc: u32, hw1: u16, hw2: u16) -> u
         let rd = ((hw2 >> 8) & 0x0F) as usize;
         let rm = (hw2 & 0x0F) as usize;
         mcu.regs.set_reg(rd, mcu.regs.reg(rm).reverse_bits());
+        return 1;
+    }
+    // REV.W / REV16.W / REVSH.W
+    if (hw1 & 0xFFF0) == 0xFA90 && (hw2 & 0xF0C0) == 0xF080 {
+        let op = (hw2 >> 4) & 0x03;
+        let rd = ((hw2 >> 8) & 0x0F) as usize;
+        let rm = (hw2 & 0x0F) as usize;
+        let v = mcu.regs.reg(rm);
+        let res = match op {
+            0 => v.swap_bytes(),
+            1 => {
+                ((v as u16).swap_bytes() as u32) | ((((v >> 16) as u16).swap_bytes() as u32) << 16)
+            }
+            3 => ((v as u16).swap_bytes() as i16) as i32 as u32,
+            _ => v,
+        };
+        mcu.regs.set_reg(rd, res);
         return 1;
     }
 
@@ -681,6 +769,11 @@ fn reg_shift_c(val: u32, op1: u8, n: u32, carry_in: bool) -> (u32, bool) {
 fn shift_c(val: u32, stype: u8, n: u32, carry_in: bool) -> (u32, bool) {
     if n == 0 {
         return match stype {
+            1 => (0, (val >> 31) != 0), // LSR #32
+            2 => (
+                if (val as i32) < 0 { 0xFFFF_FFFF } else { 0 },
+                (val >> 31) != 0,
+            ), // ASR #32
             3 => {
                 // RRX
                 let c = (val & 1) != 0;

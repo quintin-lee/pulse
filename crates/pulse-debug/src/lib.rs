@@ -48,13 +48,7 @@ mod tests {
 
         // DWARF v4 .debug_line unit:
         // header: min_ins=2, max_ops=1, def_stmt=1, line_base=-5, line_range=14, opcode_base=13
-        let mut line_hdr = Vec::new();
-        line_hdr.push(2);
-        line_hdr.push(1);
-        line_hdr.push(1);
-        line_hdr.push((-5i8) as u8);
-        line_hdr.push(14);
-        line_hdr.push(13);
+        let mut line_hdr = vec![2, 1, 1, (-5i8) as u8, 14, 13];
         line_hdr.extend_from_slice(&[0, 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 1]);
         line_hdr.extend_from_slice(b"src\0\0"); // dir 1 = "src", end dirs
         line_hdr.extend_from_slice(b"main.c\0\x01\x00\x00\0"); // file 1: dir=1, name="main.c"
@@ -254,13 +248,14 @@ mod tests {
         let code = [0x00u8, 0xBF, 0xFE, 0xE7];
 
         // DWARF v5 .debug_line header
-        let mut line_hdr = Vec::new();
-        line_hdr.push(2); // min_ins_len
-        line_hdr.push(1); // max_ops_per_ins
-        line_hdr.push(1); // default_is_stmt
-        line_hdr.push((-5i8) as u8); // line_base
-        line_hdr.push(14); // line_range
-        line_hdr.push(13); // opcode_base
+        let mut line_hdr = vec![
+            2,            // min_ins_len
+            1,            // max_ops_per_ins
+            1,            // default_is_stmt
+            (-5i8) as u8, // line_base
+            14,           // line_range
+            13,           // opcode_base
+        ];
         line_hdr.extend_from_slice(&[0, 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 1]);
 
         // directory_entry_format_count = 1: DW_LNCT_path (1), DW_FORM_line_strp (0x1F)
@@ -539,5 +534,152 @@ mod tests {
         assert!(!locals[1].is_param);
         assert_eq!(locals[1].size, 2);
         assert_eq!(locals[1].location, LocalVarLocation::FbReg(-8));
+    }
+
+    #[test]
+    fn dwarf_line_handles_prologue_end_epilogue_begin_and_set_isa() {
+        let mut line_hdr = vec![2, 1, 1, (-5i8) as u8, 14, 13];
+        line_hdr.extend_from_slice(&[0, 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 1]);
+        line_hdr.extend_from_slice(b"src\0\0");
+        line_hdr.extend_from_slice(b"a.c\0\x01\x00\x00\0");
+
+        let mut line_prog = Vec::new();
+        // Set address 0x0800_0000
+        line_prog.extend_from_slice(&[0, 5, 2]);
+        line_prog.extend_from_slice(&0x0800_0000u32.to_le_bytes());
+        // DW_LNS_advance_line(+4 -> line 5), DW_LNS_set_prologue_end(10, 0 args), DW_LNS_set_epilogue_begin(11, 0 args),
+        // DW_LNS_set_isa(12, 1 ULEB128 arg=1), DW_LNS_copy(1)
+        line_prog.extend_from_slice(&[3, 4, 10, 11, 12, 1, 1]);
+        // Advance PC +4, advance line +3 -> line 8, copy
+        line_prog.extend_from_slice(&[2, 2, 3, 3, 1]);
+        line_prog.extend_from_slice(&[0, 1, 1]);
+
+        let mut debug_line = Vec::new();
+        let unit_len = 2 + 4 + line_hdr.len() + line_prog.len();
+        debug_line.extend_from_slice(&(unit_len as u32).to_le_bytes());
+        debug_line.extend_from_slice(&4u16.to_le_bytes());
+        debug_line.extend_from_slice(&(line_hdr.len() as u32).to_le_bytes());
+        debug_line.extend_from_slice(&line_hdr);
+        debug_line.extend_from_slice(&line_prog);
+
+        let mut map = DebugMap::default();
+        dwarf::parse_debug_line(&debug_line, &mut map);
+        assert_eq!(map.lookup_pc(0x0800_0000).map(|l| l.line), Some(5));
+        assert_eq!(map.lookup_pc(0x0800_0004).map(|l| l.line), Some(8));
+    }
+
+    #[test]
+    fn dwarf_v5_forms_strx3_and_addrx1_to_4_do_not_abort_cu() {
+        let abbrev = vec![
+            // abbrev 1: compile_unit (has_children=1), dummy attrs using strx3(0x27), addrx1(0x29), addrx2(0x2A), addrx3(0x2B), addrx4(0x2C)
+            1, 0x11, 1, 0x03, 0x27, 0x11, 0x29, 0x11, 0x2A, 0x11, 0x2B, 0x11, 0x2C, 0, 0,
+            // abbrev 2: base_type (has_children=0), DW_AT_byte_size (0x0B) data1 (0x0B)
+            2, 0x24, 0, 0x0B, 0x0B, 0, 0,
+            // abbrev 3: subprogram (has_children=1), DW_AT_name string (0x08)
+            3, 0x2E, 1, 0x03, 0x08, 0, 0,
+            // abbrev 4: variable (has_children=0), name(string), location(exprloc), type(ref4)
+            4, 0x34, 0, 0x03, 0x08, 0x02, 0x18, 0x49, 0x13, 0, 0, 0,
+        ];
+        let mut body = Vec::new();
+        body.push(1);
+        body.extend_from_slice(&[1, 2, 3]); // strx3
+        body.push(0x11); // addrx1
+        body.extend_from_slice(&[0x22, 0x33]); // addrx2
+        body.extend_from_slice(&[0x44, 0x55, 0x66]); // addrx3
+        body.extend_from_slice(&[0x77, 0x88, 0x99, 0xAA]); // addrx4
+        let type_off = (12 + body.len()) as u32;
+        body.push(2);
+        body.push(1); // 1-byte type
+        body.push(3);
+        body.extend_from_slice(b"fn5\0");
+        body.push(4);
+        body.extend_from_slice(b"v\0");
+        body.extend_from_slice(&[1, 0x50]); // DW_OP_reg0
+        body.extend_from_slice(&type_off.to_le_bytes());
+        body.push(0);
+        body.push(0);
+
+        let mut info = Vec::new();
+        let unit_len = (2 + 1 + 1 + 4 + body.len()) as u32;
+        info.extend_from_slice(&unit_len.to_le_bytes());
+        info.extend_from_slice(&5u16.to_le_bytes()); // DWARF v5
+        info.push(0x01); // DW_UT_compile
+        info.push(4); // address_size
+        info.extend_from_slice(&0u32.to_le_bytes()); // abbrev_off
+        info.extend_from_slice(&body);
+
+        let mut map = DebugMap::default();
+        dwarf::parse_debug_info_locals(&info, &abbrev, None, None, &mut map);
+        let locals = map.locals_for_func("fn5");
+        assert_eq!(locals.len(), 1);
+        assert_eq!(locals[0].name, "v");
+        assert_eq!(locals[0].size, 1);
+    }
+
+    #[test]
+    fn xtensa_elf_classifies_flash_sram_and_mmio_spaces() {
+        let strtab = b"\0g_flash\0g_sram\0g_mmio\0".to_vec();
+        let mut symtab = Vec::new();
+        let push_sym = |buf: &mut Vec<u8>, name_off: u32, val: u32| {
+            buf.extend_from_slice(&name_off.to_le_bytes());
+            buf.extend_from_slice(&val.to_le_bytes());
+            buf.extend_from_slice(&4u32.to_le_bytes());
+            buf.push(0x11); // STB_GLOBAL | STT_OBJECT
+            buf.push(0);
+            buf.extend_from_slice(&1u16.to_le_bytes());
+        };
+        push_sym(&mut symtab, 0, 0);
+        push_sym(&mut symtab, 1, 0x4200_0100);
+        push_sym(&mut symtab, 9, 0x3FFB_0100);
+        push_sym(&mut symtab, 16, 0x3FF4_4004);
+
+        let shstrtab = b"\0.symtab\0.strtab\0.shstrtab\0".to_vec();
+        let mut elf = vec![0u8; 52];
+        elf[0..4].copy_from_slice(b"\x7FELF");
+        elf[4] = 1;
+        elf[5] = 1;
+        elf[16..18].copy_from_slice(&2u16.to_le_bytes());
+        elf[18..20].copy_from_slice(&94u16.to_le_bytes()); // EM_XTENSA
+        elf[24..28].copy_from_slice(&0x4200_0000u32.to_le_bytes());
+        let sh_off_pos = 32;
+        elf[42..44].copy_from_slice(&52u16.to_le_bytes());
+        elf[46..48].copy_from_slice(&40u16.to_le_bytes());
+        elf[48..50].copy_from_slice(&4u16.to_le_bytes());
+        elf[50..52].copy_from_slice(&3u16.to_le_bytes());
+
+        let symtab_off = elf.len() as u32;
+        elf.extend_from_slice(&symtab);
+        let strtab_off = elf.len() as u32;
+        elf.extend_from_slice(&strtab);
+        let shstr_off = elf.len() as u32;
+        elf.extend_from_slice(&shstrtab);
+
+        let shoff = elf.len() as u32;
+        elf[sh_off_pos..sh_off_pos + 4].copy_from_slice(&shoff.to_le_bytes());
+        let push_sh =
+            |buf: &mut Vec<u8>, name: u32, ty: u32, off: u32, sz: u32, link: u32, entsz: u32| {
+                buf.extend_from_slice(&name.to_le_bytes());
+                buf.extend_from_slice(&ty.to_le_bytes());
+                buf.extend_from_slice(&0u32.to_le_bytes());
+                buf.extend_from_slice(&0u32.to_le_bytes());
+                buf.extend_from_slice(&off.to_le_bytes());
+                buf.extend_from_slice(&sz.to_le_bytes());
+                buf.extend_from_slice(&link.to_le_bytes());
+                buf.extend_from_slice(&0u32.to_le_bytes());
+                buf.extend_from_slice(&0u32.to_le_bytes());
+                buf.extend_from_slice(&entsz.to_le_bytes());
+            };
+        push_sh(&mut elf, 0, 0, 0, 0, 0, 0);
+        push_sh(&mut elf, 1, 2, symtab_off, symtab.len() as u32, 2, 16);
+        push_sh(&mut elf, 9, 3, strtab_off, strtab.len() as u32, 0, 0);
+        push_sh(&mut elf, 17, 3, shstr_off, shstrtab.len() as u32, 0, 0);
+
+        let img = ElfImage::parse(&elf).unwrap();
+        let mut map = DebugMap::default();
+        img.populate_symbols(&mut map);
+        let find = |n: &str| map.globals.iter().find(|g| g.name == n).unwrap().space;
+        assert_eq!(find("g_flash"), MemSpace::Flash);
+        assert_eq!(find("g_sram"), MemSpace::Sram);
+        assert_eq!(find("g_mmio"), MemSpace::Mmio);
     }
 }

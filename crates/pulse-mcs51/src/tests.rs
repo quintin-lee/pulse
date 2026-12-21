@@ -884,3 +884,32 @@ fn test_wire_v2_and_universal_pin_input() {
     assert_eq!(dec.events.len(), 2);
     assert_eq!(dec.events[0].kind, EventKind::PinChange);
 }
+
+#[test]
+fn test_6t_timer2_baud_and_uart_mode2_timing() {
+    use crate::memory::{RCAP2H, RCAP2L, SCON, T2CON, TH2, TL2};
+    use crate::profiles::{PROFILE_STC89C52RC, PROFILE_STC89C52RC_6T};
+    let mut m12 = Mcu::with_profile(&PROFILE_STC89C52RC);
+    let mut m6 = Mcu::with_profile(&PROFILE_STC89C52RC_6T);
+    // UART Mode 2 (SM0=1, SM1=0), SMOD=0: 12T -> 59 mc, 6T -> 117 mc
+    for m in [&mut m12, &mut m6] {
+        m.write_direct(SCON, 0x80);
+        m.uart_start_tx(0x55);
+    }
+    assert_eq!(m12.cycles_until_uart_event(), Some(59));
+    assert_eq!(m6.cycles_until_uart_event(), Some(117));
+
+    // Timer 2 baud-gen (RCLK=1, TCLK=1, TR2=1), RCAP2=0xFFFE (period=2 ticks), UART Mode 1 (160 ovf = 320 ticks)
+    for m in [&mut m12, &mut m6] {
+        m.write_direct(SCON, 0x40);
+        m.write_direct(RCAP2H, 0xFF);
+        m.write_direct(RCAP2L, 0xFE);
+        m.write_direct(TH2, 0xFF);
+        m.write_direct(TL2, 0xFE);
+        m.write_direct(T2CON, 0x34); // RCLK | TCLK | TR2
+        m.uart_start_tx(0x41);
+    }
+    // 12T: ceil(320/6) = 54 mc; 6T: ceil(320/3) = 107 mc
+    assert_eq!(m12.cycles_until_uart_event(), Some(54));
+    assert_eq!(m6.cycles_until_uart_event(), Some(107));
+}
