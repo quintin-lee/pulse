@@ -111,12 +111,22 @@ fn accept_loop(
                 serve_client(stream, &inner, &stop_flag);
                 client_connected.store(false, Ordering::Relaxed);
             }
-            Err(e) if e.kind() == ErrorKind::WouldBlock => {
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    ErrorKind::WouldBlock
+                        | ErrorKind::Interrupted
+                        | ErrorKind::ConnectionAborted
+                        | ErrorKind::ConnectionReset
+                        | ErrorKind::TimedOut
+                ) =>
+            {
                 thread::sleep(Duration::from_millis(50));
             }
             Err(_) => break,
         }
     }
+    stop_flag.store(true, Ordering::Relaxed);
 }
 
 fn serve_client(mut stream: TcpStream, inner: &Arc<Mutex<SimInner>>, stop_flag: &Arc<AtomicBool>) {
@@ -152,8 +162,14 @@ fn serve_client(mut stream: TcpStream, inner: &Arc<Mutex<SimInner>>, stop_flag: 
                 if cmd == "k" {
                     break;
                 }
-                if cmd == "c" || cmd == "vCont;c" || cmd.starts_with("vCont;c:") {
-                    let Some(reply) = run_continue(&mut stream, inner, stop_flag) else {
+                if cmd == "c"
+                    || cmd == "vCont;c"
+                    || cmd.starts_with("vCont;c:")
+                    || cmd == "vCont;C"
+                    || cmd.starts_with("vCont;C:")
+                {
+                    let Some(reply) = run_continue(&mut stream, inner, stop_flag, &mut pushback)
+                    else {
                         break;
                     };
                     if send_rsp_packet(&mut stream, &reply, no_ack, &mut pushback).is_err() {
@@ -249,24 +265,42 @@ fn send_rsp_packet(
     pushback: &mut Option<u8>,
 ) -> std::io::Result<()> {
     let frame = format_packet(payload);
-    stream.write_all(frame.as_bytes())?;
-    stream.flush()?;
-    if !no_ack {
-        // 等待 '+'/'-' ack；若客户端已粘包发送下一条命令（如 '$' 或 0x03），回退至 pushback 避免吞字节
+    let max_attempts = if no_ack { 1 } else { 3 };
+    for attempt in 0..max_attempts {
+        stream.write_all(frame.as_bytes())?;
+        stream.flush()?;
+        if no_ack {
+            break;
+        }
+        // 等待 '+'/'-' ack；若收到 '-' 则重传（最多 3 次）；若客户端粘包发送下一条命令则回退至 pushback
         let mut ack = [0u8; 1];
-        if let Ok(1) = stream.read(&mut ack) {
-            if ack[0] != b'+' && ack[0] != b'-' {
+        match stream.read(&mut ack) {
+            Ok(1) if ack[0] == b'+' => break,
+            Ok(1) if ack[0] == b'-' && attempt + 1 < max_attempts => continue,
+            Ok(1) if ack[0] != b'-' => {
                 *pushback = Some(ack[0]);
+                break;
             }
+            _ => break,
         }
     }
     Ok(())
+}
+
+fn format_watchpoint_stop(hit: pulse_sim::machine::WatchpointHit) -> String {
+    let tag = match hit.kind {
+        WatchpointKind::Write => "watch",
+        WatchpointKind::Read => "rwatch",
+        WatchpointKind::Access => "awatch",
+    };
+    format!("T05{tag}:{:x};", hit.addr)
 }
 
 fn run_continue(
     stream: &mut TcpStream,
     inner: &Arc<Mutex<SimInner>>,
     stop_flag: &Arc<AtomicBool>,
+    pushback: &mut Option<u8>,
 ) -> Option<String> {
     let _ = stream.set_nonblocking(true);
     let mut ctrl_buf = [0u8; 1];
@@ -278,6 +312,9 @@ fn run_continue(
             Ok(0) => break None,
             Ok(n) if n > 0 && ctrl_buf[0] == 0x03 => {
                 break Some("S02".to_string());
+            }
+            Ok(n) if n > 0 => {
+                *pushback = Some(ctrl_buf[0]);
             }
             Err(e) if !matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
                 break None;
@@ -298,12 +335,7 @@ fn run_continue(
         match status {
             1 => {
                 if let Some(hit) = wp_hit {
-                    let tag = match hit.kind {
-                        WatchpointKind::Write => "watch",
-                        WatchpointKind::Read => "rwatch",
-                        WatchpointKind::Access => "awatch",
-                    };
-                    break Some(format!("T05{tag}:{:x};", hit.addr));
+                    break Some(format_watchpoint_stop(hit));
                 }
                 break Some("S05".to_string());
             }
@@ -317,17 +349,69 @@ fn run_continue(
     reason
 }
 
+fn build_target_xml(arch: McuArch, has_fpu: bool) -> String {
+    match arch {
+        McuArch::ArmCortexM => {
+            let mut xml = String::from(
+                r#"<?xml version="1.0"?><!DOCTYPE target SYSTEM "gdb-target.dtd"><target><architecture>arm</architecture><feature name="org.gnu.gdb.arm.m-profile">"#,
+            );
+            for i in 0..13 {
+                xml.push_str(&format!(r#"<reg name="r{i}" bitsize="32" regnum="{i}"/>"#));
+            }
+            xml.push_str(
+                r#"<reg name="sp" bitsize="32" type="data_ptr" regnum="13"/><reg name="lr" bitsize="32" regnum="14"/><reg name="pc" bitsize="32" type="code_ptr" regnum="15"/><reg name="xpsr" bitsize="32" regnum="16"/></feature>"#,
+            );
+            if has_fpu {
+                xml.push_str(r#"<feature name="org.gnu.gdb.arm.vfp">"#);
+                for i in 0..32 {
+                    xml.push_str(&format!(
+                        r#"<reg name="s{i}" bitsize="32" type="ieee_single" regnum="{}"/>"#,
+                        17 + i
+                    ));
+                }
+                xml.push_str(r#"<reg name="fpscr" bitsize="32" regnum="49"/></feature>"#);
+            }
+            xml.push_str("</target>");
+            xml
+        }
+        McuArch::Riscv32 => {
+            let mut xml = String::from(
+                r#"<?xml version="1.0"?><!DOCTYPE target SYSTEM "gdb-target.dtd"><target><architecture>riscv:rv32</architecture><feature name="org.gnu.gdb.riscv.cpu">"#,
+            );
+            for i in 0..32 {
+                xml.push_str(&format!(r#"<reg name="x{i}" bitsize="32" regnum="{i}"/>"#));
+            }
+            xml.push_str(
+                r#"<reg name="pc" bitsize="32" type="code_ptr" regnum="32"/></feature></target>"#,
+            );
+            xml
+        }
+        McuArch::Mcs51 => {
+            r#"<?xml version="1.0"?><!DOCTYPE target SYSTEM "gdb-target.dtd"><target><feature name="org.pulse.mcs51"><reg name="pc" bitsize="32" type="code_ptr" regnum="0"/><reg name="a" bitsize="8" regnum="1"/><reg name="b" bitsize="8" regnum="2"/><reg name="psw" bitsize="8" regnum="3"/><reg name="sp" bitsize="8" regnum="4"/><reg name="dpl" bitsize="8" regnum="5"/><reg name="dph" bitsize="8" regnum="6"/></feature></target>"#.to_string()
+        }
+        McuArch::Xtensa => {
+            r#"<?xml version="1.0"?><target><architecture>xtensa</architecture></target>"#.to_string()
+        }
+    }
+}
+
 fn read_reg_bytes(inner: &mut SimInner) -> Vec<u8> {
     let arch = inner.sim.profile().arch;
-    let frame = inner.sim.take_frame();
+    let frame = inner.sim.peek_frame();
     let Ok(dec) = decode_wire_v2(&frame) else {
         return vec![0; 4];
     };
+    let mut core_regs: Option<Vec<u8>> = None;
+    let mut fpu_regs: Option<&[u8]> = None;
     for tlv in &dec.tlvs {
         match (arch, TlvType::from_u8(tlv.raw_type)) {
             (McuArch::ArmCortexM, Some(TlvType::CoreRegsArmCm)) if tlv.payload.len() >= 68 => {
                 // R0..R15 (64B) + xPSR (4B) = 68B
-                return tlv.payload[..68].to_vec();
+                core_regs = Some(tlv.payload[..68].to_vec());
+            }
+            (McuArch::ArmCortexM, Some(TlvType::FpuRegsArmCm)) if tlv.payload.len() >= 132 => {
+                // S0..S31 (128B) + FPSCR (4B) = 132B
+                fpu_regs = Some(&tlv.payload[..132]);
             }
             (McuArch::Riscv32, Some(TlvType::CoreRegsRiscv32)) if tlv.payload.len() >= 132 => {
                 // x0..x31 (128B) + pc (4B) = 132B
@@ -348,6 +432,12 @@ fn read_reg_bytes(inner: &mut SimInner) -> Vec<u8> {
             _ => {}
         }
     }
+    if let Some(mut out) = core_regs {
+        if let Some(fpu) = fpu_regs {
+            out.extend_from_slice(fpu);
+        }
+        return out;
+    }
     dec.header.pc.to_le_bytes().to_vec()
 }
 
@@ -356,7 +446,39 @@ fn handle_command(cmd: &str, inner: &Arc<Mutex<SimInner>>) -> String {
         return "S05".into();
     }
     if cmd.starts_with("qSupported") {
-        return "PacketSize=4096;swbreak+;hwbreak+;vContSupported+;QStartNoAckMode+".into();
+        return "PacketSize=1000;swbreak+;hwbreak+;vContSupported+;QStartNoAckMode+;qXfer:features:read+".into();
+    }
+    if let Some(rest) = cmd.strip_prefix("qXfer:features:read:target.xml:") {
+        let Some((off_hex, len_hex)) = rest.split_once(',') else {
+            return "E01".into();
+        };
+        let (Ok(off), Ok(len)) = (
+            usize::from_str_radix(off_hex, 16),
+            usize::from_str_radix(len_hex, 16),
+        ) else {
+            return "E01".into();
+        };
+        let (arch, has_fpu) = {
+            let guard = lock_unpoisoned(inner);
+            let prof = guard.sim.profile();
+            let fpu = matches!(
+                prof.features,
+                pulse_sim::ArchFeatures::ArmCm(f) if f.has_fpu
+            );
+            (prof.arch, fpu)
+        };
+        let xml = build_target_xml(arch, has_fpu);
+        let bytes = xml.as_bytes();
+        if off >= bytes.len() {
+            return "l".into();
+        }
+        let end = off.saturating_add(len).min(bytes.len());
+        let chunk = &xml[off..end];
+        return if end >= bytes.len() {
+            format!("l{chunk}")
+        } else {
+            format!("m{chunk}")
+        };
     }
     if cmd == "qAttached" {
         return "1".into();
@@ -463,6 +585,14 @@ fn handle_command(cmd: &str, inner: &Arc<Mutex<SimInner>>) -> String {
             (McuArch::ArmCortexM, 16) => {
                 guard.sim.write_register_or_mem(0, 16, val);
             }
+            (McuArch::ArmCortexM, 17..=48) => {
+                guard
+                    .sim
+                    .write_register_or_mem(0, 32 + (idx - 17) as u32, val);
+            }
+            (McuArch::ArmCortexM, 49) => {
+                guard.sim.write_register_or_mem(0, 64, val);
+            }
             (McuArch::Riscv32, 0..=31) => {
                 guard.sim.write_register_or_mem(0, idx as u32, val);
             }
@@ -490,17 +620,113 @@ fn handle_command(cmd: &str, inner: &Arc<Mutex<SimInner>>) -> String {
         let bytes = guard.sim.read_memory(space, addr, safe_len);
         return encode_hex(&bytes);
     }
+    if let Some(rest) = cmd.strip_prefix('G') {
+        let Some(bytes) = decode_hex(rest) else {
+            return "E01".into();
+        };
+        let mut guard = lock_unpoisoned(inner);
+        let arch = guard.sim.profile().arch;
+        match arch {
+            McuArch::Mcs51 => {
+                if bytes.len() < 10 {
+                    return "E01".into();
+                }
+                let pc = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) & 0xFFFF;
+                guard.sim.write_register_or_mem(3, 0, pc);
+                for (sfr, &b) in [0xE0u32, 0xF0, 0xD0, 0x81, 0x82, 0x83]
+                    .iter()
+                    .zip(bytes[4..10].iter())
+                {
+                    guard.sim.write_register_or_mem(1, *sfr, b as u32);
+                }
+            }
+            McuArch::ArmCortexM => {
+                let words = bytes.len() / 4;
+                if words < 17 {
+                    return "E01".into();
+                }
+                for i in 0..words {
+                    let v = u32::from_le_bytes([
+                        bytes[i * 4],
+                        bytes[i * 4 + 1],
+                        bytes[i * 4 + 2],
+                        bytes[i * 4 + 3],
+                    ]);
+                    match i {
+                        15 => guard.sim.write_register_or_mem(3, 0, v),
+                        0..=14 | 16 => guard.sim.write_register_or_mem(0, i as u32, v),
+                        17..=48 => guard.sim.write_register_or_mem(0, 32 + (i - 17) as u32, v),
+                        49 => guard.sim.write_register_or_mem(0, 64, v),
+                        _ => {}
+                    }
+                }
+            }
+            McuArch::Riscv32 => {
+                let words = bytes.len() / 4;
+                if words < 33 {
+                    return "E01".into();
+                }
+                for i in 0..32 {
+                    let v = u32::from_le_bytes([
+                        bytes[i * 4],
+                        bytes[i * 4 + 1],
+                        bytes[i * 4 + 2],
+                        bytes[i * 4 + 3],
+                    ]);
+                    guard.sim.write_register_or_mem(0, i as u32, v);
+                }
+                let pc = u32::from_le_bytes([bytes[128], bytes[129], bytes[130], bytes[131]]);
+                guard.sim.write_register_or_mem(3, 0, pc);
+            }
+            _ => return "E01".into(),
+        }
+        return "OK".into();
+    }
     if let Some(rest) = cmd.strip_prefix('M') {
         let Some((head, data_hex)) = rest.split_once(':') else {
             return "E01".into();
         };
-        let Some((addr_hex, _)) = head.split_once(',') else {
+        let Some((addr_hex, len_hex)) = head.split_once(',') else {
             return "E01".into();
         };
-        let (Ok(addr), Some(bytes)) = (u32::from_str_radix(addr_hex, 16), decode_hex(data_hex))
-        else {
+        let (Ok(addr), Ok(expected_len), Some(bytes)) = (
+            u32::from_str_radix(addr_hex, 16),
+            usize::from_str_radix(len_hex, 16),
+            decode_hex(data_hex),
+        ) else {
             return "E01".into();
         };
+        if bytes.len() != expected_len {
+            return "E01".into();
+        }
+        let mut guard = lock_unpoisoned(inner);
+        for (i, &b) in bytes.iter().enumerate() {
+            guard
+                .sim
+                .write_register_or_mem(2, addr.wrapping_add(i as u32), b as u32);
+        }
+        return "OK".into();
+    }
+    if let Some(rest) = cmd.strip_prefix('X') {
+        let Some((head, raw_data)) = rest.split_once(':') else {
+            return "E01".into();
+        };
+        let Some((addr_hex, len_hex)) = head.split_once(',') else {
+            return "E01".into();
+        };
+        let (Ok(addr), Ok(expected_len)) = (
+            u32::from_str_radix(addr_hex, 16),
+            usize::from_str_radix(len_hex, 16),
+        ) else {
+            return "E01".into();
+        };
+        if expected_len == 0 {
+            return "OK".into();
+        }
+        let bytes = pulse_sim::gdb_rsp::unescape_binary(raw_data.as_bytes());
+        if bytes.len() != expected_len {
+            return "E01".into();
+        }
         let mut guard = lock_unpoisoned(inner);
         for (i, &b) in bytes.iter().enumerate() {
             guard
@@ -544,10 +770,17 @@ fn handle_command(cmd: &str, inner: &Arc<Mutex<SimInner>>) -> String {
             .set_watchpoint(addr, len.max(1), wp_kind, enabled);
         return if ok { "OK".into() } else { String::new() };
     }
-    if cmd == "s" || cmd == "vCont;s" || cmd.starts_with("vCont;s:") {
+    if cmd == "s"
+        || cmd == "vCont;s"
+        || cmd.starts_with("vCont;s:")
+        || cmd == "vCont;S"
+        || cmd.starts_with("vCont;S:")
+    {
         let mut guard = lock_unpoisoned(inner);
         guard.sim.step();
-        let _ = guard.sim.take_watchpoint_hit();
+        if let Some(hit) = guard.sim.take_watchpoint_hit() {
+            return format_watchpoint_stop(hit);
+        }
         return "S05".into();
     }
     if let Some(hex_cmd) = cmd.strip_prefix("qRcmd,") {
@@ -771,6 +1004,26 @@ mod tests {
         let rsp = send_and_read_rsp(&mut client, "c");
         assert_eq!(rsp, "T05watch:20000020;");
         assert_eq!(send_and_read_rsp(&mut client, "z2,20000020,4"), "OK");
+
+        // Verify qSupported PacketSize=1000, target.xml xfer, and M length mismatch check
+        let sup = send_and_read_rsp(&mut client, "qSupported");
+        assert!(sup.contains("PacketSize=1000"));
+        assert!(sup.contains("qXfer:features:read+"));
+        let xml_chunk = send_and_read_rsp(&mut client, "qXfer:features:read:target.xml:0,400");
+        assert!(xml_chunk.starts_with('m') || xml_chunk.starts_with('l'));
+        assert!(xml_chunk.contains("org.gnu.gdb.arm.m-profile"));
+        assert_eq!(send_and_read_rsp(&mut client, "M20000020,4:aa"), "E01");
+
+        // Single-step watchpoint via vCont;S also reports T05watch
+        assert_eq!(send_and_read_rsp(&mut client, "Z2,20000020,4"), "OK");
+        assert_eq!(send_and_read_rsp(&mut client, "p15"), "00000000");
+        let mut sim_guard = lock_unpoisoned(&inner);
+        sim_guard.sim.write_register_or_mem(3, 0, 0x0800_0104); // STR R1, [R0]
+        drop(sim_guard);
+        assert_eq!(
+            send_and_read_rsp(&mut client, "vCont;S"),
+            "T05watch:20000020;"
+        );
 
         assert_eq!(send_and_read_rsp(&mut client, "D"), "OK");
         drop(client);

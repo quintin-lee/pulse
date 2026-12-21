@@ -195,11 +195,32 @@ pub fn detect_toolchains() -> Vec<ToolchainInfoDto> {
     ]
 }
 
+fn strip_windows_verbatim_prefix(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(s) = path.to_str() {
+            if let Some(stripped) = s.strip_prefix(r"\\?\UNC\") {
+                return PathBuf::from(format!(r"\\{stripped}"));
+            }
+            if let Some(stripped) = s.strip_prefix(r"\\?\") {
+                return PathBuf::from(stripped);
+            }
+        }
+    }
+    path
+}
+
 fn prepare_build_paths(c_path: &str) -> Result<(PathBuf, PathBuf, String), String> {
-    let src = PathBuf::from(c_path)
-        .canonicalize()
-        .map_err(|e| format!("无法定位源文件 {c_path}: {e}"))?;
-    if src.extension().and_then(|e| e.to_str()) != Some("c") {
+    let src = strip_windows_verbatim_prefix(
+        PathBuf::from(c_path)
+            .canonicalize()
+            .map_err(|e| format!("无法定位源文件 {c_path}: {e}"))?,
+    );
+    if !src
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("c"))
+    {
         return Err("仅支持编译 .c 源文件".into());
     }
     let out_dir = src.parent().ok_or("无效源文件路径")?.join(".pulse-build");
@@ -264,6 +285,11 @@ extern int main(void);
 void Default_Handler(void) { while (1) {} }
 void NMI_Handler(void) __attribute__((weak, alias("Default_Handler")));
 void HardFault_Handler(void) __attribute__((weak, alias("Default_Handler")));
+void MemManage_Handler(void) __attribute__((weak, alias("Default_Handler")));
+void BusFault_Handler(void) __attribute__((weak, alias("Default_Handler")));
+void UsageFault_Handler(void) __attribute__((weak, alias("Default_Handler")));
+void SVC_Handler(void) __attribute__((weak, alias("Default_Handler")));
+void PendSV_Handler(void) __attribute__((weak, alias("Default_Handler")));
 void SysTick_Handler(void) __attribute__((weak, alias("Default_Handler")));
 
 void Reset_Handler(void) {
@@ -277,16 +303,20 @@ void Reset_Handler(void) {
 }
 
 __attribute__((section(".isr_vector"), used))
-const void *g_vectors[16] = {
+const void *g_vectors[98] = {
   (const void *)&_estack,
   (const void *)Reset_Handler,
   (const void *)NMI_Handler,
   (const void *)HardFault_Handler,
-  0, 0, 0, 0, 0, 0, 0,
-  (const void *)Default_Handler,
+  (const void *)MemManage_Handler,
+  (const void *)BusFault_Handler,
+  (const void *)UsageFault_Handler,
+  0, 0, 0, 0,
+  (const void *)SVC_Handler,
   0, 0,
-  (const void *)Default_Handler,
+  (const void *)PendSV_Handler,
   (const void *)SysTick_Handler,
+  [16 ... 97] = (const void *)Default_Handler,
 };
 "#
 }
@@ -320,6 +350,7 @@ SECTIONS
     *(.sdata*)
     _edata = .;
   }} > DRAM AT > IROM
+  PROVIDE(__global_pointer$ = _sdata + 0x800);
 
   .bss (NOLOAD) : ALIGN(4) {{
     _sbss = .;
@@ -338,6 +369,10 @@ pub fn generate_riscv_startup_s() -> &'static str {
     r#"  .section .text.init
   .global _start
 _start:
+  .option push
+  .option norelax
+  la gp, __global_pointer$
+  .option pop
   la sp, _estack
   la t0, _sidata
   la t1, _sdata
@@ -409,7 +444,7 @@ fn compile_with_arm_gcc(c_path: &str, profile: &McuProfile) -> Result<CompiledAr
     let startup_src = if profile.family == "STM32F4" {
         generate_arm_startup_c().replace(
             "  (void)main();",
-            "  (*(volatile uint32_t *)0xE000ED88u) |= (0xFu << 20); /* Enable CP10/CP11 FPU */\n  (void)main();",
+            "  (*(volatile uint32_t *)0xE000ED88u) |= (0xFu << 20); /* Enable CP10/CP11 FPU */\n  __asm__ volatile (\"dsb; isb\");\n  (void)main();",
         )
     } else {
         generate_arm_startup_c().to_string()
@@ -431,6 +466,8 @@ fn compile_with_arm_gcc(c_path: &str, profile: &McuProfile) -> Result<CompiledAr
         "-g",
         "-O1",
         "-ffreestanding",
+        "-ffunction-sections",
+        "-fdata-sections",
         "-nostdlib",
         "-Wl,--gc-sections",
         "-T",
@@ -487,6 +524,8 @@ fn compile_with_riscv_gcc(c_path: &str, profile: &McuProfile) -> Result<Compiled
         "-g",
         "-O1",
         "-ffreestanding",
+        "-ffunction-sections",
+        "-fdata-sections",
         "-nostdlib",
         "-Wl,--gc-sections",
         "-T",

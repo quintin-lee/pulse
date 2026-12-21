@@ -203,6 +203,8 @@ impl GdbRspClient {
         }
     }
 
+    const MAX_RSP_PAYLOAD: usize = 65_536;
+
     fn read_packet_body_after_dollar(&mut self) -> Result<String, QemuBridgeError> {
         let mut body = Vec::new();
         let mut b = [0u8; 1];
@@ -212,6 +214,11 @@ impl GdbRspClient {
                 .map_err(|e| QemuBridgeError::GdbSyncError(format!("读取 RSP 包体失败: {e}")))?;
             if b[0] == b'#' {
                 break;
+            }
+            if body.len() >= Self::MAX_RSP_PAYLOAD {
+                return Err(QemuBridgeError::GdbSyncError(
+                    "RSP 包体超过 64KB 上限".to_string(),
+                ));
             }
             body.push(b[0]);
         }
@@ -228,7 +235,8 @@ impl GdbRspClient {
         }
         let _ = self.stream.write_all(b"+");
         let _ = self.stream.flush();
-        Ok(String::from_utf8_lossy(&body).into_owned())
+        let text = String::from_utf8_lossy(&body);
+        Ok(pulse_core::gdb_rsp::expand_rle(&text))
     }
 
     pub fn read_registers_bytes(&mut self) -> Result<Vec<u8>, QemuBridgeError> {

@@ -52,6 +52,50 @@ pub fn decode_hex(hex: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// 展开 GDB RSP 游程编码（RLE）：`c*n` 表示将字符 `c` 额外重复 `n - 29` 次（`n` 在 `32..=126`）。
+/// 对异常超长输入设置 128 KiB 上限防止内存膨胀。
+pub fn expand_rle(raw: &str) -> String {
+    const MAX_EXPANDED: usize = 131_072;
+    let bytes = raw.as_bytes();
+    if !bytes.contains(&b'*') {
+        return raw.to_string();
+    }
+    let mut out = Vec::with_capacity(bytes.len().min(MAX_EXPANDED));
+    let mut i = 0;
+    while i < bytes.len() && out.len() < MAX_EXPANDED {
+        let b = bytes[i];
+        if i + 2 < bytes.len() && bytes[i + 1] == b'*' {
+            let count_byte = bytes[i + 2];
+            if (32..=126).contains(&count_byte) {
+                let repeat = (count_byte - 29) as usize;
+                let rem = MAX_EXPANDED - out.len();
+                out.extend(core::iter::repeat_n(b, repeat.min(rem)));
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// 解码 GDB RSP 二进制转义（`X` 包）：`}` 后随字节与 `0x20` 异或还原原始值
+pub fn unescape_binary(raw: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == b'}' && i + 1 < raw.len() {
+            out.push(raw[i + 1] ^ 0x20);
+            i += 2;
+        } else {
+            out.push(raw[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -79,5 +123,16 @@ mod tests {
         assert_eq!(decode_hex("aéa"), None);
         assert_eq!(decode_hex("中文"), None);
         assert_eq!(decode_hex(""), Some(Vec::new()));
+    }
+
+    #[test]
+    fn rsp_rle_and_binary_unescape() {
+        assert_eq!(expand_rle("0* "), "000"); // 0x20 - 29 = 3
+        assert_eq!(expand_rle("a*\"b"), "aaaaab"); // 0x22 - 29 = 5
+        assert_eq!(expand_rle("OK"), "OK");
+        assert_eq!(
+            unescape_binary(&[0x01, b'}', 0x03, b'}', 0x5D, 0x02]),
+            vec![0x01, 0x23, 0x7D, 0x02]
+        );
     }
 }

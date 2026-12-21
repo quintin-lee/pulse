@@ -2,7 +2,7 @@ use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use notify::{EventKind as NotifyKind, RecommendedWatcher, RecursiveMode, Watcher};
 use pulse_qemu_bridge::QemuSession;
@@ -144,7 +144,39 @@ pub(crate) fn start_hex_watcher(
         .ok_or_else(|| "无法获取固件所在目录".to_string())?
         .to_path_buf();
     let target_file = target;
-    let mut last_reload = Instant::now() - Duration::from_secs(1);
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let worker_file = target_file.clone();
+    std::thread::Builder::new()
+        .name("pulse-hex-reload".into())
+        .spawn(move || {
+            use std::sync::mpsc::RecvTimeoutError;
+            while rx.recv().is_ok() {
+                // 尾沿防抖：持续吞并 150ms 内的连续写入事件，待编译器完全落盘后重载一次
+                loop {
+                    match rx.recv_timeout(Duration::from_millis(150)) {
+                        Ok(()) => continue,
+                        Err(RecvTimeoutError::Timeout) => break,
+                        Err(RecvTimeoutError::Disconnected) => return,
+                    }
+                }
+                if let Ok(content) = std::fs::read_to_string(&worker_file) {
+                    let mut guard = lock_unpoisoned(&shared_inner);
+                    if let Ok(bytes) = guard.sim.load_hex(&content) {
+                        guard.sim.clear_debug_map();
+                        guard.c_source = None;
+                        load_companion_debug_info(&mut guard, &worker_file);
+                        let _ = app.emit(
+                            "pulse://hex-reloaded",
+                            HexReloadedPayload {
+                                path: worker_file.to_string_lossy().into_owned(),
+                                bytes,
+                            },
+                        );
+                    }
+                }
+            }
+        })
+        .map_err(|e| format!("启动热重载线程失败: {e}"))?;
 
     let mut watcher =
         notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
@@ -158,29 +190,7 @@ pub(crate) fn start_hex_watcher(
             }) {
                 return;
             }
-            // 150ms 防抖，避免编译器连续写盘触发多次重载
-            if last_reload.elapsed() < Duration::from_millis(150) {
-                return;
-            }
-            last_reload = Instant::now();
-
-            // 轻微等待文件落盘完成
-            std::thread::sleep(Duration::from_millis(30));
-            if let Ok(content) = std::fs::read_to_string(&target_file) {
-                let mut guard = lock_unpoisoned(&shared_inner);
-                if let Ok(bytes) = guard.sim.load_hex(&content) {
-                    guard.sim.clear_debug_map();
-                    guard.c_source = None;
-                    load_companion_debug_info(&mut guard, &target_file);
-                    let _ = app.emit(
-                        "pulse://hex-reloaded",
-                        HexReloadedPayload {
-                            path: target_file.to_string_lossy().into_owned(),
-                            bytes,
-                        },
-                    );
-                }
-            }
+            let _ = tx.send(());
         })
         .map_err(|e| format!("创建文件监听器失败: {e}"))?;
 
