@@ -91,6 +91,9 @@ pub struct Stm32Peripherals {
     pub tim12: BasicTimer,
     pub tim13: BasicTimer,
     pub tim14: BasicTimer,
+    pub tim15: BasicTimer,
+    pub tim16: BasicTimer,
+    pub tim17: BasicTimer,
     /// F0: TIM14/15/16/17; F4: TIM9/10/11
     pub tim_ext: [BasicTimer; 4],
     pub rtc: Stm32Rtc,
@@ -160,6 +163,9 @@ enum PeriphTarget {
     Tim12,
     Tim13,
     Tim14,
+    Tim15,
+    Tim16,
+    Tim17,
     TimExt(usize),
     Rtc,
     Iwdg,
@@ -268,6 +274,9 @@ impl Stm32Peripherals {
             tim12: BasicTimer::new(12, 43, false),
             tim13: BasicTimer::new(13, 44, false),
             tim14: BasicTimer::new(14, 45, false),
+            tim15: BasicTimer::new(15, 73, false), // 项目虚拟 IRQ 槽（29/30/31 已被 TIM3/TIM4/I2C1_EV 占用）
+            tim16: BasicTimer::new(16, 74, false),
+            tim17: BasicTimer::new(17, 75, false),
             tim_ext: [
                 BasicTimer::new(14, tim_ext0_irq, false),
                 BasicTimer::new(15, tim_ext1_irq, false),
@@ -343,6 +352,9 @@ impl Stm32Peripherals {
         self.tim12.reset();
         self.tim13.reset();
         self.tim14.reset();
+        self.tim15.reset();
+        self.tim16.reset();
+        self.tim17.reset();
         for t in &mut self.tim_ext {
             t.reset();
         }
@@ -440,6 +452,9 @@ impl Stm32Peripherals {
         self.tim12.sync(now, &mut self.nvic);
         self.tim13.sync(now, &mut self.nvic);
         self.tim14.sync(now, &mut self.nvic);
+        self.tim15.sync(now, &mut self.nvic);
+        self.tim16.sync(now, &mut self.nvic);
+        self.tim17.sync(now, &mut self.nvic);
         for t in &mut self.tim_ext {
             t.sync(now, &mut self.nvic);
         }
@@ -605,6 +620,9 @@ impl Stm32Peripherals {
         d = d.min(self.tim12.next_deadline(now));
         d = d.min(self.tim13.next_deadline(now));
         d = d.min(self.tim14.next_deadline(now));
+        d = d.min(self.tim15.next_deadline(now));
+        d = d.min(self.tim16.next_deadline(now));
+        d = d.min(self.tim17.next_deadline(now));
         for t in &self.tim_ext {
             d = d.min(t.next_deadline(now));
         }
@@ -645,6 +663,9 @@ impl Stm32Peripherals {
         self.tim12.last_sync = now;
         self.tim13.last_sync = now;
         self.tim14.last_sync = now;
+        self.tim15.last_sync = now;
+        self.tim16.last_sync = now;
+        self.tim17.last_sync = now;
         for t in &mut self.tim_ext {
             t.last_sync = now;
         }
@@ -720,6 +741,15 @@ impl Stm32Peripherals {
                 }
                 0x4000_6800..=0x4000_6BFF if caps & CAP_CAN != 0 => {
                     Some((PeriphTarget::Can(1), addr - 0x4000_6800))
+                }
+                0x4000_6C00..=0x4000_6CFF if caps & CAP_TIM15_17 != 0 => {
+                    Some((PeriphTarget::Tim15, addr - 0x4000_6C00))
+                }
+                0x4000_6D00..=0x4000_6DFF if caps & CAP_TIM15_17 != 0 => {
+                    Some((PeriphTarget::Tim16, addr - 0x4000_6D00))
+                }
+                0x4000_6E00..=0x4000_6EFF if caps & CAP_TIM15_17 != 0 => {
+                    Some((PeriphTarget::Tim17, addr - 0x4000_6E00))
                 }
                 0x4000_7400..=0x4000_74FF => Some((PeriphTarget::Dac, addr - 0x4000_7400)),
                 0x4001_0000..=0x4001_00FF => Some((PeriphTarget::Tim1, addr - 0x4001_0000)),
@@ -961,6 +991,9 @@ impl Stm32Peripherals {
             PeriphTarget::Tim12 => self.tim12.peek32(off),
             PeriphTarget::Tim13 => self.tim13.peek32(off),
             PeriphTarget::Tim14 => self.tim14.peek32(off),
+            PeriphTarget::Tim15 => self.tim15.peek32(off),
+            PeriphTarget::Tim16 => self.tim16.peek32(off),
+            PeriphTarget::Tim17 => self.tim17.peek32(off),
             PeriphTarget::TimExt(i) => self.tim_ext[i].peek32(off),
             PeriphTarget::Rtc => self.rtc.read32(off, self.rtc.last_now),
             PeriphTarget::Iwdg => self.iwdg.peek32(off),
@@ -1036,6 +1069,9 @@ impl Stm32Peripherals {
             PeriphTarget::Tim12 => self.tim12.read32(off, now, &mut self.nvic),
             PeriphTarget::Tim13 => self.tim13.read32(off, now, &mut self.nvic),
             PeriphTarget::Tim14 => self.tim14.read32(off, now, &mut self.nvic),
+            PeriphTarget::Tim15 => self.tim15.read32(off, now, &mut self.nvic),
+            PeriphTarget::Tim16 => self.tim16.read32(off, now, &mut self.nvic),
+            PeriphTarget::Tim17 => self.tim17.read32(off, now, &mut self.nvic),
             PeriphTarget::TimExt(i) => self.tim_ext[i].read32(off, now, &mut self.nvic),
             PeriphTarget::Rtc => {
                 self.rtc.sync(now, &mut self.nvic);
@@ -1164,6 +1200,18 @@ impl Stm32Peripherals {
             }
             PeriphTarget::Tim14 => {
                 self.tim14
+                    .write32(off, val, now, &mut self.nvic, events, cycle_offset)
+            }
+            PeriphTarget::Tim15 => {
+                self.tim15
+                    .write32(off, val, now, &mut self.nvic, events, cycle_offset)
+            }
+            PeriphTarget::Tim16 => {
+                self.tim16
+                    .write32(off, val, now, &mut self.nvic, events, cycle_offset)
+            }
+            PeriphTarget::Tim17 => {
+                self.tim17
                     .write32(off, val, now, &mut self.nvic, events, cycle_offset)
             }
             PeriphTarget::TimExt(i) => {
@@ -1618,6 +1666,9 @@ impl Stm32Peripherals {
         self.tim14.set_bus_div(apb1_tim_div, now, &mut self.nvic);
         self.tim1.set_bus_div(apb2_tim_div, now, &mut self.nvic);
         self.tim8.set_bus_div(apb2_tim_div, now, &mut self.nvic);
+        self.tim15.set_bus_div(apb2_tim_div, now, &mut self.nvic);
+        self.tim16.set_bus_div(apb2_tim_div, now, &mut self.nvic);
+        self.tim17.set_bus_div(apb2_tim_div, now, &mut self.nvic);
         if self.variant == Stm32Variant::F0 {
             self.tim_ext[0].set_bus_div(apb1_tim_div, now, &mut self.nvic);
             for t in &mut self.tim_ext[1..4] {

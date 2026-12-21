@@ -86,7 +86,7 @@
 
 ### 4.2 TIM15/16/17（F4）
 
-- 结构：`Stm32Peripherals` 新增 `tim15/tim16/tim17: BasicTimer`，分别 `BasicTimer::new(15, 29, false)` / `new(16, 30, false)` / `new(17, 31, false)`（IRQ29/30/31，16-bit，非高级）。CC1 捕获/比较复用现有 CCR 机制；无 TRGO 输出、无 DMA 请求、无从模式 → `route_timer_events`/`pending_trgo` 不动。
+- 结构：`Stm32Peripherals` 新增 `tim15/tim16/tim17: BasicTimer`，分别 `BasicTimer::new(15, 73, false)` / `new(16, 74, false)` / `new(17, 75, false)`（IRQ73/74/75——项目虚拟映射空闲槽；原 29/30/31 与 TIM3/TIM4/I2C1_EV 冲突，计划期修正，16-bit，非高级）。CC1 捕获/比较复用现有 CCR 机制；无 TRGO 输出、无 DMA 请求、无从模式 → `route_timer_events`/`pending_trgo` 不动。
 - `PeriphTarget` 新增 `Tim15/Tim16/Tim17`。
 - 地址（F4 虚拟映射中的空闲槽，已核验无冲突）：`TIM15 @ 0x4000_6C00`、`TIM16 @ 0x4000_6D00`、`TIM17 @ 0x4000_6E00`（位于 `Can(1)` 0x4000_6800 与 `Dac` 0x4000_7400 之间的空档）。
 
@@ -169,7 +169,7 @@ pub use profiles::{PROFILE_STM32F401CCU6, PROFILE_STM32F411CEU6, PROFILE_STM32F1
 | # | 测试名（建议） | 断言 |
 |---|---|---|
 | 1 | `f4_model_gating_unmapped_peripherals` | F401/F411：ETH/DCMI/CAN/RNG/OTG-HS/FSMC 地址读 0 写丢弃；F407 同址活跃（如 CAN1 回环仍工作、ETH 寄存器可读回） |
-| 2 | `f4_tim15_16_17_up_cc_irqs` | F407：TIM15 UP → IRQ29 pending；TIM15 CH1 捕获；TIM16/TIM17 UP → IRQ30/31；F401 上同址可用（CAP 全 F4） |
+| 2 | `f4_tim15_16_17_up_cc_irqs` | F407：TIM15 寄存器写读回（ARR/CCMR1/CCR1）+ UP → IRQ73 pending（DIER.UIE 使能）；TIM16/TIM17 UP → IRQ74/75；F401 上同址可用（CAP 全 F4） |
 | 3 | `rcc_lse_and_css_fallback` | F401：`BDCR.LSEON=1 → LSERDY=1`；`LSEDRIVE/LSECS` 保存；`CSSM=3` 后 `simulate_hse_loss()` → `CSSD=1`、`HSERDY=0`、`SWS=HSI`、IRQ2 pending；F407 同样 HSE 丢失但**无** IRQ2 pending、`CSSD=1`；F1 同样 `CSSD/NSSI` 锁存、无 pending |
 | 4 | `eth_phy_full_registers` | MDIO 读回 reg2/3（PHYID1/2）= 0x88E1/0x5112、reg0 = 0x3140、reg4/5（ANAR/ANLPAR）= 0x01E1/0x0330、reg6 = 0x0001、reg1（BMSR）仍 0x782D |
 | 5 | `dma1_p2p_stream_chaining` | F407：P2PMD 链接流 0→流 1，流 0 TC 后流 1 自动启动并完成搬运，流 1 无 HT/TC 中断挂起；F401 上 P2P 偏移 unmapped（读 0） |
