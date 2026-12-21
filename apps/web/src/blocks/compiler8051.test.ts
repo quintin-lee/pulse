@@ -505,4 +505,38 @@ describe("offline 8051 direct-to-IHX block compiler", () => {
     expect(d2Line).toBeDefined();
     expect(res.cdb).toContain(`$${d2Line}$`);
   });
+
+  it("warns gracefully for ws2812_set_pixel, ws2812_show and tft_touch on 8051", () => {
+    const ctx = extractBoardBlockContext(BOARD_PRESETS["minimal-led"], null);
+    const prog: BlockProgram = {
+      schema: BLOCK_PROGRAM_SCHEMA,
+      name: "WsTouch 8051 Fallback",
+      setup: [],
+      loop: [
+        {
+          id: "t0",
+          type: "var_set",
+          name: "tx",
+          value: { kind: "tft_touch", deviceId: "tft", field: "x" },
+        },
+        {
+          id: "w1",
+          type: "ws2812_set_pixel",
+          deviceId: "ws",
+          index: { kind: "number", value: 0 },
+          r: { kind: "number", value: 10 },
+          g: { kind: "number", value: 20 },
+          b: { kind: "number", value: 30 },
+        },
+        { id: "w2", type: "ws2812_show", deviceId: "ws" },
+      ],
+    };
+    const res = compileBlocksTo8051(prog, ctx);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    verifyIntelHexChecksums(res.hex);
+    expect(res.warnings.some((w) => w.includes("TFT 电容触摸"))).toBe(true);
+    expect(res.warnings.some((w) => w.includes("ws2812_set_pixel"))).toBe(true);
+    expect(res.warnings.some((w) => w.includes("ws2812_show"))).toBe(true);
+  });
 });

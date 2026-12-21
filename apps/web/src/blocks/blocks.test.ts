@@ -586,4 +586,59 @@ describe("boardContext and 8051 C codegen", () => {
       expect(gen.code).not.toContain("delay_ms(50");
     }
   });
+
+  it("validates and collects vars for ws2812_set_pixel, ws2812_show and tft_touch", () => {
+    const prog: BlockProgram = {
+      schema: BLOCK_PROGRAM_SCHEMA,
+      name: "WsTouch",
+      setup: [],
+      loop: [
+        {
+          id: "w1",
+          type: "ws2812_set_pixel",
+          deviceId: "ws1",
+          index: { kind: "var", name: "idx" },
+          r: { kind: "var", name: "cr" },
+          g: { kind: "number", value: 120 },
+          b: { kind: "tft_touch", deviceId: "tft1", field: "x" },
+        },
+        { id: "w2", type: "ws2812_show", deviceId: "ws1" },
+      ],
+    };
+    expect(collectVarNames(prog)).toEqual(["cr", "idx"]);
+    expect(validateBlockProgram(JSON.parse(JSON.stringify(prog))).ok).toBe(true);
+    expect(
+      validateBlockProgram({
+        schema: BLOCK_PROGRAM_SCHEMA,
+        name: "BadTouchField",
+        setup: [],
+        loop: [
+          {
+            id: "v1",
+            type: "var_set",
+            name: "t",
+            value: { kind: "tft_touch", deviceId: "tft1", field: "pressure" },
+          },
+        ],
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateBlockProgram({
+        schema: BLOCK_PROGRAM_SCHEMA,
+        name: "BadWsPixel",
+        setup: [],
+        loop: [
+          {
+            id: "wp",
+            type: "ws2812_set_pixel",
+            deviceId: "ws1",
+            index: null,
+            r: { kind: "number", value: 0 },
+            g: { kind: "number", value: 0 },
+            b: { kind: "number", value: 0 },
+          },
+        ],
+      }).ok,
+    ).toBe(false);
+  });
 });

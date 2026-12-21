@@ -2,9 +2,11 @@ import type { BoardBlockContext } from "../../blocks/boardContext";
 import {
   BINARY_OPS,
   DS1302_FIELD_LABELS,
+  TFT_TOUCH_FIELD_LABELS,
   type BinaryOp,
   type Ds1302Field,
   type ExprNode,
+  type TftTouchField,
 } from "../../blocks/types";
 
 interface Props {
@@ -76,6 +78,12 @@ function defaultExprForKind(kind: ExprKind, ctx: BoardBlockContext, varNames: st
         kind: "adc_read",
         deviceId: ctx.adcPots[0]?.id ?? "pot",
       };
+    case "tft_touch":
+      return {
+        kind: "tft_touch",
+        deviceId: ctx.tfts[0]?.id ?? "tft",
+        field: "pressed",
+      };
     case "uart_available":
       return { kind: "uart_available" };
     case "uart_read":
@@ -120,6 +128,9 @@ export default function ExprEditor({ value, ctx, varNames, onChange, compact = f
         <option value="encoder_button">编码器按键</option>
         <option value="adc_read">
           {ctx.arch === "mcs51" ? "读 ADC (仅32位)" : "读 ADC"}
+        </option>
+        <option value="tft_touch">
+          {ctx.arch === "mcs51" ? "TFT 触摸 (仅32位)" : "TFT 触摸"}
         </option>
         <option value="uart_available">串口可读</option>
         <option value="uart_read">读串口</option>
@@ -490,6 +501,45 @@ export default function ExprEditor({ value, ctx, varNames, onChange, compact = f
             )}
           </select>
           <span className="block-kw">(0-4095)</span>
+        </>
+      )}
+
+      {value.kind === "tft_touch" && (
+        <>
+          {ctx.tfts.length > 1 && (
+            <select
+              className="block-pill-select"
+              value={value.deviceId}
+              onChange={(e) =>
+                onChange({
+                  ...value,
+                  deviceId: (e.currentTarget as HTMLSelectElement).value,
+                })
+              }
+            >
+              {ctx.tfts.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.id}
+                </option>
+              ))}
+            </select>
+          )}
+          <select
+            className="block-pill-select"
+            value={value.field}
+            onChange={(e) =>
+              onChange({
+                ...value,
+                field: (e.currentTarget as HTMLSelectElement).value as TftTouchField,
+              })
+            }
+          >
+            {(Object.keys(TFT_TOUCH_FIELD_LABELS) as TftTouchField[]).map((f) => (
+              <option key={f} value={f}>
+                {TFT_TOUCH_FIELD_LABELS[f]}
+              </option>
+            ))}
+          </select>
         </>
       )}
 

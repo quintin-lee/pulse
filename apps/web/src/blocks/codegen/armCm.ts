@@ -317,6 +317,12 @@ function scanBlockPins(
         scanExprPins(node.g, ctx, usedPorts, outPins, inPins);
         scanExprPins(node.b, ctx, usedPorts, outPins, inPins);
         break;
+      case "ws2812_set_pixel":
+        scanExprPins(node.index, ctx, usedPorts, outPins, inPins);
+        scanExprPins(node.r, ctx, usedPorts, outPins, inPins);
+        scanExprPins(node.g, ctx, usedPorts, outPins, inPins);
+        scanExprPins(node.b, ctx, usedPorts, outPins, inPins);
+        break;
       case "tft_clear":
       case "tft_fill_rect":
       case "tft_print":
@@ -917,14 +923,92 @@ function emitArmWs2812Helper(cb: CodeBuilder, regs: FamilyRegs): void {
   const spiBase = 0x4001_3000;
   cb.addHelper(
     "ws2812",
-    `static void pulse_ws2812_set_all(uint8_t count, uint8_t r, uint8_t g, uint8_t b) {
+    `static uint8_t pulse_ws2812_buf[16U * 3U];
+static void pulse_ws2812_set_pixel(uint8_t count, uint8_t idx, uint8_t r, uint8_t g, uint8_t b) {
+  if (count > 16U) count = 16U;
+  if (idx < count) {
+    pulse_ws2812_buf[(uint32_t)idx * 3U] = g;
+    pulse_ws2812_buf[(uint32_t)idx * 3U + 1U] = r;
+    pulse_ws2812_buf[(uint32_t)idx * 3U + 2U] = b;
+  }
+}
+static void pulse_ws2812_show(uint8_t count) {
+  if (count > 16U) count = 16U;
   REG32(${hex32(spiRcc)}) |= (1UL << 12);
   REG32(${hex32(spiBase + 0x00)}) = (1UL << 6) | (1UL << 2);
   for (uint8_t i = 0; i < count; i++) {
-    REG32(${hex32(spiBase + 0x0c)}) = g;
-    REG32(${hex32(spiBase + 0x0c)}) = r;
-    REG32(${hex32(spiBase + 0x0c)}) = b;
+    REG32(${hex32(spiBase + 0x0c)}) = pulse_ws2812_buf[(uint32_t)i * 3U];
+    REG32(${hex32(spiBase + 0x0c)}) = pulse_ws2812_buf[(uint32_t)i * 3U + 1U];
+    REG32(${hex32(spiBase + 0x0c)}) = pulse_ws2812_buf[(uint32_t)i * 3U + 2U];
   }
+}
+static void pulse_ws2812_set_all(uint8_t count, uint8_t r, uint8_t g, uint8_t b) {
+  if (count > 16U) count = 16U;
+  for (uint8_t i = 0; i < count; i++) {
+    pulse_ws2812_buf[(uint32_t)i * 3U] = g;
+    pulse_ws2812_buf[(uint32_t)i * 3U + 1U] = r;
+    pulse_ws2812_buf[(uint32_t)i * 3U + 2U] = b;
+  }
+  pulse_ws2812_show(count);
+}`,
+  );
+}
+
+function emitArmTftTouchHelper(cb: CodeBuilder, regs: FamilyRegs): void {
+  const isF0 = regs.family === "F0";
+  const isF4 = regs.family === "F4";
+  const i2cRcc = isF4 ? 0x4002_3840 : 0x4002_101c;
+  const i2cBase = 0x4000_5400;
+  cb.addHelper(
+    "tft_touch",
+    `static uint8_t pulse_touch_down = 0U;
+static uint16_t pulse_touch_x = 0U;
+static uint16_t pulse_touch_y = 0U;
+static uint8_t pulse_touch_fresh = 0U;
+static void pulse_touch_poll(void) {
+  REG32(${hex32(i2cRcc)}) |= (1UL << 21);
+${
+  isF0
+    ? `  REG32(${hex32(i2cBase + 0x00)}) = 1UL;
+  REG32(${hex32(i2cBase + 0x04)}) = (0x15UL << 1) | (1UL << 16) | (1UL << 13) | (1UL << 25);
+  REG32(${hex32(i2cBase + 0x28)}) = 0x02UL;
+  REG32(${hex32(i2cBase + 0x04)}) = (0x15UL << 1) | (5UL << 16) | (1UL << 13) | (1UL << 10) | (1UL << 25);
+  uint8_t fn = (uint8_t)REG32(${hex32(i2cBase + 0x24)});
+  uint8_t xh = (uint8_t)REG32(${hex32(i2cBase + 0x24)});
+  uint8_t xl = (uint8_t)REG32(${hex32(i2cBase + 0x24)});
+  uint8_t yh = (uint8_t)REG32(${hex32(i2cBase + 0x24)});
+  uint8_t yl = (uint8_t)REG32(${hex32(i2cBase + 0x24)});`
+    : `  REG32(${hex32(i2cBase + 0x00)}) = (1UL << 8) | 1UL;
+  REG32(${hex32(i2cBase + 0x10)}) = (0x15UL << 1);
+  REG32(${hex32(i2cBase + 0x10)}) = 0x02UL;
+  REG32(${hex32(i2cBase + 0x00)}) = (1UL << 9) | 1UL;
+  REG32(${hex32(i2cBase + 0x00)}) = (1UL << 8) | (1UL << 10) | 1UL;
+  REG32(${hex32(i2cBase + 0x10)}) = (0x15UL << 1) | 1UL;
+  uint8_t fn = (uint8_t)REG32(${hex32(i2cBase + 0x10)});
+  uint8_t xh = (uint8_t)REG32(${hex32(i2cBase + 0x10)});
+  uint8_t xl = (uint8_t)REG32(${hex32(i2cBase + 0x10)});
+  uint8_t yh = (uint8_t)REG32(${hex32(i2cBase + 0x10)});
+  uint8_t yl = (uint8_t)REG32(${hex32(i2cBase + 0x10)});
+  REG32(${hex32(i2cBase + 0x00)}) = (1UL << 9) | 1UL;`
+}
+  pulse_touch_down = (fn > 0U) ? 1U : 0U;
+  pulse_touch_x = (uint16_t)(((uint16_t)(xh & 0x0FU) << 8) | (uint16_t)xl);
+  pulse_touch_y = (uint16_t)(((uint16_t)(yh & 0x0FU) << 8) | (uint16_t)yl);
+  pulse_touch_fresh = 3U;
+}
+static uint32_t pulse_touch_is_pressed(void) {
+  pulse_touch_poll();
+  return (uint32_t)pulse_touch_down;
+}
+static uint32_t pulse_touch_get_x(void) {
+  if ((pulse_touch_fresh & 1U) == 0U) pulse_touch_poll();
+  pulse_touch_fresh = (uint8_t)(pulse_touch_fresh & (uint8_t)~1U);
+  return (uint32_t)pulse_touch_x;
+}
+static uint32_t pulse_touch_get_y(void) {
+  if ((pulse_touch_fresh & 2U) == 0U) pulse_touch_poll();
+  pulse_touch_fresh = (uint8_t)(pulse_touch_fresh & (uint8_t)~2U);
+  return (uint32_t)pulse_touch_y;
 }`,
   );
 }
@@ -1237,6 +1321,12 @@ function renderExpr(expr: ExprNode, regs: FamilyRegs, ctx: BoardBlockContext, cb
       emitArmAdcHelper(cb, regs);
       const ch = stm32PinToAdcChannel(dev.pin);
       return `pulse_adc_read(${ch}U)`;
+    }
+    case "tft_touch": {
+      emitArmTftTouchHelper(cb, regs);
+      if (expr.field === "pressed") return "pulse_touch_is_pressed()";
+      if (expr.field === "x") return "pulse_touch_get_x()";
+      return "pulse_touch_get_y()";
     }
     case "encoder_step": {
       const dev = resolveDeviceOrFallback(
@@ -1790,6 +1880,34 @@ static void pulse_stepper_step(uint8_t steps, uint8_t ccw, uint16_t delay_ms) {
           `pulse_ws2812_set_all(${dev.count}U, (uint8_t)(${renderExpr(node.r, regs, ctx, cb)}), (uint8_t)(${renderExpr(node.g, regs, ctx, cb)}), (uint8_t)(${renderExpr(node.b, regs, ctx, cb)}));`,
           node.id,
         );
+        break;
+      }
+      case "ws2812_set_pixel": {
+        const dev = resolveDeviceOrFallback(
+          ctx.ws2812Strips,
+          node.deviceId,
+          { id: node.deviceId, din: "PA7", count: 8, channel: 0 },
+          "WS2812 灯带",
+          cb.warnings,
+        );
+        emitArmWs2812Helper(cb, regs);
+        cb.emit(
+          indent,
+          `pulse_ws2812_set_pixel(${dev.count}U, (uint8_t)(${renderExpr(node.index, regs, ctx, cb)}), (uint8_t)(${renderExpr(node.r, regs, ctx, cb)}), (uint8_t)(${renderExpr(node.g, regs, ctx, cb)}), (uint8_t)(${renderExpr(node.b, regs, ctx, cb)}));`,
+          node.id,
+        );
+        break;
+      }
+      case "ws2812_show": {
+        const dev = resolveDeviceOrFallback(
+          ctx.ws2812Strips,
+          node.deviceId,
+          { id: node.deviceId, din: "PA7", count: 8, channel: 0 },
+          "WS2812 灯带",
+          cb.warnings,
+        );
+        emitArmWs2812Helper(cb, regs);
+        cb.emit(indent, `pulse_ws2812_show(${dev.count}U);`, node.id);
         break;
       }
       case "tft_clear": {

@@ -64,6 +64,14 @@ export const TFT_COLOR_PRESETS: ReadonlyArray<{
   { label: "紫", value: 0xf81f, hex: "#ff00ff" },
 ];
 
+export type TftTouchField = "pressed" | "x" | "y";
+
+export const TFT_TOUCH_FIELD_LABELS: Record<TftTouchField, string> = {
+  pressed: "是否按下",
+  x: "X 坐标",
+  y: "Y 坐标",
+};
+
 export type ExprNode =
   | { kind: "number"; value: number; hex?: boolean }
   | { kind: "var"; name: string }
@@ -78,6 +86,7 @@ export type ExprNode =
   | { kind: "encoder_step"; deviceId: string }
   | { kind: "encoder_button"; deviceId: string }
   | { kind: "adc_read"; deviceId: string }
+  | { kind: "tft_touch"; deviceId: string; field: TftTouchField }
   | { kind: "uart_available" }
   | { kind: "uart_read" }
   | { kind: "binary"; op: BinaryOp; left: ExprNode; right: ExprNode }
@@ -217,6 +226,20 @@ export type BlockNode = (
       r: ExprNode;
       g: ExprNode;
       b: ExprNode;
+    }
+  | {
+      id: string;
+      type: "ws2812_set_pixel";
+      deviceId: string;
+      index: ExprNode;
+      r: ExprNode;
+      g: ExprNode;
+      b: ExprNode;
+    }
+  | {
+      id: string;
+      type: "ws2812_show";
+      deviceId: string;
     }
   | {
       id: string;
@@ -795,6 +818,38 @@ export const BLOCK_CATALOG: ReadonlyArray<BlockMeta> = [
       r: { kind: "number", value: 0 },
       g: { kind: "number", value: 128 },
       b: { kind: "number", value: 255 },
+    }),
+  },
+  {
+    type: "ws2812_set_pixel",
+    category: "devices",
+    label: "WS2812 设置单颗灯珠",
+    color: "#22c55e",
+    isContainer: false,
+    archOnly: ["arm-cm", "riscv32"],
+    deviceKey: "ws2812Strips",
+    defaultNode: (ctx, id) => ({
+      id,
+      type: "ws2812_set_pixel",
+      deviceId: ctx.ws2812Strips[0]?.id ?? "ws2812",
+      index: { kind: "number", value: 0 },
+      r: { kind: "number", value: 0 },
+      g: { kind: "number", value: 180 },
+      b: { kind: "number", value: 255 },
+    }),
+  },
+  {
+    type: "ws2812_show",
+    category: "devices",
+    label: "WS2812 刷新灯带",
+    color: "#22c55e",
+    isContainer: false,
+    archOnly: ["arm-cm", "riscv32"],
+    deviceKey: "ws2812Strips",
+    defaultNode: (ctx, id) => ({
+      id,
+      type: "ws2812_show",
+      deviceId: ctx.ws2812Strips[0]?.id ?? "ws2812",
     }),
   },
   {

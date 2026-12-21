@@ -1389,6 +1389,100 @@ function BlockCard({
             </>
           )}
 
+          {node.type === "ws2812_set_pixel" && (
+            <>
+              <span className="block-kw">WS2812</span>
+              <select
+                className="block-pill-select"
+                value={node.deviceId}
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "ws2812_set_pixel"
+                      ? { ...n, deviceId: (e.currentTarget as HTMLSelectElement).value }
+                      : n,
+                  )
+                }
+              >
+                {ctx.ws2812Strips.length > 0 ? (
+                  ctx.ws2812Strips.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.id}
+                    </option>
+                  ))
+                ) : (
+                  <option value={node.deviceId}>{node.deviceId}</option>
+                )}
+              </select>
+              <span className="block-kw">第</span>
+              <ExprEditor
+                value={node.index}
+                ctx={ctx}
+                varNames={varNames}
+                compact
+                onChange={(index) =>
+                  set((n) => (n.type === "ws2812_set_pixel" ? { ...n, index } : n))
+                }
+              />
+              <span className="block-kw">颗 R</span>
+              <ExprEditor
+                value={node.r}
+                ctx={ctx}
+                varNames={varNames}
+                compact
+                onChange={(r) =>
+                  set((n) => (n.type === "ws2812_set_pixel" ? { ...n, r } : n))
+                }
+              />
+              <span className="block-kw">G</span>
+              <ExprEditor
+                value={node.g}
+                ctx={ctx}
+                varNames={varNames}
+                compact
+                onChange={(g) =>
+                  set((n) => (n.type === "ws2812_set_pixel" ? { ...n, g } : n))
+                }
+              />
+              <span className="block-kw">B</span>
+              <ExprEditor
+                value={node.b}
+                ctx={ctx}
+                varNames={varNames}
+                compact
+                onChange={(b) =>
+                  set((n) => (n.type === "ws2812_set_pixel" ? { ...n, b } : n))
+                }
+              />
+            </>
+          )}
+
+          {node.type === "ws2812_show" && (
+            <>
+              <span className="block-kw">WS2812 刷新</span>
+              <select
+                className="block-pill-select"
+                value={node.deviceId}
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "ws2812_show"
+                      ? { ...n, deviceId: (e.currentTarget as HTMLSelectElement).value }
+                      : n,
+                  )
+                }
+              >
+                {ctx.ws2812Strips.length > 0 ? (
+                  ctx.ws2812Strips.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.id}
+                    </option>
+                  ))
+                ) : (
+                  <option value={node.deviceId}>{node.deviceId}</option>
+                )}
+              </select>
+            </>
+          )}
+
           {node.type === "tft_clear" && (
             <>
               <span className="block-kw">TFT 清屏</span>

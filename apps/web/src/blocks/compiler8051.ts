@@ -417,6 +417,10 @@ function emitExpr(st: CompileState, expr: ExprNode): void {
       st.warnings.push("8051 内核不含片上 ADC，已返回 0");
       asm.emit(0xe4); // CLR A
       break;
+    case "tft_touch":
+      st.warnings.push("8051 内核不支持 TFT 电容触摸，已返回 0");
+      asm.emit(0xe4); // CLR A
+      break;
     case "uart_available":
       if (!st.uartInited) {
         emitUartInitCode(st, 9600);
@@ -873,6 +877,8 @@ function emitStatements(st: CompileState, nodes: readonly BlockNode[]): void {
       case "oled_print":
       case "oled_print_expr":
       case "ws2812_set_all":
+      case "ws2812_set_pixel":
+      case "ws2812_show":
       case "tft_clear":
       case "tft_fill_rect":
       case "tft_print":
@@ -1826,6 +1832,18 @@ function prescanNodes(
         if (exprUsesUart(node.r) || exprUsesUart(node.g) || exprUsesUart(node.b)) {
           flags.usesUart = true;
         }
+        break;
+      case "ws2812_set_pixel":
+        if (
+          exprUsesUart(node.index) ||
+          exprUsesUart(node.r) ||
+          exprUsesUart(node.g) ||
+          exprUsesUart(node.b)
+        ) {
+          flags.usesUart = true;
+        }
+        break;
+      case "ws2812_show":
         break;
       case "tft_fill_rect":
         if (

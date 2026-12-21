@@ -76,7 +76,7 @@ describe("multi-arch block C codegen and templates", () => {
 
   it("builds all 15 starter templates cleanly for classic 8051 board", () => {
     const ctx = extractBoardBlockContext(BOARD_PRESETS["stc12-1t-lab"], null);
-    expect(BLOCK_TEMPLATES.length).toBe(15);
+    expect(BLOCK_TEMPLATES.length).toBe(17);
     for (const tpl of BLOCK_TEMPLATES) {
       const prog = tpl.build(ctx);
       const res = generateBlockC(prog, ctx);
@@ -533,5 +533,69 @@ describe("multi-arch block C codegen and templates", () => {
     expect(mcs.warnings.some((w) => w.includes("tft_clear"))).toBe(true);
     expect(mcs.warnings.some((w) => w.includes("tft_fill_rect"))).toBe(true);
     expect(mcs.warnings.some((w) => w.includes("tft_print"))).toBe(true);
+  });
+
+  it("generates per-pixel WS2812 and CST816S TFT touch code for STM32 F0/F1/F4 and ESP32-C3, and warns on 8051", () => {
+    const chaseTpl = BLOCK_TEMPLATES.find((t) => t.id === "ws2812-chase");
+    const touchTpl = BLOCK_TEMPLATES.find((t) => t.id === "tft-touch-paint");
+    expect(chaseTpl).toBeDefined();
+    expect(touchTpl).toBeDefined();
+    if (!chaseTpl || !touchTpl) return;
+
+    const f0Ctx = extractBoardBlockContext(BOARD_PRESETS["stm32f0-st7735-tft"], null);
+    const f0Touch = generateBlockC(touchTpl.build(f0Ctx), f0Ctx);
+    expect(f0Touch.warnings).toEqual([]);
+    expect(f0Touch.code).toContain("0x40005424UL"); // F0 I2C1_RXDR
+    expect(f0Touch.code).toContain("pulse_touch_is_pressed()");
+    expect(f0Touch.code).toContain("pulse_touch_get_x()");
+    expect(f0Touch.code).toContain("pulse_touch_get_y()");
+
+    const f1Ctx = extractBoardBlockContext(BOARD_PRESETS["stm32f1-st7789-tft"], null);
+    const f1Touch = generateBlockC(touchTpl.build(f1Ctx), f1Ctx);
+    expect(f1Touch.warnings).toEqual([]);
+    expect(f1Touch.code).toContain("0x40005410UL"); // F1 I2C1_DR
+    expect(f1Touch.code).toContain("pulse_touch_fresh = 3U");
+
+    const f4Ctx = extractBoardBlockContext(BOARD_PRESETS["stm32f407-ili9341-fsmc"], null);
+    const f4Touch = generateBlockC(touchTpl.build(f4Ctx), f4Ctx);
+    expect(f4Touch.warnings).toEqual([]);
+    expect(f4Touch.code).toContain("0x40023840UL"); // F4 RCC_APB1ENR
+
+    const f1Chase = generateBlockC(chaseTpl.build({
+      ...f1Ctx,
+      ws2812Strips: [{ id: "ws1", din: "PA7", count: 8, channel: 0 }],
+    }), {
+      ...f1Ctx,
+      ws2812Strips: [{ id: "ws1", din: "PA7", count: 8, channel: 0 }],
+    });
+    expect(f1Chase.warnings).toEqual([]);
+    expect(f1Chase.code).toContain("pulse_ws2812_buf[16U * 3U]");
+    expect(f1Chase.code).toContain("pulse_ws2812_set_pixel(8U,");
+    expect(f1Chase.code).toContain("pulse_ws2812_show(8U);");
+
+    const espCtx = extractBoardBlockContext(BOARD_PRESETS["esp32c3-gc9a01-dial"], null);
+    const espTouch = generateBlockC(touchTpl.build(espCtx), espCtx);
+    expect(espTouch.warnings).toEqual([]);
+    expect(espTouch.code).toContain("0x600130F8UL"); // I2C0 target addr
+    expect(espTouch.code).toContain("0x60013058UL) = 0UL;"); // clear CMD0 after TRANS_START
+    expect(espTouch.code).toContain("pulse_touch_get_x()");
+
+    const espChase = generateBlockC(chaseTpl.build({
+      ...espCtx,
+      ws2812Strips: [{ id: "ws1", din: "GPIO8", count: 12, channel: 0 }],
+    }), {
+      ...espCtx,
+      ws2812Strips: [{ id: "ws1", din: "GPIO8", count: 12, channel: 0 }],
+    });
+    expect(espChase.warnings).toEqual([]);
+    expect(espChase.code).toContain("pulse_ws2812_set_pixel(12U,");
+    expect(espChase.code).toContain("pulse_ws2812_show(12U);");
+
+    const mcsCtx = extractBoardBlockContext(BOARD_PRESETS["minimal-led"], null);
+    const mcsChase = generateBlockC(chaseTpl.build(mcsCtx), mcsCtx);
+    expect(mcsChase.warnings.some((w) => w.includes("ws2812_set_pixel"))).toBe(true);
+    expect(mcsChase.warnings.some((w) => w.includes("ws2812_show"))).toBe(true);
+    const mcsTouch = generateBlockC(touchTpl.build(mcsCtx), mcsCtx);
+    expect(mcsTouch.warnings.some((w) => w.includes("CST816S"))).toBe(true);
   });
 });

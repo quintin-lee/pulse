@@ -976,4 +976,129 @@ export const BLOCK_TEMPLATES: ReadonlyArray<BlockTemplate> = [
       };
     },
   },
+  {
+    id: "ws2812-chase",
+    label: "WS2812 彩虹跑马灯 (STM32/ESP32)",
+    description: "逐颗设置 WS2812 灯珠缓冲并统一刷新，实现双色拖尾跑马灯",
+    recommended: (ctx) => ctx.arch !== "mcs51" && ctx.ws2812Strips.length > 0,
+    build: (ctx) => {
+      const strip = ctx.ws2812Strips[0];
+      const stripId = strip?.id ?? "ws2812";
+      const count = strip?.count ?? 8;
+      return {
+        schema: BLOCK_PROGRAM_SCHEMA,
+        name: "WS2812 彩虹跑马灯",
+        setup: [
+          { id: createBlockId("t"), type: "var_set", name: "pos", value: { kind: "number", value: 0 } },
+        ],
+        loop: [
+          {
+            id: createBlockId("t"),
+            type: "ws2812_set_all",
+            deviceId: stripId,
+            r: { kind: "number", value: 0 },
+            g: { kind: "number", value: 0 },
+            b: { kind: "number", value: 0 },
+          },
+          {
+            id: createBlockId("t"),
+            type: "ws2812_set_pixel",
+            deviceId: stripId,
+            index: { kind: "var", name: "pos" },
+            r: { kind: "number", value: 255 },
+            g: { kind: "number", value: 64 },
+            b: { kind: "number", value: 180 },
+          },
+          {
+            id: createBlockId("t"),
+            type: "ws2812_set_pixel",
+            deviceId: stripId,
+            index: {
+              kind: "binary",
+              op: "%",
+              left: {
+                kind: "binary",
+                op: "+",
+                left: { kind: "var", name: "pos" },
+                right: { kind: "number", value: 1 },
+              },
+              right: { kind: "number", value: count },
+            },
+            r: { kind: "number", value: 0 },
+            g: { kind: "number", value: 220 },
+            b: { kind: "number", value: 255 },
+          },
+          { id: createBlockId("t"), type: "ws2812_show", deviceId: stripId },
+          {
+            id: createBlockId("t"),
+            type: "var_set",
+            name: "pos",
+            value: {
+              kind: "binary",
+              op: "%",
+              left: {
+                kind: "binary",
+                op: "+",
+                left: { kind: "var", name: "pos" },
+                right: { kind: "number", value: 1 },
+              },
+              right: { kind: "number", value: count },
+            },
+          },
+          { id: createBlockId("t"), type: "delay_ms", ms: 120 },
+        ],
+      };
+    },
+  },
+  {
+    id: "tft-touch-paint",
+    label: "TFT 触摸画板 (CST816S)",
+    description: "通过 I2C 读取 CST816S 电容触摸坐标，在彩屏上实时绘制青色画笔方块",
+    recommended: (ctx) => ctx.arch !== "mcs51" && ctx.tfts.length > 0,
+    build: (ctx) => {
+      const tft = ctx.tfts[0];
+      const tftId = tft?.id ?? "tft";
+      const screenW = tft?.width ?? 240;
+      const compact = screenW < 200;
+      return {
+        schema: BLOCK_PROGRAM_SCHEMA,
+        name: "TFT 触摸画板",
+        setup: [
+          { id: createBlockId("t"), type: "tft_clear", deviceId: tftId, color: 0x0843 },
+          {
+            id: createBlockId("t"),
+            type: "tft_print",
+            deviceId: tftId,
+            x: 8,
+            y: 8,
+            text: "TOUCH PAINT",
+            color: 0xffff,
+            bg: 0x0843,
+            scale: compact ? 1 : 2,
+          },
+        ],
+        loop: [
+          {
+            id: createBlockId("t"),
+            type: "if_else",
+            cond: { kind: "tft_touch", deviceId: tftId, field: "pressed" },
+            thenBody: [
+              {
+                id: createBlockId("t"),
+                type: "tft_fill_rect",
+                deviceId: tftId,
+                x: { kind: "tft_touch", deviceId: tftId, field: "x" },
+                y: { kind: "tft_touch", deviceId: tftId, field: "y" },
+                w: { kind: "number", value: 8 },
+                h: { kind: "number", value: 8 },
+                color: 0x07ff,
+              },
+            ],
+            elseBody: [],
+          },
+          { id: createBlockId("t"), type: "delay_ms", ms: 20 },
+        ],
+      };
+    },
+  },
 ];

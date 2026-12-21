@@ -373,6 +373,9 @@ function renderExpr(
     case "adc_read":
       warnings.push("8051 内核不含片上 ADC，已返回 0（请在 STM32/ESP32 目标下使用）");
       return "0u";
+    case "tft_touch":
+      warnings.push("8051 内核不支持 TFT 电容触摸 (CST816S)，已返回 0");
+      return "0u";
     case "uart_available":
       return "RI";
     case "uart_read":
@@ -771,6 +774,18 @@ function scanUartRxInNodes(nodes: readonly BlockNode[]): boolean {
         ) {
           return true;
         }
+        break;
+      case "ws2812_set_pixel":
+        if (
+          exprUsesUartRx(node.index) ||
+          exprUsesUartRx(node.r) ||
+          exprUsesUartRx(node.g) ||
+          exprUsesUartRx(node.b)
+        ) {
+          return true;
+        }
+        break;
+      case "ws2812_show":
         break;
       case "tft_fill_rect":
         if (
@@ -1222,6 +1237,8 @@ function emitNodes(
       case "oled_print":
       case "oled_print_expr":
       case "ws2812_set_all":
+      case "ws2812_set_pixel":
+      case "ws2812_show":
       case "tft_clear":
       case "tft_fill_rect":
       case "tft_print":

@@ -2,6 +2,7 @@ import {
   BLOCK_PROGRAM_SCHEMA,
   BINARY_OPS,
   DS1302_FIELD_LABELS,
+  TFT_TOUCH_FIELD_LABELS,
   type BlockFunctionDef,
   type BlockNode,
   type BlockProgram,
@@ -122,6 +123,15 @@ export function cloneBlockNode(node: BlockNode, reassignIds = false): BlockNode 
       return {
         ...node,
         id,
+        r: cloneExpr(node.r),
+        g: cloneExpr(node.g),
+        b: cloneExpr(node.b),
+      };
+    case "ws2812_set_pixel":
+      return {
+        ...node,
+        id,
+        index: cloneExpr(node.index),
         r: cloneExpr(node.r),
         g: cloneExpr(node.g),
         b: cloneExpr(node.b),
@@ -559,6 +569,12 @@ function collectListVars(list: readonly BlockNode[], out: Set<string>): void {
         collectExprVars(node.g, out);
         collectExprVars(node.b, out);
         break;
+      case "ws2812_set_pixel":
+        collectExprVars(node.index, out);
+        collectExprVars(node.r, out);
+        collectExprVars(node.g, out);
+        collectExprVars(node.b, out);
+        break;
       case "tft_fill_rect":
         collectExprVars(node.x, out);
         collectExprVars(node.y, out);
@@ -639,6 +655,8 @@ const VALID_BLOCK_TYPES = new Set<string>([
   "oled_print",
   "oled_print_expr",
   "ws2812_set_all",
+  "ws2812_set_pixel",
+  "ws2812_show",
   "tft_clear",
   "tft_fill_rect",
   "tft_print",
@@ -677,6 +695,12 @@ function isValidExpr(raw: unknown, depth: number): raw is ExprNode {
         typeof obj.deviceId === "string" &&
         typeof obj.field === "string" &&
         obj.field in DS1302_FIELD_LABELS
+      );
+    case "tft_touch":
+      return (
+        typeof obj.deviceId === "string" &&
+        typeof obj.field === "string" &&
+        obj.field in TFT_TOUCH_FIELD_LABELS
       );
     case "encoder_step":
     case "encoder_button":
@@ -755,6 +779,19 @@ function isValidBlockList(raw: unknown, depth: number): raw is BlockNode[] {
       obj.type === "ws2812_set_all" &&
       (!isValidExpr(obj.r, 0) || !isValidExpr(obj.g, 0) || !isValidExpr(obj.b, 0))
     ) {
+      return false;
+    }
+    if (
+      obj.type === "ws2812_set_pixel" &&
+      (typeof obj.deviceId !== "string" ||
+        !isValidExpr(obj.index, 0) ||
+        !isValidExpr(obj.r, 0) ||
+        !isValidExpr(obj.g, 0) ||
+        !isValidExpr(obj.b, 0))
+    ) {
+      return false;
+    }
+    if (obj.type === "ws2812_show" && typeof obj.deviceId !== "string") {
       return false;
     }
     if (
