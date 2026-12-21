@@ -63,7 +63,8 @@ impl ArmCmMcu {
             0
         };
         let bkpsram_size = if variant == Stm32Variant::F4 { 4096 } else { 0 };
-        let has_fsmc = variant == Stm32Variant::F4 || profile.has_external_bus;
+        let has_fsmc =
+            (variant == Stm32Variant::F4 && profile.xram_size > 0) || profile.has_external_bus;
         let high_density = variant == Stm32Variant::F1 && profile.rom_size >= 256 * 1024;
         let mut mcu = Self {
             profile,
@@ -96,6 +97,11 @@ impl ArmCmMcu {
             bypass_mpu: false,
             in_streaming_dma: false,
             pending_mem_fault: None,
+        };
+        mcu.periph.dbgmcu.custom_idcode = match profile.id {
+            "stm32f401ccu6" => Some(0x1000_6423),
+            "stm32f411ceu6" => Some(0x1000_6431),
+            _ => None,
         };
         mcu.reset();
         mcu

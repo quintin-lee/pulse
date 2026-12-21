@@ -89,6 +89,64 @@ pub static PROFILE_STM32F103ZET6: McuProfile = McuProfile {
     extra_sfrs: &[],
 };
 
+pub static PROFILE_STM32F401CCU6: McuProfile = McuProfile {
+    id: "stm32f401ccu6",
+    name: "STM32F401CCU6 (Black Pill · Cortex-M4F)",
+    vendor: "STMicroelectronics",
+    arch: McuArch::ArmCortexM,
+    runtime_engine: RuntimeEngine::RustNative,
+    family: "STM32F4",
+    description: "ARM Cortex-M4F Black Pill (84MHz, 256KB Flash @ 0x08000000, 64KB SRAM @ 0x20000000, Thumb-2, FPv4-SP FPU, GPIOA-E/USART1-2·6/TIM1-5·9-11/I2C1-3/SPI1-3/ADC1/USB-OTG-FS/SDIO/DMA1-2/CRC/PWR/RTC/IWDG/WWDG/FLASH/DBGMCU/UID)",
+    default_clock_hz: 84_000_000,
+    clock_mode: ClockMode::T1,
+    flash_base: 0x0800_0000,
+    ram_base: 0x2000_0000,
+    rom_size: 256 * 1024,
+    iram_size: 64 * 1024,
+    xram_size: 0,
+    has_external_bus: false,
+    port_count: 5,
+    pin_count: 48,
+    irq_count: 85,
+    supports_wifi: false,
+    features: ArchFeatures::ArmCm(ArmCmFeatures {
+        has_fpu: true,
+        has_dma: true,
+        has_ccm_ram: false,
+        has_iwdg: true,
+    }),
+    extra_sfrs: &[],
+};
+
+pub static PROFILE_STM32F411CEU6: McuProfile = McuProfile {
+    id: "stm32f411ceu6",
+    name: "STM32F411CEU6 (Black Pill · Cortex-M4F)",
+    vendor: "STMicroelectronics",
+    arch: McuArch::ArmCortexM,
+    runtime_engine: RuntimeEngine::RustNative,
+    family: "STM32F4",
+    description: "ARM Cortex-M4F Black Pill (100MHz, 512KB Flash @ 0x08000000, 128KB SRAM @ 0x20000000, Thumb-2, FPv4-SP FPU, GPIOA-E/USART1-2·6/TIM1-5·9-11/I2C1-3/SPI1-3/ADC1/USB-OTG-FS/SDIO/DMA1-2/CRC/PWR/RTC/IWDG/WWDG/FLASH/DBGMCU/UID)",
+    default_clock_hz: 100_000_000,
+    clock_mode: ClockMode::T1,
+    flash_base: 0x0800_0000,
+    ram_base: 0x2000_0000,
+    rom_size: 512 * 1024,
+    iram_size: 128 * 1024,
+    xram_size: 0,
+    has_external_bus: false,
+    port_count: 5,
+    pin_count: 48,
+    irq_count: 86,
+    supports_wifi: false,
+    features: ArchFeatures::ArmCm(ArmCmFeatures {
+        has_fpu: true,
+        has_dma: true,
+        has_ccm_ram: false,
+        has_iwdg: true,
+    }),
+    extra_sfrs: &[],
+};
+
 pub static PROFILE_STM32F407ZET6: McuProfile = McuProfile {
     id: "stm32f407zet6",
     name: "STM32F407ZET6 (Cortex-M4F)",
@@ -122,6 +180,8 @@ pub static ARM_CM_PROFILES: &[McuProfile] = &[
     PROFILE_STM32F030,
     PROFILE_STM32F103C8T6,
     PROFILE_STM32F103ZET6,
+    PROFILE_STM32F401CCU6,
+    PROFILE_STM32F411CEU6,
     PROFILE_STM32F407ZET6,
 ];
 
@@ -136,6 +196,10 @@ pub fn find_arm_cm_profile(id: &str) -> Option<&'static McuProfile> {
         "stm32f030c8t6" | "stm32f0" => Some(&PROFILE_STM32F030),
         "stm32f103" | "bluepill" | "stm32f1" => Some(&PROFILE_STM32F103C8T6),
         "stm32f103ze" | "stm32f103hd" => Some(&PROFILE_STM32F103ZET6),
+        "stm32f401" | "stm32f401cc" | "blackpill-f401" => Some(&PROFILE_STM32F401CCU6),
+        "stm32f411" | "stm32f411ce" | "blackpill" | "blackpill-f411" => {
+            Some(&PROFILE_STM32F411CEU6)
+        }
         "stm32f407" | "stm32f407ze" | "stm32f4" => Some(&PROFILE_STM32F407ZET6),
         _ => None,
     }

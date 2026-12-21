@@ -7,6 +7,7 @@ use super::Stm32Variant;
 pub struct DbgMcu {
     pub variant: Stm32Variant,
     pub high_density: bool,
+    pub custom_idcode: Option<u32>,
     pub cr: u32,
     pub apb1_fz: u32,
     pub apb2_fz: u32,
@@ -21,6 +22,7 @@ impl DbgMcu {
         Self {
             variant,
             high_density,
+            custom_idcode: None,
             cr: 0,
             apb1_fz: 0,
             apb2_fz: 0,
@@ -35,6 +37,9 @@ impl DbgMcu {
 
     #[inline]
     pub fn idcode(&self) -> u32 {
+        if let Some(id) = self.custom_idcode {
+            return id;
+        }
         match self.variant {
             Stm32Variant::F0 => 0x1000_0440,
             Stm32Variant::F1 => {

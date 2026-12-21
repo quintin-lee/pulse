@@ -2158,3 +2158,25 @@ fn can_can2sb_shared_filters_busoff_and_dcmi_crop_dma2() {
     assert_eq!(f4.bus_read32(IMG_BUF), 0x1006_1005);
     assert_eq!(f4.bus_read32(IMG_BUF + 4), 0x100A_1009);
 }
+
+#[test]
+fn stm32f401_and_f411_black_pill_profiles_and_idcodes() {
+    let mut f401 = ArmCmMcu::with_profile(&crate::profiles::PROFILE_STM32F401CCU6);
+    assert_eq!(f401.profile.default_clock_hz, 84_000_000);
+    assert_eq!(f401.flash.len(), 256 * 1024);
+    assert_eq!(f401.sram.len(), 64 * 1024);
+    assert_eq!(f401.ccm.len(), 0);
+    assert!(!f401.periph.has_fsmc);
+    assert_eq!(f401.periph.dbgmcu.idcode(), 0x1000_6423);
+    assert_eq!(f401.bus_read32(0xE004_2000), 0x1000_6423);
+
+    let mut f411 = ArmCmMcu::with_profile(&crate::profiles::PROFILE_STM32F411CEU6);
+    assert_eq!(f411.profile.default_clock_hz, 100_000_000);
+    assert_eq!(f411.flash.len(), 512 * 1024);
+    assert_eq!(f411.sram.len(), 128 * 1024);
+    assert_eq!(f411.ccm.len(), 0);
+    assert!(!f411.periph.has_fsmc);
+    assert_eq!(f411.periph.dbgmcu.idcode(), 0x1000_6431);
+    f411.reset();
+    assert_eq!(f411.bus_read32(0xE004_2000), 0x1000_6431);
+}
