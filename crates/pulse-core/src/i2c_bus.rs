@@ -327,6 +327,14 @@ impl I2cSlaveBus {
         }
     }
 
+    pub fn has_slave(&self, addr7: u16) -> bool {
+        let a = (addr7 as u8) & 0x7F;
+        self.plugins.iter().any(|p| (p.addr7() & 0x7F) == a)
+            || a == self.eeprom.addr7
+            || a == self.temp_sensor.addr7
+            || a == self.touch.addr7
+    }
+
     pub fn begin_write(&mut self, addr7: u16) {
         let a = (addr7 as u8) & 0x7F;
         if let Some(p) = self.plugins.iter_mut().find(|p| (p.addr7() & 0x7F) == a) {

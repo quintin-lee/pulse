@@ -12,6 +12,7 @@ pub struct I2c1 {
     pub variant: Stm32Variant,
     pub channel: u8,
     pub irq_num: u8,
+    pub err_irq_num: u8,
     pub cr1: u32,
     pub cr2: u32,
     pub oar1: u32,
@@ -19,6 +20,13 @@ pub struct I2c1 {
     pub ccr: u32,
     pub trise: u32,
     pub timingr: u32,
+    pub sr1: u32,
+    pub sr2: u32,
+    pub f0_isr: u32,
+    sr1_read_armed: bool,
+    addr10_pending: bool,
+    pub strict_ack: bool,
+    pub pec: u8,
     pub target_addr: u16,
     last_dr_byte: Option<u8>,
     tx_start: bool,
@@ -37,10 +45,20 @@ impl I2c1 {
     }
 
     pub fn new_channel(variant: Stm32Variant, channel: u8, irq_num: u8) -> Self {
+        let err_irq_num = if variant == Stm32Variant::F0 {
+            irq_num
+        } else {
+            match channel {
+                1 => 32,
+                2 => 34,
+                _ => 73,
+            }
+        };
         Self {
             variant,
             channel,
             irq_num,
+            err_irq_num,
             cr1: 0,
             cr2: 0,
             oar1: 0,
@@ -48,6 +66,13 @@ impl I2c1 {
             ccr: 0,
             trise: 0x0002,
             timingr: 0,
+            sr1: 0,
+            sr2: 0,
+            f0_isr: (1 << 0) | (1 << 1) | (1 << 6),
+            sr1_read_armed: false,
+            addr10_pending: false,
+            strict_ack: false,
+            pec: 0,
             target_addr: 0x3C,
             last_dr_byte: None,
             tx_start: false,
@@ -66,6 +91,12 @@ impl I2c1 {
         self.ccr = 0;
         self.trise = 0x0002;
         self.timingr = 0;
+        self.sr1 = 0;
+        self.sr2 = 0;
+        self.f0_isr = (1 << 0) | (1 << 1) | (1 << 6);
+        self.sr1_read_armed = false;
+        self.addr10_pending = false;
+        self.pec = 0;
         self.target_addr = 0x3C;
         self.last_dr_byte = None;
         self.tx_start = false;
@@ -75,6 +106,38 @@ impl I2c1 {
         self.bus.reset_protocol();
     }
 
+    fn crc8_smbus(mut crc: u8, byte: u8) -> u8 {
+        crc ^= byte;
+        for _ in 0..8 {
+            crc = if (crc & 0x80) != 0 {
+                (crc << 1) ^ 0x07
+            } else {
+                crc << 1
+            };
+        }
+        crc
+    }
+
+    pub fn inject_slave_rx(&mut self, addr7: u8, bytes: &[u8], nvic: &mut Nvic) -> bool {
+        let a = addr7 & 0x7F;
+        let match1 = ((self.oar1 >> 1) & 0x7F) as u8 == a;
+        let match2 = (self.oar2 & 1) != 0 && ((self.oar2 >> 1) & 0x7F) as u8 == a;
+        if !match1 && !match2 {
+            return false;
+        }
+        for &b in bytes {
+            if self.rx_fifo.len() < 64 {
+                self.rx_fifo.push_back(b);
+            }
+        }
+        self.sr1 |= (1 << 1) | (1 << 6) | (1 << 4); // ADDR | RXNE | STOPF
+        self.sr2 = 0x02; // BUSY, MSL=0
+        if (self.cr2 & (1 << 9)) != 0 {
+            nvic.pend(self.irq_num);
+        }
+        true
+    }
+
     pub fn peek32(&self, off: u32) -> u32 {
         match (self.variant, off) {
             (Stm32Variant::F0, 0x00) => self.cr1,
@@ -82,10 +145,9 @@ impl I2c1 {
             (Stm32Variant::F0, 0x08) => self.oar1,
             (Stm32Variant::F0, 0x0C) => self.oar2,
             (Stm32Variant::F0, 0x10) => self.timingr,
-            // TXE (0) | TXIS (1) | RXNE (2) | TC (6)
             (Stm32Variant::F0, 0x18) => {
                 let rxne = if !self.rx_fifo.is_empty() { 1 << 2 } else { 0 };
-                (1 << 0) | (1 << 1) | (1 << 6) | rxne
+                self.f0_isr | rxne
             }
             (Stm32Variant::F0, 0x24) => self.rx_fifo.front().copied().unwrap_or(0) as u32,
             (Stm32Variant::F1 | Stm32Variant::F4, 0x00) => self.cr1,
@@ -95,16 +157,10 @@ impl I2c1 {
             (Stm32Variant::F1 | Stm32Variant::F4, 0x10) => {
                 self.rx_fifo.front().copied().unwrap_or(0) as u32
             }
-            // SB (0) | ADDR (1) | BTF (2) | RXNE (6) | TXE (7)
-            (Stm32Variant::F1 | Stm32Variant::F4, 0x14) => {
-                let rxne = if !self.rx_fifo.is_empty() || self.read_mode {
-                    1 << 6
-                } else {
-                    0
-                };
-                0x87 | rxne
+            (Stm32Variant::F1 | Stm32Variant::F4, 0x14) => self.sr1,
+            (Stm32Variant::F1 | Stm32Variant::F4, 0x18) => {
+                (self.sr2 & 0xFF) | ((self.pec as u32) << 8)
             }
-            (Stm32Variant::F1 | Stm32Variant::F4, 0x18) if self.busy => 0x03, // MSL | BUSY
             (Stm32Variant::F1 | Stm32Variant::F4, 0x1C) => self.ccr,
             (Stm32Variant::F1 | Stm32Variant::F4, 0x20) => self.trise,
             _ => 0,
@@ -113,7 +169,7 @@ impl I2c1 {
 
     pub fn read32(&mut self, off: u32) -> u32 {
         match (self.variant, off) {
-            (Stm32Variant::F0, 0x24) | (Stm32Variant::F1 | Stm32Variant::F4, 0x10) => {
+            (Stm32Variant::F0, 0x24) => {
                 if let Some(b) = self.rx_fifo.pop_front() {
                     b as u32
                 } else if self.read_mode {
@@ -121,6 +177,33 @@ impl I2c1 {
                 } else {
                     0
                 }
+            }
+            (Stm32Variant::F1 | Stm32Variant::F4, 0x10) => {
+                let b = if let Some(b) = self.rx_fifo.pop_front() {
+                    b
+                } else if self.read_mode {
+                    self.bus.read_byte(self.target_addr)
+                } else {
+                    0
+                };
+                if (self.cr1 & (1 << 5)) != 0 {
+                    self.pec = Self::crc8_smbus(self.pec, b);
+                }
+                if self.rx_fifo.is_empty() && !self.read_mode {
+                    self.sr1 &= !(1 << 6); // RXNE
+                }
+                b as u32
+            }
+            (Stm32Variant::F1 | Stm32Variant::F4, 0x14) => {
+                self.sr1_read_armed = true;
+                self.sr1
+            }
+            (Stm32Variant::F1 | Stm32Variant::F4, 0x18) => {
+                if self.sr1_read_armed {
+                    self.sr1 &= !(1 << 1); // reading SR1 then SR2 clears ADDR
+                    self.sr1_read_armed = false;
+                }
+                (self.sr2 & 0xFF) | ((self.pec as u32) << 8)
             }
             _ => self.peek32(off),
         }
@@ -149,7 +232,12 @@ impl I2c1 {
                 }
                 if (val & (1 << 13)) != 0 {
                     let rd_wrn = (val & (1 << 10)) != 0;
-                    if rd_wrn {
+                    if self.strict_ack && !self.bus.has_slave(self.target_addr) {
+                        self.f0_isr |= 1 << 4; // NACKF
+                        if (self.cr1 & (1 << 4)) != 0 {
+                            nvic.pend(self.irq_num);
+                        }
+                    } else if rd_wrn {
                         let nbytes = ((val >> 16) & 0xFF).clamp(1, 64) as usize;
                         self.read_mode = true;
                         self.tx_start = false;
@@ -175,7 +263,7 @@ impl I2c1 {
             (Stm32Variant::F0, 0x08) => self.oar1 = val,
             (Stm32Variant::F0, 0x0C) => self.oar2 = val,
             (Stm32Variant::F0, 0x10) => self.timingr = val,
-            (Stm32Variant::F0, 0x1C) => {} // ICR W1C
+            (Stm32Variant::F0, 0x1C) => self.f0_isr &= !val, // ICR W1C
             (Stm32Variant::F0, 0x28) => {
                 let mark = if self.tx_start {
                     self.tx_start = false;
@@ -198,17 +286,36 @@ impl I2c1 {
             }
             (Stm32Variant::F1 | Stm32Variant::F4, 0x00) => {
                 // 真实 STM32 硬件在发出 STOP 后自动清零 CR1.STOP (bit 9)，避免后续 `CR1 |= START` 误带 STOP
-                self.cr1 = val & !(1 << 9);
+                self.cr1 = val & !((1 << 9) | (1 << 12));
+                if (val & (1 << 12)) != 0 && (val & (1 << 5)) != 0 {
+                    let pec = self.pec;
+                    self.bus.write_byte(self.target_addr, pec);
+                    events.push(
+                        cycle_offset,
+                        EventKind::I2cTx,
+                        self.channel,
+                        self.target_addr,
+                        pec as u32,
+                    );
+                    self.pec = 0;
+                }
                 if (val & (1 << 9)) != 0 {
                     self.last_dr_byte = None;
+                    self.addr10_pending = false;
                     self.read_mode = false;
                     self.busy = false;
+                    self.sr1 &= !0x00CF;
+                    self.sr2 &= !0x0007;
                 }
                 if (val & (1 << 8)) != 0 {
                     self.last_dr_byte = None;
+                    self.addr10_pending = false;
                     self.tx_start = true;
                     self.read_mode = false;
                     self.busy = true;
+                    self.pec = 0;
+                    self.sr1 = 1; // EV5: SB
+                    self.sr2 = 0x03; // MSL | BUSY
                     if (self.cr2 & (1 << 9)) != 0 {
                         nvic.pend(self.irq_num);
                     }
@@ -219,26 +326,69 @@ impl I2c1 {
             (Stm32Variant::F1 | Stm32Variant::F4, 0x0C) => self.oar2 = val,
             (Stm32Variant::F1 | Stm32Variant::F4, 0x10) => {
                 let b = (val & 0xFF) as u8;
-                // F1 在写 DR 地址帧时先捕获 7-bit 目标地址与读写方向，随后硬件清零 CR1.START (bit 8)
+                if self.addr10_pending {
+                    self.target_addr |= b as u16;
+                    self.addr10_pending = false;
+                    self.last_dr_byte = Some(b);
+                    self.sr1 = (self.sr1 & !(1 << 3)) | (1 << 1) | (1 << 7); // clear ADD10, set ADDR | TXE
+                    self.sr2 |= 1 << 2; // TRA
+                    self.bus.begin_write(self.target_addr);
+                    if (self.cr2 & (1 << 9)) != 0 {
+                        nvic.pend(self.irq_num);
+                    }
+                    return;
+                }
+                // F1/F4 在写 DR 地址帧时捕获目标地址与读写方向，随后硬件清零 CR1.START (bit 8) 与 SB
                 if self.last_dr_byte.is_none() && (self.cr1 & (1 << 8)) != 0 {
                     self.cr1 &= !(1 << 8);
+                    self.sr1 &= !1; // clear SB
+                    if (b & 0xF8) == 0xF0 && (b & 1) == 0 {
+                        self.target_addr = (((b >> 1) & 3) as u16) << 8;
+                        self.addr10_pending = true;
+                        self.sr1 |= 1 << 3; // ADD10
+                        if (self.cr2 & (1 << 9)) != 0 {
+                            nvic.pend(self.irq_num);
+                        }
+                        return;
+                    }
                     let addr7 = (b >> 1) as u16;
+                    if self.strict_ack && !self.bus.has_slave(addr7) {
+                        self.sr1 |= 1 << 10; // AF
+                        if (self.cr2 & (1 << 8)) != 0 {
+                            nvic.pend(self.err_irq_num);
+                        }
+                        return;
+                    }
                     if addr7 != 0 {
                         self.target_addr = addr7;
                     }
+                    if (self.cr1 & (1 << 5)) != 0 {
+                        self.pec = Self::crc8_smbus(self.pec, b);
+                    }
                     self.last_dr_byte = Some(b);
+                    self.sr1 |= 1 << 1; // EV6: ADDR
                     if (b & 1) != 0 {
                         self.read_mode = true;
                         self.tx_start = false;
+                        self.sr2 &= !(1 << 2); // TRA=0
+                        self.sr1 |= 1 << 6; // RXNE
                         self.rx_fifo.clear();
                         self.bus.begin_read(self.target_addr);
                         let first = self.bus.read_byte(self.target_addr);
                         self.rx_fifo.push_back(first);
                     } else {
                         self.read_mode = false;
+                        self.sr2 |= 1 << 2; // TRA=1
+                        self.sr1 |= 1 << 7; // TXE
                         self.bus.begin_write(self.target_addr);
                     }
+                    if (self.cr2 & (1 << 9)) != 0 {
+                        nvic.pend(self.irq_num);
+                    }
                 } else {
+                    if (self.cr1 & (1 << 5)) != 0 {
+                        self.pec = Self::crc8_smbus(self.pec, b);
+                    }
                     let mark = if self.tx_start {
                         self.tx_start = false;
                         0x100
@@ -253,10 +403,15 @@ impl I2c1 {
                         self.target_addr,
                         (b as u32) | mark,
                     );
+                    self.sr1 |= (1 << 7) | (1 << 2); // EV8/EV8_2: TXE | BTF
+                    if (self.cr2 & ((1 << 9) | (1 << 10))) != 0 {
+                        nvic.pend(self.irq_num);
+                    }
                 }
-                if (self.cr2 & (1 << 9)) != 0 {
-                    nvic.pend(self.irq_num);
-                }
+            }
+            (Stm32Variant::F1 | Stm32Variant::F4, 0x14) => {
+                // SR1 error bits (8..=12) are rc_w0
+                self.sr1 &= val | !0x1F00;
             }
             (Stm32Variant::F1 | Stm32Variant::F4, 0x1C) => self.ccr = val,
             (Stm32Variant::F1 | Stm32Variant::F4, 0x20) => self.trise = val,

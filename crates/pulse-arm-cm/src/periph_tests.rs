@@ -1570,3 +1570,87 @@ fn usart_idle_errors_9bit_and_cts_flow_control() {
     f4.bus_write32(U1 + 0x08, 0x05B2); // div = (0x5B0 >> 1) | 2 = 730 -> 168M/730 = 230136
     assert_eq!(f4.periph.usart[0].baud_rate(84_000_000), 230_136);
 }
+
+#[test]
+fn i2c_strict_ev_state_machine_nack_10bit_pec_and_slave() {
+    let mut f4 = stm32f4();
+    const I2C1: u32 = 0x4000_5400;
+
+    // 1. EV5 (START -> SB) -> EV6 (DR=0xA0 -> ADDR|TXE, TRA=1) -> SR1+SR2 clears ADDR -> EV8 (TXE|BTF)
+    f4.bus_write32(I2C1 + 0x04, 1 << 9); // ITEVTEN
+    f4.bus_write32(I2C1, (1 << 8) | 1); // START | PE
+    assert_eq!(f4.bus_read32(I2C1 + 0x14) & 1, 1); // SB
+    assert_eq!(f4.bus_read32(I2C1 + 0x18) & 0x03, 0x03); // MSL | BUSY
+    f4.bus_write32(I2C1 + 0x10, 0xA0); // AT24C02 (0x50) write
+    let sr1 = f4.bus_read32(I2C1 + 0x14);
+    assert_ne!(sr1 & (1 << 1), 0); // ADDR
+    assert_ne!(sr1 & (1 << 7), 0); // TXE
+    let sr2 = f4.bus_read32(I2C1 + 0x18);
+    assert_ne!(sr2 & (1 << 2), 0); // TRA
+    assert_eq!(f4.bus_read32(I2C1 + 0x14) & (1 << 1), 0); // ADDR cleared
+    f4.bus_write32(I2C1 + 0x10, 0x12);
+    assert_ne!(f4.bus_read32(I2C1 + 0x14) & ((1 << 7) | (1 << 2)), 0); // TXE | BTF
+    f4.bus_write32(I2C1, (1 << 9) | 1); // STOP
+
+    // 2. strict_ack NACK on missing slave 0x22 -> AF + I2C1_ER IRQ (32)
+    f4.periph.i2c1.strict_ack = true;
+    f4.bus_write32(I2C1 + 0x04, (1 << 8) | (1 << 9)); // ITERREN | ITEVTEN
+    f4.bus_write32(I2C1, (1 << 8) | 1); // START
+    f4.bus_write32(I2C1 + 0x10, 0x44); // 0x22 << 1 (absent)
+    assert_ne!(f4.bus_read32(I2C1 + 0x14) & (1 << 10), 0); // AF
+    assert!(f4.periph.nvic.is_pending(32)); // I2C1_ER
+    f4.bus_write32(I2C1 + 0x14, !(1 << 10)); // rc_w0 clear AF
+    assert_eq!(f4.bus_read32(I2C1 + 0x14) & (1 << 10), 0);
+
+    // AT24C02 (0x50) ACKs cleanly
+    f4.bus_write32(I2C1, (1 << 8) | 1);
+    f4.bus_write32(I2C1 + 0x10, 0xA0);
+    assert_eq!(f4.bus_read32(I2C1 + 0x14) & (1 << 10), 0);
+    assert_ne!(f4.bus_read32(I2C1 + 0x14) & (1 << 1), 0);
+    f4.bus_write32(I2C1, (1 << 9) | 1);
+
+    // 3. 10-bit addressing (0xF2, 0x34 -> 0x134)
+    f4.bus_write32(I2C1, (1 << 8) | 1);
+    f4.bus_write32(I2C1 + 0x10, 0xF2);
+    assert_ne!(f4.bus_read32(I2C1 + 0x14) & (1 << 3), 0); // ADD10
+    f4.bus_write32(I2C1 + 0x10, 0x34);
+    assert_eq!(f4.periph.i2c1.target_addr, 0x134);
+    assert_ne!(f4.bus_read32(I2C1 + 0x14) & (1 << 1), 0); // ADDR
+    f4.bus_write32(I2C1, (1 << 9) | 1);
+
+    // 4. SMBus CRC-8 PEC
+    let crc8 = |bytes: &[u8]| -> u8 {
+        let mut crc = 0u8;
+        for &b in bytes {
+            crc ^= b;
+            for _ in 0..8 {
+                crc = if (crc & 0x80) != 0 {
+                    (crc << 1) ^ 0x07
+                } else {
+                    crc << 1
+                };
+            }
+        }
+        crc
+    };
+    f4.bus_write32(I2C1, (1 << 8) | (1 << 5) | 1); // START | ENPEC | PE
+    f4.bus_write32(I2C1 + 0x10, 0xA0);
+    f4.bus_write32(I2C1 + 0x10, 0x55);
+    assert_eq!((f4.bus_read32(I2C1 + 0x18) >> 8) as u8, crc8(&[0xA0, 0x55]));
+
+    // 5. Slave mode receive
+    let mut f4 = stm32f4();
+    f4.bus_write32(I2C1 + 0x08, 0x2A << 1); // OAR1
+    f4.bus_write32(I2C1 + 0x04, 1 << 9); // ITEVTEN
+    assert!(f4
+        .periph
+        .i2c1
+        .inject_slave_rx(0x2A, &[0xDE, 0xAD], &mut f4.periph.nvic));
+    let sr1 = f4.bus_read32(I2C1 + 0x14);
+    assert_ne!(sr1 & (1 << 1), 0); // ADDR
+    assert_ne!(sr1 & (1 << 6), 0); // RXNE
+    assert_ne!(sr1 & (1 << 4), 0); // STOPF
+    assert_eq!(f4.bus_read32(I2C1 + 0x18) & 0x01, 0); // MSL=0
+    assert_eq!(f4.bus_read32(I2C1 + 0x10), 0xDE);
+    assert_eq!(f4.bus_read32(I2C1 + 0x10), 0xAD);
+}
