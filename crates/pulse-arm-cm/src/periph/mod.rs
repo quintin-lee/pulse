@@ -22,7 +22,7 @@ mod wwdg;
 pub use adc::{Adc1, AdcCommon};
 pub use can::{CanController, CanFrame};
 pub use comm::{I2c, I2c1, Spi};
-pub use core_periph::{Nvic, Scb, SysTick};
+pub use core_periph::{CoreDebug, Dwt, Itm, Nvic, Scb, SysTick};
 pub use crc_rng::{CrcUnit, RngUnit};
 pub use dac::Dac;
 pub use dbg_sys::{read_sys_rom8, DbgMcu};
@@ -57,6 +57,9 @@ pub struct Stm32Peripherals {
     pub systick: SysTick,
     pub nvic: Nvic,
     pub scb: Scb,
+    pub core_debug: CoreDebug,
+    pub dwt: Dwt,
+    pub itm: Itm,
     pub rcc: Rcc,
     pub flash: FlashCtrl,
     pub pwr: Pwr,
@@ -117,6 +120,9 @@ enum PeriphTarget {
     SysTick,
     Nvic,
     Scb,
+    CoreDebug,
+    Dwt,
+    Itm,
     FpuSysReg,
     Gpio(usize),
     Rcc,
@@ -183,6 +189,9 @@ impl Stm32Peripherals {
             systick: SysTick::new(clock_hz),
             nvic: Nvic::new(),
             scb: Scb::new(flash_base, variant),
+            core_debug: CoreDebug::new(),
+            dwt: Dwt::new(),
+            itm: Itm::new(),
             rcc: Rcc::new(variant),
             flash: FlashCtrl::new(variant),
             pwr: Pwr::new(variant),
@@ -254,6 +263,9 @@ impl Stm32Peripherals {
         self.systick.reset(clock_hz);
         self.nvic.reset();
         self.scb.reset(flash_base);
+        self.core_debug.reset();
+        self.dwt.reset();
+        self.itm.reset();
         self.rcc.reset();
         self.flash.reset();
         self.pwr.reset();
@@ -361,6 +373,7 @@ impl Stm32Peripherals {
         if self.systick.sync(now) {
             self.scb.pend_systick();
         }
+        self.dwt.sync(now, self.core_debug.trcena());
         self.tim1.sync(now, &mut self.nvic);
         for t in &mut self.tim {
             t.sync(now, &mut self.nvic);
@@ -429,6 +442,17 @@ impl Stm32Peripherals {
             0x4001_3000..=0x4001_30FF => return Some((PeriphTarget::Spi(0), addr - 0x4001_3000)),
             0x4002_3000..=0x4002_30FF => return Some((PeriphTarget::Crc, addr - 0x4002_3000)),
             _ => {}
+        }
+
+        if matches!(variant, Stm32Variant::F1 | Stm32Variant::F4) {
+            match addr {
+                0xE000_0000..=0xE000_0FFF => return Some((PeriphTarget::Itm, addr - 0xE000_0000)),
+                0xE000_1000..=0xE000_1FFF => return Some((PeriphTarget::Dwt, addr - 0xE000_1000)),
+                0xE000_EDF0..=0xE000_EDFF => {
+                    return Some((PeriphTarget::CoreDebug, addr - 0xE000_EDF0))
+                }
+                _ => {}
+            }
         }
 
         if variant == Stm32Variant::F4 {
@@ -636,6 +660,9 @@ impl Stm32Peripherals {
             PeriphTarget::SysTick => self.systick.peek32(off),
             PeriphTarget::Nvic => self.nvic.read32(off),
             PeriphTarget::Scb => self.scb.read32(off),
+            PeriphTarget::CoreDebug => self.core_debug.peek32(off),
+            PeriphTarget::Dwt => self.dwt.peek32(off),
+            PeriphTarget::Itm => self.itm.peek32(off, self.core_debug.trcena()),
             PeriphTarget::FpuSysReg => self.scb.read_fpu_sysreg(off),
             PeriphTarget::Gpio(bank) => self.gpio[bank].read32(off),
             PeriphTarget::Rcc => self.rcc.read32(off),
@@ -690,6 +717,9 @@ impl Stm32Peripherals {
             PeriphTarget::SysTick => self.systick.read32(off, now, &mut self.scb),
             PeriphTarget::Nvic => self.nvic.read32(off),
             PeriphTarget::Scb => self.scb.read32(off),
+            PeriphTarget::CoreDebug => self.core_debug.read32(off),
+            PeriphTarget::Dwt => self.dwt.read32(off, now, self.core_debug.trcena()),
+            PeriphTarget::Itm => self.itm.read32(off, self.core_debug.trcena()),
             PeriphTarget::FpuSysReg => self.scb.read_fpu_sysreg(off),
             PeriphTarget::Gpio(bank) => self.gpio[bank].read32(off),
             PeriphTarget::Rcc => self.rcc.read32(off),
@@ -758,6 +788,18 @@ impl Stm32Peripherals {
             PeriphTarget::SysTick => self.systick.write32(off, val, now, &mut self.scb),
             PeriphTarget::Nvic => self.nvic.write32(off, val),
             PeriphTarget::Scb => self.scb.write32(off, val),
+            PeriphTarget::CoreDebug => {
+                if off == 0x0C {
+                    let old = self.core_debug.trcena();
+                    self.dwt.sync(now, old);
+                }
+                self.core_debug.write32(off, val);
+            }
+            PeriphTarget::Dwt => self.dwt.write32(off, val, now, self.core_debug.trcena()),
+            PeriphTarget::Itm => {
+                self.itm
+                    .write32(off, val, self.core_debug.trcena(), events, cycle_offset)
+            }
             PeriphTarget::FpuSysReg => self.scb.write_fpu_sysreg(off, val),
             PeriphTarget::Gpio(bank) => self.gpio[bank].write32(off, val, events, cycle_offset),
             PeriphTarget::Rcc => self.rcc.write32(off, val),

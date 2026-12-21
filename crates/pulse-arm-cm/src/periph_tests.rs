@@ -719,3 +719,88 @@ fn bit_banding_sram_and_peripheral_f1_f4_only() {
     assert_eq!(f0.bus_read32(0x4000_0000), 0);
     assert_eq!(f0.bus_read32(periph_alias(0x4000_0000, 0)), 0);
 }
+
+#[test]
+fn core_debug_dwt_cyccnt_and_itm_swo() {
+    const DEMCR: u32 = 0xE000_EDFC;
+    const DWT_CTRL: u32 = 0xE000_1000;
+    const DWT_CYCCNT: u32 = 0xE000_1004;
+    const ITM_STIM0: u32 = 0xE000_0000;
+    const ITM_TER: u32 = 0xE000_0E00;
+    const ITM_TCR: u32 = 0xE000_0E80;
+    const ITM_LAR: u32 = 0xE000_0FB0;
+    const ITM_LSR: u32 = 0xE000_0FB4;
+
+    let mut f4 = stm32f4();
+    // NUMCOMP = 4
+    assert_eq!(f4.bus_read32(DWT_CTRL), 0x4000_0000);
+    // Without DEMCR.TRCENA, CYCCNT must not advance
+    f4.bus_write32(DWT_CTRL, 1);
+    f4.total_cycles = 100;
+    assert_eq!(f4.bus_read32(DWT_CYCCNT), 0);
+    // Enable TRCENA -> starts counting from cycle 100
+    f4.bus_write32(DEMCR, 1 << 24);
+    f4.total_cycles = 150;
+    assert_eq!(f4.bus_read32(DWT_CYCCNT), 50);
+    // Reset CYCCNT to 0
+    f4.bus_write32(DWT_CYCCNT, 0);
+    f4.total_cycles = 175;
+    assert_eq!(f4.bus_read32(DWT_CYCCNT), 25);
+    // Disable TRCENA -> freezes CYCCNT
+    f4.bus_write32(DEMCR, 0);
+    f4.total_cycles = 300;
+    assert_eq!(f4.bus_read32(DWT_CYCCNT), 25);
+    // Re-enable TRCENA -> resumes from 25
+    f4.bus_write32(DEMCR, 1 << 24);
+    f4.total_cycles = 310;
+    assert_eq!(f4.bus_read32(DWT_CYCCNT), 35);
+    // Disable CYCCNTENA -> freezes CYCCNT
+    f4.bus_write32(DWT_CTRL, 0);
+    f4.total_cycles = 400;
+    assert_eq!(f4.bus_read32(DWT_CYCCNT), 35);
+
+    // ITM disabled before TCR/TER enabled
+    assert_eq!(f4.bus_read32(ITM_STIM0), 0);
+    // Lock/unlock via LAR/LSR
+    assert_eq!(f4.bus_read32(ITM_LSR), 0x01);
+    f4.bus_write32(ITM_LAR, 0); // lock
+    assert_eq!(f4.bus_read32(ITM_LSR), 0x03);
+    f4.bus_write32(ITM_TCR, 1);
+    assert_eq!(f4.bus_read32(ITM_TCR), 0); // ignored while locked
+    f4.bus_write32(ITM_LAR, 0xC5AC_CE55); // unlock
+    assert_eq!(f4.bus_read32(ITM_LSR), 0x01);
+    f4.bus_write32(ITM_TCR, 1);
+    f4.bus_write32(ITM_TER, 1);
+    assert_eq!(f4.bus_read32(ITM_STIM0), 1);
+
+    f4.events.clear();
+    f4.bus_write8(ITM_STIM0, b'H');
+    f4.bus_write32(ITM_STIM0, b'i' as u32);
+    assert_eq!(f4.periph.itm.swo_tx, b"Hi");
+    let swo_events: Vec<_> = f4
+        .events
+        .as_slice()
+        .iter()
+        .filter(|e| e.kind == EventKind::Swo)
+        .collect();
+    assert_eq!(swo_events.len(), 2);
+    assert_eq!(swo_events[0].channel, 0);
+    assert_eq!(swo_events[0].value, b'H' as u32);
+    assert_eq!(swo_events[1].value, b'i' as u32);
+
+    // F1 also has CoreDebug/DWT/ITM
+    let mut f1 = stm32f1();
+    f1.bus_write32(DEMCR, 1 << 24);
+    f1.bus_write32(DWT_CTRL, 1);
+    f1.total_cycles = 42;
+    assert_eq!(f1.bus_read32(DWT_CYCCNT), 42);
+
+    // F0 has no DWT/ITM
+    let mut f0 = stm32f0();
+    f0.bus_write32(DEMCR, 1 << 24);
+    f0.bus_write32(DWT_CTRL, 1);
+    f0.total_cycles = 50;
+    assert_eq!(f0.bus_read32(DWT_CTRL), 0);
+    assert_eq!(f0.bus_read32(DWT_CYCCNT), 0);
+    assert_eq!(f0.bus_read32(ITM_STIM0), 0);
+}

@@ -10,6 +10,7 @@ pub enum EventKind {
     PwmDuty = 6,
     WifiEvent = 7,
     Fault = 8,
+    Swo = 9,
 }
 
 impl EventKind {
@@ -23,6 +24,7 @@ impl EventKind {
             6 => EventKind::PwmDuty,
             7 => EventKind::WifiEvent,
             8 => EventKind::Fault,
+            9 => EventKind::Swo,
             _ => EventKind::None,
         }
     }

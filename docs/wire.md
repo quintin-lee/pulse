@@ -86,6 +86,7 @@ Wire v2 帧 = [32B 公共头] + [TLV 段 × tlv_count] + [12B EventV2 × event_c
 | 6 | `PwmDuty` | PWM 占空比事件（TIM / LEDC） |
 | 7 | `WifiEvent` | 虚拟 Wi-Fi 状态/网络事件 |
 | 8 | `Fault` | 硬件异常或 QEMU 故障 |
+| 9 | `Swo` | ITM/SWO 调试输出（channel=STIM 端口 0..31, value=字节/数据） |
 
 ## 5. 编解码与传输
 

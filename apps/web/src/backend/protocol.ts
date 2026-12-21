@@ -8,6 +8,7 @@ export const enum EventKind {
   PwmDuty = 6,
   WifiEvent = 7,
   Fault = 8,
+  Swo = 9,
 }
 
 export const enum ArchId {

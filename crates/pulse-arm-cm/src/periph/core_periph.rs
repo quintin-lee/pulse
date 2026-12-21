@@ -376,3 +376,272 @@ impl Scb {
         }
     }
 }
+
+/// CoreDebug (0xE000_EDF0..=0xE000_EDFF)
+#[derive(Debug, Clone, Default)]
+pub struct CoreDebug {
+    pub dhcsr: u32,
+    pub dcrsr: u32,
+    pub dcrdr: u32,
+    pub demcr: u32,
+}
+
+impl CoreDebug {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    #[inline(always)]
+    pub fn trcena(&self) -> bool {
+        (self.demcr & (1 << 24)) != 0
+    }
+
+    pub fn peek32(&self, off: u32) -> u32 {
+        match off {
+            0x00 => self.dhcsr,
+            0x04 => self.dcrsr,
+            0x08 => self.dcrdr,
+            0x0C => self.demcr,
+            _ => 0,
+        }
+    }
+
+    pub fn read32(&self, off: u32) -> u32 {
+        self.peek32(off)
+    }
+
+    pub fn write32(&mut self, off: u32, val: u32) {
+        match off {
+            0x00 => {
+                if (val >> 16) == 0xA05F {
+                    self.dhcsr = (self.dhcsr & 0xFFFF_0000) | (val & 0x0000_FFFF);
+                }
+            }
+            0x04 => self.dcrsr = val,
+            0x08 => self.dcrdr = val,
+            0x0C => self.demcr = val,
+            _ => {}
+        }
+    }
+}
+
+/// Data Watchpoint and Trace Unit (0xE000_1000..=0xE000_1FFF)
+#[derive(Debug, Clone)]
+pub struct Dwt {
+    pub ctrl: u32,
+    pub cyccnt: u32,
+    pub last_sync: u64,
+    pub cpicnt: u32,
+    pub exccnt: u32,
+    pub sleepcnt: u32,
+    pub lsucnt: u32,
+    pub foldcnt: u32,
+    pub comp: [u32; 4],
+    pub mask: [u32; 4],
+    pub func: [u32; 4],
+    pub lar_locked: bool,
+}
+
+impl Dwt {
+    pub fn new() -> Self {
+        Self {
+            ctrl: 0x4000_0000, // NUMCOMP = 4
+            cyccnt: 0,
+            last_sync: 0,
+            cpicnt: 0,
+            exccnt: 0,
+            sleepcnt: 0,
+            lsucnt: 0,
+            foldcnt: 0,
+            comp: [0; 4],
+            mask: [0; 4],
+            func: [0; 4],
+            lar_locked: false,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::new();
+    }
+
+    pub fn sync(&mut self, now: u64, trcena: bool) {
+        if trcena && (self.ctrl & 1) != 0 {
+            let delta = now.wrapping_sub(self.last_sync) as u32;
+            self.cyccnt = self.cyccnt.wrapping_add(delta);
+        }
+        self.last_sync = now;
+    }
+
+    pub fn peek32(&self, off: u32) -> u32 {
+        match off {
+            0x000 => self.ctrl,
+            0x004 => self.cyccnt,
+            0x008 => self.cpicnt,
+            0x00C => self.exccnt,
+            0x010 => self.sleepcnt,
+            0x014 => self.lsucnt,
+            0x018 => self.foldcnt,
+            0x020..=0x05C => {
+                let rel = off - 0x020;
+                let idx = (rel / 0x10) as usize;
+                match rel % 0x10 {
+                    0x00 => self.comp[idx],
+                    0x04 => self.mask[idx],
+                    0x08 => self.func[idx],
+                    _ => 0,
+                }
+            }
+            0xFB4 => {
+                if self.lar_locked {
+                    0x03
+                } else {
+                    0x01
+                }
+            }
+            _ => 0,
+        }
+    }
+
+    pub fn read32(&mut self, off: u32, now: u64, trcena: bool) -> u32 {
+        self.sync(now, trcena);
+        self.peek32(off)
+    }
+
+    pub fn write32(&mut self, off: u32, val: u32, now: u64, trcena: bool) {
+        self.sync(now, trcena);
+        match off {
+            0x000 => self.ctrl = 0x4000_0000 | (val & 0x0FFF_FFFF),
+            0x004 => self.cyccnt = val,
+            0x008 => self.cpicnt = val & 0xFF,
+            0x00C => self.exccnt = val & 0xFF,
+            0x010 => self.sleepcnt = val & 0xFF,
+            0x014 => self.lsucnt = val & 0xFF,
+            0x018 => self.foldcnt = val & 0xFF,
+            0x020..=0x05C => {
+                let rel = off - 0x020;
+                let idx = (rel / 0x10) as usize;
+                match rel % 0x10 {
+                    0x00 => self.comp[idx] = val,
+                    0x04 => self.mask[idx] = val & 0x1F,
+                    0x08 => self.func[idx] = val,
+                    _ => {}
+                }
+            }
+            0xFB0 => self.lar_locked = val != 0xC5AC_CE55,
+            _ => {}
+        }
+    }
+}
+
+impl Default for Dwt {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+const ITM_LOG_CAP: usize = 4096;
+
+/// Instrumentation Trace Macrocell (0xE000_0000..=0xE000_0FFF)
+#[derive(Debug, Clone, Default)]
+pub struct Itm {
+    pub ter: u32,
+    pub tpr: u32,
+    pub tcr: u32,
+    pub lar_locked: bool,
+    pub swo_tx: Vec<u8>,
+    pub port_log: Vec<(u8, u32)>,
+}
+
+impl Itm {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    #[inline(always)]
+    fn is_port_ready(&self, port: usize, trcena: bool) -> bool {
+        port < 32 && trcena && (self.tcr & 1) != 0 && (self.ter & (1u32 << port)) != 0
+    }
+
+    pub fn peek32(&self, off: u32, trcena: bool) -> u32 {
+        match off {
+            0x000..=0x07C => {
+                let port = (off >> 2) as usize;
+                if self.is_port_ready(port, trcena) {
+                    1
+                } else {
+                    0
+                }
+            }
+            0xE00 => self.ter,
+            0xE40 => self.tpr,
+            0xE80 => self.tcr,
+            0xFB4 => {
+                if self.lar_locked {
+                    0x03
+                } else {
+                    0x01
+                }
+            }
+            _ => 0,
+        }
+    }
+
+    pub fn read32(&self, off: u32, trcena: bool) -> u32 {
+        self.peek32(off, trcena)
+    }
+
+    pub fn write32(
+        &mut self,
+        off: u32,
+        val: u32,
+        trcena: bool,
+        events: &mut pulse_core::events::EventV2Buffer,
+        cycle_offset: u32,
+    ) {
+        match off {
+            0x000..=0x07C => {
+                let port = (off >> 2) as u8;
+                if self.is_port_ready(port as usize, trcena) {
+                    if self.port_log.len() < ITM_LOG_CAP {
+                        self.port_log.push((port, val));
+                    }
+                    if port == 0 && self.swo_tx.len() < ITM_LOG_CAP {
+                        self.swo_tx.push((val & 0xFF) as u8);
+                    }
+                    events.push(
+                        cycle_offset,
+                        pulse_core::events::EventKind::Swo,
+                        port,
+                        0,
+                        val & 0xFF,
+                    );
+                }
+            }
+            0xE00 => {
+                if !self.lar_locked {
+                    self.ter = val;
+                }
+            }
+            0xE40 => {
+                if !self.lar_locked {
+                    self.tpr = val & 0x0F;
+                }
+            }
+            0xE80 => {
+                if !self.lar_locked {
+                    self.tcr = val;
+                }
+            }
+            0xFB0 => self.lar_locked = val != 0xC5AC_CE55,
+            _ => {}
+        }
+    }
+}
