@@ -17,6 +17,7 @@ interface BlockListProps {
   slotPath: BlockSlotPath;
   ctx: BoardBlockContext;
   varNames: string[];
+  funcNames: string[];
   activeBlockId: string | null;
   selectedBlockId: string | null;
   blockIdToAddr: ReadonlyMap<string, number>;
@@ -81,6 +82,7 @@ function BlockCard({
   slotPath,
   ctx,
   varNames,
+  funcNames,
   activeBlockId,
   selectedBlockId,
   blockIdToAddr,
@@ -99,6 +101,7 @@ function BlockCard({
   slotPath: BlockSlotPath;
   ctx: BoardBlockContext;
   varNames: string[];
+  funcNames: string[];
   activeBlockId: string | null;
   selectedBlockId: string | null;
   blockIdToAddr: ReadonlyMap<string, number>;
@@ -112,6 +115,15 @@ function BlockCard({
   onDropPayload: (payload: DragPayload, targetSlot: BlockSlotPath, index: number) => void;
 }) {
   const cardRef = useRef<HTMLDivElement>(null);
+  const [collapsed, setCollapsed] = useState(false);
+  const isContainer =
+    node.type === "repeat" || node.type === "while_cond" || node.type === "if_else";
+  const childCount =
+    node.type === "repeat" || node.type === "while_cond"
+      ? node.body.length
+      : node.type === "if_else"
+        ? node.thenBody.length + node.elseBody.length
+        : 0;
   const meta = BLOCK_META_MAP.get(node.type);
   const color = meta?.color ?? "#64748b";
   const isActive = activeBlockId === node.id;
@@ -129,6 +141,7 @@ function BlockCard({
 
   const childSteps = (branch: "body" | "thenBody" | "elseBody"): BlockSlotPath => ({
     root: slotPath.root,
+    ...(slotPath.funcId ? { funcId: slotPath.funcId } : {}),
     steps: [...(slotPath.steps ?? []), { blockId: node.id, branch }],
   });
 
@@ -165,6 +178,19 @@ function BlockCard({
               onToggleBlockBreakpoint(bpAddr, !hasBp);
             }}
           />
+        )}
+        {isContainer && (
+          <button
+            type="button"
+            className="block-collapse-btn"
+            title={collapsed ? "展开子积木" : "折叠子积木"}
+            onClick={(e) => {
+              e.stopPropagation();
+              setCollapsed((v) => !v);
+            }}
+          >
+            {collapsed ? "▸" : "▾"}
+          </button>
         )}
         <span className="block-tag" style={{ background: color }} />
         <div className="block-fields">
@@ -253,6 +279,93 @@ function BlockCard({
                       ? { ...n, text: (e.currentTarget as HTMLInputElement).value }
                       : n,
                   )
+                }
+              />
+            </>
+          )}
+
+          {node.type === "call_func" && (
+            <>
+              <span className="block-kw">调用子程序</span>
+              {funcNames.length > 0 ? (
+                <select
+                  className="block-pill-select"
+                  value={node.funcName}
+                  onChange={(e) =>
+                    set((n) =>
+                      n.type === "call_func"
+                        ? { ...n, funcName: (e.currentTarget as HTMLSelectElement).value }
+                        : n,
+                    )
+                  }
+                >
+                  {!funcNames.includes(node.funcName) && (
+                    <option value={node.funcName}>{node.funcName} (未定义)</option>
+                  )}
+                  {funcNames.map((fn) => (
+                    <option key={fn} value={fn}>
+                      {fn}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  type="text"
+                  className="block-pill-input var"
+                  value={node.funcName}
+                  placeholder="子程序名"
+                  onChange={(e) =>
+                    set((n) =>
+                      n.type === "call_func"
+                        ? { ...n, funcName: (e.currentTarget as HTMLInputElement).value }
+                        : n,
+                    )
+                  }
+                />
+              )}
+            </>
+          )}
+
+          {node.type === "led_matrix_row" && (
+            <>
+              <span className="block-kw">8×8点阵</span>
+              <select
+                className="block-pill-select"
+                value={node.deviceId}
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "led_matrix_row"
+                      ? { ...n, deviceId: (e.currentTarget as HTMLSelectElement).value }
+                      : n,
+                  )
+                }
+              >
+                {ctx.ledMatrices.length > 0 ? (
+                  ctx.ledMatrices.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.id}
+                    </option>
+                  ))
+                ) : (
+                  <option value={node.deviceId}>{node.deviceId}</option>
+                )}
+              </select>
+              <span className="block-kw">行</span>
+              <ExprEditor
+                value={node.row}
+                ctx={ctx}
+                varNames={varNames}
+                compact
+                onChange={(row) => set((n) => (n.type === "led_matrix_row" ? { ...n, row } : n))}
+              />
+              <span className="block-kw">列</span>
+              <ExprEditor
+                value={node.pattern}
+                ctx={ctx}
+                varNames={varNames}
+                compact
+                onChange={(pattern) =>
+                  set((n) => (n.type === "led_matrix_row" ? { ...n, pattern } : n))
                 }
               />
             </>
@@ -828,6 +941,9 @@ function BlockCard({
               </label>
             </>
           )}
+          {isContainer && collapsed && (
+            <span className="block-collapsed-badge">({childCount} 块)</span>
+          )}
         </div>
 
         <div className="block-actions">
@@ -868,13 +984,14 @@ function BlockCard({
         </div>
       </div>
 
-      {(node.type === "repeat" || node.type === "while_cond") && (
+      {!collapsed && (node.type === "repeat" || node.type === "while_cond") && (
         <div className="block-children">
           <BlockList
             nodes={node.body}
             slotPath={childSteps("body")}
             ctx={ctx}
             varNames={varNames}
+            funcNames={funcNames}
             activeBlockId={activeBlockId}
             selectedBlockId={selectedBlockId}
             blockIdToAddr={blockIdToAddr}
@@ -891,7 +1008,7 @@ function BlockCard({
         </div>
       )}
 
-      {node.type === "if_else" && (
+      {!collapsed && node.type === "if_else" && (
         <>
           <div className="block-children">
             <BlockList
@@ -899,6 +1016,7 @@ function BlockCard({
               slotPath={childSteps("thenBody")}
               ctx={ctx}
               varNames={varNames}
+              funcNames={funcNames}
               activeBlockId={activeBlockId}
               selectedBlockId={selectedBlockId}
               blockIdToAddr={blockIdToAddr}
@@ -920,6 +1038,7 @@ function BlockCard({
               slotPath={childSteps("elseBody")}
               ctx={ctx}
               varNames={varNames}
+              funcNames={funcNames}
               activeBlockId={activeBlockId}
               selectedBlockId={selectedBlockId}
               blockIdToAddr={blockIdToAddr}
@@ -945,6 +1064,7 @@ export default function BlockList({
   slotPath,
   ctx,
   varNames,
+  funcNames,
   activeBlockId,
   selectedBlockId,
   blockIdToAddr,
@@ -980,6 +1100,7 @@ export default function BlockList({
                 slotPath={slotPath}
                 ctx={ctx}
                 varNames={varNames}
+                funcNames={funcNames}
                 activeBlockId={activeBlockId}
                 selectedBlockId={selectedBlockId}
                 blockIdToAddr={blockIdToAddr}

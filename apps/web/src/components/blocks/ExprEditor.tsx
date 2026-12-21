@@ -74,6 +74,7 @@ export default function ExprEditor({ value, ctx, varNames, onChange, compact = f
         <option value="port_read">读口</option>
         <option value="button_pressed">按键</option>
         <option value="dip_read">拨码</option>
+        <option value="keypad_scan">矩阵键盘</option>
         <option value="uart_available">串口可读</option>
         <option value="uart_read">读串口</option>
         <option value="binary">运算</option>
@@ -239,6 +240,32 @@ export default function ExprEditor({ value, ctx, varNames, onChange, compact = f
               </option>
             ))}
           </select>
+        </>
+      )}
+
+      {value.kind === "keypad_scan" && (
+        <>
+          <select
+            className="block-pill-select"
+            value={value.deviceId}
+            onChange={(e) =>
+              onChange({
+                kind: "keypad_scan",
+                deviceId: (e.currentTarget as HTMLSelectElement).value,
+              })
+            }
+          >
+            {ctx.matrixKeypads.length > 0 ? (
+              ctx.matrixKeypads.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.id}
+                </option>
+              ))
+            ) : (
+              <option value={value.deviceId}>{value.deviceId}</option>
+            )}
+          </select>
+          <span className="block-kw">按键值</span>
         </>
       )}
 

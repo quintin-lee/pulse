@@ -4,6 +4,7 @@ import { extractBoardBlockContext, type BoardBlockContext } from "../../blocks/b
 import { generateBlockC } from "../../blocks/codegen";
 import { BLOCK_TEMPLATES } from "../../blocks/templates";
 import {
+  addFunctionDef,
   collectVarNames,
   createBlockId,
   createEmptyProgram,
@@ -11,7 +12,10 @@ import {
   insertBlockAt,
   moveBlockTo,
   removeBlockById,
+  removeFunctionDef,
+  renameFunctionDef,
   updateBlockById,
+  validateBlockProgram,
   type BlockSlotPath,
 } from "../../blocks/treeOps";
 import {
@@ -75,12 +79,14 @@ export default function BlocksWorkspacePanel({
   const [activeCategory, setActiveCategory] = useState<BlockCategory>("control");
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedBlockId, setSelectedBlockId] = useState<string | null>(null);
-  const [insertTarget, setInsertTarget] = useState<"setup" | "loop">("loop");
+  const [insertTarget, setInsertTarget] = useState<BlockSlotPath>({ root: "loop" });
   const [showPreview, setShowPreview] = useState(false);
   const [tplId, setTplId] = useState("");
+  const [importError, setImportError] = useState<string | null>(null);
   const undoStackRef = useRef<BlockProgram[]>([]);
   const redoStackRef = useRef<BlockProgram[]>([]);
   const previewRef = useRef<HTMLPreElement>(null);
+  const importInputRef = useRef<HTMLInputElement>(null);
   const [, setHistRev] = useState(0);
 
   const ctx = useMemo(
@@ -90,6 +96,18 @@ export default function BlocksWorkspacePanel({
 
   const generated = useMemo(() => generateBlockC(program, ctx), [program, ctx]);
   const varNames = useMemo(() => collectVarNames(program), [program]);
+  const funcList = useMemo(() => program.functions ?? [], [program.functions]);
+  const funcNames = useMemo(() => funcList.map((f) => f.name), [funcList]);
+  const effectiveInsertTarget: BlockSlotPath = useMemo(() => {
+    if (insertTarget.root === "func" && !funcList.some((f) => f.id === insertTarget.funcId)) {
+      return { root: "loop" };
+    }
+    return insertTarget;
+  }, [insertTarget, funcList]);
+  const activeFuncName =
+    effectiveInsertTarget.root === "func"
+      ? funcList.find((f) => f.id === effectiveInsertTarget.funcId)?.name ?? null
+      : null;
   const tokenizedPreview = useMemo(
     () => (showPreview ? tokenizeCSource(generated.code) : []),
     [showPreview, generated.code],
@@ -107,6 +125,8 @@ export default function BlocksWorkspacePanel({
     if (ctx.shift595s.length > 0) tags.push("74HC595");
     if (ctx.steppers.length > 0) tags.push("步进电机");
     if (ctx.dcMotors.length > 0) tags.push("直流电机");
+    if (ctx.ledMatrices.length > 0) tags.push("8×8点阵");
+    if (ctx.matrixKeypads.length > 0) tags.push("矩阵键盘");
     return tags;
   }, [ctx]);
 
@@ -136,6 +156,7 @@ export default function BlocksWorkspacePanel({
   const commit = useCallback(
     (next: BlockProgram) => {
       if (next === program) return;
+      setImportError(null);
       undoStackRef.current.push(program);
       if (undoStackRef.current.length > MAX_HISTORY) {
         undoStackRef.current.shift();
@@ -167,8 +188,50 @@ export default function BlocksWorkspacePanel({
     const meta = BLOCK_META_MAP.get(type);
     if (!meta) return;
     const node = meta.defaultNode(ctx, createBlockId());
-    const targetList = program[insertTarget];
-    commit(insertBlockAt(program, { root: insertTarget }, targetList.length, node));
+    const targetList =
+      effectiveInsertTarget.root === "func"
+        ? funcList.find((f) => f.id === effectiveInsertTarget.funcId)?.body ?? []
+        : program[effectiveInsertTarget.root];
+    commit(insertBlockAt(program, effectiveInsertTarget, targetList.length, node));
+  };
+
+  const handleExportBlocks = () => {
+    const safeName =
+      program.name.trim().replace(/[^A-Za-z0-9_\u4e00-\u9fa5-]+/g, "_") || "pulse_blocks";
+    const blob = new Blob([JSON.stringify(program, null, 2)], {
+      type: "application/json;charset=utf-8",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${safeName}.pulseblocks.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImportBlocksFile = async (e: Event) => {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = "";
+    if (!file) return;
+    try {
+      const parsed: unknown = JSON.parse(await file.text());
+      const res = validateBlockProgram(parsed);
+      if (!res.ok) {
+        setImportError(`导入失败: ${res.error}`);
+        return;
+      }
+      commit(res.program);
+      setImportError(null);
+    } catch (err) {
+      setImportError(`导入失败: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  const handleAddFunction = () => {
+    const added = addFunctionDef(program);
+    commit(added.program);
+    setInsertTarget({ root: "func", funcId: added.funcId });
   };
 
   const handleDropPayload = useCallback(
@@ -369,6 +432,29 @@ export default function BlocksWorkspacePanel({
         </button>
         <button
           type="button"
+          className="blocks-mini-btn"
+          onClick={handleExportBlocks}
+          title="导出独立 .pulseblocks.json 积木文件"
+        >
+          导出积木
+        </button>
+        <button
+          type="button"
+          className="blocks-mini-btn"
+          onClick={() => importInputRef.current?.click()}
+          title="导入独立 .pulseblocks.json 积木文件"
+        >
+          导入积木
+        </button>
+        <input
+          ref={importInputRef}
+          type="file"
+          accept=".json,.pulseblocks.json"
+          style={{ display: "none" }}
+          onChange={(e) => void handleImportBlocksFile(e)}
+        />
+        <button
+          type="button"
           className={`blocks-mini-btn${showPreview ? " active" : ""}`}
           onClick={() => setShowPreview((v) => !v)}
           title="显示/隐藏实时生成的 C 源码预览"
@@ -411,6 +497,19 @@ export default function BlocksWorkspacePanel({
           <span className="blocks-chip stepping">单步高亮: #{activeBlockId.slice(0, 8)}</span>
         )}
       </div>
+
+      {importError && (
+        <div className="blocks-error-bar">
+          <span>{importError}</span>
+          <button
+            type="button"
+            className="blocks-mini-btn"
+            onClick={() => setImportError(null)}
+          >
+            关闭
+          </button>
+        </div>
+      )}
 
       {generated.warnings.length > 0 && (
         <div className="blocks-warning-bar">
@@ -459,19 +558,24 @@ export default function BlocksWorkspacePanel({
               <span>快添到:</span>
               <button
                 type="button"
-                className={insertTarget === "setup" ? "active" : ""}
-                onClick={() => setInsertTarget("setup")}
+                className={effectiveInsertTarget.root === "setup" ? "active" : ""}
+                onClick={() => setInsertTarget({ root: "setup" })}
               >
                 初始化
               </button>
               <button
                 type="button"
-                className={insertTarget === "loop" ? "active" : ""}
-                onClick={() => setInsertTarget("loop")}
+                className={effectiveInsertTarget.root === "loop" ? "active" : ""}
+                onClick={() => setInsertTarget({ root: "loop" })}
               >
                 主循环
               </button>
             </div>
+            {activeFuncName && (
+              <div className="blocks-target-func-pill" title="点击左侧积木将添加到当前选中的子程序">
+                当前: fn {activeFuncName}
+              </div>
+            )}
             {activeCategoryItems.map((meta) => (
               <div
                 key={meta.type}
@@ -496,8 +600,8 @@ export default function BlocksWorkspacePanel({
         {/* 中间结构化积木画布 */}
         <section className="blocks-canvas">
           <div
-            className={`block-hat${insertTarget === "setup" ? " selected" : ""}`}
-            onClick={() => setInsertTarget("setup")}
+            className={`block-hat${effectiveInsertTarget.root === "setup" ? " selected" : ""}`}
+            onClick={() => setInsertTarget({ root: "setup" })}
           >
             <div className="block-hat-header setup">
               <span>当程序启动时 (setup)</span>
@@ -508,6 +612,7 @@ export default function BlocksWorkspacePanel({
               slotPath={{ root: "setup" }}
               ctx={ctx}
               varNames={varNames}
+              funcNames={funcNames}
               activeBlockId={activeBlockId}
               selectedBlockId={selectedBlockId}
               blockIdToAddr={blockIdToAddr}
@@ -524,8 +629,8 @@ export default function BlocksWorkspacePanel({
           </div>
 
           <div
-            className={`block-hat${insertTarget === "loop" ? " selected" : ""}`}
-            onClick={() => setInsertTarget("loop")}
+            className={`block-hat${effectiveInsertTarget.root === "loop" ? " selected" : ""}`}
+            onClick={() => setInsertTarget({ root: "loop" })}
           >
             <div className="block-hat-header loop">
               <span>重复执行 (loop)</span>
@@ -536,6 +641,7 @@ export default function BlocksWorkspacePanel({
               slotPath={{ root: "loop" }}
               ctx={ctx}
               varNames={varNames}
+              funcNames={funcNames}
               activeBlockId={activeBlockId}
               selectedBlockId={selectedBlockId}
               blockIdToAddr={blockIdToAddr}
@@ -550,6 +656,85 @@ export default function BlocksWorkspacePanel({
               emptyHint="拖入主循环积木（如点亮 LED、延时、串口打印）"
             />
           </div>
+
+          <div className="blocks-func-section-bar">
+            <span>子程序 (functions)</span>
+            <button
+              type="button"
+              className="blocks-mini-btn"
+              onClick={handleAddFunction}
+              title="新建可复用的自定义子程序"
+            >
+              + 新建子程序
+            </button>
+          </div>
+
+          {funcList.map((fn) => {
+            const isSelectedHat =
+              effectiveInsertTarget.root === "func" &&
+              effectiveInsertTarget.funcId === fn.id;
+            return (
+              <div
+                key={fn.id}
+                className={`block-hat${isSelectedHat ? " selected" : ""}`}
+                onClick={() => setInsertTarget({ root: "func", funcId: fn.id })}
+              >
+                <div className="block-hat-header func">
+                  <div className="block-func-title">
+                    <span>定义子程序</span>
+                    <input
+                      type="text"
+                      className="block-func-name-input"
+                      value={fn.name}
+                      onClick={(e) => e.stopPropagation()}
+                      onChange={(e) =>
+                        commit(
+                          renameFunctionDef(
+                            program,
+                            fn.id,
+                            (e.currentTarget as HTMLInputElement).value,
+                          ),
+                        )
+                      }
+                    />
+                  </div>
+                  <div className="block-func-meta">
+                    <span className="block-hat-count">{fn.body.length}</span>
+                    <button
+                      type="button"
+                      className="block-act-btn danger"
+                      title="删除子程序"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        commit(removeFunctionDef(program, fn.id));
+                      }}
+                    >
+                      ×
+                    </button>
+                  </div>
+                </div>
+                <BlockList
+                  nodes={fn.body}
+                  slotPath={{ root: "func", funcId: fn.id }}
+                  ctx={ctx}
+                  varNames={varNames}
+                  funcNames={funcNames}
+                  activeBlockId={activeBlockId}
+                  selectedBlockId={selectedBlockId}
+                  blockIdToAddr={blockIdToAddr}
+                  breakpoints={breakpoints}
+                  onSelectBlock={setSelectedBlockId}
+                  onToggleBlockBreakpoint={onSyncBreakpoint}
+                  onUpdate={handleUpdateBlock}
+                  onRemove={handleRemoveBlock}
+                  onDuplicate={handleDuplicateBlock}
+                  onMoveStep={handleMoveStep}
+                  onDropPayload={handleDropPayload}
+                  emptyHint="拖入此子程序执行的积木，可在主循环用“调用子程序”调用"
+                />
+              </div>
+            );
+          })}
         </section>
 
         {/* 右侧只读 C 代码实时预览 */}
