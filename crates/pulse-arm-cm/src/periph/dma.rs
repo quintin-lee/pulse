@@ -253,9 +253,15 @@ impl Dma2 {
         } else {
             self.hisr |= mask;
         }
-        // 硬件在单次传输完成后清零 EN 位
-        if (self.streams[st].cr & (1 << 8)) == 0 {
+        let circ = (self.streams[st].cr & (1 << 8)) != 0;
+        let dbm = (self.streams[st].cr & (1 << 18)) != 0;
+        // 硬件在单次传输完成后清零 EN 位（CIRC 或 DBM 模式下保持使能）
+        if !circ && !dbm {
             self.streams[st].cr &= !1;
+        }
+        // DBM 模式下每次传输完成翻转 CT (bit 19)
+        if dbm {
+            self.streams[st].cr ^= 1 << 19;
         }
         // TCIE (bit 4)
         if (self.streams[st].cr & (1 << 4)) != 0 {

@@ -4,14 +4,19 @@ mod comm;
 mod core_periph;
 mod crc_rng;
 mod dac;
+mod dbg_sys;
+mod dcmi;
 mod dma;
+mod eth;
 mod exti;
 mod gpio;
 mod pwr_bkp;
 mod rcc;
 mod rtc_wdt;
+mod sdio;
 mod timer;
 mod usart;
+mod usb;
 mod wwdg;
 
 pub use adc::{Adc1, AdcCommon};
@@ -20,7 +25,10 @@ pub use comm::{I2c, I2c1, Spi};
 pub use core_periph::{Nvic, Scb, SysTick};
 pub use crc_rng::{CrcUnit, RngUnit};
 pub use dac::Dac;
+pub use dbg_sys::{read_sys_rom8, DbgMcu};
+pub use dcmi::Dcmi;
 pub use dma::{Dma1, Dma2, Dma2Stream, DmaChannel};
+pub use eth::EthMac;
 pub use exti::Exti;
 pub use gpio::GpioBank;
 use pulse_core::arch::PinLevel;
@@ -29,8 +37,10 @@ use pulse_core::events::EventV2Buffer;
 pub use pwr_bkp::{Bkp, FlashCtrl, FsmcCtrl, Pwr};
 pub use rcc::Rcc;
 pub use rtc_wdt::{Iwdg, Stm32Rtc};
+pub use sdio::Sdio;
 pub use timer::BasicTimer;
 pub use usart::Usart;
+pub use usb::{UsbFsDev, UsbOtg};
 pub use wwdg::Wwdg;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +64,7 @@ pub struct Stm32Peripherals {
     pub fsmc: FsmcCtrl,
     pub crc: CrcUnit,
     pub rng: RngUnit,
+    pub dbgmcu: DbgMcu,
     pub afio_regs: [u32; 8],
     pub exti: Exti,
     pub gpio: Vec<GpioBank>,
@@ -66,6 +77,9 @@ pub struct Stm32Peripherals {
     pub tim6: BasicTimer,
     pub tim7: BasicTimer,
     pub tim8: BasicTimer,
+    pub tim12: BasicTimer,
+    pub tim13: BasicTimer,
+    pub tim14: BasicTimer,
     /// F0: TIM14/15/16/17; F4: TIM9/10/11
     pub tim_ext: [BasicTimer; 4],
     pub rtc: Stm32Rtc,
@@ -82,6 +96,12 @@ pub struct Stm32Peripherals {
     pub spi3: Spi,
     pub can1: CanController,
     pub can2: CanController,
+    pub sdio: Sdio,
+    pub usb_fs: UsbFsDev,
+    pub usb_otg_fs: UsbOtg,
+    pub usb_otg_hs: UsbOtg,
+    pub eth: EthMac,
+    pub dcmi: Dcmi,
     pub iwdg: Iwdg,
     pub wwdg: Wwdg,
     pub dma1: Dma1,
@@ -106,6 +126,7 @@ enum PeriphTarget {
     Fsmc,
     Crc,
     Rng,
+    DbgMcu,
     Dma1,
     Dma1F4,
     Dma2,
@@ -115,6 +136,9 @@ enum PeriphTarget {
     Tim6,
     Tim7,
     Tim8,
+    Tim12,
+    Tim13,
+    Tim14,
     TimExt(usize),
     Rtc,
     Iwdg,
@@ -126,6 +150,12 @@ enum PeriphTarget {
     Dac,
     Spi(usize),
     Can(usize),
+    Sdio,
+    UsbFs,
+    UsbFsPma,
+    UsbOtg(usize),
+    Eth,
+    Dcmi,
     Afio(usize),
     Exti,
 }
@@ -160,6 +190,7 @@ impl Stm32Peripherals {
             fsmc: FsmcCtrl::new(),
             crc: CrcUnit::new(variant),
             rng: RngUnit::new(),
+            dbgmcu: DbgMcu::new(variant),
             afio_regs: [0; 8],
             exti: Exti::new(variant),
             gpio,
@@ -181,6 +212,9 @@ impl Stm32Peripherals {
             tim6: BasicTimer::new(6, 54, false),
             tim7: BasicTimer::new(7, 55, false),
             tim8: BasicTimer::new_advanced(8, 44),
+            tim12: BasicTimer::new(12, 43, false),
+            tim13: BasicTimer::new(13, 44, false),
+            tim14: BasicTimer::new(14, 45, false),
             tim_ext: [
                 BasicTimer::new(14, tim_ext0_irq, false),
                 BasicTimer::new(15, tim_ext1_irq, false),
@@ -201,6 +235,12 @@ impl Stm32Peripherals {
             spi3: Spi::new(2, 51),
             can1: CanController::new(19, 20, 21),
             can2: CanController::new(63, 64, 65),
+            sdio: Sdio::new(),
+            usb_fs: UsbFsDev::new(),
+            usb_otg_fs: UsbOtg::new(67),
+            usb_otg_hs: UsbOtg::new(77),
+            eth: EthMac::new(),
+            dcmi: Dcmi::new(),
             iwdg: Iwdg::new(clock_hz),
             wwdg: Wwdg::new(),
             dma1: Dma1::new(variant),
@@ -221,6 +261,7 @@ impl Stm32Peripherals {
         self.fsmc.reset();
         self.crc.reset();
         self.rng.reset();
+        self.dbgmcu.reset();
         self.afio_regs = [0; 8];
         self.exti.reset();
         for g in &mut self.gpio {
@@ -237,6 +278,9 @@ impl Stm32Peripherals {
         self.tim6.reset();
         self.tim7.reset();
         self.tim8.reset();
+        self.tim12.reset();
+        self.tim13.reset();
+        self.tim14.reset();
         for t in &mut self.tim_ext {
             t.reset();
         }
@@ -254,6 +298,12 @@ impl Stm32Peripherals {
         self.spi3.reset();
         self.can1.reset();
         self.can2.reset();
+        self.sdio.reset();
+        self.usb_fs.reset();
+        self.usb_otg_fs.reset();
+        self.usb_otg_hs.reset();
+        self.eth.reset();
+        self.dcmi.reset();
         self.iwdg.reset(clock_hz);
         self.wwdg.reset();
         self.dma1.reset();
@@ -319,6 +369,9 @@ impl Stm32Peripherals {
         self.tim6.sync(now, &mut self.nvic);
         self.tim7.sync(now, &mut self.nvic);
         self.tim8.sync(now, &mut self.nvic);
+        self.tim12.sync(now, &mut self.nvic);
+        self.tim13.sync(now, &mut self.nvic);
+        self.tim14.sync(now, &mut self.nvic);
         for t in &mut self.tim_ext {
             t.sync(now, &mut self.nvic);
         }
@@ -337,6 +390,9 @@ impl Stm32Peripherals {
         d = d.min(self.tim6.next_deadline(now));
         d = d.min(self.tim7.next_deadline(now));
         d = d.min(self.tim8.next_deadline(now));
+        d = d.min(self.tim12.next_deadline(now));
+        d = d.min(self.tim13.next_deadline(now));
+        d = d.min(self.tim14.next_deadline(now));
         for t in &self.tim_ext {
             d = d.min(t.next_deadline(now));
         }
@@ -378,7 +434,11 @@ impl Stm32Peripherals {
         if variant == Stm32Variant::F4 {
             return match addr {
                 0xE000_EF30..=0xE000_EF4F => Some((PeriphTarget::FpuSysReg, addr - 0xE000_EF30)),
+                0xE004_2000..=0xE004_200F => Some((PeriphTarget::DbgMcu, addr - 0xE004_2000)),
                 0x4000_0C00..=0x4000_0CFF => Some((PeriphTarget::Tim5, addr - 0x4000_0C00)),
+                0x4000_1800..=0x4000_18FF => Some((PeriphTarget::Tim12, addr - 0x4000_1800)),
+                0x4000_1C00..=0x4000_1CFF => Some((PeriphTarget::Tim13, addr - 0x4000_1C00)),
+                0x4000_2000..=0x4000_20FF => Some((PeriphTarget::Tim14, addr - 0x4000_2000)),
                 0x4000_3C00..=0x4000_3CFF => Some((PeriphTarget::Spi(2), addr - 0x4000_3C00)),
                 0x4000_4C00..=0x4000_4CFF => Some((PeriphTarget::Usart(3), addr - 0x4000_4C00)),
                 0x4000_5000..=0x4000_50FF => Some((PeriphTarget::Usart(4), addr - 0x4000_5000)),
@@ -394,6 +454,7 @@ impl Stm32Peripherals {
                 0x4001_2100..=0x4001_21FF => Some((PeriphTarget::Adc(1), addr - 0x4001_2100)),
                 0x4001_2200..=0x4001_22FF => Some((PeriphTarget::Adc(2), addr - 0x4001_2200)),
                 0x4001_2300..=0x4001_230F => Some((PeriphTarget::AdcCommon, addr - 0x4001_2300)),
+                0x4001_2C00..=0x4001_2CFF => Some((PeriphTarget::Sdio, addr - 0x4001_2C00)),
                 0x4001_3800..=0x4001_381C => {
                     Some((PeriphTarget::Afio(((addr - 0x4001_3800) >> 2) as usize), 0))
                 }
@@ -414,6 +475,10 @@ impl Stm32Peripherals {
                 0x4002_3C00..=0x4002_3CFF => Some((PeriphTarget::Flash, addr - 0x4002_3C00)),
                 0x4002_6000..=0x4002_60FF => Some((PeriphTarget::Dma1F4, addr - 0x4002_6000)),
                 0x4002_6400..=0x4002_64FF => Some((PeriphTarget::Dma2, addr - 0x4002_6400)),
+                0x4002_8000..=0x4002_93FF => Some((PeriphTarget::Eth, addr - 0x4002_8000)),
+                0x4004_0000..=0x4007_FFFF => Some((PeriphTarget::UsbOtg(1), addr - 0x4004_0000)),
+                0x5000_0000..=0x5003_FFFF => Some((PeriphTarget::UsbOtg(0), addr - 0x5000_0000)),
+                0x5005_0000..=0x5005_03FF => Some((PeriphTarget::Dcmi, addr - 0x5005_0000)),
                 0x5006_0800..=0x5006_08FF => Some((PeriphTarget::Rng, addr - 0x5006_0800)),
                 0xA000_0000..=0xA000_01FF => Some((PeriphTarget::Fsmc, addr - 0xA000_0000)),
                 _ => None,
@@ -446,6 +511,9 @@ impl Stm32Peripherals {
             0x4001_4800..=0x4001_48FF if variant == Stm32Variant::F0 => {
                 Some((PeriphTarget::TimExt(3), addr - 0x4001_4800))
             }
+            0x4001_5800..=0x4001_580F if variant == Stm32Variant::F0 => {
+                Some((PeriphTarget::DbgMcu, addr - 0x4001_5800))
+            }
             0x4800_0000..=0x4800_00FF if variant == Stm32Variant::F0 => {
                 Some((PeriphTarget::Gpio(0), addr - 0x4800_0000))
             }
@@ -467,6 +535,12 @@ impl Stm32Peripherals {
             }
             0x4000_5000..=0x4000_50FF if variant == Stm32Variant::F1 => {
                 Some((PeriphTarget::Usart(4), addr - 0x4000_5000))
+            }
+            0x4000_5C00..=0x4000_5CFF if variant == Stm32Variant::F1 => {
+                Some((PeriphTarget::UsbFs, addr - 0x4000_5C00))
+            }
+            0x4000_6000..=0x4000_63FF if variant == Stm32Variant::F1 => {
+                Some((PeriphTarget::UsbFsPma, addr - 0x4000_6000))
             }
             0x4000_6400..=0x4000_67FF if variant == Stm32Variant::F1 => {
                 Some((PeriphTarget::Can(0), addr - 0x4000_6400))
@@ -494,6 +568,12 @@ impl Stm32Peripherals {
             }
             0x4001_3C00..=0x4001_3CFF if variant == Stm32Variant::F1 => {
                 Some((PeriphTarget::Adc(2), addr - 0x4001_3C00))
+            }
+            0x4001_8000..=0x4001_80FF if variant == Stm32Variant::F1 => {
+                Some((PeriphTarget::Sdio, addr - 0x4001_8000))
+            }
+            0xE004_2000..=0xE004_200F if variant == Stm32Variant::F1 => {
+                Some((PeriphTarget::DbgMcu, addr - 0xE004_2000))
             }
             _ => None,
         }
@@ -565,6 +645,7 @@ impl Stm32Peripherals {
             PeriphTarget::Fsmc => self.fsmc.peek32(off),
             PeriphTarget::Crc => self.crc.peek32(off),
             PeriphTarget::Rng => self.rng.peek32(off),
+            PeriphTarget::DbgMcu => self.dbgmcu.peek32(off),
             PeriphTarget::Dma1 => self.dma1.peek32(off),
             PeriphTarget::Dma1F4 => self.dma1_f4.peek32(off),
             PeriphTarget::Dma2 => self.dma2.peek32(off),
@@ -574,6 +655,9 @@ impl Stm32Peripherals {
             PeriphTarget::Tim6 => self.tim6.peek32(off),
             PeriphTarget::Tim7 => self.tim7.peek32(off),
             PeriphTarget::Tim8 => self.tim8.peek32(off),
+            PeriphTarget::Tim12 => self.tim12.peek32(off),
+            PeriphTarget::Tim13 => self.tim13.peek32(off),
+            PeriphTarget::Tim14 => self.tim14.peek32(off),
             PeriphTarget::TimExt(i) => self.tim_ext[i].peek32(off),
             PeriphTarget::Rtc => self.rtc.read32(off, self.rtc.last_now),
             PeriphTarget::Iwdg => self.iwdg.peek32(off),
@@ -586,6 +670,13 @@ impl Stm32Peripherals {
             PeriphTarget::Spi(i) => self.spi_ref(i).peek32(off),
             PeriphTarget::Can(0) => self.can1.peek32(off),
             PeriphTarget::Can(_) => self.can2.peek32(off),
+            PeriphTarget::Sdio => self.sdio.peek32(off),
+            PeriphTarget::UsbFs => self.usb_fs.peek32(off),
+            PeriphTarget::UsbFsPma => self.usb_fs.read_pma32(off),
+            PeriphTarget::UsbOtg(0) => self.usb_otg_fs.peek32(off),
+            PeriphTarget::UsbOtg(_) => self.usb_otg_hs.peek32(off),
+            PeriphTarget::Eth => self.eth.peek32(off),
+            PeriphTarget::Dcmi => self.dcmi.peek32(off),
             PeriphTarget::Afio(idx) => self.afio_regs[idx],
             PeriphTarget::Exti => self.exti.read32(off),
         }
@@ -608,6 +699,7 @@ impl Stm32Peripherals {
             PeriphTarget::Fsmc => self.fsmc.read32(off),
             PeriphTarget::Crc => self.crc.read32(off),
             PeriphTarget::Rng => self.rng.read32(off, now),
+            PeriphTarget::DbgMcu => self.dbgmcu.read32(off),
             PeriphTarget::Dma1 => self.dma1.read32(off),
             PeriphTarget::Dma1F4 => self.dma1_f4.read32(off),
             PeriphTarget::Dma2 => self.dma2.read32(off),
@@ -617,6 +709,9 @@ impl Stm32Peripherals {
             PeriphTarget::Tim6 => self.tim6.read32(off, now, &mut self.nvic),
             PeriphTarget::Tim7 => self.tim7.read32(off, now, &mut self.nvic),
             PeriphTarget::Tim8 => self.tim8.read32(off, now, &mut self.nvic),
+            PeriphTarget::Tim12 => self.tim12.read32(off, now, &mut self.nvic),
+            PeriphTarget::Tim13 => self.tim13.read32(off, now, &mut self.nvic),
+            PeriphTarget::Tim14 => self.tim14.read32(off, now, &mut self.nvic),
             PeriphTarget::TimExt(i) => self.tim_ext[i].read32(off, now, &mut self.nvic),
             PeriphTarget::Rtc => {
                 self.rtc.sync(now, &mut self.nvic);
@@ -632,6 +727,13 @@ impl Stm32Peripherals {
             PeriphTarget::Spi(i) => self.spi_mut(i).read32(off),
             PeriphTarget::Can(0) => self.can1.read32(off),
             PeriphTarget::Can(_) => self.can2.read32(off),
+            PeriphTarget::Sdio => self.sdio.read32(off, &mut self.nvic),
+            PeriphTarget::UsbFs => self.usb_fs.read32(off),
+            PeriphTarget::UsbFsPma => self.usb_fs.read_pma32(off),
+            PeriphTarget::UsbOtg(0) => self.usb_otg_fs.read32(off),
+            PeriphTarget::UsbOtg(_) => self.usb_otg_hs.read32(off),
+            PeriphTarget::Eth => self.eth.read32(off),
+            PeriphTarget::Dcmi => self.dcmi.read32(off),
             PeriphTarget::Afio(idx) => self.afio_regs[idx],
             PeriphTarget::Exti => self.exti.read32(off),
         }
@@ -665,6 +767,7 @@ impl Stm32Peripherals {
             PeriphTarget::Fsmc => self.fsmc.write32(off, val),
             PeriphTarget::Crc => self.crc.write32(off, val),
             PeriphTarget::Rng => self.rng.write32(off, val, &mut self.nvic),
+            PeriphTarget::DbgMcu => self.dbgmcu.write32(off, val),
             PeriphTarget::Dma1 => self.dma1.write32(off, val),
             PeriphTarget::Dma1F4 => self.dma1_f4.write32(off, val),
             PeriphTarget::Dma2 => self.dma2.write32(off, val),
@@ -689,6 +792,18 @@ impl Stm32Peripherals {
             }
             PeriphTarget::Tim8 => {
                 self.tim8
+                    .write32(off, val, now, &mut self.nvic, events, cycle_offset)
+            }
+            PeriphTarget::Tim12 => {
+                self.tim12
+                    .write32(off, val, now, &mut self.nvic, events, cycle_offset)
+            }
+            PeriphTarget::Tim13 => {
+                self.tim13
+                    .write32(off, val, now, &mut self.nvic, events, cycle_offset)
+            }
+            PeriphTarget::Tim14 => {
+                self.tim14
                     .write32(off, val, now, &mut self.nvic, events, cycle_offset)
             }
             PeriphTarget::TimExt(i) => {
@@ -756,6 +871,13 @@ impl Stm32Peripherals {
                     }
                 }
             }
+            PeriphTarget::Sdio => self.sdio.write32(off, val, &mut self.nvic),
+            PeriphTarget::UsbFs => self.usb_fs.write32(off, val, &mut self.nvic),
+            PeriphTarget::UsbFsPma => self.usb_fs.write_pma32(off, val),
+            PeriphTarget::UsbOtg(0) => self.usb_otg_fs.write32(off, val, &mut self.nvic),
+            PeriphTarget::UsbOtg(_) => self.usb_otg_hs.write32(off, val, &mut self.nvic),
+            PeriphTarget::Eth => self.eth.write32(off, val, &mut self.nvic),
+            PeriphTarget::Dcmi => self.dcmi.write32(off, val, &mut self.nvic),
             PeriphTarget::Afio(idx) => self.afio_regs[idx] = val,
             PeriphTarget::Exti => self.exti.write32(off, val, &mut self.nvic),
         }

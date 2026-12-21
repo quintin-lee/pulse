@@ -677,4 +677,122 @@ export const STM32F4_GROUPS: readonly SvdPeripheralGroup[] = [
   STM32_SHARED_GROUPS[8], // CRC
   STM32_SHARED_GROUPS[9], // WWDG
   STM32_SHARED_GROUPS[10], // I2C2
+  {
+    id: "sdio_f4",
+    name: "SDIO",
+    baseAddr: 0x4001_2c00,
+    registers: [
+      {
+        name: "POWER",
+        addr: 0x4001_2c00,
+        desc: "电源控制寄存器",
+        fields: [{ name: "PWRCTRL", lsb: 0, width: 2, desc: "电源开关 (11=上电)" }],
+      },
+      {
+        name: "STA",
+        addr: 0x4001_2c34,
+        desc: "状态寄存器",
+        fields: [
+          { name: "CMDREND", lsb: 6, width: 1, desc: "命令响应收到" },
+          { name: "DATAEND", lsb: 8, width: 1, desc: "数据结束" },
+          { name: "RXDAVL", lsb: 21, width: 1, desc: "RX FIFO 有数据" },
+        ],
+      },
+    ],
+  },
+  {
+    id: "usb_otg_fs_f4",
+    name: "USB_OTG_FS",
+    baseAddr: 0x5000_0000,
+    registers: [
+      {
+        name: "GAHBCFG",
+        addr: 0x5000_0008,
+        desc: "AHB 配置寄存器",
+        fields: [{ name: "GINT", lsb: 0, width: 1, desc: "全局中断使能" }],
+      },
+      {
+        name: "GINTSTS",
+        addr: 0x5000_0014,
+        desc: "全局中断状态",
+        fields: [
+          { name: "RXFLVL", lsb: 4, width: 1, desc: "RX FIFO 非空" },
+          { name: "IEPINT", lsb: 18, width: 1, desc: "IN 端点中断" },
+          { name: "OEPINT", lsb: 19, width: 1, desc: "OUT 端点中断" },
+        ],
+      },
+      {
+        name: "CID",
+        addr: 0x5000_003c,
+        desc: "内核 ID 寄存器",
+        fields: [{ name: "PRODUCT_ID", lsb: 0, width: 32, desc: "OTG 内核版本 ID" }],
+      },
+    ],
+  },
+  {
+    id: "eth_f4",
+    name: "ETH",
+    baseAddr: 0x4002_8000,
+    registers: [
+      {
+        name: "MACCR",
+        addr: 0x4002_8000,
+        desc: "MAC 配置寄存器",
+        fields: [
+          { name: "RE", lsb: 2, width: 1, desc: "接收使能" },
+          { name: "TE", lsb: 3, width: 1, desc: "发送使能" },
+          { name: "LM", lsb: 12, width: 1, desc: "环回模式" },
+        ],
+      },
+      {
+        name: "DMASR",
+        addr: 0x4002_9014,
+        desc: "DMA 状态寄存器",
+        fields: [
+          { name: "TS", lsb: 0, width: 1, desc: "发送完成" },
+          { name: "RS", lsb: 6, width: 1, desc: "接收完成" },
+          { name: "NIS", lsb: 16, width: 1, desc: "正常中断汇总" },
+        ],
+      },
+    ],
+  },
+  {
+    id: "dcmi_f4",
+    name: "DCMI",
+    baseAddr: 0x5005_0000,
+    registers: [
+      {
+        name: "CR",
+        addr: 0x5005_0000,
+        desc: "控制寄存器",
+        fields: [
+          { name: "CAPTURE", lsb: 0, width: 1, desc: "捕获使能" },
+          { name: "CM", lsb: 1, width: 1, desc: "单帧快照模式" },
+          { name: "ENABLE", lsb: 14, width: 1, desc: "DCMI 使能" },
+        ],
+      },
+      {
+        name: "SR",
+        addr: 0x5005_0004,
+        desc: "状态寄存器",
+        fields: [{ name: "FNE", lsb: 2, width: 1, desc: "FIFO 非空" }],
+      },
+    ],
+  },
+  {
+    id: "dbgmcu_f4",
+    name: "DBGMCU",
+    baseAddr: 0xe004_2000,
+    registers: [
+      {
+        name: "IDCODE",
+        addr: 0xe004_2000,
+        desc: "MCU 器件标识码",
+        fields: [
+          { name: "DEV_ID", lsb: 0, width: 12, desc: "器件型号 ID" },
+          { name: "REV_ID", lsb: 16, width: 16, desc: "版本修订 ID" },
+        ],
+      },
+    ],
+  },
 ];

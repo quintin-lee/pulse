@@ -132,6 +132,12 @@ impl ArmCmMcu {
         if addr >= r_start && addr < r_end {
             return self.sram[(addr - r_start) as usize];
         }
+        if let Some(b) = crate::periph::read_sys_rom8(self.periph.variant, self.flash.len(), addr) {
+            return b;
+        }
+        if self.periph.variant == Stm32Variant::F4 && (0x6000_0000..=0x6BFF_FFFF).contains(&addr) {
+            return self.periph.fsmc.read_sram8(addr);
+        }
         if addr >= 0x4000_0000 {
             let word = self.periph.read32(addr & !3, self.total_cycles);
             return ((word >> ((addr & 3) * 8)) & 0xFF) as u8;
@@ -140,7 +146,7 @@ impl ArmCmMcu {
     }
 
     pub fn bus_read16(&mut self, addr: u32) -> u16 {
-        if addr >= 0x4000_0000 {
+        if addr >= 0x4000_0000 && !(0x6000_0000..=0x6BFF_FFFF).contains(&addr) {
             let aligned = addr & !1;
             let lo = self.bus_read8(aligned) as u16;
             let hi = self.bus_read8(aligned.wrapping_add(1)) as u16;
@@ -196,6 +202,26 @@ impl ArmCmMcu {
                 self.sram[i + 3],
             ]);
         }
+        if let Some(b0) = crate::periph::read_sys_rom8(self.periph.variant, self.flash.len(), addr)
+        {
+            let v = self.periph.variant;
+            let len = self.flash.len();
+            let b1 = crate::periph::read_sys_rom8(v, len, addr.wrapping_add(1)).unwrap_or(0);
+            let b2 = crate::periph::read_sys_rom8(v, len, addr.wrapping_add(2)).unwrap_or(0);
+            let b3 = crate::periph::read_sys_rom8(v, len, addr.wrapping_add(3)).unwrap_or(0);
+            return u32::from_le_bytes([b0, b1, b2, b3]);
+        }
+        if self.periph.variant == Stm32Variant::F4
+            && addr >= 0x6000_0000
+            && addr.saturating_add(3) <= 0x6BFF_FFFF
+        {
+            return u32::from_le_bytes([
+                self.periph.fsmc.read_sram8(addr),
+                self.periph.fsmc.read_sram8(addr.wrapping_add(1)),
+                self.periph.fsmc.read_sram8(addr.wrapping_add(2)),
+                self.periph.fsmc.read_sram8(addr.wrapping_add(3)),
+            ]);
+        }
         if addr >= 0x4000_0000 {
             return self.periph.read32(addr & !3, self.total_cycles);
         }
@@ -249,6 +275,12 @@ impl ArmCmMcu {
         if addr >= r_start && addr < r_end {
             return self.sram[(addr - r_start) as usize];
         }
+        if let Some(b) = crate::periph::read_sys_rom8(self.periph.variant, self.flash.len(), addr) {
+            return b;
+        }
+        if self.periph.variant == Stm32Variant::F4 && (0x6000_0000..=0x6BFF_FFFF).contains(&addr) {
+            return self.periph.fsmc.read_sram8(addr);
+        }
         if addr >= 0x4000_0000 {
             let word = self.periph.peek32(addr & !3);
             return ((word >> ((addr & 3) * 8)) & 0xFF) as u8;
@@ -282,6 +314,10 @@ impl ArmCmMcu {
             self.sram[(addr - r_start) as usize] = val;
             return;
         }
+        if self.periph.variant == Stm32Variant::F4 && (0x6000_0000..=0x6BFF_FFFF).contains(&addr) {
+            self.periph.fsmc.write_sram8(addr, val);
+            return;
+        }
         if addr >= 0x4000_0000 {
             let aligned = addr & !3;
             let shift = (addr & 3) * 8;
@@ -296,6 +332,15 @@ impl ArmCmMcu {
 
     pub fn bus_write16(&mut self, addr: u32, val: u16) {
         self.watchpoints.check(addr, 2, true);
+        if self.periph.variant == Stm32Variant::F4
+            && addr >= 0x6000_0000
+            && addr.saturating_add(1) <= 0x6BFF_FFFF
+        {
+            let b = val.to_le_bytes();
+            self.periph.fsmc.write_sram8(addr, b[0]);
+            self.periph.fsmc.write_sram8(addr.wrapping_add(1), b[1]);
+            return;
+        }
         if (0x6C00_0000..=0x6FFF_FFFF).contains(&addr)
             && self.periph.variant == crate::periph::Stm32Variant::F4
         {
@@ -351,6 +396,18 @@ impl ArmCmMcu {
             self.sram[i..i + 4].copy_from_slice(&val.to_le_bytes());
             return;
         }
+        if self.periph.variant == Stm32Variant::F4
+            && addr >= 0x6000_0000
+            && addr.saturating_add(3) <= 0x6BFF_FFFF
+        {
+            let b = val.to_le_bytes();
+            for (i, &byte) in b.iter().enumerate() {
+                self.periph
+                    .fsmc
+                    .write_sram8(addr.wrapping_add(i as u32), byte);
+            }
+            return;
+        }
         if addr >= 0x4000_0000 {
             let aligned = addr & !3;
             let off = self.cycle_offset();
@@ -379,7 +436,116 @@ impl ArmCmMcu {
         while let Some(st) = self.periph.dma2.take_pending_stream() {
             self.execute_dma_stream(st, false);
         }
+        if self.periph.eth.take_tx_poll_pending() {
+            self.process_eth_tx_ring();
+        }
+        if self.periph.eth.take_rx_poll_pending() {
+            self.process_eth_rx_ring();
+        }
         self.refresh_scheduler();
+    }
+
+    fn process_eth_tx_ring(&mut self) {
+        if (self.periph.eth.dmaomr & (1 << 13)) == 0 || (self.periph.eth.maccr & (1 << 3)) == 0 {
+            return;
+        }
+        let base = self.periph.eth.dmatdlar;
+        let mut cur = if self.periph.eth.dmachtdr != 0 {
+            self.periph.eth.dmachtdr
+        } else {
+            base
+        };
+        let mut sent_any = false;
+        for _ in 0..64 {
+            if cur == 0 {
+                break;
+            }
+            let tdes0 = self.bus_read32(cur);
+            if (tdes0 & (1 << 31)) == 0 {
+                break;
+            }
+            let tdes1 = self.bus_read32(cur.wrapping_add(4));
+            let tdes2 = self.bus_read32(cur.wrapping_add(8));
+            let tdes3 = self.bus_read32(cur.wrapping_add(12));
+            let len = (tdes1 & 0x1FFF).min(2048) as usize;
+            let mut frame = Vec::with_capacity(len);
+            for i in 0..len {
+                frame.push(self.bus_read8(tdes2.wrapping_add(i as u32)));
+            }
+            self.bus_write32(cur, tdes0 & !(1 << 31)); // clear OWN
+            self.periph.eth.dmachtbar = tdes2;
+            let loopback = (self.periph.eth.maccr & (1 << 12)) != 0;
+            if loopback {
+                self.periph.eth.rx_queue.push_back(frame.clone());
+                self.periph.eth.rx_poll_pending = true;
+            }
+            self.periph.eth.tx_frames.push_back(frame);
+            sent_any = true;
+            cur = if (tdes0 & (1 << 20)) != 0 {
+                tdes3 // TCH: chained descriptor
+            } else if (tdes0 & (1 << 21)) != 0 {
+                base // TER: end of ring
+            } else {
+                cur.wrapping_add(16)
+            };
+        }
+        self.periph.eth.dmachtdr = cur;
+        if sent_any {
+            self.periph.eth.dmasr |= (1 << 0) | (1 << 16); // TS | NIS
+            self.periph.eth.update_irq(&mut self.periph.nvic);
+        }
+    }
+
+    fn process_eth_rx_ring(&mut self) {
+        if (self.periph.eth.dmaomr & (1 << 1)) == 0 || (self.periph.eth.maccr & (1 << 2)) == 0 {
+            return;
+        }
+        let base = self.periph.eth.dmardlar;
+        let mut cur = if self.periph.eth.dmachrdr != 0 {
+            self.periph.eth.dmachrdr
+        } else {
+            base
+        };
+        let mut recv_any = false;
+        for _ in 0..64 {
+            let Some(frame) = self.periph.eth.rx_queue.pop_front() else {
+                break;
+            };
+            if cur == 0 {
+                self.periph.eth.rx_queue.push_front(frame);
+                break;
+            }
+            let rdes0 = self.bus_read32(cur);
+            if (rdes0 & (1 << 31)) == 0 {
+                self.periph.eth.rx_queue.push_front(frame);
+                break;
+            }
+            let rdes1 = self.bus_read32(cur.wrapping_add(4));
+            let rdes2 = self.bus_read32(cur.wrapping_add(8));
+            let rdes3 = self.bus_read32(cur.wrapping_add(12));
+            let cap = (rdes1 & 0x1FFF) as usize;
+            let copy_len = frame.len().min(cap);
+            for (i, &b) in frame[..copy_len].iter().enumerate() {
+                self.bus_write8(rdes2.wrapping_add(i as u32), b);
+            }
+            // Frame length [29:16], FS (9), LS (8), OWN cleared (31)
+            let new_rdes0 = ((copy_len as u32 & 0x3FFF) << 16) | (1 << 9) | (1 << 8);
+            self.bus_write32(cur, new_rdes0);
+            self.periph.eth.dmachrbar = rdes2;
+            recv_any = true;
+            cur = if (rdes1 & (1 << 14)) != 0 {
+                rdes3 // RCH: chained descriptor
+            } else if (rdes1 & (1 << 15)) != 0 {
+                base // RER: end of ring
+            } else {
+                cur.wrapping_add(16)
+            };
+        }
+        self.periph.eth.dmachrdr = cur;
+        if recv_any {
+            self.periph.eth.dmasr |= (1 << 6) | (1 << 16); // RS | NIS
+            self.periph.eth.update_irq(&mut self.periph.nvic);
+        }
     }
 
     fn execute_dma1_channel(&mut self, ch: usize) {
@@ -448,8 +614,10 @@ impl ArmCmMcu {
         let cr = stream.cr;
         let count = stream.ndtr.min(65535);
         let mut par = stream.par;
-        let mut m0ar = stream.m0ar;
-        let dir = (cr >> 6) & 0x03; // 00=P2M, 01=M2P, 10=M2M (par->m0ar)
+        let dbm = (cr & (1 << 18)) != 0;
+        let ct = (cr & (1 << 19)) != 0;
+        let mut mar = if dbm && ct { stream.m1ar } else { stream.m0ar };
+        let dir = (cr >> 6) & 0x03; // 00=P2M, 01=M2P, 10=M2M (par->mar)
         let pinc = (cr & (1 << 9)) != 0;
         let minc = (cr & (1 << 10)) != 0;
         let psize = match (cr >> 11) & 3 {
@@ -464,11 +632,11 @@ impl ArmCmMcu {
         };
         for _ in 0..count {
             if dir == 1 {
-                // Mem (m0ar) -> Periph (par)
+                // Mem (mar) -> Periph (par)
                 let v = match msize {
-                    4 => self.bus_read32(m0ar),
-                    2 => self.bus_read16(m0ar) as u32,
-                    _ => self.bus_read8(m0ar) as u32,
+                    4 => self.bus_read32(mar),
+                    2 => self.bus_read16(mar) as u32,
+                    _ => self.bus_read8(mar) as u32,
                 };
                 match psize {
                     4 => self.bus_write32(par, v),
@@ -476,23 +644,23 @@ impl ArmCmMcu {
                     _ => self.bus_write8(par, v as u8),
                 }
             } else {
-                // P2M (00) or M2M (10): par -> m0ar
+                // P2M (00) or M2M (10): par -> mar
                 let v = match psize {
                     4 => self.bus_read32(par),
                     2 => self.bus_read16(par) as u32,
                     _ => self.bus_read8(par) as u32,
                 };
                 match msize {
-                    4 => self.bus_write32(m0ar, v),
-                    2 => self.bus_write16(m0ar, v as u16),
-                    _ => self.bus_write8(m0ar, v as u8),
+                    4 => self.bus_write32(mar, v),
+                    2 => self.bus_write16(mar, v as u16),
+                    _ => self.bus_write8(mar, v as u8),
                 }
             }
             if pinc {
                 par = par.wrapping_add(psize);
             }
             if minc {
-                m0ar = m0ar.wrapping_add(msize);
+                mar = mar.wrapping_add(msize);
             }
         }
         let dma = if is_dma1 {
@@ -500,7 +668,7 @@ impl ArmCmMcu {
         } else {
             &mut self.periph.dma2
         };
-        if (cr & (1 << 8)) == 0 {
+        if (cr & (1 << 8)) == 0 && !dbm {
             dma.streams[st].ndtr = 0;
         }
         dma.complete_stream(st, &mut self.periph.nvic);

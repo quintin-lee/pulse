@@ -317,3 +317,329 @@ fn expanded_timers_comm_and_rtc_irqs() {
         assert_eq!(f0.bus_read32(base + 0x2C), 1234);
     }
 }
+
+#[test]
+fn dbgmcu_and_factory_sys_rom_across_families() {
+    // F0 DBGMCU @ 0x4001_5800 + UID @ 0x1FFF_F7AC + Flash KB @ 0x1FFF_F7CC
+    let mut f0 = stm32f0();
+    assert_eq!(f0.bus_read32(0x4001_5800), 0x1000_0440);
+    f0.bus_write32(0x4001_5804, 0x0000_0007);
+    assert_eq!(f0.bus_read32(0x4001_5804), 0x0000_0007);
+    assert_eq!(f0.bus_read32(0x1FFF_F7AC), 0x5055_4C53);
+    assert_eq!(f0.bus_read32(0x1FFF_F7B4), 0x0000_00F0);
+    assert_eq!(f0.bus_read16(0x1FFF_F7CC), 64);
+
+    // F1 DBGMCU @ 0xE004_2000 + Flash KB @ 0x1FFF_F7E0 + UID @ 0x1FFF_F7E8
+    let mut f1 = stm32f1();
+    assert_eq!(f1.bus_read32(0xE004_2000), 0x1003_6410);
+    f1.bus_write32(0xE004_2004, 0x0000_0100);
+    assert_eq!(f1.bus_read32(0xE004_2004), 0x0000_0100);
+    assert_eq!(f1.bus_read16(0x1FFF_F7E0), 64);
+    assert_eq!(f1.bus_read32(0x1FFF_F7E8), 0x5055_4C53);
+    assert_eq!(f1.bus_read32(0x1FFF_F7F0), 0x0000_00F1);
+
+    // F4 DBGMCU @ 0xE004_2000 + UID @ 0x1FFF_7A10 + Flash KB @ 0x1FFF_7A22 + cal values
+    let mut f4 = stm32f4();
+    assert_eq!(f4.bus_read32(0xE004_2000), 0x1007_6413);
+    f4.bus_write32(0xE004_2008, 0x0000_1800);
+    assert_eq!(f4.bus_read32(0xE004_2008), 0x0000_1800);
+    assert_eq!(f4.bus_read32(0x1FFF_7A10), 0x5055_4C53);
+    assert_eq!(f4.bus_read32(0x1FFF_7A18), 0x0000_00F4);
+    assert_eq!(f4.bus_read16(0x1FFF_7A22), 512);
+    assert_eq!(f4.bus_read16(0x1FFF_7A2A), 1500);
+    assert_eq!(f4.bus_read16(0x1FFF_7A2C), 943);
+    assert_eq!(f4.bus_read16(0x1FFF_7A2E), 1220);
+    assert_eq!(f4.peek8(0x1FFF_7A10), 0x53);
+}
+
+#[test]
+fn f4_tim12_13_14_and_timer_capture_and_encoder() {
+    let mut f4 = stm32f4();
+    // F4 TIM12/13/14 @ 0x4000_1800 / 1C00 / 2000 with IRQs 43/44/45
+    for (base, irq) in [(0x4000_1800u32, 43u8), (0x4000_1C00, 44), (0x4000_2000, 45)] {
+        f4.bus_write32(base + 0x2C, 5); // ARR = 5
+        f4.bus_write32(base + 0x0C, 1); // UIE
+        f4.bus_write32(base, 1); // CEN
+        f4.total_cycles += 10;
+        f4.periph.sync_all(f4.total_cycles);
+        assert_ne!(f4.bus_read32(base + 0x10) & 1, 0);
+        assert!(f4.periph.nvic.is_pending(irq));
+    }
+
+    // Input capture on TIM3 (0x4000_0400, IRQ 29)
+    let tim3 = 0x4000_0400u32;
+    f4.bus_write32(tim3 + 0x2C, 1000); // ARR
+    f4.bus_write32(tim3 + 0x18, 0x0001); // CCMR1 CC1S = TI1 (input)
+    f4.bus_write32(tim3 + 0x20, 0x0001); // CCER CC1E = 1
+    f4.bus_write32(tim3 + 0x0C, 1 << 1); // DIER CC1IE = 1
+    f4.bus_write32(tim3 + 0x24, 321); // CNT = 321
+    f4.periph.tim[1].trigger_capture(0, f4.total_cycles, &mut f4.periph.nvic);
+    assert_eq!(f4.bus_read32(tim3 + 0x34), 321);
+    assert_ne!(f4.bus_read32(tim3 + 0x10) & (1 << 1), 0); // CC1IF
+    assert!(f4.periph.nvic.is_pending(29));
+    // Overcapture sets CC1OF (bit 9)
+    f4.bus_write32(tim3 + 0x24, 456);
+    f4.periph.tim[1].trigger_capture(0, f4.total_cycles, &mut f4.periph.nvic);
+    assert_eq!(f4.bus_read32(tim3 + 0x34), 456);
+    assert_ne!(f4.bus_read32(tim3 + 0x10) & (1 << 9), 0); // CC1OF
+                                                          // EGR.CC1G software capture latches current CNT
+    f4.bus_write32(tim3 + 0x24, 789);
+    f4.bus_write32(tim3 + 0x14, 1 << 1);
+    assert_eq!(f4.bus_read32(tim3 + 0x34), 789);
+
+    // Quadrature encoder mode on TIM4 (0x4000_0800, IRQ 30)
+    let tim4 = 0x4000_0800u32;
+    f4.bus_write32(tim4 + 0x2C, 99); // ARR = 99 (period 100)
+    f4.bus_write32(tim4 + 0x08, 3); // SMCR SMS = 3 (encoder mode 3)
+    f4.bus_write32(tim4 + 0x0C, 1); // UIE
+    f4.bus_write32(tim4, 1); // CEN
+                             // Internal clock must NOT advance CNT in encoder mode
+    f4.total_cycles += 500;
+    f4.periph.sync_all(f4.total_cycles);
+    assert_eq!(f4.bus_read32(tim4 + 0x24), 0);
+    // Forward +5
+    f4.periph.tim[2].encoder_step(5, &mut f4.periph.nvic);
+    assert_eq!(f4.bus_read32(tim4 + 0x24), 5);
+    assert_eq!(f4.bus_read32(tim4) & (1 << 4), 0); // DIR = up
+                                                   // Backward -10 wraps to 95, sets DIR=down and UIF + IRQ 30
+    f4.periph.tim[2].encoder_step(-10, &mut f4.periph.nvic);
+    assert_eq!(f4.bus_read32(tim4 + 0x24), 95);
+    assert_ne!(f4.bus_read32(tim4) & (1 << 4), 0);
+    assert_ne!(f4.bus_read32(tim4 + 0x10) & 1, 0);
+    assert!(f4.periph.nvic.is_pending(30));
+}
+
+#[test]
+fn sdio_virtual_sdhc_init_write_read_and_irq() {
+    let run_sdio_flow = |mcu: &mut ArmCmMcu, base: u32| {
+        let send_cmd = |m: &mut ArmCmMcu, idx: u32, arg: u32, wait: u32| {
+            m.bus_write32(base + 0x38, 0xFFFF_FFFF); // ICR clear
+            m.bus_write32(base + 0x08, arg);
+            m.bus_write32(base + 0x0C, (idx & 0x3F) | (wait << 6) | (1 << 10));
+        };
+        mcu.bus_write32(base, 0x03); // Power ON
+        mcu.bus_write32(base + 0x3C, 1 << 8); // MASK DATAENDIE
+
+        // SD v2.0 SDHC initialization sequence
+        send_cmd(mcu, 0, 0, 0);
+        assert_ne!(mcu.bus_read32(base + 0x34) & (1 << 7), 0); // CMDSENT
+        send_cmd(mcu, 8, 0x1AA, 1);
+        assert_eq!(mcu.bus_read32(base + 0x14), 0x1AA);
+        send_cmd(mcu, 55, 0, 1);
+        send_cmd(mcu, 41, 0x40FF_8000, 1);
+        assert_eq!(mcu.bus_read32(base + 0x14), 0xC0FF_8000);
+        send_cmd(mcu, 2, 0, 3);
+        assert_eq!(mcu.bus_read32(base + 0x14), 0x0050_4C55);
+        send_cmd(mcu, 3, 0, 1);
+        assert_eq!(mcu.bus_read32(base + 0x14), 0x0001_0000);
+        send_cmd(mcu, 9, 0x0001_0000, 3);
+        assert_eq!(mcu.bus_read32(base + 0x14), 0x400E_0032);
+        send_cmd(mcu, 7, 0x0001_0000, 1);
+        send_cmd(mcu, 13, 0x0001_0000, 1);
+        assert_eq!(mcu.bus_read32(base + 0x14), 0x0000_0900);
+
+        // Write 512 bytes to sector 2 (CMD24)
+        mcu.bus_write32(base + 0x28, 512);
+        mcu.bus_write32(base + 0x2C, (9 << 4) | 1); // DTEN, write
+        send_cmd(mcu, 24, 2, 1);
+        for i in 0..128u32 {
+            mcu.bus_write32(base + 0x80, 0xA500_0000 | i);
+        }
+        assert_ne!(mcu.bus_read32(base + 0x34) & (1 << 8), 0); // DATAEND
+        assert!(mcu.periph.nvic.is_pending(49));
+
+        // Read back 512 bytes from sector 2 (CMD17)
+        mcu.bus_write32(base + 0x38, 0xFFFF_FFFF);
+        mcu.bus_write32(base + 0x28, 512);
+        send_cmd(mcu, 17, 2, 1);
+        mcu.bus_write32(base + 0x2C, (9 << 4) | (1 << 1) | 1); // DTEN, read
+        for i in 0..128u32 {
+            assert_eq!(mcu.bus_read32(base + 0x80), 0xA500_0000 | i);
+        }
+        assert_ne!(mcu.bus_read32(base + 0x34) & (1 << 8), 0);
+    };
+
+    let mut f4 = stm32f4();
+    run_sdio_flow(&mut f4, 0x4001_2C00);
+    let mut f1 = stm32f1();
+    run_sdio_flow(&mut f1, 0x4001_8000);
+}
+
+#[test]
+fn usb_f1_fs_dev_and_f4_otg_fs_hs_transfers() {
+    // F1 USB FS @ 0x4000_5C00 + PMA @ 0x4000_6000
+    let mut f1 = stm32f1();
+    let usb = 0x4000_5C00u32;
+    let pma = 0x4000_6000u32;
+    // Enable CTRM (15) | RESETM (10) while clearing FRES (0)
+    f1.bus_write32(usb + 0x40, (1 << 15) | (1 << 10));
+    assert_ne!(f1.bus_read32(usb + 0x44) & (1 << 10), 0); // ISTR.RESET
+    assert!(f1.periph.nvic.is_pending(20));
+    f1.bus_write32(usb + 0x44, !(1 << 10)); // rc_w0 clear RESET
+
+    // Setup EP0 buffer descriptor table at PMA offset 0: ADDR_TX=0x40, COUNT_TX=4, ADDR_RX=0x80
+    f1.bus_write32(pma, 0x0040);
+    f1.bus_write32(pma + 4, 4);
+    f1.bus_write32(pma + 8, 0x0080);
+    f1.bus_write32(pma + 12, 0x8400);
+    // Write 4 bytes "Hi!!" into PMA @ 0x40 (APB offset 0x80)
+    f1.bus_write32(pma + 0x80, u16::from_le_bytes(*b"Hi") as u32);
+    f1.bus_write32(pma + 0x84, u16::from_le_bytes(*b"!!") as u32);
+    // Toggle STAT_TX from 00 to 11 (VALID) and keep CTR bits high (1)
+    f1.bus_write32(usb, 0x80B0);
+    let (ep, pkt) = f1
+        .periph
+        .usb_fs
+        .tx_packets
+        .pop_front()
+        .expect("F1 USB TX packet");
+    assert_eq!(ep, 0);
+    assert_eq!(pkt, b"Hi!!");
+    assert_ne!(f1.bus_read32(usb) & (1 << 7), 0); // CTR_TX
+
+    // Host injects SETUP packet on EP0
+    let setup = [0x80, 0x06, 0x00, 0x01, 0x00, 0x00, 0x12, 0x00];
+    f1.periph
+        .usb_fs
+        .inject_rx(0, true, &setup, &mut f1.periph.nvic);
+    assert_ne!(f1.bus_read32(usb) & (1 << 15), 0); // CTR_RX
+    assert_ne!(f1.bus_read32(usb) & (1 << 11), 0); // SETUP
+    assert_eq!(f1.bus_read32(pma + 12) & 0x3FF, 8);
+
+    // F4 USB OTG FS @ 0x5000_0000 (IRQ 67) & HS @ 0x4004_0000 (IRQ 77)
+    let mut f4 = stm32f4();
+    let otg_fs = 0x5000_0000u32;
+    let otg_hs = 0x4004_0000u32;
+    assert_eq!(f4.bus_read32(otg_hs + 0x03C), 0x0000_1200); // CID
+    f4.bus_write32(otg_fs + 0x010, 1); // CSRST
+    assert_eq!(f4.bus_read32(otg_fs + 0x010) & 1, 0); // auto-cleared
+    assert_ne!(f4.bus_read32(otg_fs + 0x010) & (1 << 31), 0); // AHBIDL
+    f4.bus_write32(otg_fs + 0x008, 1); // GAHBCFG.GINT
+    f4.bus_write32(otg_fs + 0x018, (1 << 18) | (1 << 19) | (1 << 4)); // IEPINT|OEPINT|RXFLVL
+
+    // IN EP1 TX 4 bytes via FIFO
+    f4.bus_write32(otg_fs + 0x920 + 0x10, 4); // DIEPTSIZ1 = 4 bytes
+    f4.bus_write32(otg_fs + 0x920, 1 << 31); // DIEPCTL1.EPENA
+    f4.bus_write32(otg_fs + 0x2000, u32::from_le_bytes(*b"PING"));
+    let (ep_fs, pkt_fs) = f4
+        .periph
+        .usb_otg_fs
+        .tx_packets
+        .pop_front()
+        .expect("OTG FS TX packet");
+    assert_eq!(ep_fs, 1);
+    assert_eq!(pkt_fs, b"PING");
+    assert_ne!(f4.bus_read32(otg_fs + 0x928) & 1, 0); // XFRC
+    assert_ne!(f4.bus_read32(otg_fs + 0x014) & (1 << 18), 0); // IEPINT
+    assert!(f4.periph.nvic.is_pending(67));
+
+    // Host injects OUT packet on EP1
+    f4.periph
+        .usb_otg_fs
+        .inject_rx_packet(1, 2, b"PONG", &mut f4.periph.nvic);
+    let grxsts = f4.bus_read32(otg_fs + 0x020); // GRXSTSP pop
+    assert_eq!(grxsts & 0x0F, 1);
+    assert_eq!((grxsts >> 4) & 0x7FF, 4);
+    assert_eq!(f4.bus_read32(otg_fs + 0x1000), u32::from_le_bytes(*b"PONG"));
+}
+
+#[test]
+fn f4_eth_mdio_phy_and_dma_loopback_and_dcmi() {
+    let mut f4 = stm32f4();
+    let eth = 0x4002_8000u32;
+
+    // MDIO read of virtual PHY BMSR (reg 1)
+    f4.bus_write32(eth + 0x0010, (1 << 6) | 1); // reg=1, read, MB=1
+    assert_eq!(f4.bus_read32(eth + 0x0010) & 1, 0); // MB auto-cleared
+    assert_eq!(f4.bus_read32(eth + 0x0014), 0x782D); // Link up
+
+    // Prepare TX & RX descriptors and buffers in SRAM
+    let tx_desc = 0x2000_0100u32;
+    let rx_desc = 0x2000_0200u32;
+    let tx_buf = 0x2000_0300u32;
+    let rx_buf = 0x2000_0400u32;
+    let frame = b"\xFF\xFF\xFF\xFF\xFF\xFF\x00\x11\x22\x33\x44\x55\x08\x00HELLO";
+    for (i, &b) in frame.iter().enumerate() {
+        f4.bus_write8(tx_buf + i as u32, b);
+    }
+    // TDES0: OWN (31) | TER (21)
+    f4.bus_write32(tx_desc, (1 << 31) | (1 << 21));
+    f4.bus_write32(tx_desc + 4, frame.len() as u32);
+    f4.bus_write32(tx_desc + 8, tx_buf);
+    f4.bus_write32(tx_desc + 12, 0);
+    // RDES0: OWN (31), RDES1: RER (15) | cap=1500
+    f4.bus_write32(rx_desc, 1 << 31);
+    f4.bus_write32(rx_desc + 4, (1 << 15) | 1500);
+    f4.bus_write32(rx_desc + 8, rx_buf);
+    f4.bus_write32(rx_desc + 12, 0);
+
+    f4.bus_write32(eth + 0x1010, tx_desc); // DMATDLAR
+    f4.bus_write32(eth + 0x100C, rx_desc); // DMARDLAR
+    f4.bus_write32(eth + 0x101C, (1 << 16) | (1 << 6) | 1); // NISE | RIE | TIE
+    f4.bus_write32(eth, (1 << 12) | (1 << 3) | (1 << 2)); // LM | TE | RE
+    f4.bus_write32(eth + 0x1018, (1 << 13) | (1 << 1)); // ST | SR
+    f4.bus_write32(eth + 0x1004, 1); // DMATPDR -> triggers TX + loopback RX
+
+    assert_eq!(f4.bus_read32(tx_desc) & (1 << 31), 0); // TX OWN cleared
+    let rdes0 = f4.bus_read32(rx_desc);
+    assert_eq!(rdes0 & (1 << 31), 0); // RX OWN cleared
+    assert_eq!((rdes0 >> 16) & 0x3FFF, frame.len() as u32);
+    for (i, &b) in frame.iter().enumerate() {
+        assert_eq!(f4.bus_read8(rx_buf + i as u32), b);
+    }
+    assert!(f4.periph.nvic.is_pending(61));
+
+    // DCMI @ 0x5005_0000 (IRQ 78)
+    let dcmi = 0x5005_0000u32;
+    f4.bus_write32(dcmi + 0x0C, 1); // IER.FRAME_IE
+    f4.bus_write32(dcmi, (1 << 14) | (1 << 1) | 1); // ENABLE | CM (snapshot) | CAPTURE
+    assert_eq!(f4.bus_read32(dcmi) & 1, 0); // CAPTURE auto-cleared in snapshot mode
+    assert_ne!(f4.bus_read32(dcmi + 0x04) & (1 << 2), 0); // SR.FNE
+    assert_eq!(f4.bus_read32(dcmi + 0x28), 0x55AA_0001);
+    assert_ne!(f4.bus_read32(dcmi + 0x08) & 1, 0); // RIS.FRAME_RIS
+    assert!(f4.periph.nvic.is_pending(78));
+    // Custom frame injection
+    f4.periph
+        .dcmi
+        .inject_frame(&[0xDEAD_BEEF], &mut f4.periph.nvic);
+    assert_eq!(f4.bus_read32(dcmi + 0x28), 0x55AA_0002);
+}
+
+#[test]
+fn f4_fsmc_external_sram_and_dma2_double_buffer() {
+    let mut f4 = stm32f4();
+    let ext = 0x6800_0000u32; // FSMC Bank1 NE3 external SRAM
+    f4.bus_write32(ext, 0x1234_5678);
+    f4.bus_write16(ext + 4, 0xABCD);
+    f4.bus_write8(ext + 6, 0xEF);
+    assert_eq!(f4.bus_read32(ext), 0x1234_5678);
+    assert_eq!(f4.bus_read16(ext + 4), 0xABCD);
+    assert_eq!(f4.bus_read8(ext + 6), 0xEF);
+    assert_eq!(f4.peek8(ext), 0x78);
+    f4.reset();
+    assert_eq!(f4.bus_read32(ext), 0);
+
+    // DMA2 Stream 0 double-buffer mode (DBM = bit 18)
+    let src = 0x2000_0100u32;
+    let dst0 = 0x2000_0200u32;
+    let dst1 = 0x2000_0300u32;
+    f4.bus_write32(src, 0x1122_3344);
+    let st0 = 0x4002_6410u32;
+    f4.bus_write32(st0 + 0x04, 1); // NDTR = 1
+    f4.bus_write32(st0 + 0x08, src); // PAR
+    f4.bus_write32(st0 + 0x0C, dst0); // M0AR
+    f4.bus_write32(st0 + 0x10, dst1); // M1AR
+                                      // M2M (10<<6) | PSIZE=32 (2<<11) | MSIZE=32 (2<<13) | DBM (1<<18) | EN (1)
+    let cr_base = (2 << 6) | (2 << 11) | (2 << 13) | (1 << 18);
+    f4.bus_write32(st0, cr_base | 1);
+    assert_eq!(f4.bus_read32(dst0), 0x1122_3344);
+    assert_eq!(f4.bus_read32(st0 + 0x04), 1); // NDTR preserved in DBM
+    assert_ne!(f4.bus_read32(st0) & (1 << 19), 0); // CT flipped 0 -> 1
+
+    // Trigger second transfer targeting M1AR (CT=1)
+    f4.bus_write32(src, 0x5566_7788);
+    f4.bus_write32(st0, cr_base | (1 << 19)); // drop EN while keeping CT=1
+    f4.bus_write32(st0, cr_base | (1 << 19) | 1); // re-enable
+    assert_eq!(f4.bus_read32(dst1), 0x5566_7788);
+    assert_eq!(f4.bus_read32(st0) & (1 << 19), 0); // CT flipped 1 -> 0
+}

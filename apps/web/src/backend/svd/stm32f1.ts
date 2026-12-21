@@ -347,4 +347,71 @@ export const STM32F1_GROUPS: readonly SvdPeripheralGroup[] = [
   STM32_SHARED_GROUPS[8], // CRC
   STM32_SHARED_GROUPS[9], // WWDG
   STM32_SHARED_GROUPS[10], // I2C2
+  {
+    id: "usb_f1",
+    name: "USB",
+    baseAddr: 0x4000_5c00,
+    registers: [
+      {
+        name: "CNTR",
+        addr: 0x4000_5c40,
+        desc: "USB 控制寄存器",
+        fields: [
+          { name: "FRES", lsb: 0, width: 1, desc: "强制 USB 复位" },
+          { name: "PDWN", lsb: 1, width: 1, desc: "掉电模式" },
+          { name: "RESETM", lsb: 10, width: 1, desc: "复位中断屏蔽" },
+          { name: "CTRM", lsb: 15, width: 1, desc: "传输完成中断屏蔽" },
+        ],
+      },
+      {
+        name: "ISTR",
+        addr: 0x4000_5c44,
+        desc: "USB 中断状态寄存器",
+        fields: [
+          { name: "EP_ID", lsb: 0, width: 4, desc: "端点编号" },
+          { name: "DIR", lsb: 4, width: 1, desc: "传输方向" },
+          { name: "RESET", lsb: 10, width: 1, desc: "USB 复位请求" },
+          { name: "CTR", lsb: 15, width: 1, desc: "正确传输标志" },
+        ],
+      },
+    ],
+  },
+  {
+    id: "sdio_f1",
+    name: "SDIO",
+    baseAddr: 0x4001_8000,
+    registers: [
+      {
+        name: "POWER",
+        addr: 0x4001_8000,
+        desc: "电源控制寄存器",
+        fields: [{ name: "PWRCTRL", lsb: 0, width: 2, desc: "电源开关 (11=上电)" }],
+      },
+      {
+        name: "STA",
+        addr: 0x4001_8034,
+        desc: "状态寄存器",
+        fields: [
+          { name: "CMDREND", lsb: 6, width: 1, desc: "命令响应收到" },
+          { name: "DATAEND", lsb: 8, width: 1, desc: "数据结束" },
+        ],
+      },
+    ],
+  },
+  {
+    id: "dbgmcu_f1",
+    name: "DBGMCU",
+    baseAddr: 0xe004_2000,
+    registers: [
+      {
+        name: "IDCODE",
+        addr: 0xe004_2000,
+        desc: "MCU 器件标识码",
+        fields: [
+          { name: "DEV_ID", lsb: 0, width: 12, desc: "器件型号 ID" },
+          { name: "REV_ID", lsb: 16, width: 16, desc: "版本修订 ID" },
+        ],
+      },
+    ],
+  },
 ];

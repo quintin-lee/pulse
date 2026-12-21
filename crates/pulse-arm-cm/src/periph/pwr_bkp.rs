@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use super::Stm32Variant;
 
 /// PWR 电源控制外设 (0x4000_7000..=0x4000_70FF，F0/F1/F4)
@@ -314,12 +316,16 @@ impl FlashCtrl {
     }
 }
 
-/// STM32F4 FSMC Bank1 控制寄存器 (0xA000_0000..=0xA000_01FF)
+/// STM32F4 FSMC Bank1 控制寄存器 (0xA000_0000..=0xA000_01FF) + 按需分页外扩 SRAM (0x6000_0000..=0x6BFF_FFFF)
+const FSMC_PAGE_SIZE: usize = 4096;
+const FSMC_MAX_PAGES: usize = 4096; // 16MB cap
+
 #[derive(Debug, Clone)]
 pub struct FsmcCtrl {
     pub bcr: [u32; 4],
     pub btr: [u32; 4],
     pub bwtr: [u32; 4],
+    sram_pages: BTreeMap<u32, Box<[u8; FSMC_PAGE_SIZE]>>,
 }
 
 impl Default for FsmcCtrl {
@@ -334,11 +340,33 @@ impl FsmcCtrl {
             bcr: [0x0000_30DB, 0x0000_30D2, 0x0000_30D2, 0x0000_30D2],
             btr: [0x0FFF_FFFF; 4],
             bwtr: [0x0FFF_FFFF; 4],
+            sram_pages: BTreeMap::new(),
         }
     }
 
     pub fn reset(&mut self) {
         *self = Self::new();
+    }
+
+    pub fn read_sram8(&self, addr: u32) -> u8 {
+        let page = addr / FSMC_PAGE_SIZE as u32;
+        let off = (addr % FSMC_PAGE_SIZE as u32) as usize;
+        self.sram_pages.get(&page).map(|p| p[off]).unwrap_or(0)
+    }
+
+    pub fn write_sram8(&mut self, addr: u32, val: u8) {
+        let page = addr / FSMC_PAGE_SIZE as u32;
+        let off = (addr % FSMC_PAGE_SIZE as u32) as usize;
+        if let Some(p) = self.sram_pages.get_mut(&page) {
+            p[off] = val;
+            return;
+        }
+        if val == 0 || self.sram_pages.len() >= FSMC_MAX_PAGES {
+            return;
+        }
+        let mut buf = Box::new([0u8; FSMC_PAGE_SIZE]);
+        buf[off] = val;
+        self.sram_pages.insert(page, buf);
     }
 
     pub fn peek32(&self, off: u32) -> u32 {

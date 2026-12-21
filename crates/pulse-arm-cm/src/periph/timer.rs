@@ -121,10 +121,69 @@ impl BasicTimer {
         }
     }
 
+    #[inline(always)]
+    fn is_encoder_mode(&self) -> bool {
+        matches!(self.smcr & 0x07, 1..=3)
+    }
+
+    #[inline(always)]
+    fn cc_input_mode(&self, ch: usize) -> bool {
+        let sel = match ch {
+            0 => self.ccmr1 & 0x03,
+            1 => (self.ccmr1 >> 8) & 0x03,
+            2 => self.ccmr2 & 0x03,
+            3 => (self.ccmr2 >> 8) & 0x03,
+            _ => 0,
+        };
+        sel != 0
+    }
+
+    /// 触发指定通道的输入捕获（将当前 CNT 锁存到 CCRx，必要时置位 CCxOF 过捕获与中断）
+    pub fn trigger_capture(&mut self, ch: usize, now: u64, nvic: &mut Nvic) {
+        self.sync(now, nvic);
+        if ch >= 4 || (self.ccer & (1 << (ch * 4))) == 0 || !self.cc_input_mode(ch) {
+            return;
+        }
+        self.ccr[ch] = self.mask_val(self.cnt);
+        let if_bit = 1u32 << (ch + 1);
+        if (self.sr & if_bit) != 0 {
+            self.sr |= 1u32 << (ch + 9); // CCxOF
+        }
+        self.sr |= if_bit;
+        if (self.dier & if_bit) != 0 {
+            nvic.pend(self.irq_num);
+        }
+    }
+
+    /// 正交编码器模式步进（仅在 CR1.CEN=1 且 SMCR.SMS ∈ 1..=3 时生效）
+    pub fn encoder_step(&mut self, delta: i32, nvic: &mut Nvic) {
+        if (self.cr1 & 0x01) == 0 || !self.is_encoder_mode() || delta == 0 {
+            return;
+        }
+        let period = (self.mask_val(self.arr) as i128) + 1;
+        let cur = self.mask_val(self.cnt) as i128;
+        let d = delta as i128;
+        if delta < 0 {
+            self.cr1 |= 1 << 4; // DIR = down
+        } else {
+            self.cr1 &= !(1 << 4); // DIR = up
+        }
+        let raw = cur + d;
+        let wrapped = raw < 0 || raw >= period;
+        let next = raw.rem_euclid(period) as u32;
+        self.cnt = next;
+        if wrapped {
+            self.sr |= 0x01;
+            if (self.dier & 0x01) != 0 {
+                nvic.pend(self.irq_num);
+            }
+        }
+    }
+
     pub fn sync(&mut self, now: u64, nvic: &mut Nvic) {
         let elapsed = now.saturating_sub(self.last_sync);
         self.last_sync = now;
-        if (self.cr1 & 0x01) == 0 {
+        if (self.cr1 & 0x01) == 0 || self.is_encoder_mode() {
             return;
         }
         let div = (self.psc as u64) + 1;
@@ -174,7 +233,7 @@ impl BasicTimer {
     }
 
     pub fn next_deadline(&self, now: u64) -> u64 {
-        if (self.cr1 & 0x01) == 0 {
+        if (self.cr1 & 0x01) == 0 || self.is_encoder_mode() {
             return u64::MAX;
         }
         let period = (self.mask_val(self.arr) as u64) + 1;
@@ -288,6 +347,18 @@ impl BasicTimer {
                     self.sr |= 0x01;
                     if (self.dier & 0x01) != 0 {
                         nvic.pend(self.irq_num);
+                    }
+                }
+                for ch in 0..4usize {
+                    let bit = 1u32 << (ch + 1);
+                    if (val & bit) != 0 {
+                        if self.cc_input_mode(ch) {
+                            self.ccr[ch] = self.mask_val(self.cnt);
+                        }
+                        self.sr |= bit;
+                        if (self.dier & bit) != 0 {
+                            nvic.pend(self.irq_num);
+                        }
                     }
                 }
             }

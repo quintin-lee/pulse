@@ -83,6 +83,11 @@ describe("svdCatalog", () => {
         expect(groups.some((g) => g.id === "rng_f4" && g.baseAddr === 0x5006_0800)).toBe(true);
         expect(groups.some((g) => g.id === "can1_f4" && g.baseAddr === 0x4000_6400)).toBe(true);
         expect(groups.some((g) => g.id === "fsmc_f4" && g.baseAddr === 0xa000_0000)).toBe(true);
+        expect(groups.some((g) => g.id === "sdio_f4" && g.baseAddr === 0x4001_2c00)).toBe(true);
+        expect(groups.some((g) => g.id === "usb_otg_fs_f4" && g.baseAddr === 0x5000_0000)).toBe(true);
+        expect(groups.some((g) => g.id === "eth_f4" && g.baseAddr === 0x4002_8000)).toBe(true);
+        expect(groups.some((g) => g.id === "dcmi_f4" && g.baseAddr === 0x5005_0000)).toBe(true);
+        expect(groups.some((g) => g.id === "dbgmcu_f4" && g.baseAddr === 0xe004_2000)).toBe(true);
         expect(groups.some((g) => g.id === "pwr")).toBe(true);
         expect(groups.some((g) => g.id === "crc")).toBe(true);
         expect(groups.some((g) => g.id === "wwdg")).toBe(true);
@@ -91,6 +96,7 @@ describe("svdCatalog", () => {
         expect(groups.some((g) => g.id === "rcc_f0" && g.registers.some((r) => r.addr === 0x4002_1014))).toBe(true);
         expect(groups.some((g) => g.id === "i2c1_f0" && g.baseAddr === 0x4000_5400)).toBe(true);
         expect(groups.some((g) => g.id === "tim1_f0" && g.baseAddr === 0x4001_2c00)).toBe(true);
+        expect(groups.some((g) => g.id === "dbgmcu_f0" && g.baseAddr === 0x4001_5800)).toBe(true);
         expect(groups.some((g) => g.id === "pwr")).toBe(true);
         expect(groups.some((g) => g.id === "crc")).toBe(true);
         expect(groups.some((g) => g.id === "wwdg")).toBe(true);
@@ -100,6 +106,9 @@ describe("svdCatalog", () => {
         expect(groups.some((g) => g.id === "tim1_f1" && g.baseAddr === 0x4001_2c00)).toBe(true);
         expect(groups.some((g) => g.id === "bkp_f1" && g.baseAddr === 0x4000_6c00)).toBe(true);
         expect(groups.some((g) => g.id === "can1_f1" && g.baseAddr === 0x4000_6400)).toBe(true);
+        expect(groups.some((g) => g.id === "usb_f1" && g.baseAddr === 0x4000_5c00)).toBe(true);
+        expect(groups.some((g) => g.id === "sdio_f1" && g.baseAddr === 0x4001_8000)).toBe(true);
+        expect(groups.some((g) => g.id === "dbgmcu_f1" && g.baseAddr === 0xe004_2000)).toBe(true);
         expect(groups.some((g) => g.id === "pwr")).toBe(true);
         expect(groups.some((g) => g.id === "crc")).toBe(true);
         expect(groups.some((g) => g.id === "wwdg")).toBe(true);
