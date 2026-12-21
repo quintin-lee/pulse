@@ -1472,6 +1472,10 @@ impl McuCore for ArmCmMcu {
                 self.reset();
                 return cycles;
             }
+            let dma_reqs = self.periph.take_dma_requests();
+            for req in dma_reqs {
+                self.trigger_dma_request(req);
+            }
             self.refresh_scheduler();
         }
         let _ = check_and_enter_exception(self);
@@ -1546,6 +1550,10 @@ impl McuCore for ArmCmMcu {
                     {
                         self.reset();
                         continue;
+                    }
+                    let dma_reqs = self.periph.take_dma_requests();
+                    for req in dma_reqs {
+                        self.trigger_dma_request(req);
                     }
                     self.refresh_scheduler();
                     let _ = check_and_enter_exception(self);

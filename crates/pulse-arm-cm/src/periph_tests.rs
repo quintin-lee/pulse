@@ -1308,3 +1308,63 @@ fn dma_hardware_request_pacing_htif_circ_and_f4_fifo() {
     assert!(f1.bus_read16(adc_buf) > 2000 && f1.bus_read16(adc_buf) < 2100);
     assert_eq!(f1.bus_read16(adc_buf + 2), 4095);
 }
+
+#[test]
+fn timer_center_aligned_rcr_break_and_master_slave_chaining() {
+    let mut f4 = stm32f4();
+    const TIM2: u32 = 0x4000_0000;
+    const TIM3: u32 = 0x4000_0400;
+    const TIM1: u32 = 0x4001_0000;
+
+    // 1. Center-aligned mode (CMS=3, ARR=10)
+    f4.bus_write32(TIM2 + 0x2C, 10);
+    f4.bus_write32(TIM2, (3 << 5) | 1); // CMS=3 | CEN
+    f4.total_cycles += 10;
+    assert_eq!(f4.bus_read32(TIM2 + 0x24), 10);
+    assert_ne!(f4.bus_read32(TIM2) & (1 << 4), 0); // DIR=1 (down)
+    f4.total_cycles += 5;
+    assert_eq!(f4.bus_read32(TIM2 + 0x24), 5);
+    f4.total_cycles += 5;
+    assert_eq!(f4.bus_read32(TIM2 + 0x24), 0);
+    assert_eq!(f4.bus_read32(TIM2) & (1 << 4), 0); // DIR=0 (up)
+    assert_ne!(f4.bus_read32(TIM2 + 0x10) & 1, 0); // UIF
+
+    // 2. TIM1 advanced RCR=2, ARR=9: UIF only fires on 3rd overflow
+    f4.bus_write32(TIM1 + 0x2C, 9);
+    f4.bus_write32(TIM1 + 0x30, 2); // RCR=2
+    f4.bus_write32(TIM1 + 0x0C, 1); // UIE
+    f4.bus_write32(TIM1, 1); // CEN
+    f4.total_cycles += 10;
+    assert_eq!(f4.bus_read32(TIM1 + 0x10) & 1, 0);
+    f4.total_cycles += 10;
+    assert_eq!(f4.bus_read32(TIM1 + 0x10) & 1, 0);
+    f4.total_cycles += 10;
+    assert_ne!(f4.bus_read32(TIM1 + 0x10) & 1, 0);
+    assert!(f4.periph.nvic.is_pending(25)); // TIM1_UP
+
+    // 3. TIM1 dead-time formula & Break IRQ (24) + AOE auto re-enable
+    f4.bus_write32(TIM1 + 0x44, (1 << 15) | (1 << 14) | (1 << 12) | 0x80); // MOE|AOE|BKE|DTG=0x80 -> 128
+    assert_eq!(f4.periph.tim1.deadtime_cycles(), 128);
+    f4.bus_write32(TIM1 + 0x44, (1 << 15) | (1 << 14) | (1 << 12) | 0xFF);
+    assert_eq!(f4.periph.tim1.deadtime_cycles(), 1008);
+    f4.bus_write32(TIM1 + 0x0C, (1 << 7) | 1); // BIE | UIE
+    f4.periph.tim1.trigger_break(&mut f4.periph.nvic);
+    assert_eq!(f4.bus_read32(TIM1 + 0x44) & (1 << 15), 0); // MOE cleared
+    assert_ne!(f4.bus_read32(TIM1 + 0x10) & (1 << 7), 0); // BIF
+    assert!(f4.periph.nvic.is_pending(24)); // TIM1_BRK
+                                            // Next update event (3 overflows since RCR=2) re-enables MOE via AOE
+    f4.total_cycles += 30;
+    f4.periph.sync_all(f4.total_cycles);
+    assert_ne!(f4.bus_read32(TIM1 + 0x44) & (1 << 15), 0);
+
+    // 4. Master-slave chaining: TIM2 (MMS=2, ARR=9) -> TIM3 (ITR1=TIM2, SMS=7)
+    let mut f4 = stm32f4();
+    f4.bus_write32(TIM2 + 0x2C, 9);
+    f4.bus_write32(TIM2 + 0x04, 2 << 4); // CR2.MMS = Update
+    f4.bus_write32(TIM3 + 0x08, (1 << 4) | 7); // SMCR: TS=1 (ITR1=TIM2) | SMS=7
+    f4.bus_write32(TIM3, 1); // TIM3 CEN
+    f4.bus_write32(TIM2, 1); // TIM2 CEN
+    f4.total_cycles += 30;
+    f4.periph.sync_all(f4.total_cycles);
+    assert_eq!(f4.bus_read32(TIM3 + 0x24), 3);
+}

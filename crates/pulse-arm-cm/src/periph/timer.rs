@@ -26,6 +26,10 @@ pub struct BasicTimer {
     pub last_sync: u64,
     pub sub_cycles: u64,
     pub bus_div: u32,
+    pub brk_irq_num: Option<u8>,
+    rep_left: u32,
+    pub trgo_pulses: u32,
+    pub dma_up_requests: u32,
 }
 
 impl BasicTimer {
@@ -52,21 +56,33 @@ impl BasicTimer {
             last_sync: 0,
             sub_cycles: 0,
             bus_div: 1,
+            brk_irq_num: None,
+            rep_left: 0,
+            trgo_pulses: 0,
+            dma_up_requests: 0,
         }
     }
 
     pub fn new_advanced(channel: u8, irq_num: u8) -> Self {
+        let brk = if channel == 1 { 24 } else { 43 };
+        Self::new_advanced_with_brk(channel, irq_num, brk)
+    }
+
+    pub fn new_advanced_with_brk(channel: u8, irq_num: u8, brk_irq_num: u8) -> Self {
         let mut t = Self::new(channel, irq_num, false);
         t.is_advanced = true;
+        t.brk_irq_num = Some(brk_irq_num);
         t
     }
 
     pub fn reset(&mut self) {
         let is_adv = self.is_advanced;
         let bus_div = self.bus_div;
+        let brk_irq = self.brk_irq_num;
         *self = Self::new(self.channel, self.irq_num, self.is_32bit);
         self.is_advanced = is_adv;
         self.bus_div = bus_div;
+        self.brk_irq_num = brk_irq;
     }
 
     pub fn set_bus_div(&mut self, div: u32, now: u64, nvic: &mut Nvic) {
@@ -136,6 +152,130 @@ impl BasicTimer {
     }
 
     #[inline(always)]
+    pub fn cms(&self) -> u32 {
+        (self.cr1 >> 5) & 0x03
+    }
+
+    #[inline(always)]
+    pub fn mms(&self) -> u32 {
+        (self.cr2 >> 4) & 0x07
+    }
+
+    #[inline(always)]
+    pub fn sms(&self) -> u32 {
+        self.smcr & 0x07
+    }
+
+    #[inline(always)]
+    pub fn ts(&self) -> u32 {
+        (self.smcr >> 4) & 0x07
+    }
+
+    #[inline(always)]
+    fn is_external_slave_clock(&self) -> bool {
+        self.is_encoder_mode() || self.sms() == 7
+    }
+
+    /// 根据 RM0090 四段公式计算死区时间（周期数）
+    pub fn deadtime_cycles(&self) -> u32 {
+        let dtg = self.bdtr & 0xFF;
+        if (dtg & 0x80) == 0 {
+            dtg
+        } else if (dtg & 0xC0) == 0x80 {
+            (64 + (dtg & 0x3F)) * 2
+        } else if (dtg & 0xE0) == 0xC0 {
+            (32 + (dtg & 0x1F)) * 8
+        } else {
+            (32 + (dtg & 0x1F)) * 16
+        }
+    }
+
+    pub fn take_trgo_pulses(&mut self) -> u32 {
+        let n = self.trgo_pulses;
+        self.trgo_pulses = 0;
+        n
+    }
+
+    pub fn take_dma_up_requests(&mut self) -> u32 {
+        let n = self.dma_up_requests;
+        self.dma_up_requests = 0;
+        n
+    }
+
+    fn emit_update_event(&mut self, nvic: &mut Nvic) {
+        if self.is_advanced {
+            if self.rep_left > 0 {
+                self.rep_left -= 1;
+                return;
+            }
+            self.rep_left = self.rcr & 0xFF;
+        }
+        self.sr |= 0x01; // UIF
+        if (self.dier & 0x01) != 0 {
+            nvic.pend(self.irq_num);
+        }
+        if self.is_advanced && (self.bdtr & (1 << 14)) != 0 {
+            self.bdtr |= 1 << 15; // AOE re-enables MOE
+        }
+        if self.mms() == 2 {
+            self.trgo_pulses = self.trgo_pulses.saturating_add(1);
+        }
+        if (self.dier & (1 << 8)) != 0 {
+            self.dma_up_requests = self.dma_up_requests.saturating_add(1);
+        }
+    }
+
+    pub fn trigger_break(&mut self, nvic: &mut Nvic) {
+        if !self.is_advanced || (self.bdtr & (1 << 12)) == 0 {
+            return;
+        }
+        self.trigger_break_forced(nvic);
+    }
+
+    fn trigger_break_forced(&mut self, nvic: &mut Nvic) {
+        if !self.is_advanced {
+            return;
+        }
+        self.bdtr &= !(1 << 15); // clear MOE
+        self.sr |= 1 << 7; // BIF
+        if (self.dier & (1 << 7)) != 0 {
+            nvic.pend(self.brk_irq_num.unwrap_or(self.irq_num));
+        }
+    }
+
+    pub fn on_trigger_input(&mut self, now: u64, nvic: &mut Nvic) {
+        self.sr |= 1 << 6; // TIF
+        if (self.dier & (1 << 6)) != 0 {
+            nvic.pend(self.irq_num);
+        }
+        match self.sms() {
+            4 => {
+                // Reset mode
+                self.cnt = 0;
+                self.last_sync = now;
+            }
+            6 => {
+                // Trigger mode
+                self.cr1 |= 1;
+                self.last_sync = now;
+            }
+            7 => {
+                // External Clock Mode 1
+                if (self.cr1 & 1) != 0 {
+                    let arr = self.mask_val(self.arr);
+                    if self.cnt >= arr {
+                        self.cnt = 0;
+                        self.emit_update_event(nvic);
+                    } else {
+                        self.cnt = self.cnt.wrapping_add(1);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[inline(always)]
     fn cc_input_mode(&self, ch: usize) -> bool {
         let sel = match ch {
             0 => self.ccmr1 & 0x03,
@@ -192,7 +332,7 @@ impl BasicTimer {
     pub fn sync(&mut self, now: u64, nvic: &mut Nvic) {
         let elapsed = now.saturating_sub(self.last_sync);
         self.last_sync = now;
-        if (self.cr1 & 0x01) == 0 || self.is_encoder_mode() {
+        if (self.cr1 & 0x01) == 0 || self.is_external_slave_clock() {
             return;
         }
         let div = ((self.psc as u64) + 1).saturating_mul(self.bus_div.max(1) as u64);
@@ -202,15 +342,47 @@ impl BasicTimer {
         if ticks == 0 {
             return;
         }
-        let period = (self.mask_val(self.arr) as u64) + 1;
+        let arr = self.mask_val(self.arr) as u64;
+        let period = arr + 1;
         let cur = self.mask_val(self.cnt) as u64;
         self.check_compare_matches(cur, ticks, period, nvic);
 
+        if self.cms() != 0 && arr > 0 {
+            let tri_period = 2 * arr;
+            let pos = if self.down_counting() {
+                tri_period.saturating_sub(cur.min(arr))
+            } else {
+                cur.min(arr)
+            };
+            let next_total = pos.saturating_add(ticks);
+            let bot_hits = (next_total / tri_period).saturating_sub(pos / tri_period);
+            let top_hits = (next_total.saturating_add(arr) / tri_period)
+                .saturating_sub(pos.saturating_add(arr) / tri_period);
+            let uev_count = bot_hits.saturating_add(top_hits).min(16);
+            for _ in 0..uev_count {
+                self.emit_update_event(nvic);
+            }
+            if (self.cr1 & 0x08) != 0 && bot_hits > 0 {
+                self.cnt = 0;
+                self.cr1 &= !((1 << 4) | 0x01);
+            } else {
+                let rem = next_total % tri_period;
+                if rem < arr {
+                    self.cnt = rem as u32;
+                    self.cr1 &= !(1 << 4);
+                } else {
+                    self.cnt = (tri_period - rem) as u32;
+                    self.cr1 |= 1 << 4;
+                }
+            }
+            return;
+        }
+
         if self.down_counting() {
             if ticks > cur {
-                self.sr |= 0x01;
-                if (self.dier & 0x01) != 0 {
-                    nvic.pend(self.irq_num);
+                let wraps = (1 + (ticks - cur - 1) / period).min(16);
+                for _ in 0..wraps {
+                    self.emit_update_event(nvic);
                 }
                 if (self.cr1 & 0x08) != 0 {
                     self.cnt = 0;
@@ -225,9 +397,9 @@ impl BasicTimer {
         } else {
             let pos = cur + ticks;
             if pos >= period {
-                self.sr |= 0x01;
-                if (self.dier & 0x01) != 0 {
-                    nvic.pend(self.irq_num);
+                let wraps = (pos / period).min(16);
+                for _ in 0..wraps {
+                    self.emit_update_event(nvic);
                 }
                 if (self.cr1 & 0x08) != 0 {
                     self.cnt = 0;
@@ -242,7 +414,7 @@ impl BasicTimer {
     }
 
     pub fn next_deadline(&self, now: u64) -> u64 {
-        if (self.cr1 & 0x01) == 0 || self.is_encoder_mode() {
+        if (self.cr1 & 0x01) == 0 || self.is_external_slave_clock() {
             return u64::MAX;
         }
         let period = (self.mask_val(self.arr) as u64) + 1;
@@ -353,10 +525,17 @@ impl BasicTimer {
                     } else {
                         0
                     };
+                    self.rep_left = self.rcr & 0xFF;
                     self.sr |= 0x01;
                     if (self.dier & 0x01) != 0 {
                         nvic.pend(self.irq_num);
                     }
+                    if self.mms() == 0 {
+                        self.trgo_pulses = self.trgo_pulses.saturating_add(1);
+                    }
+                }
+                if (val & (1 << 7)) != 0 {
+                    self.trigger_break_forced(nvic);
                 }
                 for ch in 0..4usize {
                     let bit = 1u32 << (ch + 1);
@@ -377,7 +556,12 @@ impl BasicTimer {
             0x24 => self.cnt = self.mask_val(val),
             0x28 => self.psc = val & 0xFFFF,
             0x2C => self.arr = self.mask_val(val),
-            0x30 => self.rcr = val & 0xFFFF,
+            0x30 => {
+                self.rcr = val & 0xFFFF;
+                if (self.cr1 & 1) == 0 {
+                    self.rep_left = self.rcr & 0xFF;
+                }
+            }
             0x34 | 0x38 | 0x3C | 0x40 => {
                 let ch = ((off - 0x34) >> 2) as usize;
                 self.ccr[ch] = self.mask_val(val);

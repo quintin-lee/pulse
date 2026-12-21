@@ -114,6 +114,7 @@ pub struct Stm32Peripherals {
     pub dma1_f4: Dma2,
     pub dma2: Dma2,
     pub pending_dma_requests: Vec<DmaRequest>,
+    pub pending_trgo: Vec<(u8, u32)>,
     pub tft: Option<SpiTftBinding>,
 }
 
@@ -243,7 +244,11 @@ impl Stm32Peripherals {
                 BasicTimer::new(3, t3_irq, false),
                 BasicTimer::new(4, 30, false),
             ],
-            tim1: BasicTimer::new_advanced(1, t1_irq),
+            tim1: if variant == Stm32Variant::F0 {
+                BasicTimer::new_advanced_with_brk(1, t1_irq, 13)
+            } else {
+                BasicTimer::new_advanced(1, t1_irq)
+            },
             tim5: BasicTimer::new(5, 50, true),
             tim6: BasicTimer::new(6, 54, false),
             tim7: BasicTimer::new(7, 55, false),
@@ -284,6 +289,7 @@ impl Stm32Peripherals {
             dma1_f4: Dma2::new_dma1(),
             dma2: Dma2::new(),
             pending_dma_requests: Vec::new(),
+            pending_trgo: Vec::new(),
             tft: None,
         }
     }
@@ -353,6 +359,7 @@ impl Stm32Peripherals {
         self.dma1_f4.reset();
         self.dma2.reset();
         self.pending_dma_requests.clear();
+        self.pending_trgo.clear();
         if let Some(tft) = &mut self.tft {
             tft.display.reset();
         }
@@ -423,6 +430,123 @@ impl Stm32Peripherals {
         self.rtc.sync(now, &mut self.nvic);
         let _ = self.iwdg.sync(now);
         self.wwdg.sync(now, &mut self.nvic);
+        self.route_timer_events(now);
+    }
+
+    /// 收集定时器 TRGO 与 DMA 更新请求，并按 RM0090/RM0008 ITR 映射驱动从定时器
+    pub fn route_timer_events(&mut self, now: u64) {
+        let sources: [(u8, u32, u32); 8] = [
+            (
+                1,
+                self.tim1.take_trgo_pulses(),
+                self.tim1.take_dma_up_requests(),
+            ),
+            (
+                2,
+                self.tim[0].take_trgo_pulses(),
+                self.tim[0].take_dma_up_requests(),
+            ),
+            (
+                3,
+                self.tim[1].take_trgo_pulses(),
+                self.tim[1].take_dma_up_requests(),
+            ),
+            (
+                4,
+                self.tim[2].take_trgo_pulses(),
+                self.tim[2].take_dma_up_requests(),
+            ),
+            (
+                5,
+                self.tim5.take_trgo_pulses(),
+                self.tim5.take_dma_up_requests(),
+            ),
+            (
+                6,
+                self.tim6.take_trgo_pulses(),
+                self.tim6.take_dma_up_requests(),
+            ),
+            (
+                7,
+                self.tim7.take_trgo_pulses(),
+                self.tim7.take_dma_up_requests(),
+            ),
+            (
+                8,
+                self.tim8.take_trgo_pulses(),
+                self.tim8.take_dma_up_requests(),
+            ),
+        ];
+        for (ch, trgo, dma_up) in sources {
+            for _ in 0..dma_up.min(16) {
+                self.push_dma_request(DmaRequest::TimUp(ch));
+            }
+            if trgo == 0 {
+                continue;
+            }
+            let pulses = trgo.min(16);
+            if self.pending_trgo.len() < 64 {
+                self.pending_trgo.push((ch, pulses));
+            }
+            // Route master TRGO to slave timers via ITR0..ITR3
+            for _ in 0..pulses {
+                let ts = self.tim[0].ts();
+                let m = match ts {
+                    0 => 1,
+                    1 => 8,
+                    2 => 3,
+                    3 => 4,
+                    _ => 0,
+                };
+                if m == ch {
+                    self.tim[0].on_trigger_input(now, &mut self.nvic);
+                }
+                let ts = self.tim[1].ts();
+                let m = match ts {
+                    0 => 1,
+                    1 => 2,
+                    2 => 5,
+                    3 => 4,
+                    _ => 0,
+                };
+                if m == ch {
+                    self.tim[1].on_trigger_input(now, &mut self.nvic);
+                }
+                let ts = self.tim[2].ts();
+                let m = match ts {
+                    0 => 1,
+                    1 => 2,
+                    2 => 3,
+                    3 => 8,
+                    _ => 0,
+                };
+                if m == ch {
+                    self.tim[2].on_trigger_input(now, &mut self.nvic);
+                }
+                let ts = self.tim5.ts();
+                let m = match ts {
+                    0 => 2,
+                    1 => 3,
+                    2 => 4,
+                    3 => 8,
+                    _ => 0,
+                };
+                if m == ch {
+                    self.tim5.on_trigger_input(now, &mut self.nvic);
+                }
+                let ts = self.tim1.ts();
+                let m = match ts {
+                    0 => 5,
+                    1 => 2,
+                    2 => 3,
+                    3 => 4,
+                    _ => 0,
+                };
+                if m == ch {
+                    self.tim1.on_trigger_input(now, &mut self.nvic);
+                }
+            }
+        }
     }
 
     pub fn next_deadline(&self, now: u64) -> u64 {
@@ -904,27 +1028,33 @@ impl Stm32Peripherals {
             PeriphTarget::Dma1F4 => self.dma1_f4.write32(off, val),
             PeriphTarget::Dma2 => self.dma2.write32(off, val),
             PeriphTarget::Tim(i) => {
-                self.tim[i].write32(off, val, now, &mut self.nvic, events, cycle_offset)
+                self.tim[i].write32(off, val, now, &mut self.nvic, events, cycle_offset);
+                self.route_timer_events(now);
             }
             PeriphTarget::Tim1 => {
                 self.tim1
-                    .write32(off, val, now, &mut self.nvic, events, cycle_offset)
+                    .write32(off, val, now, &mut self.nvic, events, cycle_offset);
+                self.route_timer_events(now);
             }
             PeriphTarget::Tim5 => {
                 self.tim5
-                    .write32(off, val, now, &mut self.nvic, events, cycle_offset)
+                    .write32(off, val, now, &mut self.nvic, events, cycle_offset);
+                self.route_timer_events(now);
             }
             PeriphTarget::Tim6 => {
                 self.tim6
-                    .write32(off, val, now, &mut self.nvic, events, cycle_offset)
+                    .write32(off, val, now, &mut self.nvic, events, cycle_offset);
+                self.route_timer_events(now);
             }
             PeriphTarget::Tim7 => {
                 self.tim7
-                    .write32(off, val, now, &mut self.nvic, events, cycle_offset)
+                    .write32(off, val, now, &mut self.nvic, events, cycle_offset);
+                self.route_timer_events(now);
             }
             PeriphTarget::Tim8 => {
                 self.tim8
-                    .write32(off, val, now, &mut self.nvic, events, cycle_offset)
+                    .write32(off, val, now, &mut self.nvic, events, cycle_offset);
+                self.route_timer_events(now);
             }
             PeriphTarget::Tim12 => {
                 self.tim12
