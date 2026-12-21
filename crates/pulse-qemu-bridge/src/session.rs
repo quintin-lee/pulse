@@ -894,4 +894,83 @@ mod tests {
         let s = QemuSession::new(&TEST_ESP_PROFILE, None, None);
         assert!(s.read_memory(2, 0x3FFB_0000, 4).is_empty());
     }
+
+    #[test]
+    fn gpio_regs_and_machine_selection_cover_esp32_and_s3() {
+        static TEST_S3_PROFILE: McuProfile = McuProfile {
+            id: "esp32-s3-devkitc",
+            name: "ESP32-S3 Test",
+            vendor: "Espressif",
+            arch: McuArch::Xtensa,
+            runtime_engine: RuntimeEngine::Qemu,
+            family: "ESP32-S3",
+            description: "",
+            default_clock_hz: 240_000_000,
+            clock_mode: ClockMode::T1,
+            flash_base: 0x4200_0000,
+            ram_base: 0x3FC8_8000,
+            rom_size: 8 * 1024 * 1024,
+            iram_size: 512 * 1024,
+            xram_size: 0,
+            has_external_bus: false,
+            port_count: 2,
+            pin_count: 45,
+            irq_count: 32,
+            supports_wifi: true,
+            features: ArchFeatures::Xtensa(XtensaFeatures {
+                dual_core: true,
+                has_openeth: true,
+                has_psram: true,
+            }),
+            extra_sfrs: &[],
+        };
+
+        assert_eq!(select_esp_machine(&TEST_ESP_PROFILE), "esp32");
+        assert_eq!(select_esp_machine(&TEST_S3_PROFILE), "esp32s3");
+        assert_eq!(
+            gpio_regs_for_profile(&TEST_ESP_PROFILE),
+            (0x3FF4_4004, 0x3FF4_4020, 0x3FF4_403C)
+        );
+        assert_eq!(
+            gpio_regs_for_profile(&TEST_S3_PROFILE),
+            (0x6000_4004, 0x6000_4020, 0x6000_403C)
+        );
+    }
+
+    #[test]
+    fn uart0_pump_exits_cleanly_on_peer_close_and_stop_flag() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let uart0_tx = Arc::new(Mutex::new(None));
+        let stop = Arc::new(AtomicBool::new(false));
+        spawn_uart0_pump(
+            addr,
+            Arc::clone(&events),
+            Arc::clone(&uart0_tx),
+            Arc::clone(&stop),
+        );
+
+        let (peer, _) = listener.accept().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while uart0_tx.lock().unwrap().is_none() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(uart0_tx.lock().unwrap().is_some());
+        drop(peer);
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        // Ensure no panic and shared state stays readable
+        assert!(events.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn qemu_session_idle_methods_return_safe_defaults() {
+        let mut s = QemuSession::new(&TEST_ESP_PROFILE, None, None);
+        assert!(!s.peek_frame().is_empty());
+        assert!(!s.take_frame().is_empty());
+        assert!(s.disassemble(0x400D_0000, 4).contains("QEMU JIT (Xtensa)"));
+        s.set_breakpoint(0x400D_0010, true);
+        s.set_breakpoint(0x400D_0010, false);
+        assert!(s.read_memory(0, 0x400D_0000, 8).is_empty());
+    }
 }
