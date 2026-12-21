@@ -1063,7 +1063,7 @@ fn rcc_clock_tree_timer_scaling_and_rstr_resets() {
     // F4: HSE=8MHz, PLLM=8, PLLN=336, PLLP=2, HPRE=/1, PPRE1=/4, PPRE2=/2, SW=PLL
     let mut f4 = stm32f4();
     const F4_RCC: u32 = 0x4002_3800;
-    f4.bus_write32(F4_RCC + 0x04, 8 | (336 << 6) | (0 << 16) | (1 << 22));
+    f4.bus_write32(F4_RCC + 0x04, 8 | (336 << 6) | (1 << 22));
     f4.bus_write32(F4_RCC + 0x08, (5 << 10) | (4 << 13) | 2);
     let tree = f4.periph.rcc.clock_tree();
     assert_eq!(tree.sysclk_hz, 168_000_000);
@@ -1922,7 +1922,7 @@ fn eth_checksum_offload_mac_filtering_and_ptp() {
     assert_eq!(f4.bus_read32(ETH + 0x070C), 100_000_000);
 
     // 2. TX checksum offload (IPv4 + UDP) via TDES0.CIC = 3
-    let mut pkt = vec![0u8; 14 + 20 + 8 + 4];
+    let mut pkt = [0u8; 14 + 20 + 8 + 4];
     // Ethernet header
     pkt[0..6].copy_from_slice(&[0xFF; 6]);
     pkt[6..12].copy_from_slice(&[0x00, 0x80, 0xE1, 0x01, 0x02, 0x03]);
@@ -1948,7 +1948,7 @@ fn eth_checksum_offload_mac_filtering_and_ptp() {
     f4.bus_write32(TX_DESC + 4, pkt.len() as u32);
     f4.bus_write32(TX_DESC + 8, TX_BUF);
     f4.bus_write32(ETH + 0x1010, TX_DESC); // DMATDLAR
-    f4.bus_write32(ETH + 0x0000, 1 << 3); // MACCR.TE
+    f4.bus_write32(ETH, 1 << 3); // MACCR.TE
     f4.bus_write32(ETH + 0x1018, 1 << 13); // DMAOMR.ST
     f4.bus_write32(ETH + 0x1004, 1); // DMATPDR
     let sent = f4.periph.eth.tx_frames.pop_front().unwrap();
@@ -2007,7 +2007,7 @@ fn eth_checksum_offload_mac_filtering_and_ptp() {
     f4.bus_write32(RX_DESC + 4, (1 << 15) | 128); // RER | cap=128
     f4.bus_write32(RX_DESC + 8, RX_BUF);
     f4.bus_write32(ETH + 0x100C, RX_DESC); // DMARDLAR
-    f4.bus_write32(ETH + 0x0000, 1 << 2); // MACCR.RE
+    f4.bus_write32(ETH, 1 << 2); // MACCR.RE
     f4.bus_write32(ETH + 0x1018, 1 << 1); // DMAOMR.SR
     f4.bus_write32(ETH + 0x1008, 1); // DMARPDR
     assert_eq!(f4.bus_read32(RX_DESC) & (1 << 31), 0); // descriptor consumed by maca1
@@ -2088,12 +2088,12 @@ fn can_can2sb_shared_filters_busoff_and_dcmi_crop_dma2() {
     const CAN1: u32 = 0x4000_6400;
     const CAN2: u32 = 0x4000_6800;
     const DCMI: u32 = 0x5005_0000;
-    const DMA2_S1: u32 = 0x4002_6400 + 0x10 + 1 * 0x18;
+    const DMA2_S1: u32 = 0x4002_6400 + 0x10 + 0x18;
     const IMG_BUF: u32 = 0x2000_4000;
 
     // 1. FMR.CAN2SB = 14 shared filter split: bank 0 for CAN1 (0x100), bank 14 for CAN2 (0x200)
-    f4.bus_write32(CAN1 + 0x00, 0); // leave sleep
-    f4.bus_write32(CAN2 + 0x00, 0);
+    f4.bus_write32(CAN1, 0); // leave sleep
+    f4.bus_write32(CAN2, 0);
     f4.bus_write32(CAN1 + 0x200, (14 << 8) | 1); // FINIT | CAN2SB=14
     f4.bus_write32(CAN1 + 0x20C, (1 << 0) | (1 << 14)); // FS1R 32-bit
     f4.bus_write32(CAN1 + 0x240, 0x100 << 21); // bank 0 FR1
@@ -2136,7 +2136,7 @@ fn can_can2sb_shared_filters_busoff_and_dcmi_crop_dma2() {
     assert_ne!(f4.bus_read32(CAN1 + 0x08) & (1 << 3), 0); // TERR0 == 1
 
     // Enable ABOM (MCR bit 6) -> auto-recovers on next TX
-    f4.bus_write32(CAN1 + 0x00, 1 << 6);
+    f4.bus_write32(CAN1, 1 << 6);
     f4.bus_write32(CAN1 + 0x180, (0x100 << 21) | 1);
     assert!(!f4.periph.can1.is_bus_off());
     assert_ne!(f4.bus_read32(CAN1 + 0x08) & (1 << 1), 0); // TXOK0 == 1
@@ -2146,8 +2146,8 @@ fn can_can2sb_shared_filters_busoff_and_dcmi_crop_dma2() {
     // 8-bit EDM=0 -> 2 PCLKs/px: start (1,1) => HOFFCNT=2, VST=1; size 2x2 => CAPCNT=3, VLINE=1
     f4.bus_write32(DCMI + 0x20, (1 << 16) | 2); // CWSTRT
     f4.bus_write32(DCMI + 0x24, (1 << 16) | 3); // CWSIZE
-    f4.bus_write32(DCMI + 0x00, (1 << 14) | (1 << 2)); // ENABLE | CROP
-                                                       // Arm DMA2 Stream 1: CH=1, P2M (DIR=0), MINC, PSIZE=32, MSIZE=32, EN
+    f4.bus_write32(DCMI, (1 << 14) | (1 << 2)); // ENABLE | CROP
+                                                // Arm DMA2 Stream 1: CH=1, P2M (DIR=0), MINC, PSIZE=32, MSIZE=32, EN
     f4.bus_write32(DMA2_S1 + 0x04, 2); // 2 words (4 pixels)
     f4.bus_write32(DMA2_S1 + 0x08, DCMI + 0x28); // DR
     f4.bus_write32(DMA2_S1 + 0x0C, IMG_BUF);
