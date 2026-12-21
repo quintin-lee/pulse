@@ -21,7 +21,7 @@ use crate::gdb::{GdbRspClient, Riscv32RegsSnapshot, XtensaRegsSnapshot};
 use crate::process::{
     alloc_ephemeral_port, configure_process_group, create_session_workdir, kill_child_process,
     lock_unpoisoned, pump_stderr, read_stderr_tail, spawn_uart0_pump, spawn_wifi_uart1_pump,
-    QemuProcess, BOOT_TIMEOUT_MS, STDERR_RING_LIMIT,
+    QemuProcess, WorkDirGuard, BOOT_TIMEOUT_MS, STDERR_RING_LIMIT,
 };
 use crate::qmp::QmpClient;
 use crate::runtime::{QemuRuntimeManager, QemuRuntimeStatus};
@@ -48,7 +48,7 @@ pub(crate) fn select_esp_machine(profile: &McuProfile) -> &'static str {
 }
 
 pub(crate) fn gpio_regs_for_profile(profile: &McuProfile) -> (u32, u32, u32) {
-    if profile.arch == McuArch::Riscv32 || profile.id.contains("c3") {
+    if profile.arch == McuArch::Riscv32 || profile.id.contains("c3") || profile.id.contains("s3") {
         (
             ESP32C3_GPIO_OUT_REG,
             ESP32C3_GPIO_ENABLE_REG,
@@ -133,6 +133,10 @@ impl QemuSession {
 
     pub fn runtime_status(&self) -> QemuRuntimeStatus {
         self.runtime.status()
+    }
+
+    pub fn set_app_data_dir(&mut self, dir: PathBuf) {
+        self.runtime.set_app_data_dir(dir);
     }
 
     pub fn set_custom_qemu_binary(
@@ -228,7 +232,8 @@ impl QemuSession {
         qemu_bin: &Path,
         prepared: FlashPrepared,
     ) -> Result<usize, QemuBridgeError> {
-        let work_dir = create_session_workdir()?;
+        let work_dir_guard = WorkDirGuard::new(create_session_workdir()?);
+        let work_dir = work_dir_guard.path().clone();
         let flash_path = work_dir.join("flash.bin");
         let efuse_path = work_dir.join("efuse.bin");
 
@@ -303,10 +308,10 @@ impl QemuSession {
             .stderr(Stdio::piped());
         configure_process_group(&mut cmd);
 
-        let mut child = cmd.spawn().map_err(|e| {
-            let _ = std::fs::remove_dir_all(&work_dir);
-            QemuBridgeError::Io(format!("启动 QEMU 失败: {e}"))
-        })?;
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| QemuBridgeError::Io(format!("启动 QEMU 失败: {e}")))?;
+        let work_dir = work_dir_guard.take();
 
         let stderr_buf = Arc::new(Mutex::new(VecDeque::with_capacity(STDERR_RING_LIMIT)));
         if let Some(stderr) = child.stderr.take() {
@@ -429,6 +434,30 @@ impl QemuSession {
                     let level = (out_byte & dir) | (in_byte & !dir);
                     self.gpio_dirs[byte_idx] = dir;
                     self.gpio_levels[byte_idx] = level;
+                }
+            }
+        }
+        // High-bank GPIOs (32..pin_count) for ESP32 / ESP32-S3: OUT1=+0x0C, ENABLE1=+0x0C, IN1=+0x04
+        if self.profile.pin_count > 32 {
+            let bank_bytes = (self.profile.pin_count as usize).div_ceil(8).min(8);
+            if let (Ok(out1_b), Ok(en1_b), Ok(in1_b)) = (
+                gdb.read_memory(out_reg + 0x0C, 4),
+                gdb.read_memory(en_reg + 0x0C, 4),
+                gdb.read_memory(in_reg + 0x04, 4),
+            ) {
+                if out1_b.len() == 4 && en1_b.len() == 4 && in1_b.len() == 4 {
+                    let out_w = u32::from_le_bytes([out1_b[0], out1_b[1], out1_b[2], out1_b[3]]);
+                    let en_w = u32::from_le_bytes([en1_b[0], en1_b[1], en1_b[2], en1_b[3]]);
+                    let in_w = u32::from_le_bytes([in1_b[0], in1_b[1], in1_b[2], in1_b[3]]);
+                    for byte_idx in 4..bank_bytes {
+                        let shift = (byte_idx - 4) * 8;
+                        let dir = ((en_w >> shift) & 0xFF) as u8;
+                        let out_byte = ((out_w >> shift) & 0xFF) as u8;
+                        let in_byte = ((in_w >> shift) & 0xFF) as u8;
+                        let level = (out_byte & dir) | (in_byte & !dir);
+                        self.gpio_dirs[byte_idx] = dir;
+                        self.gpio_levels[byte_idx] = level;
+                    }
                 }
             }
         }

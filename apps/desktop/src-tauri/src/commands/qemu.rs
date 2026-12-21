@@ -33,6 +33,9 @@ pub fn sim_qemu_status(app: AppHandle, state: State<'_, SimState>) -> QemuRuntim
     if guard.qemu_app_data_dir.is_none() {
         guard.qemu_app_data_dir = app_data_dir.clone();
     }
+    if let (Some(dir), ActiveSession::Qemu(q)) = (app_data_dir, &mut guard.sim) {
+        q.set_app_data_dir(dir);
+    }
     match &guard.sim {
         ActiveSession::Qemu(q) => q.runtime_status(),
         ActiveSession::Native(_) => {
@@ -81,6 +84,9 @@ pub async fn sim_qemu_download(
     {
         let mut guard = lock_unpoisoned(&state.inner);
         guard.qemu_app_data_dir = Some(app_data_dir.clone());
+        if let ActiveSession::Qemu(q) = &mut guard.sim {
+            q.set_app_data_dir(app_data_dir.clone());
+        }
     }
 
     let manifest =
@@ -121,7 +127,10 @@ pub fn sim_set_qemu_path(
     let p = PathBuf::from(&path);
     let mut guard = lock_unpoisoned(&state.inner);
     if guard.qemu_app_data_dir.is_none() {
-        guard.qemu_app_data_dir = app_data_dir;
+        guard.qemu_app_data_dir = app_data_dir.clone();
+    }
+    if let (Some(dir), ActiveSession::Qemu(q)) = (app_data_dir, &mut guard.sim) {
+        q.set_app_data_dir(dir);
     }
     let mut mgr = QemuRuntimeManager::new(guard.qemu_app_data_dir.clone());
     mgr.set_custom_binary(p.clone())

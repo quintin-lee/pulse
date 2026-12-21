@@ -9,7 +9,7 @@ use pulse_core::arch::McuArch;
 use serde::{Deserialize, Serialize};
 
 use crate::error::QemuBridgeError;
-use crate::sha256::{file_sha256_hex, verify_file_sha256};
+use crate::sha256::verify_file_sha256;
 
 const DEFAULT_QEMU_TAG: &str = "esp-develop-9.2.2-20260417";
 const DEFAULT_QEMU_RELEASE_BASE: &str =
@@ -115,6 +115,10 @@ impl QemuRuntimeManager {
             custom_xtensa: None,
             custom_riscv: None,
         }
+    }
+
+    pub fn set_app_data_dir(&mut self, dir: PathBuf) {
+        self.app_data_dir = Some(dir);
     }
 
     pub fn set_custom_binary(&mut self, path: PathBuf) -> Result<(), QemuBridgeError> {
@@ -359,6 +363,7 @@ impl QemuRuntimeManager {
         let _ = std::fs::remove_dir_all(&staging);
         std::fs::create_dir_all(&staging)
             .map_err(|e| QemuBridgeError::Io(format!("创建解压临时目录失败: {e}")))?;
+        let _staging_guard = StagingGuard(staging.clone());
 
         let extract_res = Command::new("tar")
             .args(["-xf"])
@@ -369,20 +374,19 @@ impl QemuRuntimeManager {
         match extract_res {
             Ok(out) if out.status.success() => {}
             Ok(out) => {
-                let _ = std::fs::remove_dir_all(&staging);
                 return Err(QemuBridgeError::Io(format!(
                     "tar 解压 QEMU 归档失败: {}",
                     String::from_utf8_lossy(&out.stderr).trim()
                 )));
             }
             Err(e) => {
-                let _ = std::fs::remove_dir_all(&staging);
                 return Err(QemuBridgeError::Io(format!("调用 tar 解压失败: {e}")));
             }
         }
 
+        validate_staging_symlinks(&staging, &staging)?;
+
         let found_bin = find_qemu_binary_recursive(&staging).ok_or_else(|| {
-            let _ = std::fs::remove_dir_all(&staging);
             QemuBridgeError::Io(
                 "解压完成但未在归档中找到 qemu-system-xtensa 或 qemu-system-riscv32 可执行文件"
                     .into(),
@@ -429,7 +433,6 @@ impl QemuRuntimeManager {
             }
         }
 
-        let _ = std::fs::remove_dir_all(&staging);
         Ok(dst_bin_dir)
     }
 
@@ -482,7 +485,18 @@ impl QemuRuntimeManager {
         let total_bytes = probe_content_length(&manifest.url);
 
         let mut child = Command::new("curl")
-            .args(["-fSL", "--retry", "2", "--connect-timeout", "15", "-o"])
+            .args([
+                "-fsSL",
+                "--proto",
+                "=https",
+                "--proto-redir",
+                "=https",
+                "--retry",
+                "2",
+                "--connect-timeout",
+                "15",
+                "-o",
+            ])
             .arg(&tmp_archive)
             .arg(&manifest.url)
             .stdout(Stdio::null())
@@ -537,6 +551,8 @@ impl QemuRuntimeManager {
                 }
                 Ok(None) => std::thread::sleep(Duration::from_millis(200)),
                 Err(e) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
                     let _ = std::fs::remove_file(&tmp_archive);
                     return Err(QemuBridgeError::Io(format!("监控下载进程失败: {e}")));
                 }
@@ -558,8 +574,11 @@ impl QemuRuntimeManager {
             Self::verify_and_stage_archive(&tmp_archive, &expected)?;
             format!("SHA-256 已通过校验 ({}…)", &expected[..12])
         } else {
-            let actual = file_sha256_hex(&tmp_archive)?;
-            format!("已计算 SHA-256 ({}…)", &actual[..12])
+            let _ = std::fs::remove_file(&tmp_archive);
+            return Err(QemuBridgeError::Io(
+                "未能获取官方 SHA-256 校验值，已拒绝安装未校验的 QEMU 归档（请手动下载后指定本地路径）"
+                    .into(),
+            ));
         };
 
         on_progress(QemuDownloadProgress {
@@ -584,6 +603,60 @@ impl QemuRuntimeManager {
         });
         Ok(status)
     }
+}
+
+struct StagingGuard(PathBuf);
+
+impl Drop for StagingGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+pub(crate) fn validate_staging_symlinks(root: &Path, dir: &Path) -> Result<(), QemuBridgeError> {
+    let canon_root = std::fs::canonicalize(root)
+        .map_err(|e| QemuBridgeError::Io(format!("规范化解压目录失败: {e}")))?;
+    let entries = std::fs::read_dir(dir)
+        .map_err(|e| QemuBridgeError::Io(format!("读取解压目录失败: {e}")))?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let meta = std::fs::symlink_metadata(&path)
+            .map_err(|e| QemuBridgeError::Io(format!("读取元数据失败: {e}")))?;
+        if meta.file_type().is_symlink() {
+            let target = std::fs::read_link(&path)
+                .map_err(|e| QemuBridgeError::Io(format!("读取符号链接失败: {e}")))?;
+            if target.is_absolute() {
+                return Err(QemuBridgeError::Io(format!(
+                    "QEMU 归档包含绝对路径符号链接: {}",
+                    target.display()
+                )));
+            }
+            let parent = path.parent().unwrap_or(root);
+            let joined = parent.join(&target);
+            // Lexical normalize to catch escaping symlinks even if target doesn't exist yet
+            let mut normalized = PathBuf::new();
+            for comp in joined.components() {
+                match comp {
+                    Component::ParentDir => {
+                        normalized.pop();
+                    }
+                    Component::CurDir => {}
+                    other => normalized.push(other.as_os_str()),
+                }
+            }
+            let resolved = std::fs::canonicalize(&joined).unwrap_or(normalized);
+            if !resolved.starts_with(&canon_root) {
+                return Err(QemuBridgeError::Io(format!(
+                    "QEMU 归档包含越界符号链接: {} -> {}",
+                    path.display(),
+                    target.display()
+                )));
+            }
+        } else if meta.is_dir() {
+            validate_staging_symlinks(root, &path)?;
+        }
+    }
+    Ok(())
 }
 
 fn find_qemu_binary_recursive(dir: &Path) -> Option<PathBuf> {
@@ -643,7 +716,16 @@ fn copy_dir_contents(src: &Path, dst: &Path) -> Result<(), QemuBridgeError> {
 
 fn probe_content_length(url: &str) -> Option<u64> {
     let out = Command::new("curl")
-        .args(["-fsSLI", "--max-time", "8", url])
+        .args([
+            "-fsSLI",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--max-time",
+            "8",
+            url,
+        ])
         .output()
         .ok()?;
     if !out.status.success() {
@@ -670,6 +752,10 @@ fn fetch_github_release_asset_sha256(tag: &str, filename: &str) -> Option<String
     let out = Command::new("curl")
         .args([
             "-fsSL",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
             "--max-time",
             "8",
             "-H",

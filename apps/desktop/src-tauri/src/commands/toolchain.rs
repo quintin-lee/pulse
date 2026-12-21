@@ -62,8 +62,6 @@ pub fn sim_read_board_json(path: String) -> Result<String, String> {
     std::fs::read_to_string(&p).map_err(|e| format!("读取 {path} 失败: {e}"))
 }
 
-#[tauri::command]
-
 fn load_compiled_artifact(
     artifact: CompiledArtifact,
     state: &State<'_, SimState>,

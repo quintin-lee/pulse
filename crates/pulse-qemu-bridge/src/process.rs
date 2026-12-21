@@ -34,17 +34,47 @@ pub(crate) struct QemuProcess {
     pub(crate) stderr_buf: Arc<Mutex<VecDeque<u8>>>,
 }
 
-impl QemuProcess {
-    pub(crate) fn shutdown(mut self) {
+impl Drop for QemuProcess {
+    fn drop(&mut self) {
         self.stop_flag.store(true, Ordering::Relaxed);
         *lock_unpoisoned(&self.uart0_tx) = None;
         let _ = self.qmp.quit();
         kill_child_process(&mut self.child);
         let _ = std::fs::remove_dir_all(&self.work_dir);
     }
+}
+
+impl QemuProcess {
+    pub(crate) fn shutdown(self) {
+        drop(self);
+    }
 
     pub(crate) fn stderr_tail(&self) -> String {
         read_stderr_tail(&self.stderr_buf)
+    }
+}
+
+pub(crate) struct WorkDirGuard(Option<PathBuf>);
+
+impl WorkDirGuard {
+    pub(crate) fn new(dir: PathBuf) -> Self {
+        Self(Some(dir))
+    }
+
+    pub(crate) fn path(&self) -> &PathBuf {
+        self.0.as_ref().expect("work dir already taken")
+    }
+
+    pub(crate) fn take(mut self) -> PathBuf {
+        self.0.take().expect("work dir already taken")
+    }
+}
+
+impl Drop for WorkDirGuard {
+    fn drop(&mut self) {
+        if let Some(dir) = self.0.take() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 }
 

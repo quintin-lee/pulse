@@ -41,7 +41,9 @@ pub async fn sim_load_firmware(
     app: AppHandle,
     state: State<'_, SimState>,
 ) -> Result<Response, String> {
-    *lock_unpoisoned(&state.watcher) = None;
+    if model_id.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+        stop_gdb_server(&mut lock_unpoisoned(&state.gdb_server));
+    }
     let inner = Arc::clone(&state.inner);
     let is_hex = format.eq_ignore_ascii_case("ihx") || format.eq_ignore_ascii_case("hex");
 
@@ -104,6 +106,7 @@ pub async fn sim_load_firmware(
     .await
     .map_err(|e| format!("固件加载任务异常中止: {e}"))??;
 
+    *lock_unpoisoned(&state.watcher) = None;
     if is_hex && auto_reload.unwrap_or(false) {
         let watcher = start_hex_watcher(target, app.clone(), Arc::clone(&state.inner))?;
         *lock_unpoisoned(&state.watcher) = Some(watcher);

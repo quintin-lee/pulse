@@ -7,13 +7,21 @@ use pulse_sim::Simulator;
 use tauri::Manager;
 
 use gdb_server::stop_gdb_server;
-pub(crate) use state::{ActiveSession, SimInner, SimState};
+pub(crate) use state::{lock_unpoisoned, ActiveSession, SimInner, SimState};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .manage(SimState::new())
         .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            if let Ok(dir) = app.path().app_data_dir() {
+                if let Some(st) = app.try_state::<SimState>() {
+                    lock_unpoisoned(&st.inner).qemu_app_data_dir = Some(dir);
+                }
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             commands::sim::sim_load_firmware_bytes,
             commands::sim::sim_load_firmware,
@@ -68,6 +76,9 @@ pub fn run() {
         .run(|app_handle, event| {
             if let tauri::RunEvent::Exit = event {
                 if let Some(st) = app_handle.try_state::<SimState>() {
+                    st.qemu_download_cancel
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                    *lock_unpoisoned(&st.watcher) = None;
                     if let Ok(mut slot) = st.gdb_server.lock() {
                         stop_gdb_server(&mut slot);
                     }
@@ -120,8 +131,6 @@ mod tests {
             CompiledArtifact::Elf { .. } => unreachable!(),
         }
     }
-
-    use super::*;
 
     fn fixture_dir() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../tests/firmware")

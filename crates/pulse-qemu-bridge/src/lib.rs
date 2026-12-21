@@ -666,4 +666,70 @@ virt                 RISC-V VirtIO board
             }
         }
     }
+
+    #[test]
+    fn gpio_regs_select_correct_base_for_esp32_s3_and_c3() {
+        use pulse_core::arch::{
+            ArchFeatures, ClockMode, McuProfile, RuntimeEngine, XtensaFeatures,
+        };
+        const BASE_FEATURES: ArchFeatures = ArchFeatures::Xtensa(XtensaFeatures {
+            dual_core: true,
+            has_psram: false,
+            has_openeth: true,
+        });
+        let mk = |id: &'static str, arch: McuArch| McuProfile {
+            id,
+            name: id,
+            vendor: "Espressif",
+            arch,
+            runtime_engine: RuntimeEngine::Qemu,
+            family: "ESP32",
+            description: "Test",
+            default_clock_hz: 240_000_000,
+            clock_mode: ClockMode::T1,
+            flash_base: 0x4200_0000,
+            ram_base: 0x3FFB_0000,
+            rom_size: 0,
+            iram_size: 0,
+            xram_size: 0,
+            has_external_bus: false,
+            port_count: 5,
+            pin_count: 34,
+            irq_count: 32,
+            supports_wifi: true,
+            features: BASE_FEATURES,
+            extra_sfrs: &[],
+        };
+        assert_eq!(
+            session::gpio_regs_for_profile(&mk("esp32-devkitc-v4", McuArch::Xtensa)).0,
+            0x3FF4_4004
+        );
+        assert_eq!(
+            session::gpio_regs_for_profile(&mk("esp32-s3-devkitc", McuArch::Xtensa)).0,
+            0x6000_4004
+        );
+        assert_eq!(
+            session::gpio_regs_for_profile(&mk("esp32c3-mini", McuArch::Riscv32)).0,
+            0x6000_4004
+        );
+    }
+
+    #[test]
+    fn workdir_guard_cleans_up_on_drop_and_rejects_escaping_symlinks() {
+        let dir = process::create_session_workdir().unwrap();
+        assert!(dir.is_dir());
+        {
+            let _g = process::WorkDirGuard::new(dir.clone());
+        }
+        assert!(!dir.exists());
+
+        #[cfg(unix)]
+        {
+            let root = process::create_session_workdir().unwrap();
+            let _guard = process::WorkDirGuard::new(root.clone());
+            let link = root.join("evil");
+            std::os::unix::fs::symlink("../../etc/passwd", &link).unwrap();
+            assert!(runtime::validate_staging_symlinks(&root, &root).is_err());
+        }
+    }
 }
