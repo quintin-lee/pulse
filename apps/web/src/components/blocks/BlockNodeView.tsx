@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { BoardBlockContext } from "../../blocks/boardContext";
 import type { BlockSlotPath } from "../../blocks/treeOps";
+import type { UiMode } from "../../hooks/storage";
 import {
   BLOCK_META_MAP,
   BUZZER_BEAT_PRESETS,
@@ -91,6 +92,7 @@ interface BlockListProps {
   ctx: BoardBlockContext;
   varNames: string[];
   funcNames: string[];
+  uiMode?: UiMode;
   collapseSignal?: CollapseSignal;
   activeBlockId: string | null;
   selectedBlockId: string | null;
@@ -158,6 +160,7 @@ function BlockCard({
   ctx,
   varNames,
   funcNames,
+  uiMode = "pro",
   collapseSignal,
   activeBlockId,
   selectedBlockId,
@@ -179,6 +182,7 @@ function BlockCard({
   ctx: BoardBlockContext;
   varNames: string[];
   funcNames: string[];
+  uiMode?: UiMode;
   collapseSignal?: CollapseSignal;
   activeBlockId: string | null;
   selectedBlockId: string | null;
@@ -418,9 +422,25 @@ function BlockCard({
                 value={node.cond}
                 ctx={ctx}
                 varNames={varNames}
+                uiMode={uiMode}
+                expectedType="bool"
                 onChange={(cond) => set((n) => (n.type === "while_cond" ? { ...n, cond } : n))}
               />
               <span className="block-kw">成立时循环</span>
+            </>
+          )}
+
+          {node.type === "wait_until" && (
+            <>
+              <span className="block-kw">等待直到</span>
+              <ExprEditor
+                value={node.cond}
+                ctx={ctx}
+                varNames={varNames}
+                uiMode={uiMode}
+                expectedType="bool"
+                onChange={(cond) => set((n) => (n.type === "wait_until" ? { ...n, cond } : n))}
+              />
             </>
           )}
 
@@ -431,6 +451,8 @@ function BlockCard({
                 value={node.cond}
                 ctx={ctx}
                 varNames={varNames}
+                uiMode={uiMode}
+                expectedType="bool"
                 onChange={(cond) => set((n) => (n.type === "if_else" ? { ...n, cond } : n))}
               />
               <span className="block-kw">那么</span>
@@ -2282,6 +2304,7 @@ function BlockCard({
             ctx={ctx}
             varNames={varNames}
             funcNames={funcNames}
+            uiMode={uiMode}
             collapseSignal={collapseSignal}
             activeBlockId={activeBlockId}
             selectedBlockId={selectedBlockId}
@@ -2309,6 +2332,7 @@ function BlockCard({
               ctx={ctx}
               varNames={varNames}
               funcNames={funcNames}
+              uiMode={uiMode}
               collapseSignal={collapseSignal}
               activeBlockId={activeBlockId}
               selectedBlockId={selectedBlockId}
@@ -2333,6 +2357,7 @@ function BlockCard({
               ctx={ctx}
               varNames={varNames}
               funcNames={funcNames}
+              uiMode={uiMode}
               collapseSignal={collapseSignal}
               activeBlockId={activeBlockId}
               selectedBlockId={selectedBlockId}
@@ -2361,6 +2386,7 @@ export default function BlockList({
   ctx,
   varNames,
   funcNames,
+  uiMode = "pro",
   collapseSignal,
   activeBlockId,
   selectedBlockId,
@@ -2399,6 +2425,7 @@ export default function BlockList({
                 ctx={ctx}
                 varNames={varNames}
                 funcNames={funcNames}
+                uiMode={uiMode}
                 collapseSignal={collapseSignal}
                 activeBlockId={activeBlockId}
                 selectedBlockId={selectedBlockId}

@@ -1,4 +1,5 @@
 import type { BoardBlockContext } from "../../blocks/boardContext";
+import type { UiMode } from "../../hooks/storage";
 import {
   BINARY_OPS,
   DS1302_FIELD_LABELS,
@@ -15,7 +16,11 @@ interface Props {
   varNames: string[];
   onChange: (next: ExprNode) => void;
   compact?: boolean;
+  uiMode?: UiMode;
+  expectedType?: "bool" | "number";
 }
+
+const BITWISE_BINARY_OPS = new Set<BinaryOp>(["&", "|", "^", "<<", ">>"]);
 
 type ExprKind = ExprNode["kind"];
 
@@ -88,6 +93,21 @@ function defaultExprForKind(kind: ExprKind, ctx: BoardBlockContext, varNames: st
       return { kind: "uart_available" };
     case "uart_read":
       return { kind: "uart_read" };
+    case "random_range":
+      return {
+        kind: "random_range",
+        min: { kind: "number", value: 1 },
+        max: { kind: "number", value: 6 },
+      };
+    case "map_range":
+      return {
+        kind: "map_range",
+        value: { kind: "var", name: varNames[0] ?? "val" },
+        inMin: 0,
+        inMax: 100,
+        outMin: 0,
+        outMax: 255,
+      };
     case "unary":
       return { kind: "unary", op: "!", operand: { kind: "var", name: varNames[0] ?? "count" } };
     case "binary":
@@ -100,42 +120,64 @@ function defaultExprForKind(kind: ExprKind, ctx: BoardBlockContext, varNames: st
   }
 }
 
-export default function ExprEditor({ value, ctx, varNames, onChange, compact = false }: Props) {
+export default function ExprEditor({
+  value,
+  ctx,
+  varNames,
+  onChange,
+  compact = false,
+  uiMode = "pro",
+  expectedType,
+}: Props) {
+  const isKids = uiMode === "kids";
   const switchKind = (nextKind: ExprKind) => {
     if (nextKind === value.kind) return;
     onChange(defaultExprForKind(nextKind, ctx, varNames));
   };
+  const showLowLevelPin = !isKids || value.kind === "pin_read";
+  const showLowLevelPort = !isKids || value.kind === "port_read";
+  const binaryOpsToShow = isKids
+    ? BINARY_OPS.filter((op) => !BITWISE_BINARY_OPS.has(op) || (value.kind === "binary" && value.op === op))
+    : BINARY_OPS;
 
   return (
-    <span className={`block-expr${compact ? " compact" : ""}`}>
+    <span className={`block-expr${compact ? " compact" : ""}${expectedType === "bool" ? " is-bool-slot" : ""}`}>
       <select
         className="block-pill-select"
         value={value.kind}
-        title="表达式类型"
+        title={expectedType === "bool" ? "条件表达式类型（真/假）" : "表达式类型"}
         onChange={(e) => switchKind((e.currentTarget as HTMLSelectElement).value as ExprKind)}
       >
-        <option value="number">数</option>
-        <option value="var">变量</option>
-        <option value="pin_read">读脚</option>
-        <option value="port_read">读口</option>
-        <option value="button_pressed">按键</option>
-        <option value="dip_read">拨码</option>
-        <option value="keypad_scan">矩阵键盘</option>
-        <option value="ds18b20_read_c">温度传感器</option>
-        <option value="at24c02_read">读 EEPROM</option>
-        <option value="ds1302_read">读时钟</option>
-        <option value="encoder_step">编码器旋转</option>
-        <option value="encoder_button">编码器按键</option>
-        <option value="adc_read">
-          {ctx.arch === "mcs51" ? "读 ADC (仅32位)" : "读 ADC"}
-        </option>
-        <option value="tft_touch">
-          {ctx.arch === "mcs51" ? "TFT 触摸 (仅32位)" : "TFT 触摸"}
-        </option>
-        <option value="uart_available">串口可读</option>
-        <option value="uart_read">读串口</option>
-        <option value="binary">运算</option>
-        <option value="unary">单目</option>
+        <optgroup label="基础">
+          <option value="number">数</option>
+          <option value="var">变量</option>
+          <option value="binary">运算 / 比较</option>
+          <option value="unary">取反 / 单目</option>
+        </optgroup>
+        <optgroup label="板卡输入">
+          <option value="button_pressed">按键按下</option>
+          <option value="dip_read">拨码开关</option>
+          <option value="keypad_scan">矩阵键盘</option>
+          <option value="ds18b20_read_c">温度传感器</option>
+          <option value="at24c02_read">读 EEPROM</option>
+          <option value="ds1302_read">读时钟</option>
+          <option value="encoder_step">编码器旋转</option>
+          <option value="encoder_button">编码器按键</option>
+          <option value="adc_read">
+            {ctx.arch === "mcs51" ? "读 ADC (仅32位)" : "读 ADC"}
+          </option>
+          <option value="tft_touch">
+            {ctx.arch === "mcs51" ? "TFT 触摸 (仅32位)" : "TFT 触摸"}
+          </option>
+          <option value="uart_available">串口有数据</option>
+          <option value="uart_read">读串口</option>
+          {showLowLevelPin && <option value="pin_read">读引脚</option>}
+          {showLowLevelPort && <option value="port_read">读端口</option>}
+        </optgroup>
+        <optgroup label="数学与随机">
+          <option value="random_range">随机数</option>
+          <option value="map_range">数值映射</option>
+        </optgroup>
       </select>
 
       {value.kind === "number" && (
@@ -546,6 +588,77 @@ export default function ExprEditor({ value, ctx, varNames, onChange, compact = f
       {value.kind === "uart_available" && <span className="block-kw">有数据</span>}
       {value.kind === "uart_read" && <span className="block-kw">1字节</span>}
 
+      {value.kind === "random_range" && (
+        <>
+          <ExprEditor
+            value={value.min}
+            ctx={ctx}
+            varNames={varNames}
+            compact
+            uiMode={uiMode}
+            onChange={(min) => onChange({ ...value, min })}
+          />
+          <span className="block-kw">~</span>
+          <ExprEditor
+            value={value.max}
+            ctx={ctx}
+            varNames={varNames}
+            compact
+            uiMode={uiMode}
+            onChange={(max) => onChange({ ...value, max })}
+          />
+        </>
+      )}
+
+      {value.kind === "map_range" && (
+        <>
+          <ExprEditor
+            value={value.value}
+            ctx={ctx}
+            varNames={varNames}
+            compact
+            uiMode={uiMode}
+            onChange={(nextVal) => onChange({ ...value, value: nextVal })}
+          />
+          <span className="block-kw">从</span>
+          <input
+            type="number"
+            className="block-pill-input num"
+            value={value.inMin}
+            onChange={(e) =>
+              onChange({ ...value, inMin: Number((e.currentTarget as HTMLInputElement).value) || 0 })
+            }
+          />
+          <span className="block-kw">~</span>
+          <input
+            type="number"
+            className="block-pill-input num"
+            value={value.inMax}
+            onChange={(e) =>
+              onChange({ ...value, inMax: Number((e.currentTarget as HTMLInputElement).value) || 0 })
+            }
+          />
+          <span className="block-kw">→</span>
+          <input
+            type="number"
+            className="block-pill-input num"
+            value={value.outMin}
+            onChange={(e) =>
+              onChange({ ...value, outMin: Number((e.currentTarget as HTMLInputElement).value) || 0 })
+            }
+          />
+          <span className="block-kw">~</span>
+          <input
+            type="number"
+            className="block-pill-input num"
+            value={value.outMax}
+            onChange={(e) =>
+              onChange({ ...value, outMax: Number((e.currentTarget as HTMLInputElement).value) || 0 })
+            }
+          />
+        </>
+      )}
+
       {value.kind === "unary" && (
         <>
           <select
@@ -559,13 +672,14 @@ export default function ExprEditor({ value, ctx, varNames, onChange, compact = f
             }
           >
             <option value="!">!</option>
-            <option value="~">~</option>
+            {(!isKids || value.op === "~") && <option value="~">~</option>}
           </select>
           <ExprEditor
             value={value.operand}
             ctx={ctx}
             varNames={varNames}
             compact
+            uiMode={uiMode}
             onChange={(operand) => onChange({ ...value, operand })}
           />
         </>
@@ -578,6 +692,7 @@ export default function ExprEditor({ value, ctx, varNames, onChange, compact = f
             ctx={ctx}
             varNames={varNames}
             compact
+            uiMode={uiMode}
             onChange={(left) => onChange({ ...value, left })}
           />
           <select
@@ -590,7 +705,7 @@ export default function ExprEditor({ value, ctx, varNames, onChange, compact = f
               })
             }
           >
-            {BINARY_OPS.map((op) => (
+            {binaryOpsToShow.map((op) => (
               <option key={op} value={op}>
                 {op}
               </option>
@@ -601,6 +716,7 @@ export default function ExprEditor({ value, ctx, varNames, onChange, compact = f
             ctx={ctx}
             varNames={varNames}
             compact
+            uiMode={uiMode}
             onChange={(right) => onChange({ ...value, right })}
           />
         </>

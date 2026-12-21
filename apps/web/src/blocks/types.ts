@@ -229,6 +229,15 @@ export type ExprNode =
   | { kind: "tft_touch"; deviceId: string; field: TftTouchField }
   | { kind: "uart_available" }
   | { kind: "uart_read" }
+  | { kind: "random_range"; min: ExprNode; max: ExprNode }
+  | {
+      kind: "map_range";
+      value: ExprNode;
+      inMin: number;
+      inMax: number;
+      outMin: number;
+      outMax: number;
+    }
   | { kind: "binary"; op: BinaryOp; left: ExprNode; right: ExprNode }
   | { kind: "unary"; op: UnaryOp; operand: ExprNode };
 
@@ -247,6 +256,7 @@ export type BlockNode = (
   | { id: string; type: "break_loop" }
   | { id: string; type: "continue_loop" }
   | { id: string; type: "while_cond"; cond: ExprNode; body: BlockNode[] }
+  | { id: string; type: "wait_until"; cond: ExprNode }
   | {
       id: string;
       type: "if_else";
@@ -616,6 +626,26 @@ export const BLOCK_CATALOG: ReadonlyArray<BlockMeta> = [
       type: "while_cond",
       cond: { kind: "number", value: 1 },
       body: [],
+    }),
+  },
+  {
+    type: "wait_until",
+    category: "control",
+    label: "等待直到",
+    color: "#3b82f6",
+    isContainer: false,
+    defaultNode: (ctx, id) => ({
+      id,
+      type: "wait_until",
+      cond:
+        ctx.pushButtons.length > 0
+          ? { kind: "button_pressed", deviceId: ctx.pushButtons[0].id, index: 0 }
+          : {
+              kind: "binary",
+              op: ">=",
+              left: { kind: "var", name: "count" },
+              right: { kind: "number", value: 5 },
+            },
     }),
   },
   {

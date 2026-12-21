@@ -876,6 +876,37 @@ function renderExpr(expr: ExprNode, ctx: BoardBlockContext, cb: CodeBuilder): st
       return `((REG32(${UART0_STATUS_REG}) & 0xFFUL) > 0UL)`;
     case "uart_read":
       return `(ESP_UART0_FIFO & 0xFFUL)`;
+    case "random_range": {
+      cb.addHelper(
+        "rng",
+        `static uint32_t pulse_rng_seed = 0xA7351234UL;
+static uint32_t pulse_random_range(uint32_t min_v, uint32_t max_v) {
+  if (min_v >= max_v) return min_v;
+  if (pulse_rng_seed == 0UL) pulse_rng_seed = 0xA7351234UL;
+  pulse_rng_seed = (pulse_rng_seed >> 1) ^ ((pulse_rng_seed & 1UL) ? 0xD0000001UL : 0UL);
+  uint32_t span = (max_v - min_v) + 1UL;
+  return span ? (min_v + (pulse_rng_seed % span)) : pulse_rng_seed;
+}`,
+      );
+      return `pulse_random_range((uint32_t)(${renderExpr(expr.min, ctx, cb)}), (uint32_t)(${renderExpr(expr.max, ctx, cb)}))`;
+    }
+    case "map_range": {
+      cb.addHelper(
+        "map_range",
+        `static int32_t pulse_map_range(int32_t v, int32_t in_min, int32_t in_max, int32_t out_min, int32_t out_max) {
+  if (in_max == in_min) return out_min;
+  if (in_min < in_max) {
+    if (v < in_min) v = in_min;
+    if (v > in_max) v = in_max;
+  } else {
+    if (v > in_min) v = in_min;
+    if (v < in_max) v = in_max;
+  }
+  return out_min + ((v - in_min) * (out_max - out_min)) / (in_max - in_min);
+}`,
+      );
+      return `pulse_map_range((int32_t)(${renderExpr(expr.value, ctx, cb)}), ${Math.trunc(expr.inMin)}, ${Math.trunc(expr.inMax)}, ${Math.trunc(expr.outMin)}, ${Math.trunc(expr.outMax)})`;
+    }
     case "unary":
       return `(${expr.op}${renderExpr(expr.operand, ctx, cb)})`;
     case "binary": {
@@ -981,6 +1012,9 @@ function emitNodes(
         emitNodes(cb, node.body, indent + 1, ctx, state);
         state.loopDepth--;
         cb.emit(indent, `}`);
+        break;
+      case "wait_until":
+        cb.emit(indent, `while (!(${renderExpr(node.cond, ctx, cb)})) { pulse_delay_ms(10UL); }`, node.id);
         break;
       case "if_else":
         cb.emit(indent, `if (${renderExpr(node.cond, ctx, cb)}) {`, node.id);

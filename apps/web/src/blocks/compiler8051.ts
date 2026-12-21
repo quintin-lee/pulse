@@ -31,6 +31,7 @@ const SFR_SBUF = 0x99;
 const BIT_TR1 = 0x8e;
 const BIT_RI = 0x98;
 const BIT_TI = 0x99;
+const IRAM_RNG_SEED = 0x2e;
 const IRAM_ENC_PREV = 0x2f;
 
 interface Fixup {
@@ -223,6 +224,8 @@ interface CompileState {
   needAt24c02: { sclBit: number; sdaBit: number; devAddr: number } | null;
   needDs1302: { rstBit: number; sclkBit: number; ioBit: number } | null;
   needEncoder: { aBit: number; bBit: number } | null;
+  needRng: boolean;
+  needMapScale: boolean;
   funcLabels: Map<string, string>;
   loopCounterDepth: number;
   loopStack: Array<{ breakLbl: string; continueLbl: string }>;
@@ -478,6 +481,64 @@ function emitExpr(st: CompileState, expr: ExprNode): void {
       }
       asm.emit(0xe5, SFR_SBUF, 0xc2, BIT_RI); // MOV A, SBUF ; CLR RI
       break;
+    case "random_range":
+      st.needRng = true;
+      emitExpr(st, expr.min);
+      asm.emit(0xc0, SFR_ACC); // PUSH ACC (min)
+      emitExpr(st, expr.max);
+      asm.emit(0xf5, SFR_B); // MOV B, A (max)
+      asm.emit(0xd0, SFR_ACC); // POP ACC (min)
+      asm.lcall("_rng_range");
+      break;
+    case "map_range": {
+      const inLo = Math.max(0, Math.min(255, Math.trunc(Math.min(expr.inMin, expr.inMax))));
+      const inHi = Math.max(0, Math.min(255, Math.trunc(Math.max(expr.inMin, expr.inMax))));
+      const inSpan = inHi - inLo;
+      const outMin = Math.max(0, Math.min(255, Math.trunc(expr.outMin)));
+      const outMax = Math.max(0, Math.min(255, Math.trunc(expr.outMax)));
+      const outSpan = Math.abs(outMax - outMin);
+      const outDesc = outMax < outMin;
+      const inDesc = expr.inMax < expr.inMin;
+      if (inSpan === 0) {
+        asm.emit(0x74, outMin);
+        break;
+      }
+      st.needMapScale = true;
+      emitExpr(st, expr.value);
+      // Clamp A to [inLo, inHi]
+      const notLowLbl = asm.newLabel("MAP_NL");
+      const notHighLbl = asm.newLabel("MAP_NH");
+      if (inLo > 0) {
+        asm.emit(0xb4, inLo, 0x00); // CJNE A, #inLo, +0
+        const cjnePos = asm.bytes.length - 1;
+        asm.emit(0x50, 0x02); // JNC notLow
+        asm.emit(0x74, inLo); // MOV A, #inLo
+        asm.label(notLowLbl);
+        asm.bytes[cjnePos] = (asm.getLabel(notLowLbl) - (cjnePos + 1)) & 0xff;
+      }
+      if (inHi < 255) {
+        asm.emit(0xb4, inHi, 0x00); // CJNE A, #inHi, +0
+        const cjneHPos = asm.bytes.length - 1;
+        asm.emit(0x40, 0x02); // JC notHigh
+        asm.emit(0x74, inHi); // MOV A, #inHi
+        asm.label(notHighLbl);
+        asm.bytes[cjneHPos] = (asm.getLabel(notHighLbl) - (cjneHPos + 1)) & 0xff;
+      }
+      // Compute diff = inDesc ? (inHi - A) : (A - inLo)
+      if (inDesc) {
+        asm.emit(0xf5, SFR_B, 0x74, inHi, 0xc3, 0x95, SFR_B);
+      } else {
+        asm.emit(0xc3, 0x94, inLo);
+      }
+      asm.emit(0xfa, 0x7b, outSpan, 0x7c, inSpan); // MOV R2, A ; MOV R3, #outSpan ; MOV R4, #inSpan
+      asm.lcall("_map_scale");
+      if (outDesc) {
+        asm.emit(0xf5, SFR_B, 0x74, outMin, 0xc3, 0x95, SFR_B);
+      } else {
+        asm.emit(0x24, outMin);
+      }
+      break;
+    }
     case "unary":
       emitExpr(st, expr.operand);
       if (expr.op === "~") {
@@ -1185,6 +1246,19 @@ function emitStatements(st: CompileState, nodes: readonly BlockNode[]): void {
         asm.label(endLbl);
         break;
       }
+      case "wait_until": {
+        st.needDelay = true;
+        const lpLbl = asm.newLabel("WU");
+        const doneLbl = asm.newLabel("WU_END");
+        asm.label(lpLbl);
+        emitExpr(st, node.cond);
+        asm.jnzLong(doneLbl);
+        asm.emit(0x7e, 0x00, 0x7f, 0x0a); // MOV R6, #0 ; MOV R7, #10 (10ms)
+        asm.lcall("_delay_ms");
+        asm.ljmp(lpLbl);
+        asm.label(doneLbl);
+        break;
+      }
       case "if_else": {
         const elseLbl = asm.newLabel("ELSE");
         const endLbl = asm.newLabel("ENDIF");
@@ -1839,6 +1913,64 @@ function emitRuntimeHelpers(st: CompileState): void {
     asm.bytes[jnbBPos] = (ccwPc - (jnbBPos + 1)) & 0xff;
   }
 
+  if (st.needRng) {
+    // _rng_range: A = min, B = max -> returns A in [min, max]
+    const retMinLbl = asm.newLabel("RNG_RETMIN");
+    const seedOkLbl = asm.newLabel("RNG_SOK");
+    const noTapLbl = asm.newLabel("RNG_NTAP");
+    const noModLbl = asm.newLabel("RNG_NMOD");
+    const addMinLbl = asm.newLabel("RNG_ADD");
+    asm.label("_rng_range");
+    asm.emit(0xfa, 0xab, SFR_B); // MOV R2, A (min) ; MOV R3, B (max)
+    asm.emit(0xeb, 0xc3, 0x9a); // MOV A, R3 ; CLR C ; SUBB A, R2
+    asm.emit(0x40, 0x03); // JC +3 (min > max)
+    asm.jnzLong(seedOkLbl);
+    asm.label(retMinLbl);
+    asm.emit(0xea, 0x22); // MOV A, R2 ; RET
+    asm.label(seedOkLbl);
+    asm.emit(0x04, 0xfc); // INC A ; MOV R4, A (span = max - min + 1, 0 means 256)
+    asm.emit(0xe5, IRAM_RNG_SEED); // MOV A, seed
+    asm.emit(0x70, 0x02, 0x74, 0xa7); // JNZ +2 ; MOV A, #0xA7
+    asm.emit(0xc3, 0x13); // CLR C ; RRC A
+    asm.emit(0x50, 0x02, 0x64, 0xb8); // JNC noTap ; XRL A, #0xB8
+    asm.label(noTapLbl);
+    asm.emit(0xf5, IRAM_RNG_SEED); // MOV seed, A
+    asm.emit(0xec, 0x60, 0x00); // MOV A, R4 ; JZ noMod
+    const jzNoModPos = asm.bytes.length - 1;
+    asm.emit(0xf5, SFR_B, 0xe5, IRAM_RNG_SEED, 0x84, 0xe5, SFR_B); // MOV B, R4 ; MOV A, seed ; DIV AB ; MOV A, B
+    asm.sjmp(addMinLbl);
+    asm.label(noModLbl);
+    asm.emit(0xe5, IRAM_RNG_SEED);
+    asm.label(addMinLbl);
+    asm.emit(0x2a, 0x22); // ADD A, R2 ; RET
+    asm.bytes[jzNoModPos] = (asm.getLabel(noModLbl) - (jzNoModPos + 1)) & 0xff;
+  }
+
+  if (st.needMapScale) {
+    // _map_scale: R2 = diff (0..255), R3 = outSpan (0..255), R4 = inSpan (1..255) -> A = (diff * outSpan) / inSpan
+    const divLp = asm.newLabel("MAP_DIVLP");
+    const noSub = asm.newLabel("MAP_NOSUB");
+    asm.label("_map_scale");
+    asm.emit(0xea, 0x8b, SFR_B, 0xa4); // MOV A, R2 ; MOV B, R3 ; MUL AB (B:A = product)
+    asm.emit(0xfd, 0xae, SFR_B); // MOV R5, A (lo) ; MOV R6, B (hi)
+    asm.emit(0x7b, 0x00, 0x7f, 0x10); // MOV R3, #0 (rem) ; MOV R7, #16 (bits)
+    asm.label(divLp);
+    asm.emit(0xc3, 0xed, 0x33, 0xfd); // CLR C ; MOV A, R5 ; RLC A ; MOV R5, A
+    asm.emit(0xee, 0x33, 0xfe); // MOV A, R6 ; RLC A ; MOV R6, A
+    asm.emit(0xeb, 0x33, 0xfb); // MOV A, R3 ; RLC A ; MOV R3, A
+    asm.emit(0x40, 0x05); // JC doSub (rem overflowed 8-bit)
+    asm.emit(0xc3, 0x9c, 0x40, 0x00); // CLR C ; SUBB A, R4 ; JC noSub
+    const jcNoSubPos = asm.bytes.length - 1;
+    asm.emit(0xfb, 0x0d, 0x80, 0x02); // MOV R3, A ; INC R5 ; SJMP +2
+    asm.emit(0xc3, 0x9c, 0xfb, 0x0d); // doSub: CLR C ; SUBB A, R4 ; MOV R3, A ; INC R5
+    asm.label(noSub);
+    asm.bytes[jcNoSubPos] = (asm.getLabel(noSub) - (jcNoSubPos + 1)) & 0xff;
+    asm.emit(0xdf, 0x00); // DJNZ R7, divLp
+    const djnzPos = asm.bytes.length - 1;
+    asm.bytes[djnzPos] = (asm.getLabel(divLp) - (djnzPos + 1)) & 0xff;
+    asm.emit(0xed, 0x22); // MOV A, R5 ; RET
+  }
+
   for (const s of st.strings) {
     asm.label(s.label);
     asm.emitCString(s.text);
@@ -1858,6 +1990,10 @@ function exprUsesUart(expr: ExprNode): boolean {
       return exprUsesUart(expr.operand);
     case "at24c02_read":
       return exprUsesUart(expr.addr);
+    case "random_range":
+      return exprUsesUart(expr.min) || exprUsesUart(expr.max);
+    case "map_range":
+      return exprUsesUart(expr.value);
     case "binary":
       return exprUsesUart(expr.left) || exprUsesUart(expr.right);
     default:
@@ -1968,6 +2104,9 @@ function prescanNodes(
         if (exprUsesUart(node.cond)) flags.usesUart = true;
         prescanNodes(node.body, ctx, st, flags);
         break;
+      case "wait_until":
+        if (exprUsesUart(node.cond)) flags.usesUart = true;
+        break;
       case "if_else":
         if (exprUsesUart(node.cond)) flags.usesUart = true;
         prescanNodes(node.thenBody, ctx, st, flags);
@@ -2011,6 +2150,8 @@ export function compileBlocksTo8051(
       needAt24c02: null,
       needDs1302: null,
       needEncoder: null,
+      needRng: false,
+      needMapScale: false,
       funcLabels: new Map(),
       loopCounterDepth: 0,
       loopStack: [],
@@ -2025,6 +2166,7 @@ export function compileBlocksTo8051(
     asm.label("_start");
     asm.emit(0x75, SFR_SP, 0x5f); // MOV SP, #0x5F
     asm.emit(0x75, IRAM_ENC_PREV, 0x01); // init encoder prev A = 1
+    asm.emit(0x75, IRAM_RNG_SEED, 0xa7); // init LFSR rng seed
 
     for (const vName of collectVarNames(program)) {
       const addr = getVarAddr(st, vName);

@@ -237,6 +237,7 @@ export default function WorkbenchRightPane({
               boardConfig={activeBoardConfig}
               mcuProfile={mcuProfile}
               desktopMode={desktopMode}
+              uiMode={uiMode}
               compiling={compiling}
               running={running}
               lastSnapshot={lastSnapshot}

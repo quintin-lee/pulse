@@ -3,6 +3,7 @@ import type { BlockNode } from "../blocks/types";
 import {
   clampZoom,
   extractBlockDeviceId,
+  extractExprDeviceId,
   filterPaletteCommands,
   sortImportFiles,
   stepZoom,
@@ -121,5 +122,25 @@ describe("filterPaletteCommands", () => {
     expect(filterPaletteCommands(cmds, "运行 仿真").map((c) => c.id)).toEqual(["run"]);
     expect(filterPaletteCommands(cmds, "f10").map((c) => c.id)).toEqual(["step"]);
     expect(filterPaletteCommands(cmds, "nonexistent")).toEqual([]);
+  });
+
+  it("extracts device IDs from random_range and map_range expressions", () => {
+    expect(
+      extractExprDeviceId({
+        kind: "random_range",
+        min: { kind: "number", value: 0 },
+        max: { kind: "adc_read", deviceId: "pot1" },
+      }),
+    ).toBe("pot1");
+    expect(
+      extractExprDeviceId({
+        kind: "map_range",
+        value: { kind: "ds18b20_read_c", deviceId: "temp1" },
+        inMin: 0,
+        inMax: 50,
+        outMin: 0,
+        outMax: 255,
+      }),
+    ).toBe("temp1");
   });
 });

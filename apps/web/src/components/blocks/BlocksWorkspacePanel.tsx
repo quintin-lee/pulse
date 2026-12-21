@@ -35,6 +35,7 @@ import {
   type GeneratedCResult,
 } from "../../blocks/types";
 import type { BoardConfig } from "../../board/schema";
+import type { UiMode } from "../../hooks/storage";
 import { extractBlockDeviceId } from "../../hooks/interactionUtils";
 import { TOKEN_COLORS, tokenizeCSource } from "../cSyntax";
 import BlockList, {
@@ -49,6 +50,7 @@ export interface BlocksWorkspacePanelProps {
   boardConfig: BoardConfig | null;
   mcuProfile: McuProfileInfo | null;
   desktopMode: boolean;
+  uiMode?: UiMode;
   compiling: boolean;
   running: boolean;
   lastSnapshot: CpuSnapshot | null;
@@ -76,6 +78,7 @@ export default function BlocksWorkspacePanel({
   boardConfig,
   mcuProfile,
   desktopMode,
+  uiMode = "pro",
   compiling,
   running,
   lastSnapshot,
@@ -716,7 +719,7 @@ export default function BlocksWorkspacePanel({
             </button>
           </div>
           <div className="blocks-cat-tabs">
-            {BLOCK_CATEGORY_META.map((cat) => (
+            {BLOCK_CATEGORY_META.filter((cat) => uiMode !== "kids" || cat.id !== "gpio").map((cat) => (
               <button
                 key={cat.id}
                 type="button"
@@ -814,6 +817,7 @@ export default function BlocksWorkspacePanel({
               ctx={ctx}
               varNames={varNames}
               funcNames={funcNames}
+              uiMode={uiMode}
               collapseSignal={collapseSignal}
               activeBlockId={activeBlockId}
               selectedBlockId={selectedBlockId}
@@ -845,6 +849,7 @@ export default function BlocksWorkspacePanel({
               ctx={ctx}
               varNames={varNames}
               funcNames={funcNames}
+              uiMode={uiMode}
               collapseSignal={collapseSignal}
               activeBlockId={activeBlockId}
               selectedBlockId={selectedBlockId}
@@ -924,6 +929,7 @@ export default function BlocksWorkspacePanel({
                   ctx={ctx}
                   varNames={varNames}
                   funcNames={funcNames}
+                  uiMode={uiMode}
                   collapseSignal={collapseSignal}
                   activeBlockId={activeBlockId}
                   selectedBlockId={selectedBlockId}

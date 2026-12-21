@@ -54,6 +54,10 @@ function cloneExpr(expr: ExprNode): ExprNode {
       return { ...expr, operand: cloneExpr(expr.operand) };
     case "at24c02_read":
       return { ...expr, addr: cloneExpr(expr.addr) };
+    case "random_range":
+      return { ...expr, min: cloneExpr(expr.min), max: cloneExpr(expr.max) };
+    case "map_range":
+      return { ...expr, value: cloneExpr(expr.value) };
     default:
       return { ...expr };
   }
@@ -76,6 +80,8 @@ export function cloneBlockNode(node: BlockNode, reassignIds = false): BlockNode 
         cond: cloneExpr(node.cond),
         body: node.body.map((c) => cloneBlockNode(c, reassignIds)),
       };
+    case "wait_until":
+      return { ...node, id, cond: cloneExpr(node.cond) };
     case "if_else":
       return {
         ...node,
@@ -524,6 +530,13 @@ function collectExprVars(expr: ExprNode, out: Set<string>): void {
     case "at24c02_read":
       collectExprVars(expr.addr, out);
       break;
+    case "random_range":
+      collectExprVars(expr.min, out);
+      collectExprVars(expr.max, out);
+      break;
+    case "map_range":
+      collectExprVars(expr.value, out);
+      break;
     default:
       break;
   }
@@ -593,6 +606,9 @@ function collectListVars(list: readonly BlockNode[], out: Set<string>): void {
       case "repeat":
         collectListVars(node.body, out);
         break;
+      case "wait_until":
+        collectExprVars(node.cond, out);
+        break;
       case "for_range":
         out.add(sanitizeVarName(node.varName));
         collectListVars(node.body, out);
@@ -632,6 +648,7 @@ const VALID_BLOCK_TYPES = new Set<string>([
   "break_loop",
   "continue_loop",
   "while_cond",
+  "wait_until",
   "if_else",
   "comment",
   "call_func",
@@ -715,6 +732,20 @@ function isValidExpr(raw: unknown, depth: number): raw is ExprNode {
     case "uart_available":
     case "uart_read":
       return true;
+    case "random_range":
+      return isValidExpr(obj.min, depth + 1) && isValidExpr(obj.max, depth + 1);
+    case "map_range":
+      return (
+        isValidExpr(obj.value, depth + 1) &&
+        typeof obj.inMin === "number" &&
+        Number.isFinite(obj.inMin) &&
+        typeof obj.inMax === "number" &&
+        Number.isFinite(obj.inMax) &&
+        typeof obj.outMin === "number" &&
+        Number.isFinite(obj.outMin) &&
+        typeof obj.outMax === "number" &&
+        Number.isFinite(obj.outMax)
+      );
     case "binary":
       return (
         typeof obj.op === "string" &&
@@ -878,6 +909,9 @@ function isValidBlockList(raw: unknown, depth: number): raw is BlockNode[] {
         typeof obj.holdMs !== "number" ||
         !Number.isFinite(obj.holdMs))
     ) {
+      return false;
+    }
+    if (obj.type === "wait_until" && !isValidExpr(obj.cond, 0)) {
       return false;
     }
     if (

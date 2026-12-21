@@ -1167,4 +1167,105 @@ export const BLOCK_TEMPLATES: ReadonlyArray<BlockTemplate> = [
       };
     },
   },
+  {
+    id: "kids-dice-game",
+    label: "电子摇骰子（按键 + 随机数）",
+    description: "等待按下按键后随机摇出 1~6 点并显示在数码管/LCD/LED 上",
+    recommended: (ctx) =>
+      ctx.pushButtons.length > 0 &&
+      (ctx.sevenSegs.length > 0 || ctx.lcd1602s.length > 0 || ctx.ledArrays.length > 0),
+    build: (ctx) => {
+      const btnId = ctx.pushButtons[0]?.id ?? "buttons";
+      const segId = ctx.sevenSegs[0]?.id;
+      const lcdId = ctx.lcd1602s[0]?.id;
+      const ledId = ctx.ledArrays[0]?.id;
+      const bzId = ctx.buzzers[0]?.id;
+      return {
+        schema: BLOCK_PROGRAM_SCHEMA,
+        name: "电子摇骰子",
+        setup: [
+          {
+            id: createBlockId("t"),
+            type: "var_set",
+            name: "dice",
+            value: { kind: "number", value: 1 },
+          },
+          ...(lcdId
+            ? [
+                {
+                  id: createBlockId("t"),
+                  type: "lcd1602_print" as const,
+                  deviceId: lcdId,
+                  row: 0 as const,
+                  col: 0,
+                  text: "Press K1 Dice",
+                },
+              ]
+            : []),
+        ],
+        loop: [
+          {
+            id: createBlockId("t"),
+            type: "wait_until",
+            cond: { kind: "button_pressed", deviceId: btnId, index: 0 },
+          },
+          {
+            id: createBlockId("t"),
+            type: "var_set",
+            name: "dice",
+            value: {
+              kind: "random_range",
+              min: { kind: "number", value: 1 },
+              max: { kind: "number", value: 6 },
+            },
+          },
+          ...(bzId
+            ? [
+                {
+                  id: createBlockId("t"),
+                  type: "buzzer_note" as const,
+                  deviceId: bzId,
+                  note: "G5" as const,
+                  beatMs: 125,
+                },
+              ]
+            : []),
+          ...(segId
+            ? [
+                {
+                  id: createBlockId("t"),
+                  type: "seven_seg_show" as const,
+                  deviceId: segId,
+                  value: { kind: "var" as const, name: "dice" },
+                },
+              ]
+            : []),
+          ...(lcdId
+            ? [
+                {
+                  id: createBlockId("t"),
+                  type: "lcd1602_print_expr" as const,
+                  deviceId: lcdId,
+                  row: 1 as const,
+                  col: 0,
+                  label: "DICE=",
+                  value: { kind: "var" as const, name: "dice" },
+                },
+              ]
+            : []),
+          ...(ledId
+            ? [
+                {
+                  id: createBlockId("t"),
+                  type: "led_array_write" as const,
+                  deviceId: ledId,
+                  mask: { kind: "var" as const, name: "dice" },
+                },
+              ]
+            : []),
+          { id: createBlockId("t"), type: "delay_ms", ms: 250 },
+        ],
+      };
+    },
+  },
 ];

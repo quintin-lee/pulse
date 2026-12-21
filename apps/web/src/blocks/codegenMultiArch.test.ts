@@ -76,7 +76,7 @@ describe("multi-arch block C codegen and templates", () => {
 
   it("builds all 15 starter templates cleanly for classic 8051 board", () => {
     const ctx = extractBoardBlockContext(BOARD_PRESETS["stc12-1t-lab"], null);
-    expect(BLOCK_TEMPLATES.length).toBe(19);
+    expect(BLOCK_TEMPLATES.length).toBe(20);
     for (const tpl of BLOCK_TEMPLATES) {
       const prog = tpl.build(ctx);
       const res = generateBlockC(prog, ctx);
@@ -627,5 +627,44 @@ describe("multi-arch block C codegen and templates", () => {
     expect(rvPiano.code).toContain("pulse_buzzer_beep(523U, 250U)");
     const rvFace = generateBlockC(faceTpl.build(rvCtx), rvCtx);
     expect(rvFace.warnings.some((w) => w.includes("点阵画板"))).toBe(true);
+  });
+
+  it("generates random_range, map_range, and wait_until across all architectures", () => {
+    const diceTpl = BLOCK_TEMPLATES.find((t) => t.id === "kids-dice-game");
+    expect(diceTpl).toBeDefined();
+    if (!diceTpl) return;
+
+    const kidsCtx = extractBoardBlockContext(BOARD_PRESETS["kids-starter-board"], null);
+    const prog = diceTpl.build(kidsCtx);
+    prog.loop.push({
+      id: "m1",
+      type: "var_set",
+      name: "mapped",
+      value: {
+        kind: "map_range",
+        value: { kind: "var", name: "dice" },
+        inMin: 1,
+        inMax: 6,
+        outMin: 0,
+        outMax: 255,
+      },
+    });
+
+    const mcs = generateBlockC(prog, kidsCtx);
+    expect(mcs.code).toContain("pulse_random_range");
+    expect(mcs.code).toContain("pulse_map_range");
+    expect(mcs.code).toContain("while (!(");
+
+    const armCtx = extractBoardBlockContext(BOARD_PRESETS["stm32f103-bluepill"], null);
+    const arm = generateBlockC(prog, armCtx);
+    expect(arm.code).toContain("pulse_random_range");
+    expect(arm.code).toContain("pulse_map_range");
+    expect(arm.code).toContain("while (!(");
+
+    const rvCtx = extractBoardBlockContext(BOARD_PRESETS["esp32-c3-supermini"], null);
+    const rv = generateBlockC(prog, rvCtx);
+    expect(rv.code).toContain("pulse_random_range");
+    expect(rv.code).toContain("pulse_map_range");
+    expect(rv.code).toContain("while (!(");
   });
 });

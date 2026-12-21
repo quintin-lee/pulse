@@ -678,4 +678,58 @@ describe("boardContext and 8051 C codegen", () => {
       }).ok,
     ).toBe(false);
   });
+
+  it("validates and collects vars for random_range, map_range, and wait_until", () => {
+    const prog: BlockProgram = {
+      schema: BLOCK_PROGRAM_SCHEMA,
+      name: "KidsLogic",
+      setup: [],
+      loop: [
+        {
+          id: "w1",
+          type: "wait_until",
+          cond: {
+            kind: "binary",
+            op: ">=",
+            left: { kind: "var", name: "trigger" },
+            right: { kind: "number", value: 1 },
+          },
+        },
+        {
+          id: "v1",
+          type: "var_set",
+          name: "out",
+          value: {
+            kind: "map_range",
+            value: {
+              kind: "random_range",
+              min: { kind: "var", name: "lo" },
+              max: { kind: "var", name: "hi" },
+            },
+            inMin: 0,
+            inMax: 10,
+            outMin: 0,
+            outMax: 255,
+          },
+        },
+      ],
+    };
+    expect(collectVarNames(prog)).toEqual(["hi", "lo", "out", "trigger"]);
+    expect(validateBlockProgram(JSON.parse(JSON.stringify(prog))).ok).toBe(true);
+    expect(
+      validateBlockProgram({
+        schema: BLOCK_PROGRAM_SCHEMA,
+        name: "BadMap",
+        setup: [],
+        loop: [
+          {
+            id: "v1",
+            type: "var_set",
+            name: "x",
+            value: { kind: "map_range", value: { kind: "number", value: 5 }, inMin: 0, inMax: 10 },
+          },
+        ],
+      }).ok,
+    ).toBe(false);
+  });
 });

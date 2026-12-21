@@ -565,4 +565,33 @@ describe("offline 8051 direct-to-IHX block compiler", () => {
       }
     }
   });
+
+  it("compiles random_range, map_range, and wait_until to valid Intel HEX", () => {
+    const kidsCtx = extractBoardBlockContext(BOARD_PRESETS["kids-starter-board"], null);
+    const diceTpl = BLOCK_TEMPLATES.find((t) => t.id === "kids-dice-game");
+    expect(diceTpl).toBeDefined();
+    if (!diceTpl) return;
+    const prog = diceTpl.build(kidsCtx);
+    prog.loop.push({
+      id: "m1",
+      type: "var_set",
+      name: "scaled",
+      value: {
+        kind: "map_range",
+        value: { kind: "var", name: "dice" },
+        inMin: 1,
+        inMax: 6,
+        outMin: 10,
+        outMax: 250,
+      },
+    });
+    const res = compileBlocksTo8051(prog, kidsCtx);
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      verifyIntelHexChecksums(res.hex);
+      expect(res.warnings).toHaveLength(0);
+      expect(res.varAddrs.has("dice")).toBe(true);
+      expect(res.varAddrs.has("scaled")).toBe(true);
+    }
+  });
 });

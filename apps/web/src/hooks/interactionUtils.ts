@@ -64,6 +64,10 @@ export function extractExprDeviceId(expr: ExprNode | null | undefined): string |
       return expr.deviceId || null;
     case "at24c02_read":
       return expr.deviceId || extractExprDeviceId(expr.addr);
+    case "random_range":
+      return extractExprDeviceId(expr.min) ?? extractExprDeviceId(expr.max);
+    case "map_range":
+      return extractExprDeviceId(expr.value);
     case "binary":
       return extractExprDeviceId(expr.left) ?? extractExprDeviceId(expr.right);
     case "unary":
