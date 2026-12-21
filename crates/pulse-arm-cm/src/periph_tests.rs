@@ -2228,3 +2228,36 @@ fn caps_mask_per_profile() {
         _ => panic!("expected arm-cm"),
     }
 }
+
+#[test]
+fn f4_model_gating_unmapped_peripherals() {
+    // F401/F411：真实硅片不存在的外设地址 → unmapped（读 0、写丢弃）
+    for profile in [
+        &crate::profiles::PROFILE_STM32F401CCU6,
+        &crate::profiles::PROFILE_STM32F411CEU6,
+    ] {
+        let mut mcu = ArmCmMcu::with_profile(profile);
+        for addr in [
+            0x4002_8000u32, // ETH MACCR
+            0x5005_0000,    // DCMI CR
+            0x4000_6400,    // CAN1 MCR
+            0x5006_0800,    // RNG CR
+            0x4004_0000,    // USB OTG HS
+            0xA000_0000,    // FSMC BCR1
+        ] {
+            mcu.bus_write32(addr, 0xDEAD_BEEF);
+            assert_eq!(
+                mcu.bus_read32(addr),
+                0,
+                "{profile:#?} addr {addr:#010x} should be unmapped"
+            );
+        }
+    }
+    // F407：同址活跃
+    let mut f4 = stm32f4();
+    f4.bus_write32(0x4002_8000, 0x0000_1234); // ETH MACCR
+    assert_eq!(f4.bus_read32(0x4002_8000), 0x1234);
+    f4.bus_write32(0x5006_0800, (1 << 2) | (1 << 3)); // RNGEN | IE
+    assert_eq!(f4.bus_read32(0x5006_0804) & 1, 1); // DRDY
+    assert_eq!(f4.bus_read32(0xA000_0000), 0x0000_30DB); // FSMC BCR1 复位值
+}

@@ -66,6 +66,10 @@ impl ArmCmMcu {
         let has_fsmc =
             (variant == Stm32Variant::F4 && profile.xram_size > 0) || profile.has_external_bus;
         let high_density = variant == Stm32Variant::F1 && profile.rom_size >= 256 * 1024;
+        let caps = match profile.features {
+            pulse_core::arch::ArchFeatures::ArmCm(f) => f.caps,
+            _ => 0,
+        };
         let mut mcu = Self {
             profile,
             regs: ArmRegs::new(),
@@ -80,6 +84,7 @@ impl ArmCmMcu {
                 profile.port_count as usize,
                 has_fsmc,
                 high_density,
+                caps,
             ),
             total_cycles: 0,
             frame_start_cycle: 0,

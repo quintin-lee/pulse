@@ -60,6 +60,7 @@ pub enum Stm32Variant {
 pub struct Stm32Peripherals {
     pub variant: Stm32Variant,
     pub has_fsmc: bool,
+    pub caps: u64,
     pub systick: SysTick,
     pub nvic: Nvic,
     pub scb: Scb,
@@ -190,6 +191,7 @@ impl Stm32Peripherals {
             if variant == Stm32Variant::F4 { 9 } else { 3 },
             variant == Stm32Variant::F4,
             false,
+            0,
         )
     }
 
@@ -200,6 +202,7 @@ impl Stm32Peripherals {
         gpio_count: usize,
         has_fsmc: bool,
         high_density: bool,
+        caps: u64,
     ) -> Self {
         let is_f1_or_f4 = matches!(variant, Stm32Variant::F1 | Stm32Variant::F4);
         let (u1_irq, u2_irq, t1_irq, t2_irq, t3_irq, spi1_irq, spi2_irq) = if is_f1_or_f4 {
@@ -221,6 +224,7 @@ impl Stm32Peripherals {
         Self {
             variant,
             has_fsmc,
+            caps,
             systick: SysTick::new(clock_hz),
             nvic: Nvic::new(),
             scb: Scb::new(flash_base, variant),
@@ -658,6 +662,7 @@ impl Stm32Peripherals {
         variant: Stm32Variant,
         gpio_len: usize,
         has_fsmc: bool,
+        caps: u64,
         addr: u32,
     ) -> Option<(PeriphTarget, u32)> {
         // Common Cortex-M core & shared APB1/APB2/AHB addresses
@@ -710,8 +715,12 @@ impl Stm32Peripherals {
                 0x4000_4C00..=0x4000_4CFF => Some((PeriphTarget::Usart(3), addr - 0x4000_4C00)),
                 0x4000_5000..=0x4000_50FF => Some((PeriphTarget::Usart(4), addr - 0x4000_5000)),
                 0x4000_5C00..=0x4000_5CFF => Some((PeriphTarget::I2c(2), addr - 0x4000_5C00)),
-                0x4000_6400..=0x4000_67FF => Some((PeriphTarget::Can(0), addr - 0x4000_6400)),
-                0x4000_6800..=0x4000_6BFF => Some((PeriphTarget::Can(1), addr - 0x4000_6800)),
+                0x4000_6400..=0x4000_67FF if caps & CAP_CAN != 0 => {
+                    Some((PeriphTarget::Can(0), addr - 0x4000_6400))
+                }
+                0x4000_6800..=0x4000_6BFF if caps & CAP_CAN != 0 => {
+                    Some((PeriphTarget::Can(1), addr - 0x4000_6800))
+                }
                 0x4000_7400..=0x4000_74FF => Some((PeriphTarget::Dac, addr - 0x4000_7400)),
                 0x4001_0000..=0x4001_00FF => Some((PeriphTarget::Tim1, addr - 0x4001_0000)),
                 0x4001_0400..=0x4001_04FF => Some((PeriphTarget::Tim8, addr - 0x4001_0400)),
@@ -742,12 +751,22 @@ impl Stm32Peripherals {
                 0x4002_3C00..=0x4002_3CFF => Some((PeriphTarget::Flash, addr - 0x4002_3C00)),
                 0x4002_6000..=0x4002_60FF => Some((PeriphTarget::Dma1F4, addr - 0x4002_6000)),
                 0x4002_6400..=0x4002_64FF => Some((PeriphTarget::Dma2, addr - 0x4002_6400)),
-                0x4002_8000..=0x4002_93FF => Some((PeriphTarget::Eth, addr - 0x4002_8000)),
-                0x4004_0000..=0x4007_FFFF => Some((PeriphTarget::UsbOtg(1), addr - 0x4004_0000)),
+                0x4002_8000..=0x4002_93FF if caps & CAP_ETH != 0 => {
+                    Some((PeriphTarget::Eth, addr - 0x4002_8000))
+                }
+                0x4004_0000..=0x4007_FFFF if caps & CAP_OTG_HS != 0 => {
+                    Some((PeriphTarget::UsbOtg(1), addr - 0x4004_0000))
+                }
                 0x5000_0000..=0x5003_FFFF => Some((PeriphTarget::UsbOtg(0), addr - 0x5000_0000)),
-                0x5005_0000..=0x5005_03FF => Some((PeriphTarget::Dcmi, addr - 0x5005_0000)),
-                0x5006_0800..=0x5006_08FF => Some((PeriphTarget::Rng, addr - 0x5006_0800)),
-                0xA000_0000..=0xA000_01FF => Some((PeriphTarget::Fsmc, addr - 0xA000_0000)),
+                0x5005_0000..=0x5005_03FF if caps & CAP_DCMI != 0 => {
+                    Some((PeriphTarget::Dcmi, addr - 0x5005_0000))
+                }
+                0x5006_0800..=0x5006_08FF if caps & CAP_RNG != 0 => {
+                    Some((PeriphTarget::Rng, addr - 0x5006_0800))
+                }
+                0xA000_0000..=0xA000_01FF if caps & CAP_FSMC != 0 => {
+                    Some((PeriphTarget::Fsmc, addr - 0xA000_0000))
+                }
                 _ => None,
             };
         }
@@ -902,9 +921,13 @@ impl Stm32Peripherals {
 
     /// 无副作用只读访问外设寄存器（供调试器 / SVD 视图 / GDB 内存读取使用）
     pub fn peek32(&self, addr: u32) -> u32 {
-        let Some((target, off)) =
-            Self::decode_addr(self.variant, self.gpio.len(), self.has_fsmc, addr)
-        else {
+        let Some((target, off)) = Self::decode_addr(
+            self.variant,
+            self.gpio.len(),
+            self.has_fsmc,
+            self.caps,
+            addr,
+        ) else {
             return 0;
         };
         match target {
@@ -973,9 +996,13 @@ impl Stm32Peripherals {
     }
 
     pub fn read32(&mut self, addr: u32, now: u64) -> u32 {
-        let Some((target, off)) =
-            Self::decode_addr(self.variant, self.gpio.len(), self.has_fsmc, addr)
-        else {
+        let Some((target, off)) = Self::decode_addr(
+            self.variant,
+            self.gpio.len(),
+            self.has_fsmc,
+            self.caps,
+            addr,
+        ) else {
             return 0;
         };
         match target {
@@ -1058,9 +1085,13 @@ impl Stm32Peripherals {
             self.write_fsmc_tft16(addr, val as u16);
             return;
         }
-        let Some((target, off)) =
-            Self::decode_addr(self.variant, self.gpio.len(), self.has_fsmc, addr)
-        else {
+        let Some((target, off)) = Self::decode_addr(
+            self.variant,
+            self.gpio.len(),
+            self.has_fsmc,
+            self.caps,
+            addr,
+        ) else {
             return;
         };
         match target {
@@ -1231,7 +1262,7 @@ impl Stm32Peripherals {
             }
             PeriphTarget::Can(0) => {
                 if let Some(frame) = self.can1.write32(off, val, &mut self.nvic) {
-                    if self.variant == Stm32Variant::F4 {
+                    if self.caps & CAP_CAN != 0 {
                         self.can2.receive_frame_with_shared_filters(
                             frame,
                             Some(&self.can1),
@@ -1242,7 +1273,7 @@ impl Stm32Peripherals {
             }
             PeriphTarget::Can(_) => {
                 if let Some(frame) = self.can2.write32(off, val, &mut self.nvic) {
-                    if self.variant == Stm32Variant::F4 {
+                    if self.caps & CAP_CAN != 0 {
                         self.can1
                             .receive_frame_with_shared_filters(frame, None, &mut self.nvic);
                     }
@@ -1625,7 +1656,7 @@ impl Stm32Peripherals {
 
     pub fn is_hw_paced_dma_target(&self, par: u32, dir_mem_to_periph: bool) -> bool {
         let Some((target, _)) =
-            Self::decode_addr(self.variant, self.gpio.len(), self.has_fsmc, par)
+            Self::decode_addr(self.variant, self.gpio.len(), self.has_fsmc, self.caps, par)
         else {
             return false;
         };
