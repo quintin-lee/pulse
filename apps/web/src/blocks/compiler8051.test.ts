@@ -155,4 +155,73 @@ describe("offline 8051 direct-to-IHX block compiler", () => {
     expect(hcRes.ok).toBe(true);
     if (hcRes.ok) verifyIntelHexChecksums(hcRes.hex);
   });
+
+  it("compiles *, /, %, &&, || without stray shift bytes and initializes LCD before loop", () => {
+    const ctx = extractBoardBlockContext(BOARD_PRESETS["classic-stc89c52"], null);
+    const prog: BlockProgram = {
+      schema: BLOCK_PROGRAM_SCHEMA,
+      name: "Ops & LCD Init",
+      setup: [],
+      loop: [
+        { id: "l0", type: "lcd1602_print", deviceId: "lcd", row: 0, col: 0, text: "Hi" },
+        {
+          id: "v_shl",
+          type: "var_set",
+          name: "a",
+          value: { kind: "binary", op: "<<", left: { kind: "number", value: 1 }, right: { kind: "number", value: 3 } },
+        },
+        {
+          id: "v_mul",
+          type: "var_set",
+          name: "b",
+          value: { kind: "binary", op: "*", left: { kind: "number", value: 6 }, right: { kind: "number", value: 7 } },
+        },
+        {
+          id: "v_div0",
+          type: "var_set",
+          name: "c",
+          value: { kind: "binary", op: "/", left: { kind: "number", value: 9 }, right: { kind: "number", value: 0 } },
+        },
+        {
+          id: "v_mod",
+          type: "var_set",
+          name: "d",
+          value: { kind: "binary", op: "%", left: { kind: "number", value: 45 }, right: { kind: "number", value: 6 } },
+        },
+        {
+          id: "v_and",
+          type: "var_set",
+          name: "e",
+          value: { kind: "binary", op: "&&", left: { kind: "number", value: 2 }, right: { kind: "number", value: 5 } },
+        },
+        {
+          id: "v_or",
+          type: "var_set",
+          name: "f",
+          value: { kind: "binary", op: "||", left: { kind: "number", value: 0 }, right: { kind: "number", value: 3 } },
+        },
+      ],
+    };
+    const res = compileBlocksTo8051(prog, ctx);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    verifyIntelHexChecksums(res.hex);
+    // 确认没有遗留的错误字节序列 C0 C0 E0 (双 PUSH ACC)
+    const flat = res.hex
+      .trim()
+      .split("\n")
+      .slice(0, -1)
+      .map((l) => l.slice(9, -2))
+      .join("");
+    expect(flat.includes("C0E0C0E0")).toBe(false);
+    // 确认 MUL AB (A4) 与 DIV AB (84) 存在
+    expect(flat.includes("A4")).toBe(true);
+    expect(flat.includes("84")).toBe(true);
+    // 确认生成 C 中 LCD 初始化发生在 while (1) 之前
+    const c = generateBlockC(prog, ctx);
+    const initPos = c.code.indexOf("pulse_lcd_init();");
+    const loopPos = c.code.indexOf("while (1)");
+    expect(initPos).toBeGreaterThan(-1);
+    expect(initPos).toBeLessThan(loopPos);
+  });
 });

@@ -452,7 +452,8 @@ function emitBuzzerHelper(cb: CodeBuilder, pin: { portIdx: number; bit: number }
   );
 }
 
-function renderExpr(expr: ExprNode, regs: FamilyRegs, ctx: BoardBlockContext, warnings: string[]): string {
+function renderExpr(expr: ExprNode, regs: FamilyRegs, ctx: BoardBlockContext, cb: CodeBuilder): string {
+  const warnings = cb.warnings;
   switch (expr.kind) {
     case "number":
       return formatNumberLiteral(expr.value, expr.hex);
@@ -503,10 +504,43 @@ function renderExpr(expr: ExprNode, regs: FamilyRegs, ctx: BoardBlockContext, wa
     case "uart_read":
       return `(REG32(${hex32(regs.usart1Base + regs.usartRdrOff)}) & 0xFFUL)`;
     case "unary":
-      return `(${expr.op}${renderExpr(expr.operand, regs, ctx, warnings)})`;
-    case "binary":
-      return `(${renderExpr(expr.left, regs, ctx, warnings)} ${expr.op} ${renderExpr(expr.right, regs, ctx, warnings)})`;
+      return `(${expr.op}${renderExpr(expr.operand, regs, ctx, cb)})`;
+    case "binary": {
+      const left = renderExpr(expr.left, regs, ctx, cb);
+      const right = renderExpr(expr.right, regs, ctx, cb);
+      if (expr.op === "/") {
+        cb.addHelper(
+          "safe_div",
+          `static uint32_t pulse_div(uint32_t a, uint32_t b) {\n  return b ? (a / b) : 0U;\n}`,
+        );
+        return `pulse_div((uint32_t)(${left}), (uint32_t)(${right}))`;
+      }
+      if (expr.op === "%") {
+        cb.addHelper(
+          "safe_mod",
+          `static uint32_t pulse_mod(uint32_t a, uint32_t b) {\n  return b ? (a % b) : 0U;\n}`,
+        );
+        return `pulse_mod((uint32_t)(${left}), (uint32_t)(${right}))`;
+      }
+      return `(${left} ${expr.op} ${right})`;
+    }
   }
+}
+
+function findFirstLcdInNodes(nodes: readonly BlockNode[]): Extract<BlockNode, { type: "lcd1602_print" | "lcd1602_clear" }> | null {
+  for (const node of nodes) {
+    if (node.type === "lcd1602_print" || node.type === "lcd1602_clear") {
+      return node;
+    }
+    if (node.type === "repeat" || node.type === "while_cond") {
+      const found = findFirstLcdInNodes(node.body);
+      if (found) return found;
+    } else if (node.type === "if_else") {
+      const found = findFirstLcdInNodes(node.thenBody) ?? findFirstLcdInNodes(node.elseBody);
+      if (found) return found;
+    }
+  }
+  return null;
 }
 
 function emitNodes(
@@ -535,12 +569,12 @@ function emitNodes(
         break;
       }
       case "while_cond":
-        cb.emit(indent, `while (${renderExpr(node.cond, regs, ctx, cb.warnings)}) {`, node.id);
+        cb.emit(indent, `while (${renderExpr(node.cond, regs, ctx, cb)}) {`, node.id);
         emitNodes(cb, regs, node.body, indent + 1, ctx, state);
         cb.emit(indent, `}`);
         break;
       case "if_else":
-        cb.emit(indent, `if (${renderExpr(node.cond, regs, ctx, cb.warnings)}) {`, node.id);
+        cb.emit(indent, `if (${renderExpr(node.cond, regs, ctx, cb)}) {`, node.id);
         emitNodes(cb, regs, node.thenBody, indent + 1, ctx, state);
         if (node.elseBody.length > 0) {
           cb.emit(indent, `} else {`);
@@ -551,7 +585,7 @@ function emitNodes(
       case "var_set":
         cb.emit(
           indent,
-          `${varCIdent(node.name)} = (uint32_t)(${renderExpr(node.value, regs, ctx, cb.warnings)});`,
+          `${varCIdent(node.name)} = (uint32_t)(${renderExpr(node.value, regs, ctx, cb)});`,
           node.id,
         );
         break;
@@ -597,7 +631,7 @@ function emitNodes(
         }
         cb.emit(
           indent,
-          `PULSE_GPIO_ODR(${p.portIdx}) = (PULSE_GPIO_ODR(${p.portIdx}) & ~0xFFUL) | ((uint32_t)(${renderExpr(node.value, regs, ctx, cb.warnings)}) & 0xFFUL);`,
+          `PULSE_GPIO_ODR(${p.portIdx}) = (PULSE_GPIO_ODR(${p.portIdx}) & ~0xFFUL) | ((uint32_t)(${renderExpr(node.value, regs, ctx, cb)}) & 0xFFUL);`,
           node.id,
         );
         break;
@@ -611,7 +645,7 @@ function emitNodes(
           cb.warnings,
         );
         const p = parseStm32Port(dev.port) ?? { portLetter: "A", portIdx: 0 };
-        const exprStr = renderExpr(node.mask, regs, ctx, cb.warnings);
+        const exprStr = renderExpr(node.mask, regs, ctx, cb);
         const val = dev.activeLow ? `((uint32_t)(~(${exprStr})) & 0xFFUL)` : `((uint32_t)(${exprStr}) & 0xFFUL)`;
         cb.emit(
           indent,
@@ -655,7 +689,7 @@ function emitNodes(
         emitSeg4Helper(cb, seg, dig, digStart, dev.segActiveHigh, dev.digActiveLow);
         cb.emit(
           indent,
-          `pulse_seg4_show((uint16_t)(${renderExpr(node.value, regs, ctx, cb.warnings)}));`,
+          `pulse_seg4_show((uint16_t)(${renderExpr(node.value, regs, ctx, cb)}));`,
           node.id,
         );
         break;
@@ -751,7 +785,7 @@ function emitNodes(
         );
         cb.emit(
           indent,
-          `pulse_hc595_write((uint8_t)(${renderExpr(node.value, regs, ctx, cb.warnings)}));`,
+          `pulse_hc595_write((uint8_t)(${renderExpr(node.value, regs, ctx, cb)}));`,
           node.id,
         );
         break;
@@ -838,7 +872,7 @@ static void pulse_stepper_step(uint8_t steps, uint8_t ccw, uint16_t delay_ms) {
         }
         cb.emit(
           indent,
-          `pulse_uart_print_u32((uint32_t)(${renderExpr(node.value, regs, ctx, cb.warnings)}));`,
+          `pulse_uart_print_u32((uint32_t)(${renderExpr(node.value, regs, ctx, cb)}));`,
           node.id,
         );
         if (node.newline) {
@@ -898,6 +932,25 @@ export function generateArmCmC(
   }
 
   emitNodes(cb, regs, program.setup, 1, ctx, state);
+  if (!state.lcdInited) {
+    const lcdNode = findFirstLcdInNodes(program.loop);
+    if (lcdNode) {
+      const dev = resolveDeviceOrFallback(
+        ctx.lcd1602s,
+        lcdNode.deviceId,
+        { id: lcdNode.deviceId, data: "PA", rs: "PB0", rw: "PB1", e: "PB2" },
+        "LCD1602",
+        cb.warnings,
+      );
+      const dp = parseStm32Port(dev.data)?.portIdx ?? 0;
+      const rs = parseStm32Pin(dev.rs) ?? { portLetter: "B", portIdx: 1, bit: 0 };
+      const rw = parseStm32Pin(dev.rw) ?? { portLetter: "B", portIdx: 1, bit: 1 };
+      const en = parseStm32Pin(dev.e) ?? { portLetter: "B", portIdx: 1, bit: 2 };
+      emitLcdHelper(cb, dp, rs, rw, en);
+      cb.emit(1, `pulse_lcd_init();`);
+      state.lcdInited = true;
+    }
+  }
   cb.emit(1, `while (1) {`);
   emitNodes(cb, regs, program.loop, 2, ctx, state);
   cb.emit(1, `}`);

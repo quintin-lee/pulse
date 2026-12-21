@@ -171,7 +171,8 @@ function emitBuzzerHelper(cb: CodeBuilder, pinNum: number, passive: boolean): vo
   );
 }
 
-function renderExpr(expr: ExprNode, ctx: BoardBlockContext, warnings: string[]): string {
+function renderExpr(expr: ExprNode, ctx: BoardBlockContext, cb: CodeBuilder): string {
+  const warnings = cb.warnings;
   switch (expr.kind) {
     case "number":
       return formatNumberLiteral(expr.value, expr.hex);
@@ -216,9 +217,26 @@ function renderExpr(expr: ExprNode, ctx: BoardBlockContext, warnings: string[]):
     case "uart_read":
       return `(ESP_UART0_FIFO & 0xFFUL)`;
     case "unary":
-      return `(${expr.op}${renderExpr(expr.operand, ctx, warnings)})`;
-    case "binary":
-      return `(${renderExpr(expr.left, ctx, warnings)} ${expr.op} ${renderExpr(expr.right, ctx, warnings)})`;
+      return `(${expr.op}${renderExpr(expr.operand, ctx, cb)})`;
+    case "binary": {
+      const left = renderExpr(expr.left, ctx, cb);
+      const right = renderExpr(expr.right, ctx, cb);
+      if (expr.op === "/") {
+        cb.addHelper(
+          "safe_div",
+          `static uint32_t pulse_div(uint32_t a, uint32_t b) {\n  return b ? (a / b) : 0U;\n}`,
+        );
+        return `pulse_div((uint32_t)(${left}), (uint32_t)(${right}))`;
+      }
+      if (expr.op === "%") {
+        cb.addHelper(
+          "safe_mod",
+          `static uint32_t pulse_mod(uint32_t a, uint32_t b) {\n  return b ? (a % b) : 0U;\n}`,
+        );
+        return `pulse_mod((uint32_t)(${left}), (uint32_t)(${right}))`;
+      }
+      return `(${left} ${expr.op} ${right})`;
+    }
   }
 }
 
@@ -247,12 +265,12 @@ function emitNodes(
         break;
       }
       case "while_cond":
-        cb.emit(indent, `while (${renderExpr(node.cond, ctx, cb.warnings)}) {`, node.id);
+        cb.emit(indent, `while (${renderExpr(node.cond, ctx, cb)}) {`, node.id);
         emitNodes(cb, node.body, indent + 1, ctx, state);
         cb.emit(indent, `}`);
         break;
       case "if_else":
-        cb.emit(indent, `if (${renderExpr(node.cond, ctx, cb.warnings)}) {`, node.id);
+        cb.emit(indent, `if (${renderExpr(node.cond, ctx, cb)}) {`, node.id);
         emitNodes(cb, node.thenBody, indent + 1, ctx, state);
         if (node.elseBody.length > 0) {
           cb.emit(indent, `} else {`);
@@ -263,7 +281,7 @@ function emitNodes(
       case "var_set":
         cb.emit(
           indent,
-          `${varCIdent(node.name)} = (uint32_t)(${renderExpr(node.value, ctx, cb.warnings)});`,
+          `${varCIdent(node.name)} = (uint32_t)(${renderExpr(node.value, ctx, cb)});`,
           node.id,
         );
         break;
@@ -305,7 +323,7 @@ function emitNodes(
         cb.warn(`ESP32-C3 不支持整端口写入 "${node.port}"，已改为写入 GPIO0..7`);
         cb.emit(
           indent,
-          `ESP_GPIO_OUT = (ESP_GPIO_OUT & ~0xFFUL) | ((uint32_t)(${renderExpr(node.value, ctx, cb.warnings)}) & 0xFFUL);`,
+          `ESP_GPIO_OUT = (ESP_GPIO_OUT & ~0xFFUL) | ((uint32_t)(${renderExpr(node.value, ctx, cb)}) & 0xFFUL);`,
           node.id,
         );
         break;
@@ -313,7 +331,7 @@ function emitNodes(
         cb.warn("ESP32-C3 示例已将 LED 阵列映射至 GPIO0..7");
         cb.emit(
           indent,
-          `ESP_GPIO_OUT = (ESP_GPIO_OUT & ~0xFFUL) | ((uint32_t)(${renderExpr(node.mask, ctx, cb.warnings)}) & 0xFFUL);`,
+          `ESP_GPIO_OUT = (ESP_GPIO_OUT & ~0xFFUL) | ((uint32_t)(${renderExpr(node.mask, ctx, cb)}) & 0xFFUL);`,
           node.id,
         );
         break;
@@ -390,7 +408,7 @@ function emitNodes(
         );
         cb.emit(
           indent,
-          `pulse_hc595_write((uint8_t)(${renderExpr(node.value, ctx, cb.warnings)}));`,
+          `pulse_hc595_write((uint8_t)(${renderExpr(node.value, ctx, cb)}));`,
           node.id,
         );
         break;
@@ -473,7 +491,7 @@ static void pulse_stepper_step(uint8_t steps, uint8_t ccw, uint16_t delay_ms) {
         }
         cb.emit(
           indent,
-          `pulse_uart_print_u32((uint32_t)(${renderExpr(node.value, ctx, cb.warnings)}));`,
+          `pulse_uart_print_u32((uint32_t)(${renderExpr(node.value, ctx, cb)}));`,
           node.id,
         );
         if (node.newline) {

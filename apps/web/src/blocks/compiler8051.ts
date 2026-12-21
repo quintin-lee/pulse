@@ -333,6 +333,34 @@ function emitExpr(st: CompileState, expr: ExprNode): void {
       }
       break;
     case "binary": {
+      if (expr.op === "&&") {
+        const falseLbl = asm.newLabel("AND_F");
+        const endLbl = asm.newLabel("AND_END");
+        emitExpr(st, expr.left);
+        asm.jzLong(falseLbl);
+        emitExpr(st, expr.right);
+        asm.jzLong(falseLbl);
+        asm.emit(0x74, 0x01); // MOV A, #1
+        asm.sjmp(endLbl);
+        asm.label(falseLbl);
+        asm.emit(0xe4); // CLR A
+        asm.label(endLbl);
+        break;
+      }
+      if (expr.op === "||") {
+        const trueLbl = asm.newLabel("OR_T");
+        const endLbl = asm.newLabel("OR_END");
+        emitExpr(st, expr.left);
+        asm.jnzLong(trueLbl);
+        emitExpr(st, expr.right);
+        asm.jnzLong(trueLbl);
+        asm.emit(0xe4); // CLR A
+        asm.sjmp(endLbl);
+        asm.label(trueLbl);
+        asm.emit(0x74, 0x01); // MOV A, #1
+        asm.label(endLbl);
+        break;
+      }
       emitExpr(st, expr.left);
       asm.emit(0xc0, SFR_ACC); // PUSH ACC
       emitExpr(st, expr.right);
@@ -345,6 +373,28 @@ function emitExpr(st: CompileState, expr: ExprNode): void {
         case "-":
           asm.emit(0xc3, 0x95, SFR_B); // CLR C ; SUBB A, B
           break;
+        case "*":
+          asm.emit(0xa4); // MUL AB (low 8 bits in A)
+          break;
+        case "/":
+        case "%": {
+          const okLbl = asm.newLabel("DIV_OK");
+          const doneLbl = asm.newLabel("DIV_END");
+          asm.emit(0xc0, SFR_ACC); // PUSH ACC (left)
+          asm.emit(0xe5, SFR_B); // MOV A, B (right)
+          asm.jnzLong(okLbl);
+          asm.emit(0xd0, SFR_ACC); // POP ACC (discard left)
+          asm.emit(0xe4); // CLR A (safe div/mod by 0 -> 0)
+          asm.sjmp(doneLbl);
+          asm.label(okLbl);
+          asm.emit(0xd0, SFR_ACC); // POP ACC (left)
+          asm.emit(0x84); // DIV AB (A=quotient, B=remainder)
+          if (expr.op === "%") {
+            asm.emit(0xe5, SFR_B); // MOV A, B
+          }
+          asm.label(doneLbl);
+          break;
+        }
         case "&":
           asm.emit(0x55, SFR_B); // ANL A, B
           break;
@@ -361,13 +411,7 @@ function emitExpr(st: CompileState, expr: ExprNode): void {
           asm.emit(0xaa, SFR_B); // MOV R2, B
           asm.emit(0xc0, SFR_ACC); // PUSH ACC (保存 left)
           asm.emit(0xea); // MOV A, R2
-          asm.emit(0x60, 0x09); // JZ done (skip POP+loop? no, handle via label)
-          // 改用更清晰无偏移风险的序列：
-          // 弹出 left 后判断 R2==0
-          asm.bytes.length -= 4; // 撤回 PUSH ACC; MOV A,R2; JZ
-          asm.emit(0xc0, SFR_ACC); // PUSH ACC
-          asm.emit(0xea); // MOV A, R2
-          asm.emit(0x60, 0x00); // placeholder: JZ restore_only
+          asm.emit(0x60, 0x00); // JZ restore_only
           const jzOffPos = asm.bytes.length - 1;
           asm.emit(0xd0, SFR_ACC); // POP ACC
           asm.label(lp);
@@ -704,11 +748,7 @@ function emitStatements(st: CompileState, nodes: readonly BlockNode[]): void {
         const rwBit = parseMcs51Pin(dev.rw)?.bitAddr ?? 0xa5;
         const eBit = parseMcs51Pin(dev.e)?.bitAddr ?? 0xa7;
         st.needDelay = true;
-        const firstInit = !st.needLcd;
         st.needLcd = { dataSfr, rsBit, rwBit, eBit };
-        if (firstInit) {
-          asm.lcall("_lcd_init");
-        }
         if (node.type === "lcd1602_clear") {
           asm.emit(0x74, 0x01); // MOV A, #0x01
           asm.lcall("_lcd_cmd");
@@ -733,9 +773,6 @@ function emitStatements(st: CompileState, nodes: readonly BlockNode[]): void {
         asm.label(lp);
         emitStatements(st, node.body);
         const nextLbl = asm.newLabel("REP_CONT");
-        asm.emit(0xd5, counterAddr, 0x03); // DJNZ counter, +3 (wait: skip LJMP when zero!)
-        // 用安全模式：DJNZ counter, next ; LJMP done
-        asm.bytes.length -= 3;
         const doneLbl = asm.newLabel("REP_END");
         asm.djnzDirect(counterAddr, nextLbl);
         asm.ljmp(doneLbl);
@@ -882,8 +919,6 @@ function emitRuntimeHelpers(st: CompileState): void {
     showDigit(0);
     // Digit 1 (百位)
     asm.emit(0xe8, 0x75, SFR_B, 100, 0x84); // MOV A, R0 ; DIV 100 -> A=h, B=rem
-    asm.emit(0xf9); // MOV R1, A? keep rem in R2!
-    asm.bytes.pop();
     asm.emit(0xaa, SFR_B); // MOV R2, B (rem)
     showDigit(1);
     // Digit 2 (十位)
@@ -983,9 +1018,6 @@ function emitRuntimeHelpers(st: CompileState): void {
     asm.emit(0x78, 0x00); // MOV R0, #0 (phase index)
     asm.label(lp);
     asm.emit(0xe8, 0x54, 0x03); // MOV A, R0 ; ANL A, #3
-    asm.emit(0x60, 0x00); // JZ p0 -> fall through
-    asm.bytes.pop();
-    asm.bytes.pop();
     asm.emit(0x70, 0x00); // JNZ ph1
     const jnz1 = asm.bytes.length - 1;
     setPhase(0);
@@ -1028,6 +1060,80 @@ function emitRuntimeHelpers(st: CompileState): void {
   }
 }
 
+function exprUsesUart(expr: ExprNode): boolean {
+  switch (expr.kind) {
+    case "uart_available":
+    case "uart_read":
+      return true;
+    case "unary":
+      return exprUsesUart(expr.operand);
+    case "binary":
+      return exprUsesUart(expr.left) || exprUsesUart(expr.right);
+    default:
+      return false;
+  }
+}
+
+function prescanNodes(
+  nodes: readonly BlockNode[],
+  ctx: BoardBlockContext,
+  st: CompileState,
+  flags: { usesUart: boolean },
+): void {
+  for (const node of nodes) {
+    switch (node.type) {
+      case "lcd1602_print":
+      case "lcd1602_clear":
+        if (!st.needLcd) {
+          const dev = resolveDeviceOrFallback(
+            ctx.lcd1602s,
+            node.deviceId,
+            { id: node.deviceId, data: "P0", rs: "P2.6", rw: "P2.5", e: "P2.7" },
+            "LCD1602",
+            st.warnings,
+          );
+          st.needDelay = true;
+          st.needLcd = {
+            dataSfr: parseMcs51Port(dev.data)?.sfrAddr ?? 0x80,
+            rsBit: parseMcs51Pin(dev.rs)?.bitAddr ?? 0xa6,
+            rwBit: parseMcs51Pin(dev.rw)?.bitAddr ?? 0xa5,
+            eBit: parseMcs51Pin(dev.e)?.bitAddr ?? 0xa7,
+          };
+        }
+        break;
+      case "uart_print":
+        flags.usesUart = true;
+        break;
+      case "uart_print_expr":
+        flags.usesUart = true;
+        break;
+      case "var_set":
+      case "port_write":
+      case "seven_seg_show":
+      case "shift595_write":
+        if (exprUsesUart(node.value)) flags.usesUart = true;
+        break;
+      case "led_array_write":
+        if (exprUsesUart(node.mask)) flags.usesUart = true;
+        break;
+      case "repeat":
+        prescanNodes(node.body, ctx, st, flags);
+        break;
+      case "while_cond":
+        if (exprUsesUart(node.cond)) flags.usesUart = true;
+        prescanNodes(node.body, ctx, st, flags);
+        break;
+      case "if_else":
+        if (exprUsesUart(node.cond)) flags.usesUart = true;
+        prescanNodes(node.thenBody, ctx, st, flags);
+        prescanNodes(node.elseBody, ctx, st, flags);
+        break;
+      default:
+        break;
+    }
+  }
+}
+
 /** 将图形化积木程序直接编译为 8051 机器码（Intel HEX）与 SDCC 兼容 .cdb 行映射 */
 export function compileBlocksTo8051(
   program: BlockProgram,
@@ -1067,6 +1173,19 @@ export function compileBlocksTo8051(
     for (const vName of collectVarNames(program)) {
       const addr = getVarAddr(st, vName);
       asm.emit(0x75, addr, 0x00); // MOV var, #0
+    }
+
+    const scanFlags = { usesUart: false };
+    prescanNodes(program.setup, ctx, st, scanFlags);
+    prescanNodes(program.loop, ctx, st, scanFlags);
+
+    // 确定性启动初始化：LCD 与未显式初始化的串口都在进入 setup/loop 前初始化一次
+    if (st.needLcd) {
+      asm.lcall("_lcd_init");
+    }
+    if (scanFlags.usesUart && !program.setup.some((n) => n.type === "uart_init")) {
+      emitUartInitCode(st, 9600);
+      st.uartInited = true;
     }
 
     emitStatements(st, program.setup);

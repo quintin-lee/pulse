@@ -201,8 +201,9 @@ function emitBuzzerHelper(cb: CodeBuilder, pinStr: string, passive: boolean): vo
 function renderExpr(
   expr: ExprNode,
   ctx: BoardBlockContext,
-  warnings: string[],
+  cb: CodeBuilder,
 ): string {
+  const warnings = cb.warnings;
   switch (expr.kind) {
     case "number":
       return formatNumberLiteral(expr.value, expr.hex);
@@ -254,9 +255,26 @@ function renderExpr(
     case "uart_read":
       return "pulse_uart_getc()";
     case "unary":
-      return `(${expr.op}${renderExpr(expr.operand, ctx, warnings)})`;
-    case "binary":
-      return `(${renderExpr(expr.left, ctx, warnings)} ${expr.op} ${renderExpr(expr.right, ctx, warnings)})`;
+      return `(${expr.op}${renderExpr(expr.operand, ctx, cb)})`;
+    case "binary": {
+      const left = renderExpr(expr.left, ctx, cb);
+      const right = renderExpr(expr.right, ctx, cb);
+      if (expr.op === "/") {
+        cb.addHelper(
+          "safe_div",
+          `static uint8_t pulse_div(uint8_t a, uint8_t b) {\n  return b ? (uint8_t)(a / b) : 0;\n}`,
+        );
+        return `pulse_div((uint8_t)(${left}), (uint8_t)(${right}))`;
+      }
+      if (expr.op === "%") {
+        cb.addHelper(
+          "safe_mod",
+          `static uint8_t pulse_mod(uint8_t a, uint8_t b) {\n  return b ? (uint8_t)(a % b) : 0;\n}`,
+        );
+        return `pulse_mod((uint8_t)(${left}), (uint8_t)(${right}))`;
+      }
+      return `(${left} ${expr.op} ${right})`;
+    }
   }
 }
 
@@ -377,6 +395,22 @@ function scanUartRxInNodes(nodes: readonly BlockNode[]): boolean {
   return false;
 }
 
+function findFirstLcdInNodes(nodes: readonly BlockNode[]): Extract<BlockNode, { type: "lcd1602_print" | "lcd1602_clear" }> | null {
+  for (const node of nodes) {
+    if (node.type === "lcd1602_print" || node.type === "lcd1602_clear") {
+      return node;
+    }
+    if (node.type === "repeat" || node.type === "while_cond") {
+      const found = findFirstLcdInNodes(node.body);
+      if (found) return found;
+    } else if (node.type === "if_else") {
+      const found = findFirstLcdInNodes(node.thenBody) ?? findFirstLcdInNodes(node.elseBody);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
 function emitNodes(
   cb: CodeBuilder,
   nodes: readonly BlockNode[],
@@ -403,12 +437,12 @@ function emitNodes(
         break;
       }
       case "while_cond":
-        cb.emit(indent, `while (${renderExpr(node.cond, ctx, cb.warnings)}) {`, node.id);
+        cb.emit(indent, `while (${renderExpr(node.cond, ctx, cb)}) {`, node.id);
         emitNodes(cb, node.body, indent + 1, ctx, state);
         cb.emit(indent, `}`);
         break;
       case "if_else":
-        cb.emit(indent, `if (${renderExpr(node.cond, ctx, cb.warnings)}) {`, node.id);
+        cb.emit(indent, `if (${renderExpr(node.cond, ctx, cb)}) {`, node.id);
         emitNodes(cb, node.thenBody, indent + 1, ctx, state);
         if (node.elseBody.length > 0) {
           cb.emit(indent, `} else {`);
@@ -419,7 +453,7 @@ function emitNodes(
       case "var_set":
         cb.emit(
           indent,
-          `${varCIdent(node.name)} = (uint8_t)(${renderExpr(node.value, ctx, cb.warnings)});`,
+          `${varCIdent(node.name)} = (uint8_t)(${renderExpr(node.value, ctx, cb)});`,
           node.id,
         );
         break;
@@ -457,7 +491,7 @@ function emitNodes(
           cb.warn(`无效的 8051 端口: ${node.port}`);
           break;
         }
-        cb.emit(indent, `${p.sfrName} = (uint8_t)(${renderExpr(node.value, ctx, cb.warnings)});`, node.id);
+        cb.emit(indent, `${p.sfrName} = (uint8_t)(${renderExpr(node.value, ctx, cb)});`, node.id);
         break;
       }
       case "led_array_write": {
@@ -469,7 +503,7 @@ function emitNodes(
           cb.warnings,
         );
         const port = parseMcs51Port(dev.port)?.sfrName ?? "P1";
-        const exprStr = renderExpr(node.mask, ctx, cb.warnings);
+        const exprStr = renderExpr(node.mask, ctx, cb);
         cb.emit(
           indent,
           dev.activeLow
@@ -504,7 +538,7 @@ function emitNodes(
         emitSeg4Helper(cb, dev.segments, dev.digits, dev.segActiveHigh, dev.digActiveLow);
         cb.emit(
           indent,
-          `pulse_seg4_show((uint16_t)(${renderExpr(node.value, ctx, cb.warnings)}));`,
+          `pulse_seg4_show((uint16_t)(${renderExpr(node.value, ctx, cb)}));`,
           node.id,
         );
         break;
@@ -594,7 +628,7 @@ function emitNodes(
         emitHc595Helper(cb, dev.ser, dev.sck, dev.rck, dev.activeLow);
         cb.emit(
           indent,
-          `pulse_hc595_write((uint8_t)(${renderExpr(node.value, ctx, cb.warnings)}));`,
+          `pulse_hc595_write((uint8_t)(${renderExpr(node.value, ctx, cb)}));`,
           node.id,
         );
         break;
@@ -665,7 +699,7 @@ function emitNodes(
         }
         cb.emit(
           indent,
-          `pulse_uart_print_u16((uint16_t)(${renderExpr(node.value, ctx, cb.warnings)}));`,
+          `pulse_uart_print_u16((uint16_t)(${renderExpr(node.value, ctx, cb)}));`,
           node.id,
         );
         if (node.newline) {
@@ -701,6 +735,21 @@ export function generateMcs51C(
     state.uartInited = true;
   }
   emitNodes(cb, program.setup, 1, ctx, state);
+  if (!state.lcdInited) {
+    const lcdNode = findFirstLcdInNodes(program.loop);
+    if (lcdNode) {
+      const dev = resolveDeviceOrFallback(
+        ctx.lcd1602s,
+        lcdNode.deviceId,
+        { id: lcdNode.deviceId, data: "P0", rs: "P2.6", rw: "P2.5", e: "P2.7" },
+        "LCD1602",
+        cb.warnings,
+      );
+      emitLcd1602Helpers(cb, dev.data, dev.rs, dev.rw, dev.e, ctx);
+      cb.emit(1, "pulse_lcd_init();");
+      state.lcdInited = true;
+    }
+  }
   cb.emit(1, "while (1) {");
   emitNodes(cb, program.loop, 2, ctx, state);
   cb.emit(1, "}");

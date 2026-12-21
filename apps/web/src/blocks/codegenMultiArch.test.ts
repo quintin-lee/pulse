@@ -130,4 +130,63 @@ describe("multi-arch block C codegen and templates", () => {
     expect(esp.code).toContain("pulse_stepper_step");
     expect(esp.code).toContain("0x6000001CUL"); // UART0_STATUS_REG
   });
+
+  it("emits safe div/mod helpers and logical ops across all archs, and hoists STM32 LCD init", () => {
+    const prog: BlockProgram = {
+      schema: BLOCK_PROGRAM_SCHEMA,
+      name: "Ops Multi",
+      setup: [],
+      loop: [
+        { id: "l", type: "lcd1602_print", deviceId: "lcd", row: 0, col: 0, text: "OK" },
+        {
+          id: "v1",
+          type: "var_set",
+          name: "q",
+          value: { kind: "binary", op: "/", left: { kind: "number", value: 10 }, right: { kind: "number", value: 0 } },
+        },
+        {
+          id: "v2",
+          type: "var_set",
+          name: "r",
+          value: { kind: "binary", op: "%", left: { kind: "number", value: 10 }, right: { kind: "number", value: 3 } },
+        },
+        {
+          id: "v3",
+          type: "var_set",
+          name: "m",
+          value: {
+            kind: "binary",
+            op: "&&",
+            left: { kind: "binary", op: "*", left: { kind: "number", value: 2 }, right: { kind: "number", value: 3 } },
+            right: { kind: "binary", op: "||", left: { kind: "number", value: 0 }, right: { kind: "number", value: 1 } },
+          },
+        },
+      ],
+    };
+
+    const mcs = generateBlockC(prog, extractBoardBlockContext(BOARD_PRESETS["classic-stc89c52"], null));
+    expect(mcs.code).toContain("pulse_div(");
+    expect(mcs.code).toContain("pulse_mod(");
+    expect(mcs.code).toContain("&&");
+    expect(mcs.code).toContain("||");
+
+    const armCtx = {
+      ...extractBoardBlockContext(BOARD_PRESETS["minimal-led"], null),
+      arch: "arm-cm" as const,
+      mcuModel: "stm32f103c8t6",
+      stm32Family: "F1" as const,
+      clockHz: 72_000_000,
+      defaultPin: "PA0",
+      defaultPort: "PA",
+    };
+    const arm = generateBlockC(prog, armCtx);
+    expect(arm.code).toContain("pulse_div(");
+    expect(arm.code).toContain("pulse_mod(");
+    expect(arm.code.indexOf("pulse_lcd_init();")).toBeLessThan(arm.code.indexOf("while (1)"));
+
+    const espCtx = { ...armCtx, arch: "riscv32" as const, mcuModel: "esp32-c3", defaultPin: "GPIO2" };
+    const esp = generateBlockC(prog, espCtx);
+    expect(esp.code).toContain("pulse_div(");
+    expect(esp.code).toContain("pulse_mod(");
+  });
 });

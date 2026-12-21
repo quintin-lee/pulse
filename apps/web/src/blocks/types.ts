@@ -8,6 +8,9 @@ export type BlockCategory = "control" | "gpio" | "devices" | "uart" | "vars";
 export type BinaryOp =
   | "+"
   | "-"
+  | "*"
+  | "/"
+  | "%"
   | "&"
   | "|"
   | "^"
@@ -18,7 +21,9 @@ export type BinaryOp =
   | "<"
   | ">"
   | "<="
-  | ">=";
+  | ">="
+  | "&&"
+  | "||";
 
 export type UnaryOp = "~" | "!";
 
@@ -152,6 +157,9 @@ export const BLOCK_CATEGORY_META: ReadonlyArray<{
 export const BINARY_OPS: ReadonlyArray<BinaryOp> = [
   "+",
   "-",
+  "*",
+  "/",
+  "%",
   "&",
   "|",
   "^",
@@ -163,6 +171,8 @@ export const BINARY_OPS: ReadonlyArray<BinaryOp> = [
   ">",
   "<=",
   ">=",
+  "&&",
+  "||",
 ];
 
 export const BLOCK_CATALOG: ReadonlyArray<BlockMeta> = [
