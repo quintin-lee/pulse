@@ -6,6 +6,7 @@ export interface BlockTemplate {
   id: string;
   label: string;
   description: string;
+  recommended?: (ctx: BoardBlockContext) => boolean;
   build: (ctx: BoardBlockContext) => BlockProgram;
 }
 
@@ -197,6 +198,7 @@ export const BLOCK_TEMPLATES: ReadonlyArray<BlockTemplate> = [
     id: "lcd-banner",
     label: "LCD1602 欢迎屏",
     description: "在 LCD1602 显示欢迎标题并配合 LED 指示灯心跳",
+    recommended: (ctx) => ctx.lcd1602s.length > 0,
     build: (ctx) => {
       const lcd = ctx.lcd1602s[0];
       const led = ctx.ledArrays[0];
@@ -252,6 +254,7 @@ export const BLOCK_TEMPLATES: ReadonlyArray<BlockTemplate> = [
     id: "rgb-cycle",
     label: "RGB 三色循环",
     description: "依次切换红 / 绿 / 蓝三色灯光",
+    recommended: (ctx) => ctx.rgbLeds.length > 0,
     build: (ctx) => {
       const rgbId = ctx.rgbLeds[0]?.id ?? "rgb";
       return {
@@ -306,6 +309,8 @@ export const BLOCK_TEMPLATES: ReadonlyArray<BlockTemplate> = [
     id: "motor-demo",
     label: "电机与 74HC595",
     description: "适配电机/点阵实验板：驱动步进电机正反转、直流电机或 74HC595 移位输出",
+    recommended: (ctx) =>
+      ctx.steppers.length > 0 || ctx.dcMotors.length > 0 || ctx.shift595s.length > 0,
     build: (ctx) => {
       const hasStepper = ctx.steppers.length > 0;
       const hasMotor = ctx.dcMotors.length > 0;
@@ -461,6 +466,7 @@ export const BLOCK_TEMPLATES: ReadonlyArray<BlockTemplate> = [
     id: "keypad-display",
     label: "矩阵键盘扫描显示",
     description: "扫描 4×4 矩阵键盘，按键按下时打印键值并更新数码管或 LED",
+    recommended: (ctx) => ctx.matrixKeypads.length > 0,
     build: (ctx) => {
       const kpId = ctx.matrixKeypads[0]?.id ?? "keypad";
       const segId = ctx.sevenSegs[0]?.id;
@@ -514,6 +520,7 @@ export const BLOCK_TEMPLATES: ReadonlyArray<BlockTemplate> = [
     id: "ds18b20-lcd",
     label: "温度计 (DS18B20 + LCD)",
     description: "通过 1-Wire 读取 DS18B20 温度并显示到 LCD1602 与串口，超温点亮 LED",
+    recommended: (ctx) => ctx.ds18b20s.length > 0,
     build: (ctx) => {
       const dsId = ctx.ds18b20s[0]?.id ?? "ds18b20";
       const lcdId = ctx.lcd1602s[0]?.id ?? "lcd";
@@ -596,6 +603,7 @@ export const BLOCK_TEMPLATES: ReadonlyArray<BlockTemplate> = [
     id: "eeprom-counter",
     label: "EEPROM 开机计数 (AT24C02)",
     description: "从 AT24C02 0x00 地址读取开机次数，自增写回并通过 LCD/串口输出",
+    recommended: (ctx) => ctx.at24c02s.length > 0,
     build: (ctx) => {
       const eeId = ctx.at24c02s[0]?.id ?? "eeprom";
       const lcdId = ctx.lcd1602s[0]?.id ?? "lcd";
@@ -692,6 +700,7 @@ export const BLOCK_TEMPLATES: ReadonlyArray<BlockTemplate> = [
     id: "ds1302-clock",
     label: "实时时钟 (DS1302 + LCD)",
     description: "初始化 DS1302 时间并循环读取时/分/秒输出到串口与 LCD1602",
+    recommended: (ctx) => ctx.ds1302s.length > 0,
     build: (ctx) => {
       const rtcId = ctx.ds1302s[0]?.id ?? "ds1302";
       const lcdId = ctx.lcd1602s[0]?.id;
@@ -738,6 +747,7 @@ export const BLOCK_TEMPLATES: ReadonlyArray<BlockTemplate> = [
     id: "rotary-stepper",
     label: "旋钮控步进电机 (编码器 + 步进)",
     description: "读取 EC11 编码器旋转方向驱动步进电机正反转，按压旋钮打印状态",
+    recommended: (ctx) => ctx.rotaryEncoders.length > 0,
     build: (ctx) => {
       const encId = ctx.rotaryEncoders[0]?.id ?? "encoder";
       const stepId = ctx.steppers[0]?.id;
@@ -800,6 +810,8 @@ export const BLOCK_TEMPLATES: ReadonlyArray<BlockTemplate> = [
     id: "smart-oled-adc",
     label: "OLED 电位器与灯带 (STM32/ESP32)",
     description: "采集 ADC 电位器数值显示在 SSD1306 OLED 上，并实时驱动 WS2812 灯带色彩",
+    recommended: (ctx) =>
+      ctx.arch !== "mcs51" && (ctx.oleds.length > 0 || ctx.ws2812Strips.length > 0),
     build: (ctx) => {
       const potId = ctx.adcPots[0]?.id ?? "pot";
       const oledId = ctx.oleds[0]?.id ?? "oled";
@@ -829,6 +841,137 @@ export const BLOCK_TEMPLATES: ReadonlyArray<BlockTemplate> = [
             b: { kind: "number", value: 120 },
           },
           { id: createBlockId("t"), type: "delay_ms", ms: 100 },
+        ],
+      };
+    },
+  },
+  {
+    id: "tft-dashboard",
+    label: "TFT 彩屏仪表盘 (STM32/ESP32)",
+    description: "自适应屏宽绘制彩屏标题栏、实时数值与进度条（兼容 ST7789/ST7735/ILI9341/GC9A01）",
+    recommended: (ctx) => ctx.arch !== "mcs51" && ctx.tfts.length > 0,
+    build: (ctx) => {
+      const tft = ctx.tfts[0];
+      const tftId = tft?.id ?? "tft";
+      const potId = ctx.adcPots[0]?.id;
+      const screenW = tft?.width ?? 240;
+      const screenH = tft?.height ?? 240;
+      const compact = screenW < 200;
+      const titleScale: 1 | 2 = compact ? 1 : 2;
+      const barX = compact ? 8 : 16;
+      const barW = Math.max(40, screenW - barX * 2);
+      const bannerH = compact ? 22 : 34;
+      const valY = compact ? 38 : 60;
+      const barY = Math.min(screenH - 36, compact ? 72 : 112);
+      const barH = compact ? 18 : 26;
+      const barExpr = potId
+        ? {
+            kind: "binary" as const,
+            op: ">>" as const,
+            left: {
+              kind: "binary" as const,
+              op: "*" as const,
+              left: { kind: "var" as const, name: "val" },
+              right: { kind: "number" as const, value: barW },
+            },
+            right: { kind: "number" as const, value: 12 },
+          }
+        : {
+            kind: "binary" as const,
+            op: ">>" as const,
+            left: {
+              kind: "binary" as const,
+              op: "*" as const,
+              left: { kind: "var" as const, name: "val" },
+              right: { kind: "number" as const, value: barW },
+            },
+            right: { kind: "number" as const, value: 8 },
+          };
+      return {
+        schema: BLOCK_PROGRAM_SCHEMA,
+        name: "TFT 彩屏仪表盘 (STM32/ESP32)",
+        setup: [
+          { id: createBlockId("t"), type: "tft_clear", deviceId: tftId, color: 0x0843 },
+          {
+            id: createBlockId("t"),
+            type: "tft_fill_rect",
+            deviceId: tftId,
+            x: { kind: "number", value: 0 },
+            y: { kind: "number", value: 0 },
+            w: { kind: "number", value: screenW },
+            h: { kind: "number", value: bannerH },
+            color: 0x03bf,
+          },
+          {
+            id: createBlockId("t"),
+            type: "tft_print",
+            deviceId: tftId,
+            x: barX,
+            y: compact ? 7 : 9,
+            text: "PULSE TFT",
+            color: 0xffff,
+            bg: 0x03bf,
+            scale: titleScale,
+          },
+          { id: createBlockId("t"), type: "var_set", name: "val", value: { kind: "number", value: 0 } },
+        ],
+        loop: [
+          potId
+            ? {
+                id: createBlockId("t"),
+                type: "var_set",
+                name: "val",
+                value: { kind: "adc_read", deviceId: potId },
+              }
+            : {
+                id: createBlockId("t"),
+                type: "var_set",
+                name: "val",
+                value: {
+                  kind: "binary",
+                  op: "&",
+                  left: {
+                    kind: "binary",
+                    op: "+",
+                    left: { kind: "var", name: "val" },
+                    right: { kind: "number", value: 16 },
+                  },
+                  right: { kind: "number", value: 255 },
+                },
+              },
+          {
+            id: createBlockId("t"),
+            type: "tft_print_expr",
+            deviceId: tftId,
+            x: barX,
+            y: valY,
+            label: potId ? "ADC=" : "VAL=",
+            value: { kind: "var", name: "val" },
+            color: 0xffe0,
+            bg: 0x0843,
+            scale: titleScale,
+          },
+          {
+            id: createBlockId("t"),
+            type: "tft_fill_rect",
+            deviceId: tftId,
+            x: { kind: "number", value: barX },
+            y: { kind: "number", value: barY },
+            w: { kind: "number", value: barW },
+            h: { kind: "number", value: barH },
+            color: 0x0000,
+          },
+          {
+            id: createBlockId("t"),
+            type: "tft_fill_rect",
+            deviceId: tftId,
+            x: { kind: "number", value: barX },
+            y: { kind: "number", value: barY },
+            w: barExpr,
+            h: { kind: "number", value: barH },
+            color: 0x07ff,
+          },
+          { id: createBlockId("t"), type: "delay_ms", ms: 120 },
         ],
       };
     },

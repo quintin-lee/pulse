@@ -22,6 +22,7 @@ import {
   BLOCK_CATALOG,
   BLOCK_CATEGORY_META,
   BLOCK_META_MAP,
+  getBlockAvailability,
   type BlockCategory,
   type BlockNode,
   type BlockProgram,
@@ -82,6 +83,7 @@ export default function BlocksWorkspacePanel({
 }: BlocksWorkspacePanelProps) {
   const [activeCategory, setActiveCategory] = useState<BlockCategory>("control");
   const [searchQuery, setSearchQuery] = useState("");
+  const [boardOnlyFilter, setBoardOnlyFilter] = useState(false);
   const [selectedBlockId, setSelectedBlockId] = useState<string | null>(null);
   const [insertTarget, setInsertTarget] = useState<BlockSlotPath>({ root: "loop" });
   const [showPreview, setShowPreview] = useState(false);
@@ -142,6 +144,7 @@ export default function BlocksWorkspacePanel({
     if (ctx.adcPots.length > 0) tags.push("ADC");
     if (ctx.oleds.length > 0) tags.push("OLED");
     if (ctx.ws2812Strips.length > 0) tags.push("WS2812");
+    if (ctx.tfts.length > 0) tags.push(`TFT(${ctx.tfts[0].controller.toUpperCase()})`);
     return tags;
   }, [ctx]);
 
@@ -340,13 +343,27 @@ export default function BlocksWorkspacePanel({
 
   const activeCategoryItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (q) {
-      return BLOCK_CATALOG.filter(
-        (b) => b.label.toLowerCase().includes(q) || b.type.toLowerCase().includes(q),
-      );
+    const base = q
+      ? BLOCK_CATALOG.filter(
+          (b) => b.label.toLowerCase().includes(q) || b.type.toLowerCase().includes(q),
+        )
+      : BLOCK_CATALOG.filter((b) => b.category === activeCategory);
+    const enriched = base.map((meta) => ({
+      meta,
+      avail: getBlockAvailability(meta, ctx),
+    }));
+    return boardOnlyFilter ? enriched.filter((x) => x.avail.available) : enriched;
+  }, [activeCategory, searchQuery, boardOnlyFilter, ctx]);
+
+  const { recommendedTemplates, otherTemplates } = useMemo(() => {
+    const rec: typeof BLOCK_TEMPLATES[number][] = [];
+    const oth: typeof BLOCK_TEMPLATES[number][] = [];
+    for (const t of BLOCK_TEMPLATES) {
+      if (t.recommended ? t.recommended(ctx) : true) rec.push(t);
+      else oth.push(t);
     }
-    return BLOCK_CATALOG.filter((b) => b.category === activeCategory);
-  }, [activeCategory, searchQuery]);
+    return { recommendedTemplates: rec, otherTemplates: oth };
+  }, [ctx]);
 
   const activeLineNo = useMemo(() => {
     if (!activeBlockId) return null;
@@ -444,11 +461,30 @@ export default function BlocksWorkspacePanel({
           }}
         >
           <option value="">示例积木…</option>
-          {BLOCK_TEMPLATES.map((t) => (
-            <option key={t.id} value={t.id}>
-              {t.label}
-            </option>
-          ))}
+          {recommendedTemplates.length > 0 && otherTemplates.length > 0 ? (
+            <>
+              <optgroup label="适配当前板卡">
+                {recommendedTemplates.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.label}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label="其他示例">
+                {otherTemplates.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.label}
+                  </option>
+                ))}
+              </optgroup>
+            </>
+          ) : (
+            BLOCK_TEMPLATES.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.label}
+              </option>
+            ))
+          )}
         </select>
 
         <div className="blocks-toolbar-spacer" />
@@ -593,6 +629,17 @@ export default function BlocksWorkspacePanel({
             placeholder="搜索积木…"
             onInput={(e) => setSearchQuery((e.currentTarget as HTMLInputElement).value)}
           />
+          <div className="blocks-palette-filter-row">
+            <button
+              type="button"
+              className={`blocks-mini-btn${boardOnlyFilter ? " active" : ""}`}
+              style={{ width: "100%", fontSize: 10, padding: "2px 6px" }}
+              title="隐藏当前架构不支持或当前板卡未挂载外设的积木"
+              onClick={() => setBoardOnlyFilter((v) => !v)}
+            >
+              {boardOnlyFilter ? "✓ 仅当前板卡" : "仅当前板卡"}
+            </button>
+          </div>
           <div className="blocks-cat-tabs">
             {BLOCK_CATEGORY_META.map((cat) => (
               <button
@@ -630,10 +677,10 @@ export default function BlocksWorkspacePanel({
                 当前: fn {activeFuncName}
               </div>
             )}
-            {activeCategoryItems.map((meta) => (
+            {activeCategoryItems.map(({ meta, avail }) => (
               <div
                 key={meta.type}
-                className="blocks-palette-item"
+                className={`blocks-palette-item${avail.available ? "" : " unavailable"}`}
                 style={{ borderLeftColor: meta.color }}
                 draggable
                 onDragStart={(e) => {
@@ -642,12 +689,37 @@ export default function BlocksWorkspacePanel({
                   if (e.dataTransfer) e.dataTransfer.effectAllowed = "copy";
                 }}
                 onClick={() => handleQuickAdd(meta.type)}
-                title="点击快捷添加到当前槽位，或拖拽到画布指定位置"
+                title={
+                  avail.reason === "arch"
+                    ? "当前 8051 目标不支持此积木，仅适合 STM32/ESP32 32位板卡"
+                    : avail.reason === "device"
+                      ? "当前板卡未挂载该外设，仍可添加用于跨板编辑"
+                      : "点击快捷添加到当前槽位，或拖拽到画布指定位置"
+                }
               >
                 <span>{meta.label}</span>
-                {meta.isContainer && <span className="blocks-container-hint">容器</span>}
+                {avail.badge ? (
+                  <span className={`blocks-avail-hint ${avail.reason}`}>{avail.badge}</span>
+                ) : (
+                  meta.isContainer && <span className="blocks-container-hint">容器</span>
+                )}
               </div>
             ))}
+            {activeCategoryItems.length === 0 && (
+              <div className="blocks-palette-empty">
+                <span>当前筛选无匹配积木</span>
+                <button
+                  type="button"
+                  className="blocks-mini-btn"
+                  onClick={() => {
+                    setSearchQuery("");
+                    setBoardOnlyFilter(false);
+                  }}
+                >
+                  重置筛选
+                </button>
+              </div>
+            )}
           </div>
         </aside>
 

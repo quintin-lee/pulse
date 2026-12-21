@@ -74,9 +74,9 @@ describe("multi-arch block C codegen and templates", () => {
     expect(res.blockIdToLine.get("u1")).toBeGreaterThan(0);
   });
 
-  it("builds all 9 starter templates cleanly for classic 8051 board", () => {
+  it("builds all 15 starter templates cleanly for classic 8051 board", () => {
     const ctx = extractBoardBlockContext(BOARD_PRESETS["stc12-1t-lab"], null);
-    expect(BLOCK_TEMPLATES.length).toBe(14);
+    expect(BLOCK_TEMPLATES.length).toBe(15);
     for (const tpl of BLOCK_TEMPLATES) {
       const prog = tpl.build(ctx);
       const res = generateBlockC(prog, ctx);
@@ -488,5 +488,50 @@ describe("multi-arch block C codegen and templates", () => {
     expect(mcs.warnings.some((w) => w.includes("ADC"))).toBe(true);
     expect(mcs.warnings.some((w) => w.includes("oled_clear"))).toBe(true);
     expect(mcs.warnings.some((w) => w.includes("ws2812_set_all"))).toBe(true);
+  });
+
+  it("generates TFT LCD code for STM32 SPI/FSMC and ESP32-C3 GPSPI2 presets, and warns on 8051", () => {
+    const tpl = BLOCK_TEMPLATES.find((t) => t.id === "tft-dashboard");
+    expect(tpl).toBeDefined();
+    if (!tpl) return;
+
+    const f1Ctx = extractBoardBlockContext(BOARD_PRESETS["stm32f1-st7789-tft"], null);
+    expect(tpl.recommended?.(f1Ctx)).toBe(true);
+    const f1 = generateBlockC(tpl.build(f1Ctx), f1Ctx);
+    expect(f1.warnings).toEqual([]);
+    expect(f1.code).toContain("0x4001300CUL"); // SPI1_DR
+    expect(f1.code).toContain("pulse_tft_clear(0x0843U);");
+    expect(f1.code).toContain("pulse_tft_fill_rect(");
+    expect(f1.code).toContain("pulse_tft_puts(");
+    expect(f1.code).toContain("pulse_tft_print_u32(");
+
+    const f0Ctx = extractBoardBlockContext(BOARD_PRESETS["stm32f0-st7735-tft"], null);
+    const f0 = generateBlockC(tpl.build(f0Ctx), f0Ctx);
+    expect(f0.warnings).toEqual([]);
+    expect(f0.code).toContain("#define PULSE_TFT_W 128U");
+    expect(f0.code).toContain("#define PULSE_TFT_H 160U");
+    expect(f0.code).toContain("0x4001300CUL"); // SPI1_DR
+
+    const f4Ctx = extractBoardBlockContext(BOARD_PRESETS["stm32f407-ili9341-fsmc"], null);
+    const f4 = generateBlockC(tpl.build(f4Ctx), f4Ctx);
+    expect(f4.warnings).toEqual([]);
+    expect(f4.code).toContain("0x6C000000UL"); // FSMC LCD_REG
+    expect(f4.code).toContain("0x6C000080UL"); // FSMC LCD_RAM
+    expect(f4.code).toContain("#define PULSE_TFT_H 320U");
+
+    const espCtx = extractBoardBlockContext(BOARD_PRESETS["esp32c3-gc9a01-dial"], null);
+    expect(tpl.recommended?.(espCtx)).toBe(true);
+    const esp = generateBlockC(tpl.build(espCtx), espCtx);
+    expect(esp.warnings).toEqual([]);
+    expect(esp.code).toContain("0x60024000UL"); // SPI2_CMD
+    expect(esp.code).toContain("0x60024098UL"); // SPI2_W0
+    expect(esp.code).toContain("pulse_tft_clear(0x0843U);");
+
+    const mcsCtx = extractBoardBlockContext(BOARD_PRESETS["minimal-led"], null);
+    expect(tpl.recommended?.(mcsCtx)).toBe(false);
+    const mcs = generateBlockC(tpl.build(mcsCtx), mcsCtx);
+    expect(mcs.warnings.some((w) => w.includes("tft_clear"))).toBe(true);
+    expect(mcs.warnings.some((w) => w.includes("tft_fill_rect"))).toBe(true);
+    expect(mcs.warnings.some((w) => w.includes("tft_print"))).toBe(true);
   });
 });

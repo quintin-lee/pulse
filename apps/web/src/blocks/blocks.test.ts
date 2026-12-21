@@ -15,7 +15,12 @@ import {
   updateBlockById,
   validateBlockProgram,
 } from "./treeOps";
-import { BLOCK_PROGRAM_SCHEMA, type BlockProgram } from "./types";
+import {
+  BLOCK_META_MAP,
+  BLOCK_PROGRAM_SCHEMA,
+  getBlockAvailability,
+  type BlockProgram,
+} from "./types";
 
 describe("blocks treeOps", () => {
   it("supports insert, update, duplicate, remove and var collection", () => {
@@ -412,5 +417,119 @@ describe("boardContext and 8051 C codegen", () => {
         loop: [{ id: "o", type: "oled_print_expr", deviceId: "oled", page: 0, col: 0, label: "", value: null }],
       }).ok,
     ).toBe(false);
+  });
+
+  it("extracts TFT LCD descriptors, validates TFT blocks, and computes board-aware availability", () => {
+    const f1Ctx = extractBoardBlockContext(BOARD_PRESETS["stm32f1-st7789-tft"], null);
+    expect(f1Ctx.tfts.length).toBe(1);
+    expect(f1Ctx.tfts[0].controller).toBe("st7789");
+    expect(f1Ctx.tfts[0].width).toBe(240);
+    expect(f1Ctx.tfts[0].height).toBe(240);
+
+    const f4Ctx = extractBoardBlockContext(BOARD_PRESETS["stm32f407-ili9341-fsmc"], null);
+    expect(f4Ctx.tfts[0].spiChannel).toBe(0);
+    expect(f4Ctx.tfts[0].height).toBe(320);
+
+    const prog: BlockProgram = {
+      schema: BLOCK_PROGRAM_SCHEMA,
+      name: "TFT Test",
+      setup: [{ id: "t0", type: "tft_clear", deviceId: "tft1", color: 0x0843 }],
+      loop: [
+        {
+          id: "t1",
+          type: "tft_fill_rect",
+          deviceId: "tft1",
+          x: { kind: "var", name: "rx" },
+          y: { kind: "number", value: 10 },
+          w: { kind: "var", name: "rw" },
+          h: { kind: "number", value: 24 },
+          color: 0x07ff,
+        },
+        {
+          id: "t2",
+          type: "tft_print",
+          deviceId: "tft1",
+          x: 8,
+          y: 8,
+          text: "PULSE",
+          color: 0xffff,
+          bg: 0x03bf,
+          scale: 2,
+        },
+        {
+          id: "t3",
+          type: "tft_print_expr",
+          deviceId: "tft1",
+          x: 8,
+          y: 40,
+          label: "V=",
+          value: { kind: "var", name: "tv" },
+          color: 0xffe0,
+          bg: 0x0843,
+          scale: 1,
+        },
+      ],
+    };
+    expect(collectVarNames(prog)).toEqual(["rw", "rx", "tv"]);
+    expect(validateBlockProgram(JSON.parse(JSON.stringify(prog))).ok).toBe(true);
+    expect(
+      validateBlockProgram({
+        schema: BLOCK_PROGRAM_SCHEMA,
+        name: "BadTftRect",
+        setup: [],
+        loop: [
+          {
+            id: "r",
+            type: "tft_fill_rect",
+            deviceId: "tft1",
+            x: { kind: "number", value: 0 },
+            y: null,
+            w: { kind: "number", value: 10 },
+            h: { kind: "number", value: 10 },
+            color: 0xf800,
+          },
+        ],
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateBlockProgram({
+        schema: BLOCK_PROGRAM_SCHEMA,
+        name: "BadTftExpr",
+        setup: [],
+        loop: [
+          {
+            id: "p",
+            type: "tft_print_expr",
+            deviceId: "tft1",
+            x: 0,
+            y: 0,
+            label: "V=",
+            value: null,
+            color: 0xffff,
+            bg: 0,
+            scale: 1,
+          },
+        ],
+      }).ok,
+    ).toBe(false);
+
+    const c51Ctx = extractBoardBlockContext(BOARD_PRESETS["minimal-led"], null);
+    const tftMeta = BLOCK_META_MAP.get("tft_clear")!;
+    const lcdMeta = BLOCK_META_MAP.get("lcd1602_print")!;
+    expect(getBlockAvailability(tftMeta, c51Ctx)).toEqual({
+      available: false,
+      reason: "arch",
+      badge: "仅32位",
+    });
+    expect(getBlockAvailability(tftMeta, f1Ctx)).toEqual({
+      available: true,
+      reason: null,
+      badge: null,
+    });
+    expect(getBlockAvailability(lcdMeta, f1Ctx)).toEqual({
+      available: false,
+      reason: "device",
+      badge: "未挂载",
+    });
   });
 });

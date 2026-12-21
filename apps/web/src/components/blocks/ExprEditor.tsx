@@ -118,7 +118,9 @@ export default function ExprEditor({ value, ctx, varNames, onChange, compact = f
         <option value="ds1302_read">读时钟</option>
         <option value="encoder_step">编码器旋转</option>
         <option value="encoder_button">编码器按键</option>
-        <option value="adc_read">读 ADC</option>
+        <option value="adc_read">
+          {ctx.arch === "mcs51" ? "读 ADC (仅32位)" : "读 ADC"}
+        </option>
         <option value="uart_available">串口可读</option>
         <option value="uart_read">读串口</option>
         <option value="binary">运算</option>

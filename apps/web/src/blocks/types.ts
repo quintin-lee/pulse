@@ -292,13 +292,56 @@ export interface GeneratedCResult {
   warnings: string[];
 }
 
+export type BoardDeviceListKey =
+  | "ledArrays"
+  | "sevenSegs"
+  | "lcd1602s"
+  | "rgbLeds"
+  | "buzzers"
+  | "pushButtons"
+  | "dipSwitches"
+  | "shift595s"
+  | "steppers"
+  | "dcMotors"
+  | "ledMatrices"
+  | "matrixKeypads"
+  | "ds18b20s"
+  | "at24c02s"
+  | "ds1302s"
+  | "rotaryEncoders"
+  | "adcPots"
+  | "oleds"
+  | "ws2812Strips"
+  | "tfts";
+
 export interface BlockMeta {
   type: BlockType;
   category: BlockCategory;
   label: string;
   color: string;
   isContainer: boolean;
+  archOnly?: readonly BlockTargetArch[];
+  deviceKey?: BoardDeviceListKey;
   defaultNode: (ctx: BoardBlockContext, id: string) => BlockNode;
+}
+
+export interface BlockAvailability {
+  available: boolean;
+  reason: "arch" | "device" | null;
+  badge: string | null;
+}
+
+export function getBlockAvailability(
+  meta: Pick<BlockMeta, "archOnly" | "deviceKey">,
+  ctx: BoardBlockContext,
+): BlockAvailability {
+  if (meta.archOnly && !meta.archOnly.includes(ctx.arch)) {
+    return { available: false, reason: "arch", badge: "仅32位" };
+  }
+  if (meta.deviceKey && ctx[meta.deviceKey].length === 0) {
+    return { available: false, reason: "device", badge: "未挂载" };
+  }
+  return { available: true, reason: null, badge: null };
 }
 
 export const BLOCK_CATEGORY_META: ReadonlyArray<{
@@ -482,6 +525,7 @@ export const BLOCK_CATALOG: ReadonlyArray<BlockMeta> = [
     label: "LED 阵列写入掩码",
     color: "#22c55e",
     isContainer: false,
+    deviceKey: "ledArrays",
     defaultNode: (ctx, id) => ({
       id,
       type: "led_array_write",
@@ -495,6 +539,7 @@ export const BLOCK_CATALOG: ReadonlyArray<BlockMeta> = [
     label: "LED 阵列单灯开关",
     color: "#22c55e",
     isContainer: false,
+    deviceKey: "ledArrays",
     defaultNode: (ctx, id) => ({
       id,
       type: "led_array_bit",
@@ -509,6 +554,7 @@ export const BLOCK_CATALOG: ReadonlyArray<BlockMeta> = [
     label: "数码管显示数字",
     color: "#22c55e",
     isContainer: false,
+    deviceKey: "sevenSegs",
     defaultNode: (ctx, id) => ({
       id,
       type: "seven_seg_show",
@@ -522,6 +568,7 @@ export const BLOCK_CATALOG: ReadonlyArray<BlockMeta> = [
     label: "LCD1602 显示文本",
     color: "#22c55e",
     isContainer: false,
+    deviceKey: "lcd1602s",
     defaultNode: (ctx, id) => ({
       id,
       type: "lcd1602_print",
@@ -537,6 +584,7 @@ export const BLOCK_CATALOG: ReadonlyArray<BlockMeta> = [
     label: "LCD1602 显示数值",
     color: "#22c55e",
     isContainer: false,
+    deviceKey: "lcd1602s",
     defaultNode: (ctx, id) => ({
       id,
       type: "lcd1602_print_expr",
@@ -553,6 +601,7 @@ export const BLOCK_CATALOG: ReadonlyArray<BlockMeta> = [
     label: "LCD1602 清屏",
     color: "#22c55e",
     isContainer: false,
+    deviceKey: "lcd1602s",
     defaultNode: (ctx, id) => ({
       id,
       type: "lcd1602_clear",
@@ -565,6 +614,7 @@ export const BLOCK_CATALOG: ReadonlyArray<BlockMeta> = [
     label: "RGB 三色灯设置",
     color: "#22c55e",
     isContainer: false,
+    deviceKey: "rgbLeds",
     defaultNode: (ctx, id) => ({
       id,
       type: "rgb_led_set",
@@ -580,6 +630,7 @@ export const BLOCK_CATALOG: ReadonlyArray<BlockMeta> = [
     label: "蜂鸣器发声",
     color: "#22c55e",
     isContainer: false,
+    deviceKey: "buzzers",
     defaultNode: (ctx, id) => ({
       id,
       type: "buzzer_beep",
@@ -594,6 +645,7 @@ export const BLOCK_CATALOG: ReadonlyArray<BlockMeta> = [
     label: "74HC595 输出字节",
     color: "#22c55e",
     isContainer: false,
+    deviceKey: "shift595s",
     defaultNode: (ctx, id) => ({
       id,
       type: "shift595_write",
@@ -607,6 +659,7 @@ export const BLOCK_CATALOG: ReadonlyArray<BlockMeta> = [
     label: "步进电机转动",
     color: "#22c55e",
     isContainer: false,
+    deviceKey: "steppers",
     defaultNode: (ctx, id) => ({
       id,
       type: "stepper_step",
@@ -622,6 +675,7 @@ export const BLOCK_CATALOG: ReadonlyArray<BlockMeta> = [
     label: "直流电机控制",
     color: "#22c55e",
     isContainer: false,
+    deviceKey: "dcMotors",
     defaultNode: (ctx, id) => ({
       id,
       type: "dc_motor_set",
@@ -636,6 +690,7 @@ export const BLOCK_CATALOG: ReadonlyArray<BlockMeta> = [
     label: "8×8 点阵写一行",
     color: "#22c55e",
     isContainer: false,
+    deviceKey: "ledMatrices",
     defaultNode: (ctx, id) => ({
       id,
       type: "led_matrix_row",
@@ -650,6 +705,7 @@ export const BLOCK_CATALOG: ReadonlyArray<BlockMeta> = [
     label: "AT24C02 写入 EEPROM",
     color: "#22c55e",
     isContainer: false,
+    deviceKey: "at24c02s",
     defaultNode: (ctx, id) => ({
       id,
       type: "at24c02_write",
@@ -664,6 +720,7 @@ export const BLOCK_CATALOG: ReadonlyArray<BlockMeta> = [
     label: "DS1302 设置时间",
     color: "#22c55e",
     isContainer: false,
+    deviceKey: "ds1302s",
     defaultNode: (ctx, id) => ({
       id,
       type: "ds1302_set_time",
@@ -679,6 +736,8 @@ export const BLOCK_CATALOG: ReadonlyArray<BlockMeta> = [
     label: "OLED 清屏",
     color: "#22c55e",
     isContainer: false,
+    archOnly: ["arm-cm", "riscv32"],
+    deviceKey: "oleds",
     defaultNode: (ctx, id) => ({
       id,
       type: "oled_clear",
@@ -691,6 +750,8 @@ export const BLOCK_CATALOG: ReadonlyArray<BlockMeta> = [
     label: "OLED 显示文本",
     color: "#22c55e",
     isContainer: false,
+    archOnly: ["arm-cm", "riscv32"],
+    deviceKey: "oleds",
     defaultNode: (ctx, id) => ({
       id,
       type: "oled_print",
@@ -706,6 +767,8 @@ export const BLOCK_CATALOG: ReadonlyArray<BlockMeta> = [
     label: "OLED 显示数值",
     color: "#22c55e",
     isContainer: false,
+    archOnly: ["arm-cm", "riscv32"],
+    deviceKey: "oleds",
     defaultNode: (ctx, id) => ({
       id,
       type: "oled_print_expr",
@@ -722,6 +785,8 @@ export const BLOCK_CATALOG: ReadonlyArray<BlockMeta> = [
     label: "WS2812 灯带全亮颜色",
     color: "#22c55e",
     isContainer: false,
+    archOnly: ["arm-cm", "riscv32"],
+    deviceKey: "ws2812Strips",
     defaultNode: (ctx, id) => ({
       id,
       type: "ws2812_set_all",
@@ -737,6 +802,8 @@ export const BLOCK_CATALOG: ReadonlyArray<BlockMeta> = [
     label: "TFT 彩屏清屏",
     color: "#22c55e",
     isContainer: false,
+    archOnly: ["arm-cm", "riscv32"],
+    deviceKey: "tfts",
     defaultNode: (ctx, id) => ({
       id,
       type: "tft_clear",
@@ -750,6 +817,8 @@ export const BLOCK_CATALOG: ReadonlyArray<BlockMeta> = [
     label: "TFT 彩屏画矩形",
     color: "#22c55e",
     isContainer: false,
+    archOnly: ["arm-cm", "riscv32"],
+    deviceKey: "tfts",
     defaultNode: (ctx, id) => ({
       id,
       type: "tft_fill_rect",
@@ -767,6 +836,8 @@ export const BLOCK_CATALOG: ReadonlyArray<BlockMeta> = [
     label: "TFT 彩屏显示文本",
     color: "#22c55e",
     isContainer: false,
+    archOnly: ["arm-cm", "riscv32"],
+    deviceKey: "tfts",
     defaultNode: (ctx, id) => ({
       id,
       type: "tft_print",
@@ -785,6 +856,8 @@ export const BLOCK_CATALOG: ReadonlyArray<BlockMeta> = [
     label: "TFT 彩屏显示数值",
     color: "#22c55e",
     isContainer: false,
+    archOnly: ["arm-cm", "riscv32"],
+    deviceKey: "tfts",
     defaultNode: (ctx, id) => ({
       id,
       type: "tft_print_expr",

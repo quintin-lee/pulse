@@ -446,4 +446,35 @@ describe("offline 8051 direct-to-IHX block compiler", () => {
     expect(res.warnings.some((w) => w.includes("oled_clear"))).toBe(true);
     expect(res.warnings.some((w) => w.includes("ws2812_set_all"))).toBe(true);
   });
+
+  it("emits clear warnings and valid HEX when TFT LCD blocks are compiled for 8051", () => {
+    const ctx = extractBoardBlockContext(BOARD_PRESETS["minimal-led"], null);
+    const prog: BlockProgram = {
+      schema: BLOCK_PROGRAM_SCHEMA,
+      name: "TFT Fallback 8051",
+      setup: [{ id: "t0", type: "tft_clear", deviceId: "tft", color: 0x0843 }],
+      loop: [
+        {
+          id: "t1",
+          type: "tft_fill_rect",
+          deviceId: "tft",
+          x: { kind: "number", value: 0 },
+          y: { kind: "number", value: 0 },
+          w: { kind: "number", value: 40 },
+          h: { kind: "number", value: 20 },
+          color: 0x07ff,
+        },
+        { id: "t2", type: "tft_print", deviceId: "tft", x: 4, y: 4, text: "HI", color: 0xffff, bg: 0, scale: 1 },
+        { id: "t3", type: "tft_print_expr", deviceId: "tft", x: 4, y: 16, label: "V=", value: { kind: "number", value: 7 }, color: 0xffe0, bg: 0, scale: 1 },
+      ],
+    };
+    const res = compileBlocksTo8051(prog, ctx);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    verifyIntelHexChecksums(res.hex);
+    expect(res.warnings.some((w) => w.includes("tft_clear"))).toBe(true);
+    expect(res.warnings.some((w) => w.includes("tft_fill_rect"))).toBe(true);
+    expect(res.warnings.some((w) => w.includes("tft_print"))).toBe(true);
+    expect(res.warnings.some((w) => w.includes("tft_print_expr"))).toBe(true);
+  });
 });
