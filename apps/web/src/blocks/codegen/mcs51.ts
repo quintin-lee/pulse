@@ -13,7 +13,6 @@ import {
 import {
   CodeBuilder,
   DS1302_FIELD_REGS,
-  clampByte,
   escapeCString,
   formatNumberLiteral,
   funcCIdent,
@@ -72,20 +71,27 @@ function emitUartHelpers(cb: CodeBuilder, baud: 9600 | 115200, ctx: BoardBlockCo
   );
 }
 
-function emitUartPrintU16(cb: CodeBuilder, ctx: BoardBlockContext): void {
+function emitUartPrintI16(cb: CodeBuilder, ctx: BoardBlockContext): void {
   emitUartHelpers(cb, 9600, ctx);
   cb.addHelper(
-    "uart_print_u16",
-    `static void pulse_uart_print_u16(uint16_t v) {
+    "uart_print_i16",
+    `static void pulse_uart_print_i16(int16_t v) {
   char buf[6];
   uint8_t n = 0;
-  if (v == 0) {
+  uint16_t u;
+  if (v < 0) {
+    pulse_uart_putc('-');
+    u = (uint16_t)(0 - v);
+  } else {
+    u = (uint16_t)v;
+  }
+  if (u == 0) {
     pulse_uart_putc('0');
     return;
   }
-  while (v > 0) {
-    buf[n++] = (char)('0' + (v % 10));
-    v /= 10;
+  while (u > 0) {
+    buf[n++] = (char)('0' + (u % 10u));
+    u /= 10u;
   }
   while (n > 0) {
     pulse_uart_putc((uint8_t)buf[--n]);
@@ -153,17 +159,24 @@ function emitLcdPrintU8Helper(
 ): void {
   emitLcd1602Helpers(cb, dataPort, rsPin, rwPin, ePin, ctx);
   cb.addHelper(
-    "lcd1602_print_u8",
-    `static void pulse_lcd_print_u8(uint8_t v) {
-  char buf[4];
+    "lcd1602_print_i16",
+    `static void pulse_lcd_print_i16(int16_t v) {
+  char buf[6];
   uint8_t i = 0;
-  if (v == 0) {
+  uint16_t u;
+  if (v < 0) {
+    pulse_lcd_data('-');
+    u = (uint16_t)(0 - v);
+  } else {
+    u = (uint16_t)v;
+  }
+  if (u == 0) {
     pulse_lcd_data('0');
     return;
   }
-  while (v > 0) {
-    buf[i++] = (char)('0' + (v % 10));
-    v /= 10;
+  while (u > 0) {
+    buf[i++] = (char)('0' + (u % 10u));
+    u /= 10u;
   }
   while (i > 0) {
     pulse_lcd_data((uint8_t)buf[--i]);
@@ -188,16 +201,25 @@ function emitSeg4Helper(
     `static const uint8_t PULSE_SEG_LUT[10] = {
   0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F
 };
-static void pulse_seg4_show(uint16_t val) {
-  uint8_t digits[4];
+static void pulse_seg4_show(int16_t val) {
+  uint8_t segs[4];
   uint8_t i;
   uint8_t j;
-  digits[0] = (uint8_t)((val / 1000u) % 10u);
-  digits[1] = (uint8_t)((val / 100u) % 10u);
-  digits[2] = (uint8_t)((val / 10u) % 10u);
-  digits[3] = (uint8_t)(val % 10u);
+  if (val < 0 && val >= -999) {
+    uint16_t u = (uint16_t)(0 - val);
+    segs[0] = 0x40; /* '-' */
+    segs[1] = PULSE_SEG_LUT[(u / 100u) % 10u];
+    segs[2] = PULSE_SEG_LUT[(u / 10u) % 10u];
+    segs[3] = PULSE_SEG_LUT[u % 10u];
+  } else {
+    uint16_t u = val < 0 ? 0u : (uint16_t)val;
+    segs[0] = PULSE_SEG_LUT[(u / 1000u) % 10u];
+    segs[1] = PULSE_SEG_LUT[(u / 100u) % 10u];
+    segs[2] = PULSE_SEG_LUT[(u / 10u) % 10u];
+    segs[3] = PULSE_SEG_LUT[u % 10u];
+  }
   for (i = 0; i < 4u; i++) {
-    uint8_t pat = PULSE_SEG_LUT[digits[i]];
+    uint8_t pat = segs[i];
     uint8_t mask = (uint8_t)(1u << (${startBit}u + i));
     ${seg} = ${segActiveHigh ? "pat" : "(uint8_t)(~pat)"};
     ${dig} = ${digActiveLow ? "(uint8_t)(~mask)" : "mask"};
@@ -426,16 +448,16 @@ static uint8_t pulse_random_range(uint8_t min_v, uint8_t max_v) {
       if (expr.op === "/") {
         cb.addHelper(
           "safe_div",
-          `static uint8_t pulse_div(uint8_t a, uint8_t b) {\n  return b ? (uint8_t)(a / b) : 0;\n}`,
+          `static int16_t pulse_div(int16_t a, int16_t b) {\n  if (b == 0) return 0;\n  if (a == -32768 && b == -1) return 32767;\n  return (int16_t)(a / b);\n}`,
         );
-        return `pulse_div((uint8_t)(${left}), (uint8_t)(${right}))`;
+        return `pulse_div((int16_t)(${left}), (int16_t)(${right}))`;
       }
       if (expr.op === "%") {
         cb.addHelper(
           "safe_mod",
-          `static uint8_t pulse_mod(uint8_t a, uint8_t b) {\n  return b ? (uint8_t)(a % b) : 0;\n}`,
+          `static int16_t pulse_mod(int16_t a, int16_t b) {\n  if (b == 0) return 0;\n  if (a == -32768 && b == -1) return 0;\n  return (int16_t)(a % b);\n}`,
         );
-        return `pulse_mod((uint8_t)(${left}), (uint8_t)(${right}))`;
+        return `pulse_mod((int16_t)(${left}), (int16_t)(${right}))`;
       }
       return `(${left} ${expr.op} ${right})`;
     }
@@ -921,17 +943,17 @@ function emitNodes(
       }
       case "for_range": {
         const idx = state.repeatIdx++;
-        const from = clampByte(node.from);
-        const to = clampByte(node.to);
-        const step = Math.max(1, Math.min(255, Math.abs(Math.trunc(node.step)) || 1));
+        const from = Math.max(-32768, Math.min(32767, Math.trunc(node.from)));
+        const to = Math.max(-32768, Math.min(32767, Math.trunc(node.to)));
+        const step = Math.max(1, Math.min(32767, Math.abs(Math.trunc(node.step)) || 1));
         const lv = `f_${idx}`;
         const vIdent = varCIdent(node.varName);
         const header =
           from <= to
-            ? `{ int16_t ${lv}; for (${lv} = ${from}; ${lv} <= ${to}; ${lv} += ${step}) {`
-            : `{ int16_t ${lv}; for (${lv} = ${from}; ${lv} >= ${to}; ${lv} -= ${step}) {`;
+            ? `{ int32_t ${lv}; for (${lv} = ${from}; ${lv} <= ${to}; ${lv} += ${step}) {`
+            : `{ int32_t ${lv}; for (${lv} = ${from}; ${lv} >= ${to}; ${lv} -= ${step}) {`;
         cb.emit(indent, header, node.id);
-        cb.emit(indent + 1, `${vIdent} = (uint8_t)${lv};`);
+        cb.emit(indent + 1, `${vIdent} = (int16_t)${lv};`);
         state.loopDepth++;
         emitNodes(cb, node.body, indent + 1, ctx, state);
         state.loopDepth--;
@@ -977,16 +999,16 @@ function emitNodes(
       case "var_set":
         cb.emit(
           indent,
-          `${varCIdent(node.name)} = (uint8_t)(${renderExpr(node.value, ctx, cb)});`,
+          `${varCIdent(node.name)} = (int16_t)(${renderExpr(node.value, ctx, cb)});`,
           node.id,
         );
         break;
       case "var_change": {
-        const d = Math.trunc(node.delta);
+        const d = Math.max(-32768, Math.min(32767, Math.trunc(node.delta)));
         const ident = varCIdent(node.name);
         cb.emit(
           indent,
-          d >= 0 ? `${ident} += ${clampByte(d)}u;` : `${ident} -= ${clampByte(-d)}u;`,
+          d >= 0 ? `${ident} += ${d};` : `${ident} -= ${-d};`,
           node.id,
         );
         break;
@@ -1080,7 +1102,7 @@ function emitNodes(
         emitSeg4Helper(cb, dev.segments, dev.digits, dev.segActiveHigh, dev.digActiveLow);
         cb.emit(
           indent,
-          `pulse_seg4_show((uint16_t)(${renderExpr(node.value, ctx, cb)}));`,
+          `pulse_seg4_show((int16_t)(${renderExpr(node.value, ctx, cb)}));`,
           node.id,
         );
         break;
@@ -1143,7 +1165,7 @@ function emitNodes(
         );
         cb.emit(
           indent,
-          `pulse_lcd_print_u8((uint8_t)(${renderExpr(node.value, ctx, cb)}));`,
+          `pulse_lcd_print_i16((int16_t)(${renderExpr(node.value, ctx, cb)}));`,
         );
         break;
       }
@@ -1380,13 +1402,13 @@ function emitNodes(
           cb.emit(indent, `pulse_uart_init_9600();`);
           state.uartInited = true;
         }
-        emitUartPrintU16(cb, ctx);
+        emitUartPrintI16(cb, ctx);
         if (node.label) {
           cb.emit(indent, `pulse_uart_puts("${escapeCString(node.label)}");`, node.id);
         }
         cb.emit(
           indent,
-          `pulse_uart_print_u16((uint16_t)(${renderExpr(node.value, ctx, cb)}));`,
+          `pulse_uart_print_i16((int16_t)(${renderExpr(node.value, ctx, cb)}));`,
           node.id,
         );
         if (node.newline) {
@@ -1407,7 +1429,7 @@ export function generateMcs51C(
   cb.addHeader("<stdint.h>");
 
   for (const name of collectVarNames(program)) {
-    cb.addGlobal(`static uint8_t g_${name} = 0;`);
+    cb.addGlobal(`static int16_t g_${name} = 0;`);
   }
 
   const funcSet = new Set<string>();

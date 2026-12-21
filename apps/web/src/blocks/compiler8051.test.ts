@@ -594,4 +594,76 @@ describe("offline 8051 direct-to-IHX block compiler", () => {
       expect(res.varAddrs.has("scaled")).toBe(true);
     }
   });
+
+  it("supports 16-bit signed variables, negative numbers, >255 values, and signed for_range", () => {
+    const ctx = extractBoardBlockContext(BOARD_PRESETS["kids-starter-board"], null);
+    const prog: BlockProgram = {
+      schema: BLOCK_PROGRAM_SCHEMA,
+      name: "Signed16",
+      setup: [
+        { id: "v1", type: "var_set", name: "score", value: { kind: "number", value: 1000 } },
+        { id: "v2", type: "var_set", name: "neg", value: { kind: "number", value: -25 } },
+        { id: "vc", type: "var_change", name: "score", delta: -10 },
+      ],
+      loop: [
+        {
+          id: "fr",
+          type: "for_range",
+          varName: "i",
+          from: -3,
+          to: 5,
+          step: 1,
+          body: [
+            {
+              id: "if1",
+              type: "if_else",
+              cond: {
+                kind: "binary",
+                op: "<",
+                left: { kind: "var", name: "neg" },
+                right: { kind: "var", name: "score" },
+              },
+              thenBody: [
+                { id: "s4", type: "seven_seg_show", deviceId: "seg4", value: { kind: "var", name: "score" } },
+                { id: "lp", type: "lcd1602_print_expr", deviceId: "lcd", row: 0, col: 0, label: "V=", value: { kind: "var", name: "neg" } },
+                { id: "up", type: "uart_print_expr", label: "S=", value: { kind: "var", name: "score" }, newline: true },
+              ],
+              elseBody: [],
+            },
+          ],
+        },
+        {
+          id: "vm",
+          type: "var_set",
+          name: "q",
+          value: { kind: "binary", op: "/", left: { kind: "number", value: -120 }, right: { kind: "number", value: 10 } },
+        },
+        {
+          id: "vp",
+          type: "var_set",
+          name: "p",
+          value: { kind: "binary", op: "*", left: { kind: "number", value: 25 }, right: { kind: "number", value: 40 } },
+        },
+      ],
+    };
+    const res = compileBlocksTo8051(prog, ctx);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    verifyIntelHexChecksums(res.hex);
+    expect(res.warnings).toHaveLength(0);
+    // 2-byte stride for 16-bit variables (sorted alphabetically: i, neg, p, q, score)
+    expect(res.varAddrs.get("i")).toBe(0x30);
+    expect(res.varAddrs.get("neg")).toBe(0x32);
+    expect(res.varAddrs.get("p")).toBe(0x34);
+    expect(res.varAddrs.get("q")).toBe(0x36);
+    expect(res.varAddrs.get("score")).toBe(0x38);
+
+    // 8051 C generator also uses int16_t
+    const c = generateBlockC(prog, ctx);
+    expect(c.code).toContain("static int16_t g_score = 0;");
+    expect(c.code).toContain("(-25)");
+    expect(c.code).toContain("pulse_uart_print_i16(");
+    expect(c.code).toContain("pulse_lcd_print_i16(");
+    expect(c.code).toContain("for (f_0 = -3; f_0 <= 5; f_0 += 1)");
+  });
 });

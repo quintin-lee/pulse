@@ -122,8 +122,8 @@ export function formatFriendlyBlockWarning(raw: string): FriendlyWarning {
 
 /** 将底层编译错误转换为儿童友好的中文说明 */
 export function formatFriendlyBlockError(raw: string): string {
-  if (/最多支持\s*32\s*个变量/.test(raw)) {
-    return "积木里的变量太多啦（最多 32 个），可以试着删掉或合并几个不用的变量";
+  if (/最多支持\s*(?:24|32)\s*个变量/.test(raw)) {
+    return "积木里的变量太多啦（最多 24 个），可以试着删掉或合并几个不用的变量";
   }
   if (/超过\s*64KB/.test(raw)) {
     return "程序太长，芯片放不下啦！可以减少一点重复积木或改用循环积木";

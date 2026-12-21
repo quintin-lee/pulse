@@ -164,7 +164,7 @@ describe("boardContext and 8051 C codegen", () => {
     expect(res.arch).toBe("mcs51");
     expect(res.warnings).toEqual([]);
     expect(res.code).toContain("#include <8052.h>");
-    expect(res.code).toContain("static uint8_t g_mask = 0;");
+    expect(res.code).toContain("static int16_t g_mask = 0;");
     expect(res.code).toContain("pulse_uart_init_9600();");
     expect(res.code).toContain("pulse_lcd_init();");
     expect(res.code).toContain("pulse_buzzer_beep(1000u, 50u);");

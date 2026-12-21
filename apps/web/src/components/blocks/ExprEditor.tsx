@@ -185,7 +185,11 @@ export default function ExprEditor({
           <input
             type="text"
             className="block-pill-input num"
-            value={value.hex ? `0x${(value.value & 0xff).toString(16).toUpperCase()}` : String(value.value)}
+            value={
+              value.hex
+                ? `0x${(Math.trunc(value.value) & 0xffff).toString(16).toUpperCase().padStart((Math.trunc(value.value) & 0xffff) > 0xff ? 4 : 2, "0")}`
+                : String(value.value)
+            }
             onChange={(e) => {
               const raw = (e.currentTarget as HTMLInputElement).value.trim();
               const isHex = raw.toLowerCase().startsWith("0x");

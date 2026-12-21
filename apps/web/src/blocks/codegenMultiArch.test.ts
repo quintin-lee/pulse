@@ -289,12 +289,12 @@ describe("multi-arch block C codegen and templates", () => {
     };
 
     const mcs = generateBlockC(prog, extractBoardBlockContext(BOARD_PRESETS["classic-stc89c52"], null));
-    expect(mcs.code).toContain("int16_t f_0");
+    expect(mcs.code).toContain("int32_t f_0");
     expect(mcs.code).toContain("<= 255; f_0 += 5");
     expect(mcs.code).toContain(">= 0; f_1 -= 1");
     expect(mcs.code).toContain("continue;");
     expect(mcs.code).toContain("break;");
-    expect(mcs.code).toContain("pulse_lcd_print_u8(");
+    expect(mcs.code).toContain("pulse_lcd_print_i16(");
     expect(mcs.warnings.some((w) => w.includes("break"))).toBe(true);
 
     const armCtx = {

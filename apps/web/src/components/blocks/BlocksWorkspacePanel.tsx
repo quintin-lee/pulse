@@ -194,13 +194,17 @@ export default function BlocksWorkspacePanel({
   }, [generated.blockIdToLine, lineToAddr]);
 
   const liveVars = useMemo(() => {
-    if (compiledVarAddrs.size === 0 || !lastSnapshot || lastSnapshot.iram.length < 0x50) {
+    if (compiledVarAddrs.size === 0 || !lastSnapshot || lastSnapshot.iram.length < 0x62) {
       return [];
     }
-    const items: Array<{ name: string; addr: number; val: number }> = [];
+    const items: Array<{ name: string; addr: number; val: number; u16: number }> = [];
     for (const [name, addr] of compiledVarAddrs.entries()) {
-      if (addr >= 0 && addr < lastSnapshot.iram.length) {
-        items.push({ name, addr, val: lastSnapshot.iram[addr] });
+      if (addr >= 0 && addr + 1 < lastSnapshot.iram.length) {
+        const lo = lastSnapshot.iram[addr];
+        const hi = lastSnapshot.iram[addr + 1];
+        const u16 = lo | (hi << 8);
+        const val = u16 >= 0x8000 ? u16 - 0x10000 : u16;
+        items.push({ name, addr, val, u16 });
       }
     }
     return items.sort((a, b) => a.addr - b.addr);
@@ -691,7 +695,7 @@ export default function BlocksWorkspacePanel({
           {liveVars.map((v) => (
             <span key={v.name} className="blocks-watch-item">
               <span className="name">{v.name}</span>=<span>{v.val}</span>
-              <span className="hex"> (0x{v.val.toString(16).toUpperCase().padStart(2, "0")})</span>
+              <span className="hex"> (0x{v.u16.toString(16).toUpperCase().padStart(4, "0")})</span>
             </span>
           ))}
         </div>

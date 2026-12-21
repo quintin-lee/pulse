@@ -139,6 +139,18 @@ class Asm8051 {
     this.ljmp(label);
   }
 
+  /** 安全长跳：(B:A) == 0 时跳转到 label */
+  jz16Long(label: string): void {
+    this.emit(0x45, SFR_B); // ORL A, B
+    this.jzLong(label);
+  }
+
+  /** 安全长跳：(B:A) != 0 时跳转到 label */
+  jnz16Long(label: string): void {
+    this.emit(0x45, SFR_B); // ORL A, B
+    this.jnzLong(label);
+  }
+
   resolve(): void {
     for (const fx of this.fixups) {
       const target = this.labels.get(fx.label);
@@ -196,6 +208,9 @@ interface CompileState {
   needUartPuts: boolean;
   needUartPrintU8: boolean;
   needLcdPrintU8: boolean;
+  needMul16: boolean;
+  needDivMod16: boolean;
+  needDec16Helper: boolean;
   needSeg4: {
     segSfr: number;
     digSfr: number;
@@ -297,24 +312,190 @@ function getVarAddr(st: CompileState, rawName: string): number {
   const key = sanitizeVarName(rawName);
   const existing = st.vars.get(key);
   if (existing !== undefined) return existing;
-  if (st.vars.size >= 32) {
-    throw new Error("内置 8051 编译器最多支持 32 个变量");
+  if (st.vars.size >= 24) {
+    throw new Error("内置 8051 编译器最多支持 24 个变量");
   }
-  const addr = 0x30 + st.vars.size;
+  const addr = 0x30 + st.vars.size * 2; // 16-bit little-endian (lo=addr, hi=addr+1)
   st.vars.set(key, addr);
   return addr;
 }
 
-/** 计算表达式，结果始终留在累加器 A 中（8 位无符号） */
+/** 计算表达式，结果始终留在 (B:A) 中（16 位有符号整数，A=低字节，B=高字节） */
 function emitExpr(st: CompileState, expr: ExprNode): void {
   const { asm } = st;
   switch (expr.kind) {
-    case "number":
-      asm.emit(0x74, Math.trunc(expr.value) & 0xff); // MOV A, #imm
+    case "number": {
+      const v = Math.trunc(expr.value) & 0xffff;
+      asm.emit(0x74, v & 0xff, 0x75, SFR_B, (v >> 8) & 0xff); // MOV A, #lo ; MOV B, #hi
       break;
-    case "var":
-      asm.emit(0xe5, getVarAddr(st, expr.name)); // MOV A, direct
+    }
+    case "var": {
+      const addr = getVarAddr(st, expr.name);
+      asm.emit(0xe5, addr, 0x85, addr + 1, SFR_B); // MOV A, lo ; MOV B, hi
       break;
+    }
+    case "unary":
+      emitExpr(st, expr.operand);
+      if (expr.op === "~") {
+        // CPL A ; XCH A, B ; CPL A ; XCH A, B
+        asm.emit(0xf4, 0xc5, SFR_B, 0xf4, 0xc5, SFR_B);
+      } else {
+        // !(B:A): ORL A, B ; JZ +3 ; CLR A ; SJMP +2 ; MOV A, #1 ; MOV B, #0
+        asm.emit(0x45, SFR_B, 0x60, 0x03, 0xe4, 0x80, 0x02, 0x74, 0x01, 0x75, SFR_B, 0x00);
+      }
+      break;
+    case "binary": {
+      if (expr.op === "&&") {
+        const falseLbl = asm.newLabel("AND_F");
+        const endLbl = asm.newLabel("AND_END");
+        emitExpr(st, expr.left);
+        asm.jz16Long(falseLbl);
+        emitExpr(st, expr.right);
+        asm.jz16Long(falseLbl);
+        asm.emit(0x74, 0x01, 0x75, SFR_B, 0x00);
+        asm.sjmp(endLbl);
+        asm.label(falseLbl);
+        asm.emit(0xe4, 0x75, SFR_B, 0x00);
+        asm.label(endLbl);
+        break;
+      }
+      if (expr.op === "||") {
+        const trueLbl = asm.newLabel("OR_T");
+        const endLbl = asm.newLabel("OR_END");
+        emitExpr(st, expr.left);
+        asm.jnz16Long(trueLbl);
+        emitExpr(st, expr.right);
+        asm.jnz16Long(trueLbl);
+        asm.emit(0xe4, 0x75, SFR_B, 0x00);
+        asm.sjmp(endLbl);
+        asm.label(trueLbl);
+        asm.emit(0x74, 0x01, 0x75, SFR_B, 0x00);
+        asm.label(endLbl);
+        break;
+      }
+      // Evaluate left -> push (lo, hi); evaluate right -> (R3:R2); pop left -> (B:A)
+      emitExpr(st, expr.left);
+      asm.emit(0xc0, SFR_ACC, 0xc0, SFR_B); // PUSH ACC ; PUSH B
+      emitExpr(st, expr.right);
+      asm.emit(0xfa, 0xab, SFR_B); // MOV R2, A (rlo) ; MOV R3, B (rhi)
+      asm.emit(0xd0, SFR_B, 0xd0, SFR_ACC); // POP B (lhi) ; POP ACC (llo)
+      switch (expr.op) {
+        case "+":
+          asm.emit(0x2a, 0xc5, SFR_B, 0x3b, 0xc5, SFR_B); // ADD A,R2 ; XCH A,B ; ADDC A,R3 ; XCH A,B
+          break;
+        case "-":
+          asm.emit(0xc3, 0x9a, 0xc5, SFR_B, 0x9b, 0xc5, SFR_B); // CLR C ; SUBB A,R2 ; XCH A,B ; SUBB A,R3 ; XCH A,B
+          break;
+        case "&":
+          asm.emit(0x5a, 0xc5, SFR_B, 0x5b, 0xc5, SFR_B);
+          break;
+        case "|":
+          asm.emit(0x4a, 0xc5, SFR_B, 0x4b, 0xc5, SFR_B);
+          break;
+        case "^":
+          asm.emit(0x6a, 0xc5, SFR_B, 0x6b, 0xc5, SFR_B);
+          break;
+        case "*":
+          st.needMul16 = true;
+          asm.lcall("_mul16");
+          break;
+        case "/":
+        case "%": {
+          st.needDivMod16 = true;
+          asm.lcall("_divmod16_s"); // returns quotient in (B:A), remainder in (R3:R2)
+          if (expr.op === "%") {
+            asm.emit(0xea, 0x8b, SFR_B); // MOV A, R2 ; MOV B, R3
+          }
+          break;
+        }
+        case "<<": {
+          const lp = asm.newLabel("SHL16");
+          const done = asm.newLabel("SHL16_E");
+          asm.emit(0xc0, SFR_ACC, 0xea, 0x54, 0x0f, 0xfc); // PUSH ACC ; MOV A, R2 ; ANL A, #0x0F ; MOV R4, A
+          asm.emit(0x60, 0x00); // JZ done
+          const jzPos = asm.bytes.length - 1;
+          asm.emit(0xd0, SFR_ACC); // POP ACC
+          asm.label(lp);
+          asm.emit(0xc3, 0x33, 0xc5, SFR_B, 0x33, 0xc5, SFR_B); // CLR C ; RLC A ; XCH A,B ; RLC A ; XCH A,B
+          asm.emit(0xdc, 0xf7); // DJNZ R4, -9 (7 bytes + 2)
+          asm.sjmp(done);
+          const skipPos = asm.pc;
+          asm.bytes[jzPos] = (skipPos - (jzPos + 1)) & 0xff;
+          asm.emit(0xd0, SFR_ACC);
+          asm.label(done);
+          break;
+        }
+        case ">>": {
+          const lp = asm.newLabel("SHR16");
+          const done = asm.newLabel("SHR16_E");
+          asm.emit(0xc0, SFR_ACC, 0xea, 0x54, 0x0f, 0xfc); // PUSH ACC ; MOV A, R2 ; ANL A, #0x0F ; MOV R4, A
+          asm.emit(0x60, 0x00); // JZ done
+          const jzPos = asm.bytes.length - 1;
+          asm.emit(0xd0, SFR_ACC); // POP ACC
+          asm.label(lp);
+          // Logical 16-bit right shift
+          asm.emit(0xc3, 0xc5, SFR_B, 0x13, 0xc5, SFR_B, 0x13); // CLR C ; XCH A,B ; RRC A ; XCH A,B ; RRC A
+          asm.emit(0xdc, 0xf7); // DJNZ R4, -9
+          asm.sjmp(done);
+          const skipPos = asm.pc;
+          asm.bytes[jzPos] = (skipPos - (jzPos + 1)) & 0xff;
+          asm.emit(0xd0, SFR_ACC);
+          asm.label(done);
+          break;
+        }
+        case "==":
+          // (A^R2) | (B^R3) == 0 -> 1 else 0
+          asm.emit(0x6a, 0xc5, SFR_B, 0x6b, 0x45, SFR_B); // XRL A,R2 ; XCH A,B ; XRL A,R3 ; ORL A,B
+          asm.emit(0x60, 0x03, 0xe4, 0x80, 0x02, 0x74, 0x01, 0x75, SFR_B, 0x00);
+          break;
+        case "!=":
+          asm.emit(0x6a, 0xc5, SFR_B, 0x6b, 0x45, SFR_B);
+          asm.emit(0x60, 0x02, 0x74, 0x01, 0x75, SFR_B, 0x00);
+          break;
+        case "<":
+        case ">=":
+          // Signed compare via sign-bit flip: (lhi ^ 0x80, llo) < (rhi ^ 0x80, rlo)
+          asm.emit(0xc3, 0x9a); // CLR C ; SUBB A, R2
+          asm.emit(0xe5, SFR_B, 0x64, 0x80, 0xfa); // MOV A, B ; XRL A, #0x80 ; MOV R2, A
+          asm.emit(0xeb, 0x64, 0x80, 0xfb); // MOV A, R3 ; XRL A, #0x80 ; MOV R3, A
+          asm.emit(0xea, 0x9b); // MOV A, R2 ; SUBB A, R3 (uses borrow from low byte!)
+          asm.emit(0xe4, 0x33); // CLR A ; RLC A (1 if left < right)
+          if (expr.op === ">=") asm.emit(0x64, 0x01); // XRL A, #1
+          asm.emit(0x75, SFR_B, 0x00);
+          break;
+        case ">":
+        case "<=":
+          // Swap operands: right < left
+          asm.emit(0xc0, SFR_ACC, 0xc0, SFR_B); // PUSH llo, lhi
+          asm.emit(0xea, 0x8b, SFR_B); // A=rlo, B=rhi
+          asm.emit(0xd0, 0x03, 0xd0, 0x02); // POP R3 (lhi) ; POP R2 (llo)
+          asm.emit(0xc3, 0x9a); // CLR C ; SUBB A, R2
+          asm.emit(0xe5, SFR_B, 0x64, 0x80, 0xfa); // MOV A, B ; XRL A, #0x80 ; MOV R2, A
+          asm.emit(0xeb, 0x64, 0x80, 0xfb); // MOV A, R3 ; XRL A, #0x80 ; MOV R3, A
+          asm.emit(0xea, 0x9b); // MOV A, R2 ; SUBB A, R3
+          asm.emit(0xe4, 0x33); // CLR A ; RLC A (1 if right < left)
+          if (expr.op === "<=") asm.emit(0x64, 0x01);
+          asm.emit(0x75, SFR_B, 0x00);
+          break;
+      }
+      break;
+    }
+    default:
+      emitExpr8(st, expr);
+      if (expr.kind === "ds18b20_read_c") {
+        // Sign-extend 8-bit temperature (°C) to 16-bit
+        asm.emit(0x75, SFR_B, 0x00, 0x30, 0xe7, 0x03, 0x75, SFR_B, 0xff); // MOV B,#0 ; JNB ACC.7,+3 ; MOV B,#0xFF
+      } else {
+        asm.emit(0x75, SFR_B, 0x00); // MOV B, #0 (zero-extend)
+      }
+      break;
+  }
+}
+
+/** 计算 8 位硬件读取表达式，结果留在 A 中 */
+function emitExpr8(st: CompileState, expr: ExprNode): void {
+  const { asm } = st;
+  switch (expr.kind) {
     case "port_read": {
       const p = parseMcs51Port(expr.port);
       if (!p) {
@@ -539,159 +720,10 @@ function emitExpr(st: CompileState, expr: ExprNode): void {
       }
       break;
     }
-    case "unary":
-      emitExpr(st, expr.operand);
-      if (expr.op === "~") {
-        asm.emit(0xf4); // CPL A
-      } else {
-        // !A: JZ +3 ; CLR A ; SJMP +2 ; MOV A, #1
-        asm.emit(0x60, 0x03, 0xe4, 0x80, 0x02, 0x74, 0x01);
-      }
+    default:
+      // Nested 16-bit expression inside 8-bit helper (e.g., at24c02_read addr / random_range min,max)
+      emitExpr(st, expr);
       break;
-    case "binary": {
-      if (expr.op === "&&") {
-        const falseLbl = asm.newLabel("AND_F");
-        const endLbl = asm.newLabel("AND_END");
-        emitExpr(st, expr.left);
-        asm.jzLong(falseLbl);
-        emitExpr(st, expr.right);
-        asm.jzLong(falseLbl);
-        asm.emit(0x74, 0x01); // MOV A, #1
-        asm.sjmp(endLbl);
-        asm.label(falseLbl);
-        asm.emit(0xe4); // CLR A
-        asm.label(endLbl);
-        break;
-      }
-      if (expr.op === "||") {
-        const trueLbl = asm.newLabel("OR_T");
-        const endLbl = asm.newLabel("OR_END");
-        emitExpr(st, expr.left);
-        asm.jnzLong(trueLbl);
-        emitExpr(st, expr.right);
-        asm.jnzLong(trueLbl);
-        asm.emit(0xe4); // CLR A
-        asm.sjmp(endLbl);
-        asm.label(trueLbl);
-        asm.emit(0x74, 0x01); // MOV A, #1
-        asm.label(endLbl);
-        break;
-      }
-      emitExpr(st, expr.left);
-      asm.emit(0xc0, SFR_ACC); // PUSH ACC
-      emitExpr(st, expr.right);
-      asm.emit(0xf5, SFR_B); // MOV B, A  (right)
-      asm.emit(0xd0, SFR_ACC); // POP ACC  (left)
-      switch (expr.op) {
-        case "+":
-          asm.emit(0x25, SFR_B); // ADD A, B
-          break;
-        case "-":
-          asm.emit(0xc3, 0x95, SFR_B); // CLR C ; SUBB A, B
-          break;
-        case "*":
-          asm.emit(0xa4); // MUL AB (low 8 bits in A)
-          break;
-        case "/":
-        case "%": {
-          const okLbl = asm.newLabel("DIV_OK");
-          const doneLbl = asm.newLabel("DIV_END");
-          asm.emit(0xc0, SFR_ACC); // PUSH ACC (left)
-          asm.emit(0xe5, SFR_B); // MOV A, B (right)
-          asm.jnzLong(okLbl);
-          asm.emit(0xd0, SFR_ACC); // POP ACC (discard left)
-          asm.emit(0xe4); // CLR A (safe div/mod by 0 -> 0)
-          asm.sjmp(doneLbl);
-          asm.label(okLbl);
-          asm.emit(0xd0, SFR_ACC); // POP ACC (left)
-          asm.emit(0x84); // DIV AB (A=quotient, B=remainder)
-          if (expr.op === "%") {
-            asm.emit(0xe5, SFR_B); // MOV A, B
-          }
-          asm.label(doneLbl);
-          break;
-        }
-        case "&":
-          asm.emit(0x55, SFR_B); // ANL A, B
-          break;
-        case "|":
-          asm.emit(0x45, SFR_B); // ORL A, B
-          break;
-        case "^":
-          asm.emit(0x65, SFR_B); // XRL A, B
-          break;
-        case "<<": {
-          // 防御 B==0 时 DJNZ 回绕 256 次
-          const lp = asm.newLabel("SHL");
-          const done = asm.newLabel("SHL_END");
-          asm.emit(0xaa, SFR_B); // MOV R2, B
-          asm.emit(0xc0, SFR_ACC); // PUSH ACC (保存 left)
-          asm.emit(0xea); // MOV A, R2
-          asm.emit(0x60, 0x00); // JZ restore_only
-          const jzOffPos = asm.bytes.length - 1;
-          asm.emit(0xd0, SFR_ACC); // POP ACC
-          asm.label(lp);
-          asm.emit(0xc3, 0x33); // CLR C ; RLC A
-          asm.djnzR2(lp);
-          asm.sjmp(done);
-          const skipPos = asm.pc;
-          asm.bytes[jzOffPos] = (skipPos - (jzOffPos + 1)) & 0xff;
-          asm.emit(0xd0, SFR_ACC); // POP ACC (原值不变)
-          asm.label(done);
-          break;
-        }
-        case ">>": {
-          const lp = asm.newLabel("SHR");
-          const done = asm.newLabel("SHR_END");
-          asm.emit(0xaa, SFR_B); // MOV R2, B
-          asm.emit(0xc0, SFR_ACC); // PUSH ACC
-          asm.emit(0xea); // MOV A, R2
-          asm.emit(0x60, 0x00);
-          const jzOffPos = asm.bytes.length - 1;
-          asm.emit(0xd0, SFR_ACC); // POP ACC
-          asm.label(lp);
-          asm.emit(0xc3, 0x13); // CLR C ; RRC A
-          asm.djnzR2(lp);
-          asm.sjmp(done);
-          const skipPos = asm.pc;
-          asm.bytes[jzOffPos] = (skipPos - (jzOffPos + 1)) & 0xff;
-          asm.emit(0xd0, SFR_ACC); // POP ACC
-          asm.label(done);
-          break;
-        }
-        case "==":
-          // CLR C ; SUBB A, B ; JZ +3 ; CLR A ; SJMP +2 ; MOV A, #1
-          asm.emit(0xc3, 0x95, SFR_B, 0x60, 0x03, 0xe4, 0x80, 0x02, 0x74, 0x01);
-          break;
-        case "!=":
-          // CLR C ; SUBB A, B ; JZ +2 ; MOV A, #1
-          asm.emit(0xc3, 0x95, SFR_B, 0x60, 0x02, 0x74, 0x01);
-          break;
-        case "<":
-          // left < right <=> C == 1 after CLR C; SUBB A, B
-          asm.emit(0xc3, 0x95, SFR_B, 0xe4, 0x33); // CLR A ; RLC A
-          break;
-        case ">=":
-          // left >= right <=> C == 0
-          asm.emit(0xc3, 0x95, SFR_B, 0xe4, 0x33, 0x64, 0x01);
-          break;
-        case ">":
-          // left > right <=> right < left
-          asm.emit(0xc0, SFR_ACC); // PUSH left
-          asm.emit(0xe5, SFR_B); // MOV A, right
-          asm.emit(0xd0, SFR_B); // POP B (left)
-          asm.emit(0xc3, 0x95, SFR_B, 0xe4, 0x33);
-          break;
-        case "<=":
-          // left <= right <=> !(right < left)
-          asm.emit(0xc0, SFR_ACC); // PUSH left
-          asm.emit(0xe5, SFR_B); // MOV A, right
-          asm.emit(0xd0, SFR_B); // POP B (left)
-          asm.emit(0xc3, 0x95, SFR_B, 0xe4, 0x33, 0x64, 0x01);
-          break;
-      }
-      break;
-    }
   }
 }
 
@@ -725,15 +757,17 @@ function emitStatements(st: CompileState, nodes: readonly BlockNode[]): void {
         }
         break;
       }
-      case "var_set":
+      case "var_set": {
+        const addr = getVarAddr(st, node.name);
         emitExpr(st, node.value);
-        asm.emit(0xf5, getVarAddr(st, node.name)); // MOV direct, A
+        asm.emit(0xf5, addr, 0x85, SFR_B, addr + 1); // MOV lo, A ; MOV hi, B
         break;
+      }
       case "var_change": {
         const addr = getVarAddr(st, node.name);
-        asm.emit(0xe5, addr); // MOV A, direct
-        asm.emit(0x24, Math.trunc(node.delta) & 0xff); // ADD A, #delta
-        asm.emit(0xf5, addr); // MOV direct, A
+        const d = Math.trunc(node.delta) & 0xffff;
+        asm.emit(0xe5, addr, 0x24, d & 0xff, 0xf5, addr); // MOV A, lo ; ADD A, #dlo ; MOV lo, A
+        asm.emit(0xe5, addr + 1, 0x34, (d >> 8) & 0xff, 0xf5, addr + 1); // MOV A, hi ; ADDC A, #dhi ; MOV hi, A
         break;
       }
       case "pin_write": {
@@ -1147,10 +1181,10 @@ function emitStatements(st: CompileState, nodes: readonly BlockNode[]): void {
         break;
       }
       case "repeat": {
-        if (st.loopCounterDepth >= 16) {
-          throw new Error("repeat 嵌套深度超过上限 (16)");
+        if (st.loopCounterDepth >= 8) {
+          throw new Error("repeat 嵌套深度超过上限 (8)");
         }
-        const counterAddr = 0x50 + st.loopCounterDepth++;
+        const counterAddr = 0x60 + st.loopCounterDepth++;
         const times = Math.max(1, Math.min(255, Math.trunc(node.times)));
         const lp = asm.newLabel("REP");
         const contLbl = asm.newLabel("REP_STEP");
@@ -1172,41 +1206,41 @@ function emitStatements(st: CompileState, nodes: readonly BlockNode[]): void {
       }
       case "for_range": {
         const addr = getVarAddr(st, node.varName);
-        const from = Math.max(0, Math.min(255, Math.trunc(node.from) & 0xff));
-        const to = Math.max(0, Math.min(255, Math.trunc(node.to) & 0xff));
-        const step = Math.max(1, Math.min(255, Math.abs(Math.trunc(node.step)) || 1));
+        const from = Math.max(-32768, Math.min(32767, Math.trunc(node.from)));
+        const to = Math.max(-32768, Math.min(32767, Math.trunc(node.to)));
+        const step = Math.max(1, Math.min(32767, Math.abs(Math.trunc(node.step)) || 1));
+        const f16 = from & 0xffff;
+        const t16 = to & 0xffff;
         const bodyLbl = asm.newLabel("FOR");
         const contLbl = asm.newLabel("FOR_CONT");
         const doneLbl = asm.newLabel("FOR_END");
-        asm.emit(0x75, addr, from); // MOV addr, #from
+        asm.emit(0x75, addr, f16 & 0xff, 0x75, addr + 1, (f16 >> 8) & 0xff);
         asm.label(bodyLbl);
         st.loopStack.push({ breakLbl: doneLbl, continueLbl: contLbl });
         emitStatements(st, node.body);
         st.loopStack.pop();
         asm.label(contLbl);
         if (from <= to) {
-          asm.emit(0xe5, addr); // MOV A, addr
-          asm.emit(0x24, step); // ADD A, #step
-          // 溢出 (>255) 时退出：JNC +3 ; LJMP doneLbl
+          // 16-bit signed add step; exit if signed overflow (pos -> neg) or newVal > to
+          asm.emit(0xe5, addr, 0x24, step & 0xff, 0xf5, addr);
+          asm.emit(0xe5, addr + 1, 0x34, (step >> 8) & 0xff, 0xf5, addr + 1);
+          // Compare to < newVal via sign-bit flip
+          asm.emit(0x74, t16 & 0xff, 0xc3, 0x95, addr);
+          asm.emit(0x74, ((t16 >> 8) & 0xff) ^ 0x80, 0xfa);
+          asm.emit(0xe5, addr + 1, 0x64, 0x80, 0xfb);
+          asm.emit(0xea, 0x9b); // C=1 if to < newVal
           asm.emit(0x50, 0x03);
-          asm.ljmp(doneLbl);
-          asm.emit(0xf5, addr); // MOV addr, A
-          // to < A 时退出 (C == 1)
-          asm.emit(0xf5, SFR_B); // MOV B, A
-          asm.emit(0x74, to); // MOV A, #to
-          asm.emit(0xc3, 0x95, SFR_B); // CLR C ; SUBB A, B
-          asm.emit(0x50, 0x03); // JNC +3
           asm.ljmp(doneLbl);
         } else {
-          asm.emit(0xe5, addr); // MOV A, addr
-          asm.emit(0xc3, 0x94, step); // CLR C ; SUBB A, #step
-          // 下溢 (<0) 时退出：JNC +3 ; LJMP doneLbl
+          // 16-bit signed sub step; exit if newVal < to
+          asm.emit(0xe5, addr, 0xc3, 0x94, step & 0xff, 0xf5, addr);
+          asm.emit(0xe5, addr + 1, 0x94, (step >> 8) & 0xff, 0xf5, addr + 1);
+          // Compare newVal < to via sign-bit flip
+          asm.emit(0xe5, addr, 0xc3, 0x94, t16 & 0xff);
+          asm.emit(0xe5, addr + 1, 0x64, 0x80, 0xfa);
+          asm.emit(0x74, ((t16 >> 8) & 0xff) ^ 0x80, 0xfb);
+          asm.emit(0xea, 0x9b); // C=1 if newVal < to
           asm.emit(0x50, 0x03);
-          asm.ljmp(doneLbl);
-          asm.emit(0xf5, addr); // MOV addr, A
-          // A < to 时退出 (C == 1)
-          asm.emit(0xc3, 0x94, to); // CLR C ; SUBB A, #to
-          asm.emit(0x50, 0x03); // JNC +3
           asm.ljmp(doneLbl);
         }
         asm.ljmp(bodyLbl);
@@ -1238,7 +1272,7 @@ function emitStatements(st: CompileState, nodes: readonly BlockNode[]): void {
         const endLbl = asm.newLabel("WH_END");
         asm.label(startLbl);
         emitExpr(st, node.cond);
-        asm.jzLong(endLbl);
+        asm.jz16Long(endLbl);
         st.loopStack.push({ breakLbl: endLbl, continueLbl: startLbl });
         emitStatements(st, node.body);
         st.loopStack.pop();
@@ -1252,7 +1286,7 @@ function emitStatements(st: CompileState, nodes: readonly BlockNode[]): void {
         const doneLbl = asm.newLabel("WU_END");
         asm.label(lpLbl);
         emitExpr(st, node.cond);
-        asm.jnzLong(doneLbl);
+        asm.jnz16Long(doneLbl);
         asm.emit(0x7e, 0x00, 0x7f, 0x0a); // MOV R6, #0 ; MOV R7, #10 (10ms)
         asm.lcall("_delay_ms");
         asm.ljmp(lpLbl);
@@ -1263,7 +1297,7 @@ function emitStatements(st: CompileState, nodes: readonly BlockNode[]): void {
         const elseLbl = asm.newLabel("ELSE");
         const endLbl = asm.newLabel("ENDIF");
         emitExpr(st, node.cond);
-        asm.jzLong(elseLbl);
+        asm.jz16Long(elseLbl);
         emitStatements(st, node.thenBody);
         if (node.elseBody.length > 0) {
           asm.ljmp(endLbl);
@@ -1327,73 +1361,114 @@ function emitRuntimeHelpers(st: CompileState): void {
   }
 
   if (st.needUartPrintU8) {
-    // 抑制前导零：0 -> "0", 7 -> "7", 42 -> "42", 255 -> "255"
-    // 使用 R3 作为已输出标记，R2 保存个位防止被比较/DIV 覆盖
-    const skipH = asm.newLabel("U8_SH");
-    const skipT = asm.newLabel("U8_ST");
-    const doT = asm.newLabel("U8_DT");
+    // 16-bit signed decimal printer -> UART (-32768..32767)
+    const posLbl = asm.newLabel("U16_POS");
+    const divTblLbl = asm.newLabel("U16_PTBL");
+    const emitPow = (hi: number, lo: number, always: boolean) => {
+      const subLp = asm.newLabel("U16_SUB");
+      const subDone = asm.newLabel("U16_SD");
+      const skipOut = asm.newLabel("U16_SK");
+      asm.emit(0x7c, 0x00); // MOV R4, #0 (digit)
+      asm.label(subLp);
+      asm.emit(0xea, 0xc3, 0x94, lo); // A = lo ; CLR C ; SUBB A, #lo
+      asm.emit(0xfd); // MOV R5, A
+      asm.emit(0xeb, 0x94, hi); // A = hi ; SUBB A, #hi
+      asm.emit(0x40, 0x00); // JC subDone
+      const jcPos = asm.bytes.length - 1;
+      asm.emit(0xfb, 0x8d, 0x02, 0x0c); // MOV R3, A ; MOV R2, R5 ; INC R4
+      asm.sjmp(subLp);
+      asm.label(subDone);
+      asm.bytes[jcPos] = (asm.getLabel(subDone) - (jcPos + 1)) & 0xff;
+      if (!always) {
+        asm.emit(0xec, 0x4e); // MOV A, R4 ; ORL A, R6 (printed flag)
+        asm.jzLong(skipOut);
+      }
+      asm.emit(0x7e, 0x01); // MOV R6, #1 (printed)
+      asm.emit(0xec, 0x24, 0x30); // MOV A, R4 ; ADD A, #'0'
+      asm.emit(0xf5, SFR_SBUF, 0x30, BIT_TI, 0xfd, 0xc2, BIT_TI);
+      asm.label(skipOut);
+    };
     asm.label("_uart_print_u8");
-    asm.emit(0x7b, 0x00); // MOV R3, #0
-    asm.emit(0x75, SFR_B, 100); // MOV B, #100
-    asm.emit(0x84); // DIV AB (A=hundreds, B=rem)
-    asm.emit(0x60, 0x00); // JZ skipH
-    const jzH = asm.bytes.length - 1;
-    asm.emit(0x7b, 0x01); // MOV R3, #1
-    asm.emit(0x24, 0x30); // ADD A, #'0'
+    asm.emit(0xfa, 0xab, SFR_B); // MOV R2, A (lo) ; MOV R3, B (hi)
+    asm.emit(0xeb, 0x30, 0xe7, 0x00); // MOV A, R3 ; JNB ACC.7, pos
+    const jnbPos = asm.bytes.length - 1;
+    asm.emit(0x75, SFR_SBUF, 0x2d, 0x30, BIT_TI, 0xfd, 0xc2, BIT_TI); // putc('-')
+    // Two's complement negate (R3:R2)
+    asm.emit(0xea, 0xf4, 0x24, 0x01, 0xfa); // lo = (~lo) + 1
+    asm.emit(0xeb, 0xf4, 0x34, 0x00, 0xfb); // hi = (~hi) + C
+    asm.label(posLbl);
+    asm.bytes[jnbPos] = (asm.getLabel(posLbl) - (jnbPos + 1)) & 0xff;
+    asm.emit(0x7e, 0x00); // MOV R6, #0 (printed flag)
+    emitPow(0x27, 0x10, false); // 10000
+    emitPow(0x03, 0xe8, false); // 1000
+    emitPow(0x00, 0x64, false); // 100
+    emitPow(0x00, 0x0a, false); // 10
+    asm.emit(0xea, 0x24, 0x30); // ones = R2 + '0'
     asm.emit(0xf5, SFR_SBUF, 0x30, BIT_TI, 0xfd, 0xc2, BIT_TI);
-    asm.label(skipH);
-    asm.bytes[jzH] = (asm.getLabel(skipH) - (jzH + 1)) & 0xff;
-    asm.emit(0xe5, SFR_B); // MOV A, B
-    asm.emit(0x75, SFR_B, 10); // MOV B, #10
-    asm.emit(0x84); // DIV AB (A=tens, B=ones)
-    asm.emit(0xaa, SFR_B); // MOV R2, B (保存 ones)
-    asm.emit(0xc0, SFR_ACC); // PUSH ACC (保存 tens)
-    asm.emit(0x4b); // ORL A, R3 (tens != 0 || hundredsPrinted)
-    asm.jnzLong(doT);
-    asm.emit(0xd0, SFR_ACC); // POP ACC (丢弃 tens=0)
-    asm.sjmp(skipT);
-    asm.label(doT);
-    asm.emit(0xd0, SFR_ACC); // POP ACC (恢复 tens)
-    asm.emit(0x24, 0x30); // ADD A, #'0'
-    asm.emit(0xf5, SFR_SBUF, 0x30, BIT_TI, 0xfd, 0xc2, BIT_TI);
-    asm.label(skipT);
-    asm.emit(0xea); // MOV A, R2 (ones)
-    asm.emit(0x24, 0x30); // ADD A, #'0'
-    asm.emit(0xf5, SFR_SBUF, 0x30, BIT_TI, 0xfd, 0xc2, BIT_TI);
-    asm.emit(0x22); // RET
+    asm.emit(0x22);
+    void divTblLbl;
   }
 
   if (st.needSeg4) {
-    // 4 位数码管动态扫描：将 A(0..255) 拆为千(0)/百/十/个依次送显
+    // 4 位数码管动态扫描：支持 -999..9999（负数首位显示 '-' 段码 0x40）
     const { segSfr, digSfr, digStartBit, segActiveHigh, digActiveLow } = st.needSeg4;
     const lutLbl = asm.newLabel("SEG_LUT");
-    const showDigit = (digIdx: number) => {
+    const posLbl = asm.newLabel("SG_POS");
+    const emitDigRaw = (digIdx: number) => {
       const bitMask = 1 << (digStartBit + digIdx);
       const digVal = digActiveLow ? (~bitMask) & 0xff : bitMask;
-      asm.emit(0x93); // MOVC A, @A+DPTR
       if (!segActiveHigh) asm.emit(0xf4);
       asm.emit(0xf5, segSfr);
       asm.emit(0x75, digSfr, digVal);
-      // 极短停留，便于虚拟数码管采样锁存
-      asm.emit(0x7c, 0x10, 0xdc, 0xfe); // MOV R4, #16 ; DJNZ R4, -2
+      asm.emit(0x7c, 0x10, 0xdc, 0xfe);
+    };
+    const subCount = (hi: number, lo: number) => {
+      const lp = asm.newLabel("SG_SUB");
+      const dn = asm.newLabel("SG_SD");
+      asm.emit(0x7e, 0x00); // MOV R6, #0
+      asm.label(lp);
+      asm.emit(0xea, 0xc3, 0x94, lo, 0xfd); // A = lo - #lo -> R5
+      asm.emit(0xeb, 0x94, hi);
+      asm.emit(0x40, 0x00);
+      const jcPos = asm.bytes.length - 1;
+      asm.emit(0xfb, 0x8d, 0x02, 0x0e); // MOV R3, A ; MOV R2, R5 ; INC R6
+      asm.sjmp(lp);
+      asm.label(dn);
+      asm.bytes[jcPos] = (asm.getLabel(dn) - (jcPos + 1)) & 0xff;
+      asm.emit(0xee); // MOV A, R6 (digit 0..9)
     };
     asm.label("_seg4_show");
-    asm.emit(0xf8); // MOV R0, A (保存原始值)
+    asm.emit(0xfa, 0xab, SFR_B); // R2 = lo, R3 = hi
+    asm.emit(0x7f, 0x00); // R7 = 0 (isNegative)
+    asm.emit(0xeb, 0x30, 0xe7, 0x00); // JNB hi.7, pos
+    const jnbPos = asm.bytes.length - 1;
+    asm.emit(0x7f, 0x01); // isNegative = 1
+    asm.emit(0xea, 0xf4, 0x24, 0x01, 0xfa);
+    asm.emit(0xeb, 0xf4, 0x34, 0x00, 0xfb);
+    asm.label(posLbl);
+    asm.bytes[jnbPos] = (asm.getLabel(posLbl) - (jnbPos + 1)) & 0xff;
     asm.movDptrLabel(lutLbl);
-    // Digit 0 (千位固定 0)
-    asm.emit(0xe4); // CLR A
-    showDigit(0);
-    // Digit 1 (百位)
-    asm.emit(0xe8, 0x75, SFR_B, 100, 0x84); // MOV A, R0 ; DIV 100 -> A=h, B=rem
-    asm.emit(0xaa, SFR_B); // MOV R2, B (rem)
-    showDigit(1);
-    // Digit 2 (十位)
-    asm.emit(0xea, 0x75, SFR_B, 10, 0x84); // MOV A, R2 ; DIV 10 -> A=t, B=ones
-    asm.emit(0xaa, SFR_B); // MOV R2, B (ones)
-    showDigit(2);
-    // Digit 3 (个位)
-    asm.emit(0xea); // MOV A, R2
-    showDigit(3);
+    // Digit 0: '-' if negative else thousands
+    const notNegLbl = asm.newLabel("SG_NNEG");
+    const afterD0 = asm.newLabel("SG_AD0");
+    asm.emit(0xef, 0x60, 0x00); // MOV A, R7 ; JZ notNeg
+    const jzNeg = asm.bytes.length - 1;
+    asm.emit(0x74, 0x40); // '-' segment pattern
+    asm.sjmp(afterD0);
+    asm.label(notNegLbl);
+    asm.bytes[jzNeg] = (asm.getLabel(notNegLbl) - (jzNeg + 1)) & 0xff;
+    subCount(0x03, 0xe8); // 1000
+    asm.emit(0x93); // MOVC A, @A+DPTR
+    asm.label(afterD0);
+    emitDigRaw(0);
+    subCount(0x00, 0x64); // 100
+    asm.emit(0x93);
+    emitDigRaw(1);
+    subCount(0x00, 0x0a); // 10
+    asm.emit(0x93);
+    emitDigRaw(2);
+    asm.emit(0xea, 0x93); // ones
+    emitDigRaw(3);
     asm.emit(0x22);
     asm.label(lutLbl);
     asm.emitBytes([0x3f, 0x06, 0x5b, 0x4f, 0x66, 0x6d, 0x7d, 0x07, 0x7f, 0x6f]);
@@ -1432,38 +1507,135 @@ function emitRuntimeHelpers(st: CompileState): void {
   }
 
   if (st.needLcdPrintU8 && st.needLcd) {
-    const skipH = asm.newLabel("L8_SH");
-    const skipT = asm.newLabel("L8_ST");
-    const doT = asm.newLabel("L8_DT");
+    // 16-bit signed decimal printer -> LCD1602 (-32768..32767)
+    const posLbl = asm.newLabel("L16_POS");
+    const emitPow = (hi: number, lo: number) => {
+      const subLp = asm.newLabel("L16_SUB");
+      const subDone = asm.newLabel("L16_SD");
+      const skipOut = asm.newLabel("L16_SK");
+      asm.emit(0x7c, 0x00); // MOV R4, #0
+      asm.label(subLp);
+      asm.emit(0xea, 0xc3, 0x94, lo, 0xfd); // A = lo - #lo -> R5
+      asm.emit(0xeb, 0x94, hi);
+      asm.emit(0x40, 0x00);
+      const jcPos = asm.bytes.length - 1;
+      asm.emit(0xfb, 0x8d, 0x02, 0x0c); // MOV R3, A ; MOV R2, R5 ; INC R4
+      asm.sjmp(subLp);
+      asm.label(subDone);
+      asm.bytes[jcPos] = (asm.getLabel(subDone) - (jcPos + 1)) & 0xff;
+      asm.emit(0xec, 0x4e); // MOV A, R4 ; ORL A, R6
+      asm.jzLong(skipOut);
+      asm.emit(0x7e, 0x01); // R6 = 1
+      asm.emit(0xec, 0x24, 0x30);
+      asm.lcall("_lcd_data");
+      asm.label(skipOut);
+    };
     asm.label("_lcd_print_u8");
-    asm.emit(0x7b, 0x00); // MOV R3, #0
-    asm.emit(0x75, SFR_B, 100); // MOV B, #100
-    asm.emit(0x84); // DIV AB (A=hundreds, B=rem)
-    asm.emit(0x60, 0x00); // JZ skipH
-    const jzH = asm.bytes.length - 1;
-    asm.emit(0x7b, 0x01); // MOV R3, #1
-    asm.emit(0x24, 0x30); // ADD A, #'0'
+    asm.emit(0xfa, 0xab, SFR_B);
+    asm.emit(0xeb, 0x30, 0xe7, 0x00);
+    const jnbPos = asm.bytes.length - 1;
+    asm.emit(0x74, 0x2d); // '-'
     asm.lcall("_lcd_data");
-    asm.label(skipH);
-    asm.bytes[jzH] = (asm.getLabel(skipH) - (jzH + 1)) & 0xff;
-    asm.emit(0xe5, SFR_B); // MOV A, B
-    asm.emit(0x75, SFR_B, 10); // MOV B, #10
-    asm.emit(0x84); // DIV AB (A=tens, B=ones)
-    asm.emit(0xaa, SFR_B); // MOV R2, B (ones)
-    asm.emit(0xc0, SFR_ACC); // PUSH ACC (tens)
-    asm.emit(0x4b); // ORL A, R3
-    asm.jnzLong(doT);
-    asm.emit(0xd0, SFR_ACC); // POP ACC
-    asm.sjmp(skipT);
-    asm.label(doT);
-    asm.emit(0xd0, SFR_ACC); // POP ACC
-    asm.emit(0x24, 0x30); // ADD A, #'0'
+    asm.emit(0xea, 0xf4, 0x24, 0x01, 0xfa);
+    asm.emit(0xeb, 0xf4, 0x34, 0x00, 0xfb);
+    asm.label(posLbl);
+    asm.bytes[jnbPos] = (asm.getLabel(posLbl) - (jnbPos + 1)) & 0xff;
+    asm.emit(0x7e, 0x00); // printed = 0
+    emitPow(0x27, 0x10);
+    emitPow(0x03, 0xe8);
+    emitPow(0x00, 0x64);
+    emitPow(0x00, 0x0a);
+    asm.emit(0xea, 0x24, 0x30);
     asm.lcall("_lcd_data");
-    asm.label(skipT);
-    asm.emit(0xea); // MOV A, R2 (ones)
-    asm.emit(0x24, 0x30); // ADD A, #'0'
-    asm.lcall("_lcd_data");
-    asm.emit(0x22); // RET
+    asm.emit(0x22);
+  }
+
+  if (st.needMul16) {
+    // _mul16: (B:A) * (R3:R2) -> (B:A) low 16 bits
+    asm.label("_mul16");
+    asm.emit(0xfc, 0x85, SFR_B, 0x05); // R4 = llo, R5 = lhi
+    asm.emit(0xea, 0x8c, SFR_B, 0xa4); // A=rlo, B=llo, MUL AB -> B:A = llo*rlo
+    asm.emit(0xfe, 0x85, SFR_B, 0x07); // R6 = resLo, R7 = resHi_part
+    asm.emit(0xec, 0x8b, SFR_B, 0xa4); // llo * rhi
+    asm.emit(0x2f, 0xff); // add to R7
+    asm.emit(0xed, 0x8a, SFR_B, 0xa4); // lhi * rlo
+    asm.emit(0x2f, 0xf5, SFR_B, 0xee, 0x22); // B = resHi, A = resLo, RET
+  }
+
+  if (st.needDivMod16) {
+    // _divmod16_s: (B:A) / (R3:R2) -> quotient (B:A), remainder (R3:R2)
+    // Fast path for non-negative 8-bit operands uses native DIV AB (0x84)
+    const slowLbl = asm.newLabel("DM16_SLOW");
+    const divZeroLbl = asm.newLabel("DM16_ZERO");
+    const posLLbl = asm.newLabel("DM16_PL");
+    const posRLbl = asm.newLabel("DM16_PR");
+    const divLp = asm.newLabel("DM16_LP");
+    const noSub = asm.newLabel("DM16_NS");
+    const doneQNeg = asm.newLabel("DM16_QN");
+    const doneRNeg = asm.newLabel("DM16_RN");
+    asm.label("_divmod16_s");
+    // Check divisor == 0
+    asm.emit(0xfc, 0x85, SFR_B, 0x05); // R4 = llo, R5 = lhi
+    asm.emit(0xea, 0x4b); // MOV A, R2 ; ORL A, R3
+    asm.jnzLong(divZeroLbl + "_skip");
+    asm.label(divZeroLbl);
+    asm.emit(0xe4, 0x75, SFR_B, 0x00, 0x7a, 0x00, 0x7b, 0x00, 0x22);
+    asm.label(divZeroLbl + "_skip");
+    // Fast path: lhi == 0 && rhi == 0 -> native DIV AB (0x84)
+    asm.emit(0xed, 0x4b); // MOV A, R5 ; ORL A, R3
+    asm.jnzLong(slowLbl);
+    asm.emit(0xec, 0x8a, SFR_B, 0x84); // MOV A, R4 ; MOV B, R2 ; DIV AB
+    asm.emit(0xaa, SFR_B, 0x7b, 0x00, 0x75, SFR_B, 0x00, 0x22); // rem=(0:B), q=(0:A)
+    asm.label(slowLbl);
+    // R0 = sign flags (bit0 = remNeg = lNeg, bit1 = qNeg = lNeg ^ rNeg)
+    asm.emit(0x78, 0x00); // MOV R0, #0
+    asm.emit(0xed, 0x30, 0xe7, 0x00); // JNB lhi.7, posL
+    const jnbL = asm.bytes.length - 1;
+    asm.emit(0x78, 0x03); // remNeg=1, qNeg=1
+    asm.emit(0xec, 0xf4, 0x24, 0x01, 0xfc);
+    asm.emit(0xed, 0xf4, 0x34, 0x00, 0xfd);
+    asm.label(posLLbl);
+    asm.bytes[jnbL] = (asm.getLabel(posLLbl) - (jnbL + 1)) & 0xff;
+    asm.emit(0xeb, 0x30, 0xe7, 0x00); // JNB rhi.7, posR
+    const jnbR = asm.bytes.length - 1;
+    asm.emit(0xe8, 0x64, 0x02, 0xf8); // flip qNeg
+    asm.emit(0xea, 0xf4, 0x24, 0x01, 0xfa);
+    asm.emit(0xeb, 0xf4, 0x34, 0x00, 0xfb);
+    asm.label(posRLbl);
+    asm.bytes[jnbR] = (asm.getLabel(posRLbl) - (jnbR + 1)) & 0xff;
+    // Unsigned 16/16 restoring division: dividend/quotient=(R5:R4), divisor=(R3:R2), rem=(R7:R6), cnt=R1
+    asm.emit(0x7e, 0x00, 0x7f, 0x00, 0x79, 0x10);
+    asm.label(divLp);
+    asm.emit(0xc3, 0xec, 0x33, 0xfc, 0xed, 0x33, 0xfd); // shift (R5:R4) left
+    asm.emit(0xee, 0x33, 0xfe, 0xef, 0x33, 0xff); // shift into (R7:R6)
+    // Compare (R7:R6) >= (R3:R2)
+    asm.emit(0xee, 0xc3, 0x9a, 0xc0, SFR_ACC);
+    asm.emit(0xef, 0x9b, 0x40, 0x00); // JC noSub
+    const jcPos = asm.bytes.length - 1;
+    asm.emit(0xff, 0xd0, 0x06, 0x0c); // R7=A, POP R6, INC R4
+    asm.sjmp(noSub + "_end");
+    asm.label(noSub);
+    asm.bytes[jcPos] = (asm.getLabel(noSub) - (jcPos + 1)) & 0xff;
+    asm.emit(0xd0, SFR_ACC); // discard subtracted lo
+    asm.label(noSub + "_end");
+    asm.emit(0xd9, 0x00); // DJNZ R1, divLp
+    const djnzPos = asm.bytes.length - 1;
+    asm.bytes[djnzPos] = (asm.getLabel(divLp) - (djnzPos + 1)) & 0xff;
+    // Move remainder to (R3:R2), quotient to (B:A), apply signs
+    asm.emit(0xe8, 0x30, 0xe1, 0x00); // JNB R0.1, doneQNeg (skip negate q)
+    const jnbQ = asm.bytes.length - 1;
+    asm.emit(0xec, 0xf4, 0x24, 0x01, 0xfc);
+    asm.emit(0xed, 0xf4, 0x34, 0x00, 0xfd);
+    asm.label(doneQNeg);
+    asm.bytes[jnbQ] = (asm.getLabel(doneQNeg) - (jnbQ + 1)) & 0xff;
+    asm.emit(0xe8, 0x30, 0xe0, 0x00); // JNB R0.0, doneRNeg
+    const jnbRm = asm.bytes.length - 1;
+    asm.emit(0xee, 0xf4, 0x24, 0x01, 0xfe);
+    asm.emit(0xef, 0xf4, 0x34, 0x00, 0xff);
+    asm.label(doneRNeg);
+    asm.bytes[jnbRm] = (asm.getLabel(doneRNeg) - (jnbRm + 1)) & 0xff;
+    asm.emit(0x8e, 0x02, 0x8f, 0x03); // R2=R6, R3=R7
+    asm.emit(0xec, 0x8d, SFR_B, 0x22); // A=R4, B=R5, RET
   }
 
   if (st.needBuzzer) {
@@ -2139,6 +2311,9 @@ export function compileBlocksTo8051(
       needUartPuts: false,
       needUartPrintU8: false,
       needLcdPrintU8: false,
+      needMul16: false,
+      needDivMod16: false,
+      needDec16Helper: false,
       needSeg4: null,
       needLcd: null,
       needBuzzer: null,
@@ -2161,16 +2336,16 @@ export function compileBlocksTo8051(
       sourceFileName,
     };
 
-    // 预分配变量并初始化栈指针至 0x5F（避开 0x30..0x4F 变量区与 0x50..0x5F 循环计数区）
+    // 预分配变量并初始化栈指针至 0x67（0x30..0x5F 为 24 个 16 位变量，0x60..0x67 为 repeat 循环计数区）
     asm.ljmp("_start");
     asm.label("_start");
-    asm.emit(0x75, SFR_SP, 0x5f); // MOV SP, #0x5F
+    asm.emit(0x75, SFR_SP, 0x67); // MOV SP, #0x67
     asm.emit(0x75, IRAM_ENC_PREV, 0x01); // init encoder prev A = 1
     asm.emit(0x75, IRAM_RNG_SEED, 0xa7); // init LFSR rng seed
 
     for (const vName of collectVarNames(program)) {
       const addr = getVarAddr(st, vName);
-      asm.emit(0x75, addr, 0x00); // MOV var, #0
+      asm.emit(0x75, addr, 0x00, 0x75, addr + 1, 0x00); // MOV lo, #0 ; MOV hi, #0
     }
 
     const uniqueFuncs: Array<{ label: string; body: BlockNode[] }> = [];

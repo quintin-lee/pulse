@@ -101,11 +101,15 @@ export function clampByte(n: number): number {
 }
 
 export function formatNumberLiteral(value: number, hex?: boolean): string {
-  const v = Math.trunc(value) & 0xff;
+  const t = Math.trunc(value);
   if (hex) {
-    return `0x${v.toString(16).toUpperCase().padStart(2, "0")}`;
+    const u16 = t & 0xffff;
+    return u16 > 0xff
+      ? `0x${u16.toString(16).toUpperCase().padStart(4, "0")}`
+      : `0x${u16.toString(16).toUpperCase().padStart(2, "0")}`;
   }
-  return `${v}`;
+  const i16 = ((t + 0x8000) & 0xffff) - 0x8000;
+  return i16 < 0 ? `(${i16})` : `${i16}`;
 }
 
 export interface Mcs51Pin {
