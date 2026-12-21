@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { EXAMPLE_FIRMWARE } from "../examples/firmware";
 import { extractBoardPinMap } from "./pinMap";
 import { BOARD_PRESETS } from "./presets";
 import {
@@ -69,9 +70,18 @@ describe("board schema & pin parser", () => {
 
   it("validates every built-in board preset without errors", () => {
     const keys = Object.keys(BOARD_PRESETS);
-    expect(keys.length).toBeGreaterThanOrEqual(4);
+    expect(keys.length).toBe(18);
     for (const key of keys) {
       const result = validateBoardConfig(BOARD_PRESETS[key]);
+      expect(Array.isArray(result.warnings)).toBe(true);
+    }
+  });
+
+  it("maps every example recommendedBoard to a valid preset", () => {
+    for (const ex of EXAMPLE_FIRMWARE) {
+      const preset = BOARD_PRESETS[ex.recommendedBoard];
+      expect(preset, `missing preset ${ex.recommendedBoard} for ${ex.id}`).toBeDefined();
+      const result = validateBoardConfig(preset);
       expect(Array.isArray(result.warnings)).toBe(true);
     }
   });

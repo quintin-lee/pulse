@@ -9,7 +9,7 @@ import {
   type Ds18b20Device,
 } from "../devices/busDevices";
 import { createDipChip, makeSilkscreenLabelMaterial } from "./materials";
-import { makeEmissiveScreenPlane, makePcbBase } from "./primitives";
+import { makePcbBase } from "./primitives";
 import {
   boardRectToWorld,
   createCanvasScreen,

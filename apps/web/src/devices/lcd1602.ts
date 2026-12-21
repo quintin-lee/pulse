@@ -219,6 +219,20 @@ export class Lcd1602Device implements VirtualDevice {
     return null;
   }
 
+  /** 返回当前两行 16 列可视 ASCII 文本（用于调试与单元测试） */
+  public getLines(): [string, string] {
+    const rowBases = [0x00, 0x40];
+    const readRow = (base: number): string => {
+      let line = "";
+      for (let c = 0; c < 16; c++) {
+        const code = this.ddram[base + ((c + this.displayShift) % 40)];
+        line += code >= 0x20 && code <= 0x7e ? String.fromCharCode(code) : " ";
+      }
+      return line;
+    };
+    return [readRow(rowBases[0]), readRow(rowBases[1])];
+  }
+
   /** 将 288×68 的 LCD 显示屏（含 CGRAM 与闪烁光标）绘制到离屏 Canvas 供 3D 纹理使用 */
   public renderScreenTo(ctx: CanvasRenderingContext2D) {
     ctx.save();

@@ -5,7 +5,7 @@ import { DC_MOTOR_SIZE, type DcMotorDevice } from "../devices/dcMotor";
 import { ROTARY_ENCODER_SIZE, type RotaryEncoderDevice } from "../devices/rotaryEncoder";
 import { STEPPER_SIZE, type StepperDevice } from "../devices/stepper";
 import { createDipChip, makeSilkscreenLabelMaterial } from "./materials";
-import { makeEmissiveScreenPlane, makePcbBase } from "./primitives";
+import { makePcbBase } from "./primitives";
 import {
   boardRectToWorld,
   createCanvasScreen,

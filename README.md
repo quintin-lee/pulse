@@ -2,7 +2,7 @@
 
 [![Rust](https://img.shields.io/badge/language-Rust-orange.svg)](https://www.rust-lang.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-293%20passed-brightgreen.svg)](.)
+[![Tests](https://img.shields.io/badge/tests-311%20passed-brightgreen.svg)](.)
 
 Pulse 是用 Rust 编写的 **核心零外部依赖**、**WASM/`no_std` 友好** 的多架构微控制器仿真平台，支持 **8051/STC**（14 款型号循环准确内核）、**STM32 ARM Cortex-M0/M3/M4F**（含 FPv4-SP 单精度 FPU 与 `FPCCR.LSPACT` 惰性压栈）、**ESP32-C3**（RV32IMC），以及桌面端通过 **Espressif QEMU 桥接** 运行的 **经典 ESP32 / ESP32-S3**（含 OpenETH + 虚拟 Wi-Fi）。提供 2D/3D 虚拟开发板、ELF32/DWARF 与 SDCC `.cdb` 源码级调试、调用栈与局部变量查看、本地 GDB RSP Server、32 位 SVD 外设寄存器视图及 `s51` 差分测试。
 
@@ -46,7 +46,7 @@ Pulse/
 | **Wire v2 协议** | 全架构统一 32B+TLV+12B（Wire v2 `"P2"`）零 JSON 二进制帧，WASM 与 Tauri 共用解码 |
 | **源码调试与调用栈** | 解析 SDCC `.cdb` 与 ELF32/DWARF v2–v5，支持 PC↔C 源码双向定位、步入/步过/跳出、多架构 Call Stack 与局部变量查看 |
 | **GDB RSP 与 SVD 视图** | 桌面端内置本地 GDB RSP Server（支持 Z2–Z4 硬件观察点）与 32 位 SVD 外设位域无副作用面板 |
-| **2D/3D 虚拟开发板** | 14 套预设板卡、20 种可交互 2D/3D 外设（含按需懒加载 Three.js 场景与可视化板卡编辑器）、23 个内置示例固件与 8 通道逻辑分析仪 |
+| **2D/3D 虚拟开发板** | 18 套预设板卡、20 种可交互 2D/3D 外设（含按需懒加载 Three.js 场景与可视化板卡编辑器）、28 个内置示例固件与 8 通道逻辑分析仪 |
 
 ## 环境前置条件
 
@@ -76,7 +76,7 @@ rustup target add wasm32-unknown-unknown
 ### 1. 运行核心库与前端单元测试
 
 ```bash
-./scripts/test.sh all    # 全部 Rust 工作空间 (262) 与 Web Vitest (31) 测试
+./scripts/test.sh all    # 全部 Rust 工作空间 (311) 与 Web Vitest 测试
 ./scripts/verify.sh      # 按 Git 改动范围智能执行格式化、检查与对应测试
 cargo test --workspace   # 原生 Cargo 全量 Rust 测试
 pnpm test:web            # Web 前端 Vitest 单元测试

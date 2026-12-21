@@ -265,4 +265,40 @@ mod tests {
         assert!(sim.take_tft_dirty_frame().is_empty());
         sim.detach_tft();
     }
+
+    #[test]
+    fn wasm_stub_exports_stay_in_sync_with_wasm_simulator() {
+        let lib_src = include_str!("lib.rs");
+        let stub_src = include_str!("../../../apps/desktop/wasm-stub/pulse_wasm.ts");
+        let impl_start = lib_src
+            .find("impl WasmSimulator")
+            .expect("impl WasmSimulator not found");
+        let impl_end = lib_src[impl_start..]
+            .find("impl Default for WasmSimulator")
+            .expect("impl Default for WasmSimulator not found");
+        let impl_block = &lib_src[impl_start..impl_start + impl_end];
+
+        let mut methods = Vec::new();
+        for line in impl_block.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("pub fn ") {
+                if let Some((name, _)) = rest.split_once('(') {
+                    if name != "new" {
+                        methods.push(name);
+                    }
+                }
+            }
+        }
+        assert!(
+            methods.len() >= 30,
+            "expected >=30 exported WasmSimulator methods, found {}",
+            methods.len()
+        );
+        for m in methods {
+            assert!(
+                stub_src.contains(&format!("{m}(")),
+                "apps/desktop/wasm-stub/pulse_wasm.ts is missing WasmSimulator::{m}"
+            );
+        }
+    }
 }

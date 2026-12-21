@@ -12,7 +12,11 @@
 - **cli**: `pulse-cli run` 新增 `--tft <st7789|ili9341|st7735|gc9a01>` 与 `--screenshot <out.ppm>`，支持无头执行彩屏固件并导出零依赖 P6 PPM 帧缓冲图像用于 CI 视觉回归
 
 ### 修复与稳固
-- **desktop / qemu-bridge**: 消除全部生产代码 `.lock().unwrap()`（改用防中毒恢复锁），加固 GDB RSP 粘包回退、EOF 退出与 64KB 包体上限，为 QEMU UART 后台泵增加退出标志与读超时，为 ARM/RISC-V 裸机编译追加 `-lgcc`
+- **core / debug / arch (P0)**: 修复 DWARF v2–v5（`.debug_line` 操作码 10/11/12、`DW_FORM_indirect`/`strx3`/`addrx1..4`、v5 skeleton/split `dwo_id`）、`ElfMachine::Xtensa` 符号空间分类、Intel HEX 校验和缓冲、`MipiDcsDisplay` 偏移与垂直滚动脏行映射、`Cst816sSlave` 幽灵触摸、ARM-CM `STKALIGN`/`FAULTMASK`/`VECTACTIVE`/`LDREX`/`STREX`/`REV*.W`/非对齐 SRAM/F4 `DMA1`/F1·F4 `I2C1.BUSY` 与非破坏性 `peek32` MMIO 字节写、ESP32-C3 `IO_MUX` 下溢/`INTERRUPT_MATRIX` 偏移/`UART1` RX FIFO/复位保留 `entry_pc`/`C.JAL` 源码单步，以及 MCS-51 6T 芯片 Timer2 与 UART Mode 0/2 波特率缩放
+- **qemu-bridge / desktop / gdb / toolchain**: 加固 QEMU 下载（`-fsSL --proto =https`、fail-closed SHA-256、Tar-Slip 符号链接校验与 `StagingGuard`/`WorkDirGuard`）与进程 `Drop` 生命周期，修复 ESP32-S3 GPIO 基址与高位 bank 读取，同步 `qemu_app_data_dir` 与退出取消/watcher 清理；加固 GDB RSP（RLE 展开、64KB 载荷、`target.xml`、`G`/`X`/`M` 长度校验、`vCont` watchpoint 停机与 NAK 重试）；补齐 98 项 ARM 向量表、`dsb; isb`、RV32 `gp` 初始化与 hot-reload 尾部防抖；消除全部生产代码 `.lock().unwrap()`，为 QEMU UART 后台泵增加退出标志与读超时
+- **wasm / web / 2D & 3D**: 暴露非破坏性 `WasmSimulator::peek_frame` 并同步桌面端 `wasm-stub`（新增自动同步回归测试）；适配 `ledMatrix`/`sevenSeg4`/`lcd1602` 至 Wire v2 多架构 GPIO，加固 `sim.worker`/`tauriBackend` 生命周期、`Fault`/`QEMU disconnected` 自动暂停与 `boardConfig`/`.pulseproj` 导入校验；优化 3D 按需渲染、`LogicAnalyzerDrawer` 画布与解码节流、`PeripheralSvdPanel` 4B 写顺序及 `vendor-three` 分包
+- **cli / reset**: 统一默认 MCU 为 `stc89c52rc`，新增 `--tft-pins` 与 GC9A01 默认 CS，强化 `s51_runner` 错误/退出码与 `trace::diff_traces` 帧长校验；统一三架构 `reset()` 保留外部引脚/按键/ADC 输入
+- **refactor / ci / docs**: 提取公共 `WatchpointTable`、`push_json_escaped` 与 `DebugMap::make_call_frame`（修正 `DebugMap::is_empty()` 漏判 `locals`），使用 `BTreeMap`/`BTreeSet` 保证确定性迭代；拆分 `analog_ctrl.rs` 为 `exti`/`adc`/`dma`/`rtc_wdt` 并统一 ARM-CM `decode_addr` 派发表；去重 `find_mcu_profile` 与 5 个重复示例 `.c` 源码；收紧 CI（`clippy --all-targets` + desktop 前端构建）与 `tsconfig`（`noUnusedLocals`/`noUnusedParameters`），补充预设/示例完整性与多架构 2D 外设单测
 
 ## [v0.1.0] — 2026-12-20
 

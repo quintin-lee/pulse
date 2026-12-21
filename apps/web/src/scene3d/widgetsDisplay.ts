@@ -7,7 +7,7 @@ import { SHIFT_595_SIZE, type Shift595Device } from "../devices/shift595";
 import { TFT_PRESETS, type TftLcdDevice } from "../devices/tftLcd";
 import type { Ws2812StripDevice } from "../devices/ws2812Strip";
 import { createDipChip } from "./materials";
-import { makeEmissiveScreenPlane, makePcbBase } from "./primitives";
+import { makePcbBase } from "./primitives";
 import {
   boardRectToWorld,
   createCanvasScreen,
