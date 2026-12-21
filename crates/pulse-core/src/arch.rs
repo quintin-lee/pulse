@@ -133,6 +133,8 @@ pub struct ArmCmFeatures {
     pub has_dma: bool,
     pub has_ccm_ram: bool,
     pub has_iwdg: bool,
+    /// STM32 profile 级能力掩码（见 pulse-arm-cm `periph::caps`）；其他架构变体不使用
+    pub caps: u64,
 }
 
 /// RISC-V RV32IMC (ESP32-C3) 硬件特性开关
@@ -441,8 +443,8 @@ impl McuProfile {
             ArchFeatures::ArmCm(f) => {
                 let _ = write!(
                     out,
-                    ",\"features\":{{\"arch\":\"arm-cm\",\"hasFpu\":{},\"hasDma\":{},\"hasCcmRam\":{},\"hasIwdg\":{}}}",
-                    f.has_fpu, f.has_dma, f.has_ccm_ram, f.has_iwdg
+                    ",\"features\":{{\"arch\":\"arm-cm\",\"hasFpu\":{},\"hasDma\":{},\"hasCcmRam\":{},\"hasIwdg\":{},\"caps\":{}}}",
+                    f.has_fpu, f.has_dma, f.has_ccm_ram, f.has_iwdg, f.caps
                 );
             }
             ArchFeatures::Riscv32(f) => {

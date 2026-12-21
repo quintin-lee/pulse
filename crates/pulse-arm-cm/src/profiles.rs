@@ -1,3 +1,7 @@
+use crate::periph::caps::{
+    CAP_CAN, CAP_CSS, CAP_DCMI, CAP_ETH, CAP_FSMC, CAP_I2C4, CAP_I2C5, CAP_LSE, CAP_OTG_HS,
+    CAP_P2P, CAP_RNG, CAP_SPI4, CAP_SPI5, CAP_TIM15_17, CAP_USBPD,
+};
 use pulse_core::arch::{
     ArchFeatures, ArmCmFeatures, ClockMode, McuArch, McuProfile, RuntimeEngine,
 };
@@ -27,6 +31,7 @@ pub static PROFILE_STM32F030: McuProfile = McuProfile {
         has_dma: true,
         has_ccm_ram: false,
         has_iwdg: true,
+        caps: 0,
     }),
     extra_sfrs: &[],
 };
@@ -56,6 +61,7 @@ pub static PROFILE_STM32F103C8T6: McuProfile = McuProfile {
         has_dma: true,
         has_ccm_ram: false,
         has_iwdg: true,
+        caps: CAP_LSE | CAP_CSS,
     }),
     extra_sfrs: &[],
 };
@@ -85,6 +91,7 @@ pub static PROFILE_STM32F103ZET6: McuProfile = McuProfile {
         has_dma: true,
         has_ccm_ram: false,
         has_iwdg: true,
+        caps: CAP_LSE | CAP_CSS,
     }),
     extra_sfrs: &[],
 };
@@ -114,6 +121,7 @@ pub static PROFILE_STM32F401CCU6: McuProfile = McuProfile {
         has_dma: true,
         has_ccm_ram: false,
         has_iwdg: true,
+        caps: CAP_TIM15_17 | CAP_SPI4 | CAP_SPI5 | CAP_I2C4 | CAP_I2C5 | CAP_USBPD | CAP_LSE | CAP_CSS,
     }),
     extra_sfrs: &[],
 };
@@ -143,6 +151,7 @@ pub static PROFILE_STM32F411CEU6: McuProfile = McuProfile {
         has_dma: true,
         has_ccm_ram: false,
         has_iwdg: true,
+        caps: CAP_TIM15_17 | CAP_SPI4 | CAP_SPI5 | CAP_I2C4 | CAP_I2C5 | CAP_USBPD | CAP_LSE | CAP_CSS,
     }),
     extra_sfrs: &[],
 };
@@ -172,6 +181,21 @@ pub static PROFILE_STM32F407ZET6: McuProfile = McuProfile {
         has_dma: true,
         has_ccm_ram: true,
         has_iwdg: true,
+        caps: CAP_ETH
+            | CAP_DCMI
+            | CAP_CAN
+            | CAP_RNG
+            | CAP_OTG_HS
+            | CAP_FSMC
+            | CAP_P2P
+            | CAP_TIM15_17
+            | CAP_SPI4
+            | CAP_SPI5
+            | CAP_I2C4
+            | CAP_I2C5
+            | CAP_USBPD
+            | CAP_LSE
+            | CAP_CSS,
     }),
     extra_sfrs: &[],
 };

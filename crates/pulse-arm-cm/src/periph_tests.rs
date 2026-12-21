@@ -1,3 +1,4 @@
+use pulse_core::arch::{ArchFeatures, ArmCmFeatures};
 use pulse_core::events::EventKind;
 
 use crate::profiles::{PROFILE_STM32F030, PROFILE_STM32F103C8T6, PROFILE_STM32F407ZET6};
@@ -2179,4 +2180,51 @@ fn stm32f401_and_f411_black_pill_profiles_and_idcodes() {
     assert_eq!(f411.periph.dbgmcu.idcode(), 0x1000_6431);
     f411.reset();
     assert_eq!(f411.bus_read32(0xE004_2000), 0x1000_6431);
+}
+
+#[test]
+fn caps_mask_per_profile() {
+    use crate::periph::caps::*;
+    assert_eq!(
+        PROFILE_STM32F407ZET6.features,
+        ArchFeatures::ArmCm(ArmCmFeatures {
+            has_fpu: true,
+            has_dma: true,
+            has_ccm_ram: true,
+            has_iwdg: true,
+            caps: CAP_ETH
+                | CAP_DCMI
+                | CAP_CAN
+                | CAP_RNG
+                | CAP_OTG_HS
+                | CAP_FSMC
+                | CAP_P2P
+                | CAP_TIM15_17
+                | CAP_SPI4
+                | CAP_SPI5
+                | CAP_I2C4
+                | CAP_I2C5
+                | CAP_USBPD
+                | CAP_LSE
+                | CAP_CSS,
+        })
+    );
+    let f401 = crate::profiles::PROFILE_STM32F401CCU6;
+    let f411 = crate::profiles::PROFILE_STM32F411CEU6;
+    let superset =
+        CAP_TIM15_17 | CAP_SPI4 | CAP_SPI5 | CAP_I2C4 | CAP_I2C5 | CAP_USBPD | CAP_LSE | CAP_CSS;
+    for p in [f401, f411] {
+        match p.features {
+            ArchFeatures::ArmCm(f) => assert_eq!(f.caps, superset),
+            _ => panic!("expected arm-cm"),
+        }
+    }
+    match PROFILE_STM32F103C8T6.features {
+        ArchFeatures::ArmCm(f) => assert_eq!(f.caps, CAP_LSE | CAP_CSS),
+        _ => panic!("expected arm-cm"),
+    }
+    match PROFILE_STM32F030.features {
+        ArchFeatures::ArmCm(f) => assert_eq!(f.caps, 0),
+        _ => panic!("expected arm-cm"),
+    }
 }
