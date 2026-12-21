@@ -175,6 +175,14 @@ impl Bkp {
     }
 }
 
+/// 待执行的 FLASH 擦除操作（由 `ArmCmMcu::after_mmio_write` 消费并作用于 `flash` 数组）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlashOp {
+    PageErase(u32),
+    SectorErase(u8),
+    MassErase,
+}
+
 /// STM32 FLASH 控制接口 (F0/F1: 0x4002_2000, F4: 0x4002_3C00)
 #[derive(Debug, Clone)]
 pub struct FlashCtrl {
@@ -187,6 +195,7 @@ pub struct FlashCtrl {
     key_stage: u8,
     opt_key_stage: u8,
     pub opt_unlocked: bool,
+    pending_op: Option<FlashOp>,
 }
 
 impl FlashCtrl {
@@ -202,6 +211,7 @@ impl FlashCtrl {
             key_stage: 0,
             opt_key_stage: 0,
             opt_unlocked: false,
+            pending_op: None,
         }
     }
 
@@ -215,6 +225,74 @@ impl FlashCtrl {
             (self.cr & (1 << 31)) != 0
         } else {
             (self.cr & (1 << 7)) != 0
+        }
+    }
+
+    pub fn take_pending_op(&mut self) -> Option<FlashOp> {
+        self.pending_op.take()
+    }
+
+    #[inline]
+    pub fn is_pg_active(&self) -> bool {
+        !self.is_locked() && (self.cr & 1) != 0
+    }
+
+    #[inline]
+    pub fn psize_bytes(&self) -> usize {
+        match (self.cr >> 8) & 0x03 {
+            0 => 1,
+            1 => 2,
+            2 => 4,
+            _ => 8,
+        }
+    }
+
+    #[inline]
+    pub fn irq_num(&self) -> u8 {
+        if self.variant == Stm32Variant::F0 {
+            3
+        } else {
+            4
+        }
+    }
+
+    #[inline]
+    pub fn eopie_enabled(&self) -> bool {
+        if self.variant == Stm32Variant::F4 {
+            (self.cr & (1 << 24)) != 0
+        } else {
+            (self.cr & (1 << 12)) != 0
+        }
+    }
+
+    #[inline]
+    pub fn errie_enabled(&self) -> bool {
+        if self.variant == Stm32Variant::F4 {
+            (self.cr & (1 << 25)) != 0
+        } else {
+            (self.cr & (1 << 10)) != 0
+        }
+    }
+
+    pub fn set_eop(&mut self, nvic: &mut super::Nvic) {
+        if self.variant == Stm32Variant::F4 {
+            self.sr |= 1;
+        } else {
+            self.sr |= 1 << 5;
+        }
+        if self.eopie_enabled() {
+            nvic.pend(self.irq_num());
+        }
+    }
+
+    pub fn set_prog_error(&mut self, nvic: &mut super::Nvic, is_parallelism_err: bool) {
+        if self.variant == Stm32Variant::F4 {
+            self.sr |= if is_parallelism_err { 1 << 6 } else { 1 << 7 }; // PGPERR / PGSERR
+        } else {
+            self.sr |= 1 << 2; // PGERR
+        }
+        if self.errie_enabled() {
+            nvic.pend(self.irq_num());
         }
     }
 
@@ -238,7 +316,7 @@ impl FlashCtrl {
         self.peek32(off)
     }
 
-    pub fn write32(&mut self, off: u32, val: u32) {
+    pub fn write32(&mut self, off: u32, val: u32, nvic: &mut super::Nvic) {
         match off {
             0x00 => self.acr = val,
             0x04 => {
@@ -285,7 +363,12 @@ impl FlashCtrl {
                     let start = (val & (1 << 16)) != 0;
                     self.cr = val & !(1 << 16);
                     if start {
-                        self.sr |= 1; // EOP
+                        if (val & (1 << 1)) != 0 {
+                            self.pending_op = Some(FlashOp::SectorErase(((val >> 3) & 0x0F) as u8));
+                        } else if (val & (1 << 2)) != 0 {
+                            self.pending_op = Some(FlashOp::MassErase);
+                        }
+                        self.set_eop(nvic);
                     }
                 } else {
                     let was_locked = (self.cr & (1 << 7)) != 0;
@@ -295,7 +378,12 @@ impl FlashCtrl {
                     let start = (val & (1 << 6)) != 0;
                     self.cr = val & !(1 << 6);
                     if start {
-                        self.sr |= 1 << 5; // EOP
+                        if (val & (1 << 1)) != 0 {
+                            self.pending_op = Some(FlashOp::PageErase(self.ar));
+                        } else if (val & (1 << 2)) != 0 {
+                            self.pending_op = Some(FlashOp::MassErase);
+                        }
+                        self.set_eop(nvic);
                     }
                 }
             }

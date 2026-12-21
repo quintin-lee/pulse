@@ -489,12 +489,115 @@ impl ArmCmMcu {
         self.peek16(addr)
     }
 
+    fn f4_sector_range(sector: u8) -> Option<(usize, usize)> {
+        match sector {
+            0 => Some((0x00000, 16 * 1024)),
+            1 => Some((0x04000, 16 * 1024)),
+            2 => Some((0x08000, 16 * 1024)),
+            3 => Some((0x0C000, 16 * 1024)),
+            4 => Some((0x10000, 64 * 1024)),
+            5..=11 => Some((0x20000 + (sector as usize - 5) * 128 * 1024, 128 * 1024)),
+            _ => None,
+        }
+    }
+
+    fn execute_flash_op(&mut self, op: crate::periph::FlashOp) {
+        match op {
+            crate::periph::FlashOp::MassErase => self.flash.fill(0xFF),
+            crate::periph::FlashOp::PageErase(ar) => {
+                let page_size =
+                    if self.periph.variant == Stm32Variant::F1 && self.flash.len() >= 256 * 1024 {
+                        2048
+                    } else {
+                        1024
+                    };
+                if ar >= self.profile.flash_base {
+                    let off = ((ar - self.profile.flash_base) as usize) & !(page_size - 1);
+                    if off < self.flash.len() {
+                        let end = (off + page_size).min(self.flash.len());
+                        self.flash[off..end].fill(0xFF);
+                    }
+                }
+            }
+            crate::periph::FlashOp::SectorErase(s) => {
+                if let Some((start, len)) = Self::f4_sector_range(s) {
+                    if start < self.flash.len() {
+                        let end = (start + len).min(self.flash.len());
+                        self.flash[start..end].fill(0xFF);
+                    }
+                }
+            }
+        }
+    }
+
+    fn try_program_flash(&mut self, addr: u32, bytes: &[u8]) -> bool {
+        let f_start = self.profile.flash_base;
+        let f_end = f_start.saturating_add(self.flash.len() as u32);
+        let Some(end) = addr.checked_add(bytes.len() as u32) else {
+            return false;
+        };
+        if addr < f_start || end > f_end {
+            return false;
+        }
+        if !self.periph.flash.is_pg_active() {
+            return true;
+        }
+        let off = (addr - f_start) as usize;
+        if self.periph.variant == Stm32Variant::F4 {
+            let psize = self.periph.flash.psize_bytes();
+            if bytes.len() != psize || (addr & (bytes.len() as u32 - 1)) != 0 {
+                self.periph
+                    .flash
+                    .set_prog_error(&mut self.periph.nvic, true);
+                return true;
+            }
+            for (i, &b) in bytes.iter().enumerate() {
+                if (self.flash[off + i] & b) != b {
+                    self.periph
+                        .flash
+                        .set_prog_error(&mut self.periph.nvic, false);
+                    return true;
+                }
+            }
+            for (i, &b) in bytes.iter().enumerate() {
+                self.flash[off + i] &= b;
+            }
+            self.periph.flash.set_eop(&mut self.periph.nvic);
+        } else {
+            if !(bytes.len() == 2 || bytes.len() == 4) || (addr & 1) != 0 {
+                self.periph
+                    .flash
+                    .set_prog_error(&mut self.periph.nvic, false);
+                return true;
+            }
+            for chunk in (0..bytes.len()).step_by(2) {
+                let cur_hw =
+                    u16::from_le_bytes([self.flash[off + chunk], self.flash[off + chunk + 1]]);
+                let new_hw = u16::from_le_bytes([bytes[chunk], bytes[chunk + 1]]);
+                if (cur_hw & new_hw) != new_hw {
+                    self.periph
+                        .flash
+                        .set_prog_error(&mut self.periph.nvic, false);
+                    return true;
+                }
+            }
+            for (i, &b) in bytes.iter().enumerate() {
+                self.flash[off + i] &= b;
+            }
+            self.periph.flash.set_eop(&mut self.periph.nvic);
+        }
+        true
+    }
+
     pub fn bus_write8(&mut self, addr: u32, val: u8) {
         self.watchpoints.check(addr, 1, true);
         if !self.check_mpu(addr, true, false) {
             return;
         }
         if self.bitband_write(addr, val as u32, 1) {
+            return;
+        }
+        if self.try_program_flash(addr, &[val]) {
             return;
         }
         if !self.ccm.is_empty()
@@ -539,6 +642,9 @@ impl ArmCmMcu {
             return;
         }
         if self.bitband_write(addr, val as u32, 2) {
+            return;
+        }
+        if self.try_program_flash(addr, &val.to_le_bytes()) {
             return;
         }
         if !self.bkpsram.is_empty()
@@ -599,6 +705,9 @@ impl ArmCmMcu {
         if self.bitband_write(addr, val, 4) {
             return;
         }
+        if self.try_program_flash(addr, &val.to_le_bytes()) {
+            return;
+        }
         if !self.ccm.is_empty()
             && addr >= CCM_BASE
             && addr.saturating_add(3) < CCM_BASE.saturating_add(self.ccm.len() as u32)
@@ -649,6 +758,9 @@ impl ArmCmMcu {
         if self.periph.wwdg.take_reset_requested() {
             self.reset();
             return;
+        }
+        if let Some(op) = self.periph.flash.take_pending_op() {
+            self.execute_flash_op(op);
         }
         while let Some(ch) = self.periph.dma1.take_pending_channel() {
             self.execute_f1_dma_channel(ch, false);

@@ -34,7 +34,7 @@ pub use gpio::GpioBank;
 use pulse_core::arch::PinLevel;
 use pulse_core::display::SpiTftBinding;
 use pulse_core::events::EventV2Buffer;
-pub use pwr_bkp::{Bkp, FlashCtrl, FsmcCtrl, Pwr};
+pub use pwr_bkp::{Bkp, FlashCtrl, FlashOp, FsmcCtrl, Pwr};
 pub use rcc::Rcc;
 pub use rtc_wdt::{Iwdg, Stm32Rtc};
 pub use sdio::Sdio;
@@ -851,7 +851,7 @@ impl Stm32Peripherals {
             PeriphTarget::FpuSysReg => self.scb.write_fpu_sysreg(off, val),
             PeriphTarget::Gpio(bank) => self.gpio[bank].write32(off, val, events, cycle_offset),
             PeriphTarget::Rcc => self.rcc.write32(off, val),
-            PeriphTarget::Flash => self.flash.write32(off, val),
+            PeriphTarget::Flash => self.flash.write32(off, val, &mut self.nvic),
             PeriphTarget::Pwr => self.pwr.write32(off, val),
             PeriphTarget::Bkp => self.bkp.write32(off, val),
             PeriphTarget::Fsmc => self.fsmc.write32(off, val),

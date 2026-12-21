@@ -982,3 +982,78 @@ fn f4_backup_sram_and_f103zet6_high_density() {
     ze.bus_write32(0x6000_0000, 0xCAFE_F00D);
     assert_eq!(ze.bus_read32(0x6000_0000), 0xCAFE_F00D);
 }
+
+#[test]
+fn real_flash_erase_and_program_f1_f4() {
+    use crate::profiles::PROFILE_STM32F103ZET6;
+
+    // F1 medium-density (1KB page): unlock -> PG -> halfword write -> NOR check -> PER -> reprogram
+    let mut f1 = stm32f1();
+    const F1_FLASH: u32 = 0x4002_2000;
+    let addr = 0x0800_F000u32;
+    f1.bus_write32(addr, 0x1234_5678); // ignored while locked
+    assert_eq!(f1.bus_read32(addr), 0xFFFF_FFFF);
+
+    f1.bus_write32(F1_FLASH + 0x04, 0x4567_0123);
+    f1.bus_write32(F1_FLASH + 0x04, 0xCDEF_89AB);
+    f1.bus_write32(F1_FLASH + 0x10, (1 << 12) | 1); // EOPIE | PG
+    f1.bus_write16(addr, 0x1234);
+    assert_eq!(f1.bus_read16(addr), 0x1234);
+    assert_ne!(f1.bus_read32(F1_FLASH + 0x0C) & (1 << 5), 0); // EOP
+    assert!(f1.periph.nvic.is_pending(4));
+
+    // Overwriting 0->1 without erase sets PGERR (bit 2) and preserves data
+    f1.bus_write32(F1_FLASH + 0x0C, 1 << 5);
+    f1.bus_write16(addr, 0xFFFF);
+    assert_eq!(f1.bus_read16(addr), 0x1234);
+    assert_ne!(f1.bus_read32(F1_FLASH + 0x0C) & (1 << 2), 0); // PGERR
+    f1.bus_write32(F1_FLASH + 0x0C, 1 << 2);
+
+    // Put sentinel in same page and next page, then PER erase 1KB page
+    f1.bus_write16(addr + 0x3FE, 0x55AA);
+    f1.bus_write16(addr + 0x400, 0xAA55);
+    f1.bus_write32(F1_FLASH + 0x14, addr); // AR
+    f1.bus_write32(F1_FLASH + 0x10, (1 << 1) | (1 << 6)); // PER | STRT
+    assert_eq!(f1.bus_read16(addr), 0xFFFF);
+    assert_eq!(f1.bus_read16(addr + 0x3FE), 0xFFFF);
+    assert_eq!(f1.bus_read16(addr + 0x400), 0xAA55); // next page intact
+
+    // Reprogram after erase
+    f1.bus_write32(F1_FLASH + 0x10, 1); // PG
+    f1.bus_write16(addr, 0xBEEF);
+    assert_eq!(f1.bus_read16(addr), 0xBEEF);
+
+    // F1 high-density (2KB page erase)
+    let mut ze = ArmCmMcu::with_profile(&PROFILE_STM32F103ZET6);
+    ze.bus_write32(F1_FLASH + 0x04, 0x4567_0123);
+    ze.bus_write32(F1_FLASH + 0x04, 0xCDEF_89AB);
+    ze.bus_write32(F1_FLASH + 0x10, 1); // PG
+    ze.bus_write16(0x0800_8000, 0x1111);
+    ze.bus_write16(0x0800_87FE, 0x2222);
+    ze.bus_write16(0x0800_8800, 0x3333);
+    ze.bus_write32(F1_FLASH + 0x14, 0x0800_8000);
+    ze.bus_write32(F1_FLASH + 0x10, (1 << 1) | (1 << 6)); // PER | STRT
+    assert_eq!(ze.bus_read16(0x0800_8000), 0xFFFF);
+    assert_eq!(ze.bus_read16(0x0800_87FE), 0xFFFF);
+    assert_eq!(ze.bus_read16(0x0800_8800), 0x3333);
+
+    // F4: PSIZE=32-bit program + PGPERR + Sector 4 (64KB) erase keeping Sector 3 intact
+    let mut f4 = stm32f4();
+    const F4_FLASH: u32 = 0x4002_3C00;
+    f4.bus_write32(F4_FLASH + 0x04, 0x4567_0123);
+    f4.bus_write32(F4_FLASH + 0x04, 0xCDEF_89AB);
+    f4.bus_write32(F4_FLASH + 0x10, (2 << 8) | 1); // PSIZE=2 (32-bit) | PG
+    f4.bus_write32(0x0800_C000, 0x1122_3344); // Sector 3
+    f4.bus_write32(0x0801_0000, 0xCAFE_BABE); // Sector 4
+    assert_eq!(f4.bus_read32(0x0801_0000), 0xCAFE_BABE);
+
+    // Mismatched 8-bit write with PSIZE=2 triggers PGPERR (bit 6)
+    f4.bus_write8(0x0801_0004, 0x12);
+    assert_ne!(f4.bus_read32(F4_FLASH + 0x0C) & (1 << 6), 0);
+    assert_eq!(f4.bus_read8(0x0801_0004), 0xFF);
+
+    // SER Sector 4 (SNB=4)
+    f4.bus_write32(F4_FLASH + 0x10, (4 << 3) | (1 << 1) | (1 << 16));
+    assert_eq!(f4.bus_read32(0x0801_0000), 0xFFFF_FFFF);
+    assert_eq!(f4.bus_read32(0x0800_C000), 0x1122_3344); // Sector 3 intact
+}
