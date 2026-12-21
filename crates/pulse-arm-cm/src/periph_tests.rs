@@ -2457,8 +2457,8 @@ fn f4_virtual_superset_spi45_i2c45_usbpd() {
         // USB-PD（虚拟超集）
         const USBPD: u32 = 0x5005_0400;
         assert_eq!(mcu.bus_read32(USBPD + 0x04) & 1, 1); // CAPR PD3.0 能力位
-        mcu.bus_write32(USBPD + 0x00, 0x0001); // CREG 写读回
-        assert_eq!(mcu.bus_read32(USBPD + 0x00), 0x0001);
+        mcu.bus_write32(USBPD, 0x0001); // CREG 写读回
+        assert_eq!(mcu.bus_read32(USBPD), 0x0001);
         mcu.bus_write32(USBPD + 0x14, 1); // PDCNTL PD_START
         assert_ne!(mcu.bus_read32(USBPD + 0x18) & 1, 0); // PDCSTAT PD0_READY
         mcu.bus_write32(USBPD + 0x14, 2); // PDCNTL PD_OFF
