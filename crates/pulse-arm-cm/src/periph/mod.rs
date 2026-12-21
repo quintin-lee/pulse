@@ -12,7 +12,7 @@ mod eth;
 mod exti;
 mod gpio;
 mod pwr_bkp;
-mod rcc;
+pub mod rcc;
 mod rtc_wdt;
 mod sdio;
 mod timer;
@@ -61,6 +61,8 @@ pub struct Stm32Peripherals {
     pub variant: Stm32Variant,
     pub has_fsmc: bool,
     pub caps: u64,
+    /// CSSI 向量号：仅 F401/F411（Some(2)）；F407 slot2=TSC、F1/F0 无 CSSI → None
+    pub cssi_irq: Option<u8>,
     pub systick: SysTick,
     pub nvic: Nvic,
     pub scb: Scb,
@@ -231,6 +233,7 @@ impl Stm32Peripherals {
             variant,
             has_fsmc,
             caps,
+            cssi_irq: None,
             systick: SysTick::new(clock_hz),
             nvic: Nvic::new(),
             scb: Scb::new(flash_base, variant),
@@ -238,7 +241,11 @@ impl Stm32Peripherals {
             core_debug: CoreDebug::new(),
             dwt: Dwt::new(),
             itm: Itm::new(),
-            rcc: Rcc::new(variant),
+            rcc: {
+                let mut r = Rcc::new(variant);
+                r.caps = caps;
+                r
+            },
             flash: FlashCtrl::new(variant),
             pwr: Pwr::new(variant),
             bkp: Bkp::new(),
@@ -326,6 +333,7 @@ impl Stm32Peripherals {
         self.dwt.reset();
         self.itm.reset();
         self.rcc.reset();
+        self.rcc.caps = self.caps; // Rcc::reset 以 Self::new 重建，需重注入 caps
         self.flash.reset();
         self.pwr.reset();
         self.bkp.reset();

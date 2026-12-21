@@ -108,6 +108,10 @@ impl ArmCmMcu {
             "stm32f411ceu6" => Some(0x1000_6431),
             _ => None,
         };
+        mcu.periph.cssi_irq = match (variant, profile.id) {
+            (Stm32Variant::F4, "stm32f401ccu6") | (Stm32Variant::F4, "stm32f411ceu6") => Some(2),
+            _ => None,
+        };
         mcu.reset();
         mcu
     }
@@ -1339,6 +1343,42 @@ impl ArmCmMcu {
         }
         dma.complete_stream(st, &mut self.periph.nvic);
         self.bypass_mpu = prev_bypass;
+    }
+
+    /// 仿真 HSE 时钟丢失（CSS 唯一触发路径；测试与调试 UI 可调用）。
+    ///
+    /// 行为：清 HSEON/HSERDY/HSEBYP；若 CSSM≠0 锁存 CSSD（F1 同置 NSSI）；
+    /// CFGR.SWS 回退 HSI 并重推时钟树；F401/F411 pending CSSI（IRQ2），
+    /// F407（slot2=TSC）与 F1 仅锁存不 pending。
+    pub fn simulate_hse_loss(&mut self) {
+        use crate::periph::rcc::{CR_CSSD, CR_CSSM, CR_HSEBYP, CR_HSEON, CR_HSERDY, CR_NSSI};
+        let variant = self.periph.variant;
+        // 1. 清 HSE 相关位
+        self.periph.rcc.cr &= !(CR_HSEON | CR_HSERDY | CR_HSEBYP);
+        // 2. CSS 事件：CSSM≠0 → 锁存 CSSD（F1 同置 NSSI）+ CSSI pending（仅 F401/F411）
+        if self.periph.rcc.cr & CR_CSSM != 0 {
+            self.periph.rcc.cr |= CR_CSSD;
+            if variant == Stm32Variant::F1 {
+                self.periph.rcc.cr |= CR_NSSI;
+            }
+            if let Some(irq) = self.periph.cssi_irq {
+                self.periph.nvic.pend(irq);
+            }
+        }
+        // 3. 回退 HSI（SWS=0），保留 HPRE/PPRE 等其余位，重推时钟树
+        let cfgr_off = if variant == Stm32Variant::F4 {
+            0x08
+        } else {
+            0x04
+        };
+        let cur = self.periph.rcc.read32(cfgr_off);
+        self.periph.rcc.write32(cfgr_off, cur & !0x03);
+        let tree = self.periph.rcc.clock_tree();
+        self.clock_hz = tree.hclk_hz;
+        self.periph.iwdg.set_clock_hz(tree.hclk_hz);
+        self.periph.rtc.set_clock_hz(tree.hclk_hz);
+        self.periph.systick.calib = (tree.hclk_hz / 100).min(0x00FF_FFFF);
+        self.periph.update_timer_clock_divs(self.total_cycles);
     }
 
     pub fn enter_sleep(&mut self) {
