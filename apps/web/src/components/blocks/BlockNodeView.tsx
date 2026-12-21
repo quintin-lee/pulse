@@ -61,6 +61,7 @@ interface BlockListProps {
   blockIdToAddr: ReadonlyMap<string, number>;
   breakpoints: ReadonlySet<number>;
   onSelectBlock: (blockId: string) => void;
+  onHoverBlock?: (blockId: string | null) => void;
   onToggleBlockBreakpoint?: (addr: number, enabled: boolean) => void;
   onUpdate: (blockId: string, updater: (node: BlockNode) => BlockNode) => void;
   onRemove: (blockId: string) => void;
@@ -127,6 +128,7 @@ function BlockCard({
   blockIdToAddr,
   breakpoints,
   onSelectBlock,
+  onHoverBlock,
   onToggleBlockBreakpoint,
   onUpdate,
   onRemove,
@@ -147,6 +149,7 @@ function BlockCard({
   blockIdToAddr: ReadonlyMap<string, number>;
   breakpoints: ReadonlySet<number>;
   onSelectBlock: (blockId: string) => void;
+  onHoverBlock?: (blockId: string | null) => void;
   onToggleBlockBreakpoint?: (addr: number, enabled: boolean) => void;
   onUpdate: (blockId: string, updater: (node: BlockNode) => BlockNode) => void;
   onRemove: (blockId: string) => void;
@@ -203,6 +206,14 @@ function BlockCard({
       onClick={(e) => {
         e.stopPropagation();
         onSelectBlock(node.id);
+      }}
+      onMouseEnter={(e) => {
+        e.stopPropagation();
+        onHoverBlock?.(node.id);
+      }}
+      onMouseLeave={(e) => {
+        e.stopPropagation();
+        onHoverBlock?.(null);
       }}
       onDragStart={(e) => {
         e.stopPropagation();
@@ -1960,6 +1971,7 @@ function BlockCard({
             blockIdToAddr={blockIdToAddr}
             breakpoints={breakpoints}
             onSelectBlock={onSelectBlock}
+            onHoverBlock={onHoverBlock}
             onToggleBlockBreakpoint={onToggleBlockBreakpoint}
             onUpdate={onUpdate}
             onRemove={onRemove}
@@ -1986,6 +1998,7 @@ function BlockCard({
               blockIdToAddr={blockIdToAddr}
               breakpoints={breakpoints}
               onSelectBlock={onSelectBlock}
+              onHoverBlock={onHoverBlock}
               onToggleBlockBreakpoint={onToggleBlockBreakpoint}
               onUpdate={onUpdate}
               onRemove={onRemove}
@@ -2009,6 +2022,7 @@ function BlockCard({
               blockIdToAddr={blockIdToAddr}
               breakpoints={breakpoints}
               onSelectBlock={onSelectBlock}
+              onHoverBlock={onHoverBlock}
               onToggleBlockBreakpoint={onToggleBlockBreakpoint}
               onUpdate={onUpdate}
               onRemove={onRemove}
@@ -2036,6 +2050,7 @@ export default function BlockList({
   blockIdToAddr,
   breakpoints,
   onSelectBlock,
+  onHoverBlock,
   onToggleBlockBreakpoint,
   onUpdate,
   onRemove,
@@ -2073,6 +2088,7 @@ export default function BlockList({
                 blockIdToAddr={blockIdToAddr}
                 breakpoints={breakpoints}
                 onSelectBlock={onSelectBlock}
+                onHoverBlock={onHoverBlock}
                 onToggleBlockBreakpoint={onToggleBlockBreakpoint}
                 onUpdate={onUpdate}
                 onRemove={onRemove}

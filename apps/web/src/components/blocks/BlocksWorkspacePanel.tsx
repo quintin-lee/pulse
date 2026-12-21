@@ -31,6 +31,7 @@ import {
   type GeneratedCResult,
 } from "../../blocks/types";
 import type { BoardConfig } from "../../board/schema";
+import { extractBlockDeviceId } from "../../hooks/interactionUtils";
 import { TOKEN_COLORS, tokenizeCSource } from "../cSyntax";
 import BlockList, {
   BLOCK_DRAG_MIME,
@@ -60,6 +61,7 @@ export interface BlocksWorkspacePanelProps {
     ctx: BoardBlockContext,
   ) => Promise<void>;
   onOpenAsCSource: (generated: GeneratedCResult) => void;
+  onHighlightDevice?: (deviceId: string | null) => void;
 }
 
 const MAX_HISTORY = 50;
@@ -82,11 +84,13 @@ export default function BlocksWorkspacePanel({
   onSyncBreakpoint,
   onRunProgram,
   onOpenAsCSource,
+  onHighlightDevice,
 }: BlocksWorkspacePanelProps) {
   const [activeCategory, setActiveCategory] = useState<BlockCategory>("control");
   const [searchQuery, setSearchQuery] = useState("");
   const [boardOnlyFilter, setBoardOnlyFilter] = useState(false);
   const [selectedBlockId, setSelectedBlockId] = useState<string | null>(null);
+  const [hoveredBlockId, setHoveredBlockId] = useState<string | null>(null);
   const [clipboardBlock, setClipboardBlock] = useState<BlockNode | null>(null);
   const [insertTarget, setInsertTarget] = useState<BlockSlotPath>({ root: "loop" });
   const [showPreview, setShowPreview] = useState(false);
@@ -121,6 +125,18 @@ export default function BlocksWorkspacePanel({
     effectiveInsertTarget.root === "func"
       ? funcList.find((f) => f.id === effectiveInsertTarget.funcId)?.name ?? null
       : null;
+  const highlightedDeviceId = useMemo(() => {
+    const focusId = hoveredBlockId ?? selectedBlockId;
+    if (!focusId) return null;
+    return extractBlockDeviceId(findBlockById(program, focusId));
+  }, [program, hoveredBlockId, selectedBlockId]);
+
+  useEffect(() => {
+    onHighlightDevice?.(highlightedDeviceId);
+    return () => {
+      onHighlightDevice?.(null);
+    };
+  }, [highlightedDeviceId, onHighlightDevice]);
   const tokenizedPreview = useMemo(
     () => (showPreview ? tokenizeCSource(generated.code) : []),
     [showPreview, generated.code],
@@ -791,6 +807,7 @@ export default function BlocksWorkspacePanel({
               blockIdToAddr={blockIdToAddr}
               breakpoints={breakpoints}
               onSelectBlock={setSelectedBlockId}
+              onHoverBlock={setHoveredBlockId}
               onToggleBlockBreakpoint={onSyncBreakpoint}
               onUpdate={handleUpdateBlock}
               onRemove={handleRemoveBlock}
@@ -821,6 +838,7 @@ export default function BlocksWorkspacePanel({
               blockIdToAddr={blockIdToAddr}
               breakpoints={breakpoints}
               onSelectBlock={setSelectedBlockId}
+              onHoverBlock={setHoveredBlockId}
               onToggleBlockBreakpoint={onSyncBreakpoint}
               onUpdate={handleUpdateBlock}
               onRemove={handleRemoveBlock}
@@ -899,6 +917,7 @@ export default function BlocksWorkspacePanel({
                   blockIdToAddr={blockIdToAddr}
                   breakpoints={breakpoints}
                   onSelectBlock={setSelectedBlockId}
+                  onHoverBlock={setHoveredBlockId}
                   onToggleBlockBreakpoint={onSyncBreakpoint}
                   onUpdate={handleUpdateBlock}
                   onRemove={handleRemoveBlock}

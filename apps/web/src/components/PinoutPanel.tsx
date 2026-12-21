@@ -1,4 +1,4 @@
-import { useMemo, useState } from "preact/hooks";
+import { useEffect, useMemo, useState } from "preact/hooks";
 import type { CpuSnapshot, McuProfileInfo, SimulatorBackend } from "../backend/index";
 import { formatMemorySize } from "../backend/mcu";
 import { buildMultiArchPins } from "../board/pinCatalog";
@@ -18,6 +18,7 @@ interface Props {
   clockHz: number;
   onOpenMcuPicker: () => void;
   onSnapshotRefresh?: (snap: CpuSnapshot) => void;
+  onHighlightDevice?: (deviceId: string | null) => void;
 }
 
 export default function PinoutPanel({
@@ -29,6 +30,7 @@ export default function PinoutPanel({
   clockHz,
   onOpenMcuPicker,
   onSnapshotRefresh,
+  onHighlightDevice,
 }: Props) {
   const [hoveredDeviceId, setHoveredDeviceId] = useState<string | null>(null);
   const [lockedDeviceId, setLockedDeviceId] = useState<string | null>(null);
@@ -41,6 +43,14 @@ export default function PinoutPanel({
   );
 
   const activeDeviceId = hoveredDeviceId ?? lockedDeviceId;
+
+  useEffect(() => {
+    onHighlightDevice?.(activeDeviceId);
+    return () => {
+      onHighlightDevice?.(null);
+    };
+  }, [activeDeviceId, onHighlightDevice]);
+
   const highlightedPins = useMemo(() => {
     if (!activeDeviceId) return new Set<string>();
     const found = pinMap.devices.find((d) => d.deviceId === activeDeviceId);
