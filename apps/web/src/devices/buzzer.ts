@@ -156,8 +156,19 @@ export class BuzzerDevice implements VirtualDevice {
   }
 
   public toggleMute() {
-    this.muted = !this.muted;
-    if (this.muted) this.stopTone();
+    this.setMuted(!this.muted);
+  }
+
+  public setMuted(muted: boolean) {
+    this.muted = muted;
+    if (this.muted) {
+      this.stopTone();
+    } else {
+      this.ensureAudio();
+      if (this.audioCtx?.state === "suspended") {
+        void this.audioCtx.resume();
+      }
+    }
   }
 
   public isMuted(): boolean {

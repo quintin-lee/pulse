@@ -4,6 +4,12 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import type { McuProfileInfo, SimulatorBackend } from "../backend/index";
 import type { BoardBlockContext } from "../blocks/boardContext";
 import { compileBlocksTo8051 } from "../blocks/compiler8051";
+import {
+  formatFriendlyBlockError,
+  formatFriendlyBlockWarning,
+  programHasNonAsciiText,
+  programUsesBuzzer,
+} from "../blocks/friendlyMessages";
 import { validateBlockProgram } from "../blocks/treeOps";
 import type { BlockProgram, GeneratedCResult } from "../blocks/types";
 import type { LoadedBoard } from "../board/loader";
@@ -15,7 +21,7 @@ import type { LogicCaptureBuffer } from "../devices/logicCapture";
 import { EXAMPLE_FIRMWARE, loadExamplePayload } from "../examples/firmware";
 import { sortImportFiles } from "./interactionUtils";
 import type { CompileLogState, SourceFileItem } from "./useDebuggerState";
-import type { ToastKind } from "./useToast";
+import type { ToastAction, ToastKind } from "./useToast";
 import type { RightTab } from "./useWorkbenchLayout";
 
 interface UseFirmwareActionsParams {
@@ -30,7 +36,7 @@ interface UseFirmwareActionsParams {
   compiling: boolean;
   applyBoardConfig: (config: BoardConfig, id: string | null) => Promise<void>;
   loadBoard: (id: string) => Promise<void>;
-  pushToast: (kind: ToastKind, text: string) => void;
+  pushToast: (kind: ToastKind, text: string, action?: ToastAction) => void;
   setStatus: (msg: string) => void;
   setRunning: (v: boolean) => void;
   setRightTab: (tab: RightTab) => void;
@@ -741,9 +747,10 @@ export function useFirmwareActions({
           generated.fileName,
         );
         if (!res.ok) {
-          setCompileLog({ title: "内置 8051 积木编译失败", ok: false, text: res.error });
-          setStatus(`积木编译失败: ${res.error}`);
-          pushToast("error", `积木编译失败: ${res.error}`);
+          const friendlyError = formatFriendlyBlockError(res.error);
+          setCompileLog({ title: "内置 8051 积木编译失败", ok: false, text: friendlyError });
+          setStatus(`积木编译失败: ${friendlyError}`);
+          pushToast("error", `积木编译失败: ${friendlyError}`);
           return;
         }
         try {
@@ -759,7 +766,15 @@ export function useFirmwareActions({
           setCFile(generated.fileName);
           setCSource(generated.code);
           setSourceFiles([{ name: generated.fileName, text: generated.code }]);
-          const logNotes = [...(fallbackReason ? [fallbackReason] : []), ...res.warnings];
+          const friendlyWarnings = res.warnings.map(formatFriendlyBlockWarning);
+          const asciiHint = programHasNonAsciiText(program)
+            ? "提示：LCD/串口屏幕暂仅支持英文和数字，中文会显示为 ?"
+            : null;
+          const logNotes = [
+            ...(fallbackReason ? [fallbackReason] : []),
+            ...friendlyWarnings.map((w) => w.message),
+            ...(asciiHint ? [asciiHint] : []),
+          ];
           setCompileLog(
             logNotes.length > 0
               ? {
@@ -774,6 +789,29 @@ export function useFirmwareActions({
           const msg = `积木已直译运行 (${res.romBytes} 字节 8051 机器码 · 含单步映射)`;
           setStatus(msg);
           pushToast("success", msg);
+
+          if (programUsesBuzzer(program) && boardRef.current?.hasMutedBuzzer()) {
+            pushToast("warning", "程序包含声音，但蜂鸣器当前静音哦", {
+              label: "开启声音",
+              onClick: () => {
+                boardRef.current?.unmuteAllBuzzers();
+                pushToast("success", "已开启蜂鸣器声音");
+              },
+            });
+          }
+
+          const firstSuggested = friendlyWarnings.find((w) => w.suggestedBoardId);
+          if (firstSuggested?.suggestedBoardId) {
+            const targetBoardId = firstSuggested.suggestedBoardId;
+            pushToast("warning", firstSuggested.message, {
+              label: "切换推荐板卡",
+              onClick: () => {
+                void loadBoard(targetBoardId);
+              },
+            });
+          } else if (asciiHint) {
+            pushToast("info", asciiHint);
+          }
         } catch (err) {
           const msg = `积木固件加载失败: ${err instanceof Error ? err.message : String(err)}`;
           setStatus(msg);
@@ -807,6 +845,8 @@ export function useFirmwareActions({
     },
     [
       simRef,
+      boardRef,
+      loadBoard,
       desktopMode,
       handleSaveAndCompileC,
       resetRuntimeAfterFirmwareLoad,

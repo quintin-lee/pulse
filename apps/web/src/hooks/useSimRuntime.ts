@@ -16,7 +16,7 @@ import type { BoardConfig } from "../board/schema";
 import { formatClockMHz } from "../components/TopToolbar";
 import type { WifiEventLogItem } from "../components/WifiNetworkPanel";
 import type { LogicCaptureBuffer } from "../devices/logicCapture";
-import { STORAGE_KEYS, readStoredNumber, writeStored } from "./storage";
+import { STORAGE_KEYS, readStoredNumber, resolveInitialUiMode, writeStored } from "./storage";
 import type { ToastKind } from "./useToast";
 import type { BottomTab } from "./useWorkbenchLayout";
 
@@ -461,9 +461,21 @@ export function useSimRuntime({
         }
         if (!boardInitRef.current && canvasRef.current) {
           boardInitRef.current = true;
-          const config = BOARD_PRESETS[PRESET_IDS[0]];
+          let initialPresetId = PRESET_IDS[0];
+          try {
+            const initialMode = resolveInitialUiMode(
+              window.location.search,
+              window.localStorage.getItem(STORAGE_KEYS.uiMode),
+            );
+            if (initialMode === "kids" && BOARD_PRESETS["kids-starter-board"]) {
+              initialPresetId = "kids-starter-board";
+            }
+          } catch {
+            // ignore
+          }
+          const config = BOARD_PRESETS[initialPresetId];
           if (config) {
-            await loadBoard(PRESET_IDS[0]);
+            await loadBoard(initialPresetId);
             return;
           }
         }

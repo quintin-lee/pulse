@@ -2,10 +2,16 @@ import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 
 export type ToastKind = "info" | "success" | "warning" | "error";
 
+export interface ToastAction {
+  label: string;
+  onClick: () => void;
+}
+
 export interface ToastMessage {
   id: number;
   kind: ToastKind;
   text: string;
+  action?: ToastAction;
 }
 
 export interface ToastStyle {
@@ -29,7 +35,8 @@ export function getToastStyle(kind: ToastKind): ToastStyle {
   return { bg: "rgba(59, 130, 246, 0.2)", border: "#3b82f6", color: "#bfdbfe" };
 }
 
-function toastDuration(kind: ToastKind): number {
+function toastDuration(kind: ToastKind, hasAction = false): number {
+  if (hasAction) return 7000;
   return kind === "error" || kind === "warning" ? 5500 : 3200;
 }
 
@@ -68,16 +75,16 @@ export function useToast() {
   );
 
   const pushToast = useCallback(
-    (kind: ToastKind, text: string) => {
+    (kind: ToastKind, text: string, action?: ToastAction) => {
       setToasts((prev) => {
         const newest = prev[prev.length - 1];
-        if (newest && newest.kind === kind && newest.text === text) {
-          scheduleTimer(newest.id, toastDuration(kind));
+        if (!action && newest && !newest.action && newest.kind === kind && newest.text === text) {
+          scheduleTimer(newest.id, toastDuration(kind, false));
           return prev;
         }
         const id = ++seqRef.current;
-        scheduleTimer(id, toastDuration(kind));
-        const next = [...prev, { id, kind, text }];
+        scheduleTimer(id, toastDuration(kind, Boolean(action)));
+        const next = [...prev, { id, kind, text, ...(action ? { action } : {}) }];
         if (next.length > MAX_TOASTS) {
           const evicted = next.slice(0, next.length - MAX_TOASTS);
           for (const item of evicted) clearTimer(item.id);

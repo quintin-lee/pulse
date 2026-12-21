@@ -91,6 +91,8 @@ export interface LoadedBoard {
   syncInputs: () => void;
   pollBusNow: () => void;
   pause: () => void;
+  hasMutedBuzzer: () => boolean;
+  unmuteAllBuzzers: () => void;
   setClockConfig: (clockHz: number, cyclesPerMachine: number) => void;
   dispose: () => void;
 }
@@ -659,6 +661,11 @@ export function loadBoardFromConfig(
     },
     pause: () => {
       for (const p of pausables) p.pause();
+    },
+    hasMutedBuzzer: () => buzzers.some((b) => b.isMuted()),
+    unmuteAllBuzzers: () => {
+      for (const b of buzzers) b.setMuted(false);
+      renderer.renderOnly();
     },
     setClockConfig: (clockHz: number, cpm: number) => {
       for (const dev of clockAware) dev.setClockConfig(clockHz, cpm);

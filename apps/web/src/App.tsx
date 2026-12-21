@@ -1094,6 +1094,19 @@ export default function App() {
                 onMouseLeave={() => resumeToast(t.id)}
               >
                 <span style={{ flex: 1 }}>{t.text}</span>
+                {t.action && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    onClick={() => {
+                      const act = t.action;
+                      dismissToast(t.id);
+                      act?.onClick();
+                    }}
+                  >
+                    {t.action.label}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => dismissToast(t.id)}

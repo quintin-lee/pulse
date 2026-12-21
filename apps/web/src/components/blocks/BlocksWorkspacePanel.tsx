@@ -2,6 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks"
 import type { CpuSnapshot, McuProfileInfo } from "../../backend/index";
 import { extractBoardBlockContext, type BoardBlockContext } from "../../blocks/boardContext";
 import { generateBlockC } from "../../blocks/codegen";
+import {
+  formatFriendlyBlockWarning,
+  programHasNonAsciiText,
+} from "../../blocks/friendlyMessages";
 import { BLOCK_TEMPLATES } from "../../blocks/templates";
 import {
   addFunctionDef,
@@ -141,6 +145,15 @@ export default function BlocksWorkspacePanel({
     () => (showPreview ? tokenizeCSource(generated.code) : []),
     [showPreview, generated.code],
   );
+
+  const hasNonAsciiText = useMemo(() => programHasNonAsciiText(program), [program]);
+  const displayWarnings = useMemo(() => {
+    const list = generated.warnings.map((w) => formatFriendlyBlockWarning(w).message);
+    if (ctx.arch === "mcs51" && hasNonAsciiText) {
+      list.push("提示：LCD/串口屏幕暂仅支持英文和数字，中文会显示为 ?");
+    }
+    return list;
+  }, [generated.warnings, ctx.arch, hasNonAsciiText]);
 
   const detectedDevicesSummary = useMemo(() => {
     const tags: string[] = [];
@@ -663,9 +676,9 @@ export default function BlocksWorkspacePanel({
         </div>
       )}
 
-      {generated.warnings.length > 0 && (
+      {displayWarnings.length > 0 && (
         <div className="blocks-warning-bar">
-          {generated.warnings.slice(0, 2).join("；")}
+          {displayWarnings.slice(0, 2).join("；")}
         </div>
       )}
 
