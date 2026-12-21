@@ -4,6 +4,19 @@
 
 ## [Unreleased]
 
+## [v0.3.0] — 2026-12-21
+
+### 功能（图形化积木编程、少儿编程课堂、创客外设、工作台交互与 CLI 调试器）
+- **blocks / compiler**: 新增完整图形化积木 AST、板卡上下文感知筛选、多架构 C 生成器（8051/SDCC、STM32 ARM-CM、ESP32-C3 RV32IMC）与零依赖离线 8051 直译器（升级至 16 位有符号整数、24 个 IRAM 变量、乘除模/逻辑/移位、子程序、4 位数码管扫描、无源蜂鸣器音符与校准延时、`.cdb` 行号映射/断点/变量观察）；新增 32 位浏览器直跑器（TFT/OLED/WS2812/ADC/红绿灯/舵机/环境传感器直驱）；内置 21 套分组积木模板，覆盖 LED 图案、8×8 点阵画板、音符试听、RGB/WS2812 色板、TFT 彩屏与 CST816S 触控、DS18B20/AT24C02/DS1302/编码器/74HC595/电机/键盘、`for_range`/`break`/`continue`/`random_range`/`map_range`/`wait_until`、积木禁用、跨槽位复制粘贴、批量折叠与 `.pulseblocks.json` 导入导出
+- **classroom / lessons**: 新增少儿教学模式（`?mode=kids|classroom`）、明亮护眼高对比主题与投影大字号开关；新增慢动作积木追踪（联动 2D 器件高亮与变量变更 Diff）、平板触控拖拽（`⋮⋮`）与多作品本地草稿本；新增 8 关互动闯关课（含锁定填空题、阶梯提示与确定性离线自动批改器）、离线 URL Hash (`#share=`) 与零依赖 GF(256) Reed-Solomon SVG 二维码作品分享、蜂鸣器静音提示与少儿友好中文错误诊断
+- **devices / presets**: 新增 3 类少儿创客 2D/3D 外设——红绿灯（`traffic-light`）、SG90 舵机（`servo-sg90`，支持 500–2500μs PWM 脉宽解码与 32 位直驱）与光/声/距离环境传感器（`env-sensor`），总计 23 类注册外设；新增 `kids-starter-board` 与 `kids-maker-board` 2 套少儿预设板卡（总计 20 套预设）
+- **web / ux**: 精简顶部工具栏、新增可搜索下拉选择器、命令面板（`Ctrl/Cmd+K` / `?`）、Toast 通知栈、2D 外设反向高亮联动、工作台布局缩放持久化与统一多文件拖拽导入
+- **cli**: 新增多架构交互式调试器 REPL（`pulse-cli debug`），支持 8051/STM32/ESP32-C3 断点管理、单步/步过/跳出、寄存器与内存/反汇编检视及源码位置显示
+
+### 文档与测试
+- 新增 `docs/classroom.md` 少儿教学与课堂指南，同步更新 `docs/web.md`、`docs/cli.md`、`docs/examples.md`、`docs/desktop.md`、`docs/architecture.md`、`docs/multi-arch-design.md`、`README.md` 与 `AGENTS.md`
+- 自动化测试扩展至 **461 项**（Rust 工作空间 323 个 + Web Vitest 27 个套件 138 个用例）
+
 ## [v0.2.0] — 2026-12-21
 
 ### 功能（彩屏 TFT LCD、DMA/GDMA、触摸、协议解码、工程打包、CLI 截图与外设扩展）
@@ -113,7 +126,8 @@
 ### 功能
 - 初始化 `pulse51-core` crate 骨架
 
-[Unreleased]: https://github.com/quintin-lee/pulse/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/quintin-lee/pulse/compare/v0.3.0...HEAD
+[v0.3.0]: https://github.com/quintin-lee/pulse/releases/tag/v0.3.0
 [v0.2.0]: https://github.com/quintin-lee/pulse/releases/tag/v0.2.0
 [v0.1.0]: https://github.com/quintin-lee/pulse/releases/tag/v0.1.0
 [v0.0.1]: https://github.com/quintin-lee/pulse/releases/tag/v0.0.1

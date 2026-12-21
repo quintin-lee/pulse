@@ -2259,7 +2259,7 @@ dependencies = [
 
 [[package]]
 name = "pulse-arm-cm"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "pulse-core",
  "pulse-debug",
@@ -2267,25 +2267,25 @@ dependencies = [
 
 [[package]]
 name = "pulse-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "pulse-sim",
 ]
 
 [[package]]
 name = "pulse-core"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "pulse-debug"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "pulse-core",
 ]
 
 [[package]]
 name = "pulse-desktop"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "notify",
  "pulse-qemu-bridge",
@@ -2299,14 +2299,14 @@ dependencies = [
 
 [[package]]
 name = "pulse-mcs51"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "pulse-core",
 ]
 
 [[package]]
 name = "pulse-qemu-bridge"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "pulse-core",
  "pulse-debug",
@@ -2316,7 +2316,7 @@ dependencies = [
 
 [[package]]
 name = "pulse-riscv"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "pulse-core",
  "pulse-debug",
@@ -2324,7 +2324,7 @@ dependencies = [
 
 [[package]]
 name = "pulse-sim"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "pulse-arm-cm",
  "pulse-core",
@@ -2335,7 +2335,7 @@ dependencies = [
 
 [[package]]
 name = "pulse-wasm"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "pulse-sim",
  "wasm-bindgen",

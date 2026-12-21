@@ -219,7 +219,7 @@ cargo build --release -p pulse-desktop --features custom-protocol
 ```json
 {
   "productName": "Pulse",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "identifier": "com.pulse.desktop",
   "build": {
     "beforeDevCommand": "pnpm dev",
