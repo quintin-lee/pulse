@@ -5,6 +5,7 @@
   "scripts": {
     "test:core": "cargo test -p pulse-sim",
     "test:web": "pnpm --filter @pulse/web test",
+    "test:e2e": "pnpm --filter @pulse/web test:e2e",
     "build:wasm": "wasm-pack build crates/pulse-wasm --target web --out-dir ../../apps/web/src/wasm",
     "dev:web": "pnpm --filter @pulse/web dev",
     "dev:desktop": "pnpm --filter @pulse/desktop tauri dev",

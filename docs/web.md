@@ -579,7 +579,28 @@ python3 ../../../examples/firmware/gen_multi_arch_examples.py
   - **堆叠通知队列与统一拖拽导入**：Toast 支持最多 3 条堆叠显示、同文案去重刷新及鼠标悬停暂停倒计时；拖放遮罩仅在拖入真实文件时触发（不干扰积木拖拽），并按依赖优先级自动排序多文件（`.pulseproj` → `board.json` → 固件 → `.cdb` → `.c` → `.pulseblocks.json`），避免 `.cdb` 被固件覆盖。
 - **图形化积木编程 (`blocks/` & `components/blocks/`)**：右侧工作台新增按需懒加载的「积木」标签页，零外部依赖实现拖拽与点击快添、分类搜索、C 形嵌套控制块（`repeat` / `for_range` / `while_cond` / `if_else`）单项与一键批量折叠/展开、积木级禁用/启用（`disabled?: boolean`，跳过生成与直编，`Ctrl/Cmd+/`）、跨槽复制/粘贴（`Ctrl/Cmd+C` / `Ctrl/Cmd+V` 及工具栏「粘贴」按钮）、自定义子程序（`functions` / `call_func`）、独立 `.pulseblocks.json` 导入/导出、撤销/重做及编辑快捷键（`Ctrl/Cmd+Z`、`Ctrl/Cmd+Shift+Z`/`Ctrl+Y`、`Ctrl/Cmd+D` 复制、`Delete`/`Backspace` 删除、`Escape` 取消选中、`Ctrl/Cmd+Enter` 运行）、`localStorage` 自动保存草稿、宽屏编辑视图、实时 C 源码预览与双向选中高亮及“转为 C 编辑”。控制流支持边界安全的 `for_range`（升/降序含 0/255 边界）、`break_loop` 与 `continue_loop`；表达式支持乘/除/取模（`pulse_div`/`pulse_mod` 除零安全返回 `0`）与短路逻辑运算 `&&`/`||`。积木自动感知 `activeBoardConfig` 外设与引脚（LED 阵列、4 位动态扫描数码管、LCD1602 文本与数值显示、RGB LED、按频率/时长驱动的无源/有源蜂鸣器、74HC595、步进电机、直流电机、8×8 点阵、4×4 矩阵键盘、按键、拨码开关、**DS18B20** 温度读取、**AT24C02** I2C EEPROM 读写、**DS1302** 实时时钟读写/校时、**EC11 旋转编码器**方向与按键读取、**ADC 电位器**采样、**SSD1306 OLED** 5×7 字模文本/数值显示、**WS2812 RGB 灯带**全亮色彩与逐颗灯珠缓冲控制（`ws2812_set_pixel` / `ws2812_show`）、**TFT 彩屏**（`ST7789` / `ILI9341` / `ST7735` / `GC9A01`，覆盖 STM32 SPI1/SPI2、STM32F4 FSMC 8080 与 ESP32-C3 GPSPI2 的清屏/矩形/文本/数值显示）以及 **CST816S TFT 电容触摸表达式**（`tft_touch`：按下 / X / Y，I2C 帧缓存复用避免丢失点击）及串口收发，覆盖 **20/20** 类板载外设），左侧工具箱提供「仅当前板卡」筛选开关与 `仅32位` / `未挂载` 徽标提示，模板下拉框自动按当前板卡分组推荐（`<optgroup>`），内置 **17** 个示例模板（流水灯、按键控灯与蜂鸣、串口计数器、LCD1602 欢迎屏、RGB 三色循环、串口接收回显、电机与 74HC595、子程序调用演示、矩阵键盘扫描显示、温度计 DS18B20+LCD、EEPROM 开机计数 AT24C02、实时时钟 DS1302+LCD、旋钮控步进电机、OLED 电位器与灯带 STM32/ESP32、TFT 彩屏仪表盘 STM32/ESP32、WS2812 彩虹跑马灯、TFT 触摸画板 CST816S）以及多架构 C 生成器（8051 / STM32 F0·F1·F4 / ESP32-C3）；Web 端 8051 内置零工具链直译 Intel HEX + `.cdb` 行映射编译器（`blocks/compiler8051.ts`，支持含 DS18B20/AT24C02/DS1302/旋转编码器在内的全部 8051 外设直编，对 32 位专属积木输出清晰告警），在进入 `setup`/`loop` 前确定性初始化 LCD 与串口，支持浏览器离线直跑、积木级断点切换、单步调试高亮与 IRAM 实时变量监视栏。
 
-## 11. 相关文档
+## 11. Playwright E2E Web 测试
+
+`apps/web/e2e/` 包含基于真实 WASM + Web Worker 仿真器的端到端浏览器测试（无 mock 后端），覆盖以下核心流程：
+
+- `workbench-sim.spec.ts`：首屏启动、8051 示例加载/运行/暂停/单步/复位（含 `.cdb` 标志）、8051 串口双向回显、反汇编/逻辑分析仪抽屉与 `Ctrl+K` 命令面板
+- `multi-arch.spec.ts`：MCU 选择弹窗切换至 `STM32F103C8T6`、STM32F030 运行与串口 TX、ESP32-C3 RV32IMC 运行
+- `classroom-blocks.spec.ts`：少儿教学模式/主题/大字号切换与返回专家模式、8051 积木离线直编运行与 C 预览、8 关互动闯关课弹窗、作品分享二维码与 `#share=` 链接新页还原
+- `board-plugins.spec.ts`：可视化板卡编辑器一键安装 `plugin:relay-module` 并添加到板卡、安装 `plugin:bme280-i2c` 验证核心 I2C 桥接与 `localStorage` 持久化及卸载
+
+运行命令（前置要求已构建 `apps/web/src/wasm/`）：
+
+```bash
+pnpm --filter @pulse/web exec playwright install chromium  # 首次安装浏览器
+pnpm test:e2e                                              # 对 Vite dev server 运行全量 E2E
+PW_SERVER_MODE=preview ./scripts/e2e.sh                    # 对生产构建 apps/web/dist 运行低噪声 E2E
+./scripts/test.sh e2e                                      # 经统一测试入口运行
+pnpm --filter @pulse/web test:e2e:ui                       # 交互式调试界面
+```
+
+GitHub Actions 的 `web` 任务在 `Build web app` 后自动执行 `pnpm test:e2e`，失败时上传 `apps/web/playwright-report/` 产物。
+
+## 12. 相关文档
 
 - [docs/wire.md](./wire.md) — 二进制帧协议详细布局
 - [docs/desktop.md](./desktop.md) — Tauri 桌面应用集成

@@ -14,6 +14,7 @@ Pulse 是 Rust 编写的**核心零外部依赖**、**WASM 友好**的多架构�
 cargo check                                                       # Rust 工作空间检查
 cargo test -p pulse-sim                                        # 核心库单元测试
 pnpm test:web                                                     # Web 前端 Vitest 单元测试
+pnpm test:e2e                                                     # Web Playwright E2E 测试（需已构建 apps/web/src/wasm/）
 pnpm build:wasm                                                   # 构建 WASM 至 apps/web/src/wasm/（需 wasm32-unknown-unknown）
 pnpm dev:web                                                      # Web 开发；生产构建：pnpm --filter @pulse/web build
 pnpm dev:desktop                                                  # Tauri 桌面开发；生产打包：pnpm build:desktop（手动 cargo build --release -p pulse-desktop --features custom-protocol 前须先执行 pnpm --filter @pulse/desktop build）
@@ -58,7 +59,8 @@ cargo run -p pulse-cli -- diff tests/firmware/alu_stress.c 5000 # 差分测试�
 | `./scripts/verify.sh [--fix] [--full] [--changed]` | 按 Git 改动范围智能执行 `fmt` + `clippy`/`tsc` + 对应 crate / Web 测试（默认兜底跑 `check.sh`） |
 | `./scripts/check.sh [--rust\|--web\|--fast] [cargo args...]` | `cargo check` + `clippy`（`--fast` 跳过）+ `fmt --check` + `tsc --noEmit`（传 `-p <crate>` 自动聚焦单 crate） |
 | `./scripts/lint.sh [--rust\|--web] [cargo args...]` | `cargo clippy -- -D warnings` + `tsc --noEmit` |
-| `./scripts/test.sh [rust\|web\|all] [args...]` | 运行 Rust（支持 `-p <crate>`，不再强加 `--workspace`）或 Web Vitest 单元测试 |
+| `./scripts/test.sh [rust\|web\|e2e\|all] [args...]` | 运行 Rust（支持 `-p <crate>`，不再强加 `--workspace`）、Web Vitest 或 Playwright E2E 测试 |
+| `./scripts/e2e.sh [playwright args...]` | 运行 Playwright Web E2E 测试（设 `PW_SERVER_MODE=preview` 测生产包） |
 | `./scripts/coverage.sh [--no-gate] [tarpaulin args...]` | 运行 `cargo-tarpaulin` 生成覆盖率报告并校验 `tarpaulin.toml` 门禁 |
 | `./scripts/build.sh [--debug\|--release] [cargo args...]` | 构建工作空间或指定 crate（默认 `--release`） |
 | `./scripts/format.sh [--check]` | `cargo fmt --all`（传 `--check` 仅检查不修改） |

@@ -13,3 +13,7 @@ cobertura.xml
 lcov.info
 tarpaulin-report.html
 tarpaulin-report.json
+playwright-report/
+test-results/
+apps/web/playwright-report/
+apps/web/test-results/

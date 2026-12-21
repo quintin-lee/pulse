@@ -8,7 +8,8 @@
 # Commands:
 #   check [--rust|--web|--fast] [cargo args...]   cargo check + clippy + fmt --check + tsc
 #   lint [--rust|--web] [cargo args...]           cargo clippy + tsc
-#   test [rust|web|all] [args...]                 workspace/crate Rust tests and/or Vitest
+#   test [rust|web|e2e|all] [args...]             workspace/crate Rust tests, Vitest, and/or Playwright E2E
+#   e2e [playwright args...]                      Playwright Web E2E tests (requires apps/web/src/wasm/)
 #   coverage [--no-gate] [tarpaulin args...]      Rust coverage report & gate via cargo-tarpaulin
 #   build [--debug|--release] [cargo args...]     build workspace or selected crate
 #   format [--check]                              cargo fmt --all (or check only)
@@ -51,7 +52,7 @@ fi
 cmd="$1"
 shift
 case "$cmd" in
-  check|lint|test|build|format|verify|wasm|diff|package|coverage|all) ;;
+  check|lint|test|e2e|build|format|verify|wasm|diff|package|coverage|all) ;;
   -h|--help|help) usage ;;
   *)
     echo "unknown command: $cmd" >&2
@@ -144,6 +145,9 @@ summarize_success() {
     tarpaulin)
       summary="$(grep -E '^[0-9]+(\.[0-9]+)?% coverage, [0-9]+/[0-9]+ lines covered' "$logfile" | tail -n 1 || true)"
       ;;
+    playwright)
+      summary="$(sed -E 's/\x1B\[[0-9;]*[[:alpha:]]//g' "$logfile" | grep -E '[0-9]+ passed' | tail -n 1 | xargs || true)"
+      ;;
   esac
 
   if [[ -n "$summary" ]]; then
@@ -186,7 +190,7 @@ print_filtered_failure() {
     tsc)
       sed -E 's/\x1B\[[0-9;]*[[:alpha:]]//g' "$logfile" | grep -vE '^(> | ELIFECYCLE |$)' >"$tmp_filtered" || true
       ;;
-    vitest|generic|fmt)
+    vitest|playwright|generic|fmt)
       sed -E 's/\x1B\[[0-9;]*[[:alpha:]]//g' "$logfile" | grep -vE '^(> |$)' >"$tmp_filtered" || true
       ;;
     tarpaulin)
@@ -205,7 +209,7 @@ print_filtered_failure() {
   total_lines="$(wc -l <"$tmp_filtered" | tr -d ' ')"
 
   case "$kind" in
-    vitest|generic)
+    vitest|playwright|generic)
       tail -n "$MAX_LINES" "$tmp_filtered" >&2
       ;;
     *)
@@ -398,11 +402,24 @@ run_rust_tests() {
   run_step test:rust cargo_test cargo test ${scope_args[@]+"${scope_args[@]}"} "$@"
 }
 
+run_e2e_tests() {
+  ensure_node_modules
+  if [[ ! -f apps/web/src/wasm/pulse_wasm_bg.wasm ]]; then
+    echo "FAIL test:e2e: apps/web/src/wasm/pulse_wasm_bg.wasm missing; run pnpm build:wasm first" >&2
+    return 1
+  fi
+  run_step test:e2e playwright pnpm --filter @pulse/web exec playwright test "$@"
+}
+
+cmd_e2e() {
+  run_e2e_tests "$@"
+}
+
 cmd_test() {
   local mode="default"
   if [[ $# -gt 0 ]]; then
     case "$1" in
-      rust|web|all)
+      rust|web|e2e|all)
         mode="$1"
         shift
         ;;
@@ -412,6 +429,9 @@ cmd_test() {
   case "$mode" in
     web)
       run_web_tests "$@"
+      ;;
+    e2e)
+      run_e2e_tests "$@"
       ;;
     rust)
       run_rust_tests "$@"
@@ -704,6 +724,7 @@ case "$cmd" in
   check)   cmd_check "$@" ;;
   lint)    cmd_lint "$@" ;;
   test)    cmd_test "$@" ;;
+  e2e)     cmd_e2e "$@" ;;
   build)   cmd_build "$@" ;;
   format)  cmd_format "$@" ;;
   verify)  cmd_verify "$@" ;;
