@@ -13,6 +13,7 @@ export type DirectCompileResult =
       cdb: string;
       romBytes: number;
       warnings: string[];
+      varAddrs: ReadonlyMap<string, number>;
     }
   | {
       ok: false;
@@ -186,10 +187,17 @@ interface CompileState {
   vars: Map<string, number>;
   strings: Array<{ label: string; text: string }>;
   stringMap: Map<string, string>;
+  uartInited: boolean;
   needDelay: boolean;
   needUartPuts: boolean;
   needUartPrintU8: boolean;
-  needSeg4: { segSfr: number; digSfr: number; segActiveHigh: boolean; digActiveLow: boolean } | null;
+  needSeg4: {
+    segSfr: number;
+    digSfr: number;
+    digStartBit: number;
+    segActiveHigh: boolean;
+    digActiveLow: boolean;
+  } | null;
   needLcd: { dataSfr: number; rsBit: number; rwBit: number; eBit: number } | null;
   needBuzzer: { bitAddr: number; passive: boolean } | null;
   loopCounterDepth: number;
@@ -514,6 +522,9 @@ function emitStatements(st: CompileState, nodes: readonly BlockNode[]): void {
         const p = parseMcs51Pin(dev.pin);
         if (!p) break;
         st.needBuzzer = { bitAddr: p.bitAddr, passive: dev.passive };
+        if (!dev.passive) {
+          st.needDelay = true;
+        }
         const dur = Math.max(10, Math.min(5000, Math.trunc(node.durationMs)));
         asm.emit(0x7e, (dur >> 8) & 0xff);
         asm.emit(0x7f, dur & 0xff);
@@ -522,8 +533,13 @@ function emitStatements(st: CompileState, nodes: readonly BlockNode[]): void {
       }
       case "uart_init":
         emitUartInitCode(st, node.baud);
+        st.uartInited = true;
         break;
       case "uart_print": {
+        if (!st.uartInited) {
+          emitUartInitCode(st, 9600);
+          st.uartInited = true;
+        }
         st.needUartPuts = true;
         const text = node.newline ? `${node.text}\r\n` : node.text;
         const lbl = internString(st, text);
@@ -532,6 +548,10 @@ function emitStatements(st: CompileState, nodes: readonly BlockNode[]): void {
         break;
       }
       case "uart_print_expr": {
+        if (!st.uartInited) {
+          emitUartInitCode(st, 9600);
+          st.uartInited = true;
+        }
         st.needUartPuts = true;
         st.needUartPrintU8 = true;
         if (node.label) {
@@ -557,9 +577,16 @@ function emitStatements(st: CompileState, nodes: readonly BlockNode[]): void {
           st.warnings,
         );
         const seg = parseMcs51Port(dev.segments)?.sfrAddr ?? 0x80;
-        const dm = /^P([0-3])/i.exec(dev.digits);
+        const dm = /^P([0-3])(?:\.([0-7]))?/i.exec(dev.digits);
         const dig = dm ? parseMcs51Port(`P${dm[1]}`)?.sfrAddr ?? 0xa0 : 0xa0;
-        st.needSeg4 = { segSfr: seg, digSfr: dig, segActiveHigh: dev.segActiveHigh, digActiveLow: dev.digActiveLow };
+        const digStartBit = dm && dm[2] !== undefined ? Math.min(4, Number(dm[2])) : 0;
+        st.needSeg4 = {
+          segSfr: seg,
+          digSfr: dig,
+          digStartBit,
+          segActiveHigh: dev.segActiveHigh,
+          digActiveLow: dev.digActiveLow,
+        };
         emitExpr(st, node.value);
         asm.lcall("_seg4_show");
         break;
@@ -698,35 +725,75 @@ function emitRuntimeHelpers(st: CompileState): void {
   }
 
   if (st.needUartPrintU8) {
+    // 抑制前导零：0 -> "0", 7 -> "7", 42 -> "42", 255 -> "255"
+    // 使用 R3 作为已输出标记，R2 保存个位防止被比较/DIV 覆盖
+    const skipH = asm.newLabel("U8_SH");
+    const skipT = asm.newLabel("U8_ST");
+    const doT = asm.newLabel("U8_DT");
     asm.label("_uart_print_u8");
-    // R3 保存原始值，按百/十/个位依次发送 ASCII
-    asm.emit(0xfb); // MOV R3, A
+    asm.emit(0x7b, 0x00); // MOV R3, #0
     asm.emit(0x75, SFR_B, 100); // MOV B, #100
     asm.emit(0x84); // DIV AB (A=hundreds, B=rem)
+    asm.emit(0x60, 0x00); // JZ skipH
+    const jzH = asm.bytes.length - 1;
+    asm.emit(0x7b, 0x01); // MOV R3, #1
     asm.emit(0x24, 0x30); // ADD A, #'0'
     asm.emit(0xf5, SFR_SBUF, 0x30, BIT_TI, 0xfd, 0xc2, BIT_TI);
+    asm.label(skipH);
+    asm.bytes[jzH] = (asm.getLabel(skipH) - (jzH + 1)) & 0xff;
     asm.emit(0xe5, SFR_B); // MOV A, B
     asm.emit(0x75, SFR_B, 10); // MOV B, #10
-    asm.emit(0x84); // DIV AB
-    asm.emit(0x24, 0x30);
+    asm.emit(0x84); // DIV AB (A=tens, B=ones)
+    asm.emit(0xaa, SFR_B); // MOV R2, B (保存 ones)
+    asm.emit(0xc0, SFR_ACC); // PUSH ACC (保存 tens)
+    asm.emit(0x4b); // ORL A, R3 (tens != 0 || hundredsPrinted)
+    asm.jnzLong(doT);
+    asm.emit(0xd0, SFR_ACC); // POP ACC (丢弃 tens=0)
+    asm.sjmp(skipT);
+    asm.label(doT);
+    asm.emit(0xd0, SFR_ACC); // POP ACC (恢复 tens)
+    asm.emit(0x24, 0x30); // ADD A, #'0'
     asm.emit(0xf5, SFR_SBUF, 0x30, BIT_TI, 0xfd, 0xc2, BIT_TI);
-    asm.emit(0xe5, SFR_B);
-    asm.emit(0x24, 0x30);
+    asm.label(skipT);
+    asm.emit(0xea); // MOV A, R2 (ones)
+    asm.emit(0x24, 0x30); // ADD A, #'0'
     asm.emit(0xf5, SFR_SBUF, 0x30, BIT_TI, 0xfd, 0xc2, BIT_TI);
     asm.emit(0x22); // RET
   }
 
   if (st.needSeg4) {
-    const { segSfr, digSfr, segActiveHigh, digActiveLow } = st.needSeg4;
+    // 4 位数码管动态扫描：将 A(0..255) 拆为千(0)/百/十/个依次送显
+    const { segSfr, digSfr, digStartBit, segActiveHigh, digActiveLow } = st.needSeg4;
     const lutLbl = asm.newLabel("SEG_LUT");
+    const showDigit = (digIdx: number) => {
+      const bitMask = 1 << (digStartBit + digIdx);
+      const digVal = digActiveLow ? (~bitMask) & 0xff : bitMask;
+      asm.emit(0x93); // MOVC A, @A+DPTR
+      if (!segActiveHigh) asm.emit(0xf4);
+      asm.emit(0xf5, segSfr);
+      asm.emit(0x75, digSfr, digVal);
+      // 极短停留，便于虚拟数码管采样锁存
+      asm.emit(0x7c, 0x10, 0xdc, 0xfe); // MOV R4, #16 ; DJNZ R4, -2
+    };
     asm.label("_seg4_show");
-    asm.emit(0x75, SFR_B, 10, 0x84); // MOV B, #10 ; DIV AB -> B = val % 10
-    asm.emit(0xe5, SFR_B); // MOV A, B
+    asm.emit(0xf8); // MOV R0, A (保存原始值)
     asm.movDptrLabel(lutLbl);
-    asm.emit(0x93); // MOVC A, @A+DPTR
-    if (!segActiveHigh) asm.emit(0xf4); // CPL A
-    asm.emit(0xf5, segSfr);
-    asm.emit(0x75, digSfr, digActiveLow ? 0xfe : 0x01);
+    // Digit 0 (千位固定 0)
+    asm.emit(0xe4); // CLR A
+    showDigit(0);
+    // Digit 1 (百位)
+    asm.emit(0xe8, 0x75, SFR_B, 100, 0x84); // MOV A, R0 ; DIV 100 -> A=h, B=rem
+    asm.emit(0xf9); // MOV R1, A? keep rem in R2!
+    asm.bytes.pop();
+    asm.emit(0xaa, SFR_B); // MOV R2, B (rem)
+    showDigit(1);
+    // Digit 2 (十位)
+    asm.emit(0xea, 0x75, SFR_B, 10, 0x84); // MOV A, R2 ; DIV 10 -> A=t, B=ones
+    asm.emit(0xaa, SFR_B); // MOV R2, B (ones)
+    showDigit(2);
+    // Digit 3 (个位)
+    asm.emit(0xea); // MOV A, R2
+    showDigit(3);
     asm.emit(0x22);
     asm.label(lutLbl);
     asm.emitBytes([0x3f, 0x06, 0x5b, 0x4f, 0x66, 0x6d, 0x7d, 0x07, 0x7f, 0x6f]);
@@ -804,6 +871,7 @@ export function compileBlocksTo8051(
       vars: new Map(),
       strings: [],
       stringMap: new Map(),
+      uartInited: false,
       needDelay: false,
       needUartPuts: false,
       needUartPrintU8: false,
@@ -845,6 +913,7 @@ export function compileBlocksTo8051(
       cdb: `${st.cdbLines.join("\n")}\n`,
       romBytes: asm.bytes.length,
       warnings: st.warnings,
+      varAddrs: new Map(st.vars),
     };
   } catch (err) {
     return {

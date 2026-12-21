@@ -112,5 +112,29 @@ describe("offline 8051 direct-to-IHX block compiler", () => {
     expect(res.ok).toBe(true);
     if (!res.ok) return;
     verifyIntelHexChecksums(res.hex);
+    expect(res.varAddrs.get("x")).toBe(0x30);
+  });
+
+  it("auto-inits UART, handles active buzzer delay dependency and compiles 4-digit 7-seg", () => {
+    const ctx = {
+      ...extractBoardBlockContext(BOARD_PRESETS["stc12-1t-lab"], null),
+      buzzers: [{ id: "bz_act", pin: "P1.5", passive: false }],
+    };
+    const prog: BlockProgram = {
+      schema: BLOCK_PROGRAM_SCHEMA,
+      name: "Edge Fixes",
+      setup: [],
+      loop: [
+        { id: "u", type: "uart_print", text: "Auto", newline: true },
+        { id: "b", type: "buzzer_beep", deviceId: "bz_act", freqHz: 1000, durationMs: 20 },
+        { id: "s", type: "seven_seg_show", deviceId: "seg4", value: { kind: "number", value: 123 } },
+      ],
+    };
+    const res = compileBlocksTo8051(prog, ctx);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    verifyIntelHexChecksums(res.hex);
+    // 包含 MOV SCON, #0x50 (75 98 50) 说明已自动插入串口初始化
+    expect(res.hex.includes("759850") || res.hex.replace(/\s+/g, "").includes("759850")).toBe(true);
   });
 });

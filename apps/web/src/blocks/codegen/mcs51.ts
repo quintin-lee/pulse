@@ -143,18 +143,30 @@ function emitSeg4Helper(
   digActiveLow: boolean,
 ): void {
   const seg = parseMcs51Port(segPort)?.sfrName ?? "P0";
-  const digMatch = /^P([0-3])/i.exec(digPortStr.trim());
+  const digMatch = /^P([0-3])(?:\.([0-7]))?/i.exec(digPortStr.trim());
   const dig = digMatch ? (`P${digMatch[1]}` as "P0" | "P1" | "P2" | "P3") : "P2";
+  const startBit = digMatch && digMatch[2] !== undefined ? Math.min(4, Number(digMatch[2])) : 0;
   cb.addHelper(
     "seg4",
     `static const uint8_t PULSE_SEG_LUT[10] = {
   0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F
 };
 static void pulse_seg4_show(uint16_t val) {
-  uint8_t d = (uint8_t)(val % 10);
-  uint8_t pat = PULSE_SEG_LUT[d];
-  ${seg} = ${segActiveHigh ? "pat" : "(uint8_t)(~pat)"};
-  ${dig} = ${digActiveLow ? "0xFE" : "0x01"};
+  uint8_t digits[4];
+  uint8_t i;
+  uint8_t j;
+  digits[0] = (uint8_t)((val / 1000u) % 10u);
+  digits[1] = (uint8_t)((val / 100u) % 10u);
+  digits[2] = (uint8_t)((val / 10u) % 10u);
+  digits[3] = (uint8_t)(val % 10u);
+  for (i = 0; i < 4u; i++) {
+    uint8_t pat = PULSE_SEG_LUT[digits[i]];
+    uint8_t mask = (uint8_t)(1u << (${startBit}u + i));
+    ${seg} = ${segActiveHigh ? "pat" : "(uint8_t)(~pat)"};
+    ${dig} = ${digActiveLow ? "(uint8_t)(~mask)" : "mask"};
+    for (j = 0; j < 20u; j++) {
+    }
+  }
 }`,
   );
 }

@@ -328,18 +328,31 @@ function emitSeg4Helper(
   cb: CodeBuilder,
   segPortIdx: number,
   digPortIdx: number,
+  digStartBit: number,
   segActiveHigh: boolean,
   digActiveLow: boolean,
 ): void {
+  const start = Math.max(0, Math.min(12, Math.trunc(digStartBit)));
+  const maskHex = `0x${(0x0f << start).toString(16).toUpperCase()}UL`;
   cb.addHelper(
     "seg4",
     `static const uint8_t PULSE_SEG_LUT[10] = {
   0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F
 };
 static void pulse_seg4_show(uint16_t val) {
-  uint8_t pat = PULSE_SEG_LUT[val % 10U];
-  PULSE_GPIO_ODR(${segPortIdx}) = (PULSE_GPIO_ODR(${segPortIdx}) & ~0xFFUL) | (${segActiveHigh ? "pat" : "(uint8_t)(~pat)"});
-  PULSE_GPIO_ODR(${digPortIdx}) = (PULSE_GPIO_ODR(${digPortIdx}) & ~0xFUL) | ${digActiveLow ? "0x0EUL" : "0x01UL"};
+  uint8_t digits[4];
+  digits[0] = (uint8_t)((val / 1000U) % 10U);
+  digits[1] = (uint8_t)((val / 100U) % 10U);
+  digits[2] = (uint8_t)((val / 10U) % 10U);
+  digits[3] = (uint8_t)(val % 10U);
+  for (uint8_t i = 0; i < 4U; i++) {
+    uint8_t pat = PULSE_SEG_LUT[digits[i]];
+    uint32_t bit = (1UL << (${start}U + i));
+    PULSE_GPIO_ODR(${segPortIdx}) = (PULSE_GPIO_ODR(${segPortIdx}) & ~0xFFUL) | (${segActiveHigh ? "pat" : "(uint8_t)(~pat)"});
+    PULSE_GPIO_ODR(${digPortIdx}) = (PULSE_GPIO_ODR(${digPortIdx}) & ~${maskHex}) | (${digActiveLow ? `((~bit) & ${maskHex})` : "bit"});
+    for (volatile uint32_t j = 0; j < 40UL; j++) {
+    }
+  }
 }`,
   );
 }
@@ -585,9 +598,10 @@ function emitNodes(
           cb.warnings,
         );
         const seg = parseStm32Port(dev.segments)?.portIdx ?? 0;
-        const dm = /^P([A-I])/i.exec(dev.digits);
+        const dm = /^P([A-I])(\d{1,2})?/i.exec(dev.digits);
         const dig = dm ? dm[1].toUpperCase().charCodeAt(0) - 65 : 1;
-        emitSeg4Helper(cb, seg, dig, dev.segActiveHigh, dev.digActiveLow);
+        const digStart = dm && dm[2] !== undefined ? Number(dm[2]) : 0;
+        emitSeg4Helper(cb, seg, dig, digStart, dev.segActiveHigh, dev.digActiveLow);
         cb.emit(
           indent,
           `pulse_seg4_show((uint16_t)(${renderExpr(node.value, ctx, cb.warnings)}));`,
