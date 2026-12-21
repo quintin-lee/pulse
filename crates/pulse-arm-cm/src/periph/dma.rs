@@ -13,6 +13,7 @@ pub struct DmaChannel {
 #[derive(Debug, Clone)]
 pub struct Dma1 {
     pub variant: Stm32Variant,
+    pub is_dma2: bool,
     pub isr: u32,
     pub channels: [DmaChannel; 7],
     pending_channel: Option<usize>,
@@ -22,6 +23,17 @@ impl Dma1 {
     pub fn new(variant: Stm32Variant) -> Self {
         Self {
             variant,
+            is_dma2: false,
+            isr: 0,
+            channels: [DmaChannel::default(); 7],
+            pending_channel: None,
+        }
+    }
+
+    pub fn new_f1_dma2() -> Self {
+        Self {
+            variant: Stm32Variant::F1,
+            is_dma2: true,
             isr: 0,
             channels: [DmaChannel::default(); 7],
             pending_channel: None,
@@ -29,12 +41,16 @@ impl Dma1 {
     }
 
     pub fn reset(&mut self) {
+        let is_dma2 = self.is_dma2;
         *self = Self::new(self.variant);
+        self.is_dma2 = is_dma2;
     }
 
     #[inline]
     pub fn channel_count(&self) -> usize {
-        if self.variant == Stm32Variant::F1 {
+        if self.is_dma2 {
+            5
+        } else if self.variant == Stm32Variant::F1 {
             7
         } else {
             5
@@ -105,13 +121,22 @@ impl Dma1 {
         }
         self.isr |= 0x07u32 << (ch * 4);
         if (self.channels[ch].ccr & (1 << 1)) != 0 {
-            let irq = match self.variant {
-                Stm32Variant::F1 | Stm32Variant::F4 => 11 + ch as u8,
-                Stm32Variant::F0 => match ch {
-                    0 => 9,
-                    1 | 2 => 10,
-                    _ => 11,
-                },
+            let irq = if self.is_dma2 {
+                match ch {
+                    0 => 56,
+                    1 => 57,
+                    2 => 58,
+                    _ => 59,
+                }
+            } else {
+                match self.variant {
+                    Stm32Variant::F1 | Stm32Variant::F4 => 11 + ch as u8,
+                    Stm32Variant::F0 => match ch {
+                        0 => 9,
+                        1 | 2 => 10,
+                        _ => 11,
+                    },
+                }
             };
             nvic.pend(irq);
         }

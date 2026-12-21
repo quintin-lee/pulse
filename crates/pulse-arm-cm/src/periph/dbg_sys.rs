@@ -6,6 +6,7 @@ use super::Stm32Variant;
 #[derive(Debug, Clone)]
 pub struct DbgMcu {
     pub variant: Stm32Variant,
+    pub high_density: bool,
     pub cr: u32,
     pub apb1_fz: u32,
     pub apb2_fz: u32,
@@ -13,8 +14,13 @@ pub struct DbgMcu {
 
 impl DbgMcu {
     pub fn new(variant: Stm32Variant) -> Self {
+        Self::new_with_density(variant, false)
+    }
+
+    pub fn new_with_density(variant: Stm32Variant, high_density: bool) -> Self {
         Self {
             variant,
+            high_density,
             cr: 0,
             apb1_fz: 0,
             apb2_fz: 0,
@@ -31,7 +37,13 @@ impl DbgMcu {
     pub fn idcode(&self) -> u32 {
         match self.variant {
             Stm32Variant::F0 => 0x1000_0440,
-            Stm32Variant::F1 => 0x1003_6410,
+            Stm32Variant::F1 => {
+                if self.high_density {
+                    0x1003_6414
+                } else {
+                    0x1003_6410
+                }
+            }
             Stm32Variant::F4 => 0x1007_6413,
         }
     }

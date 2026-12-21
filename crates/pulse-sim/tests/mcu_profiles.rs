@@ -36,6 +36,11 @@ fn registry_ids_are_unique_and_aliases_resolve() {
     );
     assert_eq!(find_mcu_profile("stm32f407").unwrap().id, "stm32f407zet6");
     assert_eq!(find_mcu_profile("stm32f4").unwrap().id, "stm32f407zet6");
+    assert_eq!(
+        find_mcu_profile("stm32f103zet6").unwrap().id,
+        "stm32f103zet6"
+    );
+    assert_eq!(find_mcu_profile("stm32f103ze").unwrap().id, "stm32f103zet6");
     assert_eq!(find_mcu_profile("mcs51").unwrap().id, "generic-8052");
     assert!(find_mcu_profile("unknown-mcu").is_none());
 

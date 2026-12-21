@@ -60,6 +60,35 @@ pub static PROFILE_STM32F103C8T6: McuProfile = McuProfile {
     extra_sfrs: &[],
 };
 
+pub static PROFILE_STM32F103ZET6: McuProfile = McuProfile {
+    id: "stm32f103zet6",
+    name: "STM32F103ZET6 (High-Density · Cortex-M3)",
+    vendor: "STMicroelectronics",
+    arch: McuArch::ArmCortexM,
+    runtime_engine: RuntimeEngine::RustNative,
+    family: "STM32F1",
+    description: "ARM Cortex-M3 High-Density (72MHz, 512KB Flash @ 0x08000000, 64KB SRAM @ 0x20000000, Thumb-2, GPIOA-G/USART1-3·UART4-5/TIM1-8/I2C1-2/SPI1-3/ADC1-3/DAC/CAN1/USB/SDIO/DMA1-2/FSMC/PWR/BKP/CRC/RTC/IWDG/WWDG/FLASH/DBGMCU/UID)",
+    default_clock_hz: 72_000_000,
+    clock_mode: ClockMode::T1,
+    flash_base: 0x0800_0000,
+    ram_base: 0x2000_0000,
+    rom_size: 512 * 1024,
+    iram_size: 64 * 1024,
+    xram_size: 0,
+    has_external_bus: true,
+    port_count: 7,
+    pin_count: 112,
+    irq_count: 60,
+    supports_wifi: false,
+    features: ArchFeatures::ArmCm(ArmCmFeatures {
+        has_fpu: false,
+        has_dma: true,
+        has_ccm_ram: false,
+        has_iwdg: true,
+    }),
+    extra_sfrs: &[],
+};
+
 pub static PROFILE_STM32F407ZET6: McuProfile = McuProfile {
     id: "stm32f407zet6",
     name: "STM32F407ZET6 (Cortex-M4F)",
@@ -92,6 +121,7 @@ pub static PROFILE_STM32F407ZET6: McuProfile = McuProfile {
 pub static ARM_CM_PROFILES: &[McuProfile] = &[
     PROFILE_STM32F030,
     PROFILE_STM32F103C8T6,
+    PROFILE_STM32F103ZET6,
     PROFILE_STM32F407ZET6,
 ];
 
@@ -105,6 +135,7 @@ pub fn find_arm_cm_profile(id: &str) -> Option<&'static McuProfile> {
     match key.as_str() {
         "stm32f030c8t6" | "stm32f0" => Some(&PROFILE_STM32F030),
         "stm32f103" | "bluepill" | "stm32f1" => Some(&PROFILE_STM32F103C8T6),
+        "stm32f103ze" | "stm32f103hd" => Some(&PROFILE_STM32F103ZET6),
         "stm32f407" | "stm32f407ze" | "stm32f4" => Some(&PROFILE_STM32F407ZET6),
         _ => None,
     }

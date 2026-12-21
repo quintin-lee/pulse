@@ -18,6 +18,7 @@ use crate::regs::{ArmRegs, XPSR_T};
 use crate::thumb::{check_and_enter_exception, step_thumb};
 
 const CCM_BASE: u32 = 0x1000_0000;
+const BKPSRAM_BASE: u32 = 0x4002_4000;
 
 pub struct ArmCmMcu {
     pub profile: &'static McuProfile,
@@ -25,6 +26,7 @@ pub struct ArmCmMcu {
     pub flash: Vec<u8>,
     pub sram: Vec<u8>,
     pub ccm: Vec<u8>,
+    pub bkpsram: Vec<u8>,
     pub periph: Stm32Peripherals,
     pub total_cycles: u64,
     pub frame_start_cycle: u64,
@@ -58,13 +60,24 @@ impl ArmCmMcu {
         } else {
             0
         };
+        let bkpsram_size = if variant == Stm32Variant::F4 { 4096 } else { 0 };
+        let has_fsmc = variant == Stm32Variant::F4 || profile.has_external_bus;
+        let high_density = variant == Stm32Variant::F1 && profile.rom_size >= 256 * 1024;
         let mut mcu = Self {
             profile,
             regs: ArmRegs::new(),
             flash: vec![0xFF; profile.rom_size],
             sram: vec![0; profile.iram_size],
             ccm: vec![0; ccm_size],
-            periph: Stm32Peripherals::new(profile.default_clock_hz, profile.flash_base, variant),
+            bkpsram: vec![0; bkpsram_size],
+            periph: Stm32Peripherals::new_with_config(
+                profile.default_clock_hz,
+                profile.flash_base,
+                variant,
+                profile.port_count as usize,
+                has_fsmc,
+                high_density,
+            ),
             total_cycles: 0,
             frame_start_cycle: 0,
             clock_hz: profile.default_clock_hz,
@@ -269,7 +282,13 @@ impl ArmCmMcu {
         if let Some(b) = crate::periph::read_sys_rom8(self.periph.variant, self.flash.len(), addr) {
             return b;
         }
-        if self.periph.variant == Stm32Variant::F4 && (0x6000_0000..=0x6BFF_FFFF).contains(&addr) {
+        if !self.bkpsram.is_empty()
+            && addr >= BKPSRAM_BASE
+            && addr < BKPSRAM_BASE.saturating_add(self.bkpsram.len() as u32)
+        {
+            return self.bkpsram[(addr - BKPSRAM_BASE) as usize];
+        }
+        if self.periph.has_fsmc && (0x6000_0000..=0x6BFF_FFFF).contains(&addr) {
             return self.periph.fsmc.read_sram8(addr);
         }
         if addr >= 0x4000_0000 {
@@ -285,6 +304,13 @@ impl ArmCmMcu {
         }
         if let Some(v) = self.bitband_read(addr, 2) {
             return v as u16;
+        }
+        if !self.bkpsram.is_empty()
+            && addr >= BKPSRAM_BASE
+            && addr.saturating_add(1) < BKPSRAM_BASE.saturating_add(self.bkpsram.len() as u32)
+        {
+            let i = (addr - BKPSRAM_BASE) as usize;
+            return u16::from_le_bytes([self.bkpsram[i], self.bkpsram[i + 1]]);
         }
         if addr >= 0x4000_0000 && !(0x6000_0000..=0x6BFF_FFFF).contains(&addr) {
             let aligned = addr & !1;
@@ -357,10 +383,19 @@ impl ArmCmMcu {
             let b3 = crate::periph::read_sys_rom8(v, len, addr.wrapping_add(3)).unwrap_or(0);
             return u32::from_le_bytes([b0, b1, b2, b3]);
         }
-        if self.periph.variant == Stm32Variant::F4
-            && addr >= 0x6000_0000
-            && addr.saturating_add(3) <= 0x6BFF_FFFF
+        if !self.bkpsram.is_empty()
+            && addr >= BKPSRAM_BASE
+            && addr.saturating_add(3) < BKPSRAM_BASE.saturating_add(self.bkpsram.len() as u32)
         {
+            let i = (addr - BKPSRAM_BASE) as usize;
+            return u32::from_le_bytes([
+                self.bkpsram[i],
+                self.bkpsram[i + 1],
+                self.bkpsram[i + 2],
+                self.bkpsram[i + 3],
+            ]);
+        }
+        if self.periph.has_fsmc && addr >= 0x6000_0000 && addr.saturating_add(3) <= 0x6BFF_FFFF {
             return u32::from_le_bytes([
                 self.periph.fsmc.read_sram8(addr),
                 self.periph.fsmc.read_sram8(addr.wrapping_add(1)),
@@ -427,7 +462,13 @@ impl ArmCmMcu {
         if let Some(b) = crate::periph::read_sys_rom8(self.periph.variant, self.flash.len(), addr) {
             return b;
         }
-        if self.periph.variant == Stm32Variant::F4 && (0x6000_0000..=0x6BFF_FFFF).contains(&addr) {
+        if !self.bkpsram.is_empty()
+            && addr >= BKPSRAM_BASE
+            && addr < BKPSRAM_BASE.saturating_add(self.bkpsram.len() as u32)
+        {
+            return self.bkpsram[(addr - BKPSRAM_BASE) as usize];
+        }
+        if self.periph.has_fsmc && (0x6000_0000..=0x6BFF_FFFF).contains(&addr) {
             return self.periph.fsmc.read_sram8(addr);
         }
         if addr >= 0x4000_0000 {
@@ -469,7 +510,14 @@ impl ArmCmMcu {
             self.sram[(addr - r_start) as usize] = val;
             return;
         }
-        if self.periph.variant == Stm32Variant::F4 && (0x6000_0000..=0x6BFF_FFFF).contains(&addr) {
+        if !self.bkpsram.is_empty()
+            && addr >= BKPSRAM_BASE
+            && addr < BKPSRAM_BASE.saturating_add(self.bkpsram.len() as u32)
+        {
+            self.bkpsram[(addr - BKPSRAM_BASE) as usize] = val;
+            return;
+        }
+        if self.periph.has_fsmc && (0x6000_0000..=0x6BFF_FFFF).contains(&addr) {
             self.periph.fsmc.write_sram8(addr, val);
             return;
         }
@@ -493,18 +541,21 @@ impl ArmCmMcu {
         if self.bitband_write(addr, val as u32, 2) {
             return;
         }
-        if self.periph.variant == Stm32Variant::F4
-            && addr >= 0x6000_0000
-            && addr.saturating_add(1) <= 0x6BFF_FFFF
+        if !self.bkpsram.is_empty()
+            && addr >= BKPSRAM_BASE
+            && addr.saturating_add(1) < BKPSRAM_BASE.saturating_add(self.bkpsram.len() as u32)
         {
+            let i = (addr - BKPSRAM_BASE) as usize;
+            self.bkpsram[i..i + 2].copy_from_slice(&val.to_le_bytes());
+            return;
+        }
+        if self.periph.has_fsmc && addr >= 0x6000_0000 && addr.saturating_add(1) <= 0x6BFF_FFFF {
             let b = val.to_le_bytes();
             self.periph.fsmc.write_sram8(addr, b[0]);
             self.periph.fsmc.write_sram8(addr.wrapping_add(1), b[1]);
             return;
         }
-        if (0x6C00_0000..=0x6FFF_FFFF).contains(&addr)
-            && self.periph.variant == crate::periph::Stm32Variant::F4
-        {
+        if (0x6C00_0000..=0x6FFF_FFFF).contains(&addr) && self.periph.has_fsmc {
             self.periph.write_fsmc_tft16(addr & !1, val);
             return;
         }
@@ -563,10 +614,15 @@ impl ArmCmMcu {
             self.sram[i..i + 4].copy_from_slice(&val.to_le_bytes());
             return;
         }
-        if self.periph.variant == Stm32Variant::F4
-            && addr >= 0x6000_0000
-            && addr.saturating_add(3) <= 0x6BFF_FFFF
+        if !self.bkpsram.is_empty()
+            && addr >= BKPSRAM_BASE
+            && addr.saturating_add(3) < BKPSRAM_BASE.saturating_add(self.bkpsram.len() as u32)
         {
+            let i = (addr - BKPSRAM_BASE) as usize;
+            self.bkpsram[i..i + 4].copy_from_slice(&val.to_le_bytes());
+            return;
+        }
+        if self.periph.has_fsmc && addr >= 0x6000_0000 && addr.saturating_add(3) <= 0x6BFF_FFFF {
             let b = val.to_le_bytes();
             for (i, &byte) in b.iter().enumerate() {
                 self.periph
@@ -595,7 +651,10 @@ impl ArmCmMcu {
             return;
         }
         while let Some(ch) = self.periph.dma1.take_pending_channel() {
-            self.execute_dma1_channel(ch);
+            self.execute_f1_dma_channel(ch, false);
+        }
+        while let Some(ch) = self.periph.dma2_f1.take_pending_channel() {
+            self.execute_f1_dma_channel(ch, true);
         }
         while let Some(st) = self.periph.dma1_f4.take_pending_stream() {
             self.execute_dma_stream(st, true);
@@ -721,10 +780,14 @@ impl ArmCmMcu {
         self.bypass_mpu = prev_bypass;
     }
 
-    fn execute_dma1_channel(&mut self, ch: usize) {
+    fn execute_f1_dma_channel(&mut self, ch: usize, is_dma2: bool) {
         let prev_bypass = self.bypass_mpu;
         self.bypass_mpu = true;
-        let chan = self.periph.dma1.channels[ch];
+        let chan = if is_dma2 {
+            self.periph.dma2_f1.channels[ch]
+        } else {
+            self.periph.dma1.channels[ch]
+        };
         let ccr = chan.ccr;
         let count = chan.cndtr.min(65535);
         let mut cpar = chan.cpar;
@@ -774,10 +837,15 @@ impl ArmCmMcu {
                 cmar = cmar.wrapping_add(msize);
             }
         }
+        let dma = if is_dma2 {
+            &mut self.periph.dma2_f1
+        } else {
+            &mut self.periph.dma1
+        };
         if (ccr & (1 << 5)) == 0 {
-            self.periph.dma1.channels[ch].cndtr = 0;
+            dma.channels[ch].cndtr = 0;
         }
-        self.periph.dma1.complete_channel(ch, &mut self.periph.nvic);
+        dma.complete_channel(ch, &mut self.periph.nvic);
         self.bypass_mpu = prev_bypass;
     }
 

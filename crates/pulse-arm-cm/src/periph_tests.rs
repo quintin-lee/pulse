@@ -923,3 +923,62 @@ fn f4_mpu_permissions_xn_subregion_and_memmanage_escalation() {
     assert_eq!(f4.bus_read32(SCB_CFSR) & 0xFF, 0x82);
     assert_eq!(f4.bus_read32(SCB_MMFAR), 0x2000_4000);
 }
+
+#[test]
+fn f4_backup_sram_and_f103zet6_high_density() {
+    use crate::profiles::PROFILE_STM32F103ZET6;
+
+    // F4 Backup SRAM (4KB @ 0x4002_4000..=0x4002_4FFF) persists across reset
+    let mut f4 = stm32f4();
+    let bkp = 0x4002_4000u32;
+    f4.bus_write32(bkp, 0xDEAD_BEEF);
+    f4.bus_write16(bkp + 4, 0xCAFE);
+    f4.bus_write8(bkp + 6, 0x5A);
+    f4.bus_write32(bkp + 0xFFC, 0x1234_5678);
+    assert_eq!(f4.bus_read32(bkp), 0xDEAD_BEEF);
+    assert_eq!(f4.bus_read16(bkp + 4), 0xCAFE);
+    assert_eq!(f4.bus_read8(bkp + 6), 0x5A);
+    assert_eq!(f4.peek8(bkp), 0xEF);
+    f4.reset();
+    assert_eq!(f4.bus_read32(bkp), 0xDEAD_BEEF);
+    assert_eq!(f4.bus_read16(bkp + 4), 0xCAFE);
+    assert_eq!(f4.bus_read8(bkp + 6), 0x5A);
+    assert_eq!(f4.bus_read32(bkp + 0xFFC), 0x1234_5678);
+
+    // STM32F103C8T6 stays medium-density (3 GPIO banks, IDCODE 0x1003_6410)
+    let mut c8 = stm32f1();
+    assert_eq!(c8.periph.gpio.len(), 3);
+    assert_eq!(c8.bus_read32(0xE004_2000), 0x1003_6410);
+    c8.bus_write32(0x4001_140C, 0x1234); // GPIOD ODR ignored
+    assert_eq!(c8.bus_read32(0x4001_140C), 0);
+
+    // STM32F103ZET6 high-density (512KB Flash, 64KB SRAM, GPIOA-G, DMA2, FSMC)
+    let mut ze = ArmCmMcu::with_profile(&PROFILE_STM32F103ZET6);
+    assert_eq!(ze.flash.len(), 512 * 1024);
+    assert_eq!(ze.sram.len(), 64 * 1024);
+    assert_eq!(ze.bus_read16(0x1FFF_F7E0), 512);
+    assert_eq!(ze.bus_read32(0xE004_2000), 0x1003_6414);
+
+    // GPIOD (0x4001_1400) .. GPIOG (0x4001_2000)
+    for base in [0x4001_1400u32, 0x4001_1800, 0x4001_1C00, 0x4001_2000] {
+        ze.bus_write32(base + 0x0C, 0xA55A);
+        assert_eq!(ze.bus_read32(base + 0x0C) & 0xFFFF, 0xA55A);
+    }
+
+    // F1 DMA2 Channel 1 (0x4002_0400) mem-to-mem transfer + IRQ 56 pending
+    let src = 0x2000_0100u32;
+    let dst = 0x2000_0200u32;
+    ze.bus_write32(src, 0x55AA_1122);
+    ze.bus_write32(0x4002_0408 + 0x08, src); // CPAR1
+    ze.bus_write32(0x4002_0408 + 0x0C, dst); // CMAR1
+    ze.bus_write32(0x4002_0408 + 0x04, 1); // CNDTR1
+                                           // PSIZE=32 (2<<8) | MSIZE=32 (2<<10) | MEM2MEM (1<<14) | TCIE (1<<1) | EN (1)
+    ze.bus_write32(0x4002_0408, (2 << 8) | (2 << 10) | (1 << 14) | (1 << 1) | 1);
+    assert_eq!(ze.bus_read32(dst), 0x55AA_1122);
+    assert!(ze.periph.nvic.is_pending(56));
+
+    // F1 FSMC control registers + external SRAM
+    assert_eq!(ze.bus_read32(0xA000_0000), 0x0000_30DB);
+    ze.bus_write32(0x6000_0000, 0xCAFE_F00D);
+    assert_eq!(ze.bus_read32(0x6000_0000), 0xCAFE_F00D);
+}

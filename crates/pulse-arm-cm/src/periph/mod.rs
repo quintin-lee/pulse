@@ -54,6 +54,7 @@ pub enum Stm32Variant {
 #[derive(Debug)]
 pub struct Stm32Peripherals {
     pub variant: Stm32Variant,
+    pub has_fsmc: bool,
     pub systick: SysTick,
     pub nvic: Nvic,
     pub scb: Scb,
@@ -109,6 +110,7 @@ pub struct Stm32Peripherals {
     pub iwdg: Iwdg,
     pub wwdg: Wwdg,
     pub dma1: Dma1,
+    pub dma2_f1: Dma1,
     pub dma1_f4: Dma2,
     pub dma2: Dma2,
     pub tft: Option<SpiTftBinding>,
@@ -136,6 +138,7 @@ enum PeriphTarget {
     Rng,
     DbgMcu,
     Dma1,
+    Dma2F1,
     Dma1F4,
     Dma2,
     Tim(usize),
@@ -170,6 +173,24 @@ enum PeriphTarget {
 
 impl Stm32Peripherals {
     pub fn new(clock_hz: u32, flash_base: u32, variant: Stm32Variant) -> Self {
+        Self::new_with_config(
+            clock_hz,
+            flash_base,
+            variant,
+            if variant == Stm32Variant::F4 { 9 } else { 3 },
+            variant == Stm32Variant::F4,
+            false,
+        )
+    }
+
+    pub fn new_with_config(
+        clock_hz: u32,
+        flash_base: u32,
+        variant: Stm32Variant,
+        gpio_count: usize,
+        has_fsmc: bool,
+        high_density: bool,
+    ) -> Self {
         let is_f1_or_f4 = matches!(variant, Stm32Variant::F1 | Stm32Variant::F4);
         let (u1_irq, u2_irq, t1_irq, t2_irq, t3_irq, spi1_irq, spi2_irq) = if is_f1_or_f4 {
             (37, 38, 25, 28, 29, 35, 36)
@@ -184,10 +205,12 @@ impl Stm32Peripherals {
             Stm32Variant::F0 => (19, 20, 21, 22), // TIM14/15/16/17
             _ => (24, 25, 26, 27),                // F4 TIM9/10/11
         };
-        let gpio_count = if variant == Stm32Variant::F4 { 9 } else { 3 };
-        let gpio = (0..gpio_count).map(|i| GpioBank::new(i, variant)).collect();
+        let gpio = (0..gpio_count)
+            .map(|i| GpioBank::new(i as u8, variant))
+            .collect();
         Self {
             variant,
+            has_fsmc,
             systick: SysTick::new(clock_hz),
             nvic: Nvic::new(),
             scb: Scb::new(flash_base, variant),
@@ -202,7 +225,7 @@ impl Stm32Peripherals {
             fsmc: FsmcCtrl::new(),
             crc: CrcUnit::new(variant),
             rng: RngUnit::new(),
-            dbgmcu: DbgMcu::new(variant),
+            dbgmcu: DbgMcu::new_with_density(variant, high_density),
             afio_regs: [0; 8],
             exti: Exti::new(variant),
             gpio,
@@ -256,6 +279,7 @@ impl Stm32Peripherals {
             iwdg: Iwdg::new(clock_hz),
             wwdg: Wwdg::new(),
             dma1: Dma1::new(variant),
+            dma2_f1: Dma1::new_f1_dma2(),
             dma1_f4: Dma2::new_dma1(),
             dma2: Dma2::new(),
             tft: None,
@@ -323,6 +347,7 @@ impl Stm32Peripherals {
         self.iwdg.reset(clock_hz);
         self.wwdg.reset();
         self.dma1.reset();
+        self.dma2_f1.reset();
         self.dma1_f4.reset();
         self.dma2.reset();
         if let Some(tft) = &mut self.tft {
@@ -422,6 +447,7 @@ impl Stm32Peripherals {
     fn decode_addr(
         variant: Stm32Variant,
         gpio_len: usize,
+        has_fsmc: bool,
         addr: u32,
     ) -> Option<(PeriphTarget, u32)> {
         // Common Cortex-M core & shared APB1/APB2/AHB addresses
@@ -580,14 +606,20 @@ impl Stm32Peripherals {
             0x4000_7400..=0x4000_74FF if variant == Stm32Variant::F1 => {
                 Some((PeriphTarget::Dac, addr - 0x4000_7400))
             }
-            0x4001_0800..=0x4001_08FF if variant == Stm32Variant::F1 => {
-                Some((PeriphTarget::Gpio(0), addr - 0x4001_0800))
+            0x4001_0800..=0x4001_23FF if variant == Stm32Variant::F1 => {
+                let bank = ((addr - 0x4001_0800) / 0x400) as usize;
+                let off = (addr - 0x4001_0800) % 0x400;
+                if bank < gpio_len && off <= 0xFF {
+                    Some((PeriphTarget::Gpio(bank), off))
+                } else {
+                    None
+                }
             }
-            0x4001_0C00..=0x4001_0CFF if variant == Stm32Variant::F1 => {
-                Some((PeriphTarget::Gpio(1), addr - 0x4001_0C00))
+            0x4002_0400..=0x4002_04FF if variant == Stm32Variant::F1 && has_fsmc => {
+                Some((PeriphTarget::Dma2F1, addr - 0x4002_0400))
             }
-            0x4001_1000..=0x4001_10FF if variant == Stm32Variant::F1 => {
-                Some((PeriphTarget::Gpio(2), addr - 0x4001_1000))
+            0xA000_0000..=0xA000_01FF if variant == Stm32Variant::F1 && has_fsmc => {
+                Some((PeriphTarget::Fsmc, addr - 0xA000_0000))
             }
             0x4001_2800..=0x4001_28FF if variant == Stm32Variant::F1 => {
                 Some((PeriphTarget::Adc(1), addr - 0x4001_2800))
@@ -658,7 +690,9 @@ impl Stm32Peripherals {
 
     /// 无副作用只读访问外设寄存器（供调试器 / SVD 视图 / GDB 内存读取使用）
     pub fn peek32(&self, addr: u32) -> u32 {
-        let Some((target, off)) = Self::decode_addr(self.variant, self.gpio.len(), addr) else {
+        let Some((target, off)) =
+            Self::decode_addr(self.variant, self.gpio.len(), self.has_fsmc, addr)
+        else {
             return 0;
         };
         match target {
@@ -680,6 +714,7 @@ impl Stm32Peripherals {
             PeriphTarget::Rng => self.rng.peek32(off),
             PeriphTarget::DbgMcu => self.dbgmcu.peek32(off),
             PeriphTarget::Dma1 => self.dma1.peek32(off),
+            PeriphTarget::Dma2F1 => self.dma2_f1.peek32(off),
             PeriphTarget::Dma1F4 => self.dma1_f4.peek32(off),
             PeriphTarget::Dma2 => self.dma2.peek32(off),
             PeriphTarget::Tim(i) => self.tim[i].peek32(off),
@@ -716,7 +751,9 @@ impl Stm32Peripherals {
     }
 
     pub fn read32(&mut self, addr: u32, now: u64) -> u32 {
-        let Some((target, off)) = Self::decode_addr(self.variant, self.gpio.len(), addr) else {
+        let Some((target, off)) =
+            Self::decode_addr(self.variant, self.gpio.len(), self.has_fsmc, addr)
+        else {
             return 0;
         };
         match target {
@@ -738,6 +775,7 @@ impl Stm32Peripherals {
             PeriphTarget::Rng => self.rng.read32(off, now),
             PeriphTarget::DbgMcu => self.dbgmcu.read32(off),
             PeriphTarget::Dma1 => self.dma1.read32(off),
+            PeriphTarget::Dma2F1 => self.dma2_f1.read32(off),
             PeriphTarget::Dma1F4 => self.dma1_f4.read32(off),
             PeriphTarget::Dma2 => self.dma2.read32(off),
             PeriphTarget::Tim(i) => self.tim[i].read32(off, now, &mut self.nvic),
@@ -784,11 +822,13 @@ impl Stm32Peripherals {
         events: &mut EventV2Buffer,
         cycle_offset: u32,
     ) {
-        if self.variant == Stm32Variant::F4 && (0x6C00_0000..=0x6FFF_FFFF).contains(&addr) {
+        if self.has_fsmc && (0x6C00_0000..=0x6FFF_FFFF).contains(&addr) {
             self.write_fsmc_tft16(addr, val as u16);
             return;
         }
-        let Some((target, off)) = Self::decode_addr(self.variant, self.gpio.len(), addr) else {
+        let Some((target, off)) =
+            Self::decode_addr(self.variant, self.gpio.len(), self.has_fsmc, addr)
+        else {
             return;
         };
         match target {
@@ -819,6 +859,7 @@ impl Stm32Peripherals {
             PeriphTarget::Rng => self.rng.write32(off, val, &mut self.nvic),
             PeriphTarget::DbgMcu => self.dbgmcu.write32(off, val),
             PeriphTarget::Dma1 => self.dma1.write32(off, val),
+            PeriphTarget::Dma2F1 => self.dma2_f1.write32(off, val),
             PeriphTarget::Dma1F4 => self.dma1_f4.write32(off, val),
             PeriphTarget::Dma2 => self.dma2.write32(off, val),
             PeriphTarget::Tim(i) => {
@@ -939,7 +980,7 @@ impl Stm32Peripherals {
     /// - `0x6C00_0000` (A6 = 0): 命令寄存器 (`write_cmd`)
     /// - `0x6C00_0080` (A6 = 1): 数据寄存器 (`write_data16`)
     pub fn write_fsmc_tft16(&mut self, addr: u32, val: u16) {
-        if self.variant != Stm32Variant::F4 {
+        if !self.has_fsmc {
             return;
         }
         let Some(tft) = &mut self.tft else {

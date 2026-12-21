@@ -1,7 +1,7 @@
 pub use crate::xtensa_profiles::{PROFILE_ESP32_DEVKITC, PROFILE_ESP32_S3};
 pub use pulse_arm_cm::profiles::{
     find_arm_cm_profile, ARM_CM_PROFILES, PROFILE_STM32F030, PROFILE_STM32F103C8T6,
-    PROFILE_STM32F407ZET6,
+    PROFILE_STM32F103ZET6, PROFILE_STM32F407ZET6,
 };
 pub use pulse_core::arch::{
     ArchFeatures, ArmCmFeatures, ClockMode, Mcs51Features, McuArch, McuProfile, PinLevel,
@@ -34,6 +34,7 @@ pub static MCU_PROFILES: &[McuProfile] = &[
     PROFILE_GENERIC_8052,
     PROFILE_STM32F030,
     PROFILE_STM32F103C8T6,
+    PROFILE_STM32F103ZET6,
     PROFILE_STM32F407ZET6,
     PROFILE_ESP32_C3,
     PROFILE_ESP32_DEVKITC,
