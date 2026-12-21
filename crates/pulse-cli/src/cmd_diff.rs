@@ -8,7 +8,11 @@ pub(crate) fn cmd_diff(firmware: &str, max_steps: usize) -> ! {
     let input = PathBuf::from(firmware);
     let iters = max_steps;
 
-    let ihx_path = if input.extension().and_then(|e| e.to_str()) == Some("c") {
+    let ihx_path = if input
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("c"))
+    {
         match compile_with_sdcc(&input) {
             Ok(p) => p,
             Err(e) => {

@@ -913,3 +913,15 @@ fn test_6t_timer2_baud_and_uart_mode2_timing() {
     assert_eq!(m12.cycles_until_uart_event(), Some(54));
     assert_eq!(m6.cycles_until_uart_event(), Some(107));
 }
+
+#[test]
+fn test_reset_preserves_external_pin_inputs_and_keypad_mask() {
+    let mut mcu = Mcu::new();
+    mcu.set_port_external_in(3, 0xFB); // P3.2 (INT0) pulled low externally
+    mcu.set_port_keypad_mask(1, 0x0001);
+    mcu.reset();
+    assert_eq!(mcu.ports[3].external_in, 0xFB);
+    assert_eq!(mcu.ports[1].keypad_mask, 0x0001);
+    assert_eq!(mcu.ports[3].latch, 0xFF);
+    assert_eq!(mcu.prev_int_pins, mcu.ports[3].read_pin());
+}

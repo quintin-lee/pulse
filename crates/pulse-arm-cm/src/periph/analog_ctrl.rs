@@ -143,7 +143,9 @@ impl Adc1 {
     }
 
     pub fn reset(&mut self) {
+        let saved_mv = self.analog_mv;
         *self = Self::new(self.variant);
+        self.analog_mv = saved_mv;
     }
 
     pub fn pin_to_channel(bank: u8, bit: u8) -> Option<usize> {

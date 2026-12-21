@@ -68,7 +68,14 @@ pub(crate) fn cmd_mcus(args: &[String]) {
                     eprintln!("Missing value for --arch (e.g. mcs51, arm-cm, riscv32, xtensa)");
                     process::exit(1);
                 };
-                filter_arch = Some(val.to_ascii_lowercase());
+                let lower = val.to_ascii_lowercase();
+                if !matches!(lower.as_str(), "mcs51" | "arm-cm" | "riscv32" | "xtensa") {
+                    eprintln!(
+                        "Invalid --arch value: {val} (expected mcs51, arm-cm, riscv32, or xtensa)"
+                    );
+                    process::exit(1);
+                }
+                filter_arch = Some(lower);
                 i += 2;
             }
             "--engine" => {
@@ -76,7 +83,12 @@ pub(crate) fn cmd_mcus(args: &[String]) {
                     eprintln!("Missing value for --engine (e.g. rust-native, qemu)");
                     process::exit(1);
                 };
-                filter_engine = Some(val.to_ascii_lowercase());
+                let lower = val.to_ascii_lowercase();
+                if !matches!(lower.as_str(), "rust-native" | "qemu") {
+                    eprintln!("Invalid --engine value: {val} (expected rust-native or qemu)");
+                    process::exit(1);
+                }
+                filter_engine = Some(lower);
                 i += 2;
             }
             "--json" => {

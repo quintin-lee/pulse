@@ -2204,3 +2204,11 @@ fn arm_cm_thumb2_lsr32_asr32_unaligned_sram_ldrex_strex_and_f4_dma1() {
     mcu.bus_write32(0x4000_5400, 1 << 9); // STOP
     assert_eq!(mcu.bus_read32(0x4000_5418) & 0x02, 0);
 }
+
+#[test]
+fn arm_cm_reset_preserves_adc_analog_mv() {
+    let mut mcu = ArmCmMcu::with_profile(&PROFILE_STM32F103C8T6);
+    mcu.set_pin_input(0, pulse_core::arch::PinLevel::Analog(2500)); // PA0 = ADC ch0
+    mcu.reset();
+    assert_eq!(mcu.periph.adc1.analog_mv[0], 2500);
+}

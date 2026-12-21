@@ -132,7 +132,10 @@ impl Mcu {
                 self.sfr[(sfr_desc.addr - 0x80) as usize] = sfr_desc.reset_value;
             }
         }
-        self.ports = [PortState::new(); 4];
+        for p in &mut self.ports {
+            p.latch = 0xFF;
+            p.bus_in = 0xFF;
+        }
         self.irq_active_mask = 0;
         self.irq_delay = false;
         self.dptr_alt = (0, 0);
@@ -141,8 +144,8 @@ impl Mcu {
         self.t2_sub = 0;
         self.wdt_enabled = false;
         self.wdt_counter = 0;
-        self.prev_int_pins = 0xFF;
-        self.prev_p1_pins = 0xFF;
+        self.prev_int_pins = self.ports[3].read_pin();
+        self.prev_p1_pins = self.ports[1].read_pin();
         self.events.clear();
         self.uart.reset();
     }

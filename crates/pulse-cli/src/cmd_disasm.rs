@@ -19,7 +19,11 @@ pub(crate) fn cmd_disasm(args: &[String]) {
         let a = &args[i];
         if a == "--mcu" {
             i += 1;
-            mcu_id = args.get(i).cloned();
+            let Some(raw) = args.get(i) else {
+                eprintln!("Missing value for --mcu");
+                process::exit(1);
+            };
+            mcu_id = Some(raw.clone());
             i += 1;
             continue;
         }
@@ -122,7 +126,14 @@ fn format_disasm_tsv_lines(tsv: &str, debug_map: &pulse_sim::DebugMap) -> Vec<St
         let mnem = cols.get(2).copied().unwrap_or("");
         let ops = cols.get(3).copied().unwrap_or("");
         let tgt = cols.get(4).copied().unwrap_or("");
-        let addr_u32 = u32::from_str_radix(addr.trim().trim_start_matches("0x"), 16).ok();
+        let addr_u32 = u32::from_str_radix(
+            addr.trim()
+                .strip_prefix("0x")
+                .or_else(|| addr.trim().strip_prefix("0X"))
+                .unwrap_or(addr.trim()),
+            16,
+        )
+        .ok();
 
         if let Some(a) = addr_u32 {
             if let Some(fn_name) = debug_map.func_at_start(a) {

@@ -4,7 +4,7 @@ use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 
-use pulse_sim::mcu_profile::PROFILE_GENERIC_8052;
+use pulse_sim::mcu_profile::PROFILE_STC89C52RC;
 use pulse_sim::{find_mcu_profile, FirmwareImage, McuArch, McuProfile, RuntimeEngine, Simulator};
 
 pub(crate) fn write_stdout_line(args: std::fmt::Arguments<'_>) {
@@ -44,7 +44,16 @@ fn main() {
                 .get(2)
                 .map(String::as_str)
                 .unwrap_or("tests/firmware/alu_stress.c");
-            let max_steps: usize = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(2000);
+            let max_steps: usize = match args.get(3) {
+                Some(raw) => match raw.parse() {
+                    Ok(n) => n,
+                    Err(_) => {
+                        eprintln!("Invalid max_steps: {raw}");
+                        process::exit(1);
+                    }
+                },
+                None => 2000,
+            };
             cmd_diff::cmd_diff(firmware, max_steps);
         }
         Some("run") => {
@@ -56,12 +65,17 @@ fn main() {
         Some("mcus") => {
             cmd_mcus::cmd_mcus(&args[2..]);
         }
-        _ => {
+        None | Some("--help") | Some("-h") => {
             outln!("Usage:");
             outln!("  pulse-cli diff <firmware.c|firmware.ihx> [max_steps]");
-            outln!("  pulse-cli run <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--max-cycles N] [--uart-rx \"...\"] [--base-addr HEX]");
+            outln!("  pulse-cli run <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--max-cycles N] [--uart-rx \"...\"] [--base-addr HEX] [--tft CTRL] [--tft-pins SPI:DC[:CS[:RST[:BL]]]] [--screenshot OUT.ppm]");
             outln!("  pulse-cli disasm <fw.ihx|fw.elf|fw.bin> [start_hex] [count] [--mcu ID] [--base-addr HEX]");
             outln!("  pulse-cli mcus [ID] [--arch ARCH] [--engine ENGINE] [--json]");
+        }
+        Some(other) => {
+            eprintln!("Unknown subcommand: {other}");
+            eprintln!("Run `pulse-cli --help` for usage.");
+            process::exit(1);
         }
     }
 }
@@ -86,7 +100,7 @@ pub(crate) fn resolve_profile_or_exit(mcu_id: Option<&str>) -> &'static McuProfi
             }
         }
     } else {
-        &PROFILE_GENERIC_8052
+        &PROFILE_STC89C52RC
     };
     if profile.runtime_engine == RuntimeEngine::Qemu {
         eprintln!(
@@ -149,7 +163,7 @@ pub(crate) fn load_firmware_into_sim(
 // ---------------------------------------------------------------------------
 
 pub(crate) fn compile_with_sdcc(c_file: &Path) -> Result<PathBuf, String> {
-    let out_dir = std::env::temp_dir().join("pulse-diff");
+    let out_dir = std::env::temp_dir().join(format!("pulse-diff-{}", process::id()));
     std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
 
     let stem = c_file.file_stem().and_then(|s| s.to_str()).unwrap_or("fw");

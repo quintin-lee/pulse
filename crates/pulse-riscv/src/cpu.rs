@@ -391,9 +391,13 @@ impl McuCore for Esp32C3Mcu {
         if let Some(tft) = &mut preserved_tft {
             tft.display.reset();
         }
+        let preserved_gpio_ext_in = self.periph.gpio_ext_in;
+        let preserved_analog_mv = self.periph.analog_mv;
         self.periph = Esp32C3Peripherals::new();
         self.periph.i2c0_bus = preserved_i2c_bus;
         self.periph.tft = preserved_tft;
+        self.periph.gpio_ext_in = preserved_gpio_ext_in;
+        self.periph.analog_mv = preserved_analog_mv;
         self.total_cycles = 0;
         self.frame_start_cycles = 0;
         self.halted = false;

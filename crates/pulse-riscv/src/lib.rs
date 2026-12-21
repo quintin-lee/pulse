@@ -637,4 +637,14 @@ mod tests {
         assert_eq!(mcu.pc(), 0x4200_0002);
         assert_eq!(mcu.regs.reg(10), 7);
     }
+
+    #[test]
+    fn esp32c3_reset_preserves_ext_pin_and_analog_mv() {
+        let mut mcu = Esp32C3Mcu::new();
+        mcu.set_pin_input(2, PinLevel::Low);
+        mcu.set_pin_input(0, PinLevel::Analog(2800));
+        mcu.reset();
+        assert_eq!(mcu.periph.gpio_ext_in & (1 << 2), 0);
+        assert_eq!(mcu.periph.analog_mv[0], 2800);
+    }
 }

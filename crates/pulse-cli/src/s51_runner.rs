@@ -50,7 +50,7 @@ pub fn capture_s51(ihx_path: &Path, steps: usize) -> Result<Vec<TraceFrame>, Str
         .arg(ihx_path)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("启动参考模拟器 {bin} 失败（请确认已安装 sdcc/ucsim）: {e}"))?;
 
@@ -61,6 +61,14 @@ pub fn capture_s51(ihx_path: &Path, steps: usize) -> Result<Vec<TraceFrame>, Str
     }
 
     let output = child.wait_with_output().map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "参考模拟器 {bin} 异常退出 ({}): {}",
+            output.status,
+            stderr.trim()
+        ));
+    }
     let stdout = String::from_utf8_lossy(&output.stdout);
     let frames = parse_s51_stdout(&stdout)?;
     if frames.is_empty() {
@@ -84,10 +92,15 @@ fn parse_s51_stdout(out: &str) -> Result<Vec<TraceFrame>, String> {
                 p.cycles = cum_ticks / 12;
                 frames.push(p.into_frame(frames.len()));
             }
-            let addr_hex = at.trim_start_matches("0x").trim_start_matches("0X");
-            // `Stop at` 行中地址为 6 位十六进制（如 `00004e: (109) stepped 24 ticks`），
-            // 只取前 6 位再解析，避免把后续冒号/指令文本带入 from_str_radix
-            let pc = u16::from_str_radix(&addr_hex[..addr_hex.len().min(6)], 16).unwrap_or(0);
+            let addr_hex = at
+                .strip_prefix("0x")
+                .or_else(|| at.strip_prefix("0X"))
+                .unwrap_or(at);
+            let hex_digits = addr_hex
+                .split(|c: char| !c.is_ascii_hexdigit())
+                .next()
+                .unwrap_or("");
+            let pc = u16::from_str_radix(hex_digits, 16).unwrap_or(0);
             cum_ticks = if let Some(n) = stepped_ticks(at) {
                 cum_ticks.saturating_add(n)
             } else {
@@ -186,10 +199,14 @@ fn stepped_ticks(stop_line: &str) -> Option<u64> {
 
 /// 是否为 R0..R7 裸 8 字节 dump 行：恰好 8 个 2 位十六进制 token
 fn is_bare_reg_dump(line: &str) -> bool {
-    line.split_whitespace()
-        .take(8)
-        .all(|t| t.len() == 2 && t.chars().all(|c| c.is_ascii_hexdigit()))
-        && line.split_whitespace().count() >= 8
+    let mut count = 0usize;
+    for tok in line.split_whitespace() {
+        count += 1;
+        if count > 8 || tok.len() != 2 || !tok.chars().all(|c| c.is_ascii_hexdigit()) {
+            return false;
+        }
+    }
+    count == 8
 }
 
 /// 解析 R0..R7 dump 行为 8 字节数组
@@ -207,4 +224,29 @@ fn extract_hex_after(line: &str, key: &str) -> Option<u32> {
     let tok = rest.split_whitespace().next()?;
     let clean = tok.trim_start_matches("0x").trim_start_matches("0X");
     u32::from_str_radix(clean, 16).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_bare_reg_dump, parse_s51_stdout};
+
+    #[test]
+    fn parses_short_hex_pc_non_ascii_and_exact_8_byte_reg_dump() {
+        let sample = "\
+Stop at 0x004e: (109) stepped 24 ticks
+01 02 03 04 05 06 07 08
+ACC=0x12 B=0x34 PSW=0x80 DPTR=0x1234
+SP 0x07 -> 0x00
+Stop at 0xébad: (0) stepped 12 ticks
+01 02 03 04 05 06 07 08 09
+";
+        let frames = parse_s51_stdout(sample).unwrap();
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0].pc, 0x004E);
+        assert_eq!(frames[0].a, 0x12);
+        assert_eq!(frames[0].regs, [1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(frames[1].pc, 0);
+        assert!(!is_bare_reg_dump("01 02 03 04 05 06 07 08 09"));
+        assert!(is_bare_reg_dump("01 02 03 04 05 06 07 08"));
+    }
 }

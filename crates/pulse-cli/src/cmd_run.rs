@@ -14,7 +14,7 @@ use crate::{compile_with_sdcc, load_firmware_into_sim, parse_hex_u32, resolve_pr
 fn is_halt_spin_loop(sim: &Simulator, arch: McuArch) -> bool {
     let pc = sim.pc();
     match arch {
-        McuArch::Mcs51 => pc < 0xFFFE && sim.read_memory(0, pc, 2).as_slice() == [0x80, 0xFE],
+        McuArch::Mcs51 => pc <= 0xFFFE && sim.read_memory(0, pc, 2).as_slice() == [0x80, 0xFE],
         McuArch::ArmCortexM => sim.read_memory(2, pc & !1, 2).as_slice() == [0xFE, 0xE7],
         McuArch::Riscv32 => {
             let ins = sim.read_memory(2, pc, 4);
@@ -93,14 +93,61 @@ fn format_mcs51_final_state(payload: &[u8], pc: u32, profile: &McuProfile) -> Ve
     lines
 }
 
-fn build_cli_tft_binding(spec: &str, arch: McuArch) -> Result<SpiTftBinding, String> {
+struct TftPinsOverride {
+    spi: u8,
+    dc: u8,
+    cs: Option<u8>,
+    rst: Option<u8>,
+    bl: Option<u8>,
+}
+
+fn parse_tft_pins_override(raw: &str) -> Result<TftPinsOverride, String> {
+    let parts: Vec<&str> = raw.split(':').collect();
+    if parts.len() < 2 || parts.len() > 5 {
+        return Err(format!(
+            "Invalid --tft-pins '{raw}' (expected SPI:DC[:CS[:RST[:BL]]])"
+        ));
+    }
+    let parse_u8 = |s: &str, name: &str| {
+        s.trim()
+            .parse::<u8>()
+            .map_err(|_| format!("Invalid {name} pin in --tft-pins: {s}"))
+    };
+    let parse_opt = |idx: usize, name: &str| -> Result<Option<u8>, String> {
+        match parts.get(idx).map(|s| s.trim()) {
+            None | Some("") | Some("-") | Some("-1") => Ok(None),
+            Some(s) => Ok(Some(parse_u8(s, name)?)),
+        }
+    };
+    Ok(TftPinsOverride {
+        spi: parse_u8(parts[0], "SPI")?,
+        dc: parse_u8(parts[1], "DC")?,
+        cs: parse_opt(2, "CS")?,
+        rst: parse_opt(3, "RST")?,
+        bl: parse_opt(4, "BL")?,
+    })
+}
+
+fn build_cli_tft_binding(
+    spec: &str,
+    arch: McuArch,
+    pins_override: Option<&str>,
+) -> Result<SpiTftBinding, String> {
     let ctrl = TftController::parse(spec).ok_or_else(|| {
         format!("Unknown TFT controller '{spec}' (expected st7789|ili9341|st7735|gc9a01)")
     })?;
     let cfg = ctrl.default_config();
-    let binding = match (arch, ctrl) {
-        (McuArch::Riscv32, _) => SpiTftBinding::new(2, Some(7), 2, Some(3), Some(10), cfg),
-        _ => SpiTftBinding::new(1, Some(4), 3, Some(2), Some(1), cfg),
+    let binding = if let Some(raw) = pins_override {
+        let p = parse_tft_pins_override(raw)?;
+        SpiTftBinding::new(p.spi, p.cs, p.dc, p.rst, p.bl, cfg)
+    } else {
+        match (arch, ctrl) {
+            (McuArch::Riscv32, TftController::Gc9a01) => {
+                SpiTftBinding::new(2, Some(10), 2, Some(3), Some(1), cfg)
+            }
+            (McuArch::Riscv32, _) => SpiTftBinding::new(2, Some(7), 2, Some(3), Some(10), cfg),
+            _ => SpiTftBinding::new(1, Some(4), 3, Some(2), Some(1), cfg),
+        }
     };
     Ok(binding)
 }
@@ -128,6 +175,7 @@ pub(crate) fn cmd_run(args: &[String]) {
     let mut uart_rx: Option<String> = None;
     let mut base_addr: Option<u32> = None;
     let mut tft_spec: Option<String> = None;
+    let mut tft_pins: Option<String> = None;
     let mut screenshot_path: Option<PathBuf> = None;
 
     let mut i = 0;
@@ -135,18 +183,33 @@ pub(crate) fn cmd_run(args: &[String]) {
         match args[i].as_str() {
             "--mcu" => {
                 i += 1;
-                mcu_id = args.get(i).cloned();
+                let Some(raw) = args.get(i) else {
+                    eprintln!("Missing value for --mcu");
+                    process::exit(1);
+                };
+                mcu_id = Some(raw.clone());
             }
             "--max-cycles" => {
                 i += 1;
-                max_cycles = args
-                    .get(i)
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(max_cycles);
+                let Some(raw) = args.get(i) else {
+                    eprintln!("Missing value for --max-cycles");
+                    process::exit(1);
+                };
+                match raw.parse::<u64>() {
+                    Ok(v) => max_cycles = v,
+                    Err(_) => {
+                        eprintln!("Invalid --max-cycles: {raw}");
+                        process::exit(1);
+                    }
+                }
             }
             "--uart-rx" => {
                 i += 1;
-                uart_rx = args.get(i).cloned();
+                let Some(raw) = args.get(i) else {
+                    eprintln!("Missing value for --uart-rx");
+                    process::exit(1);
+                };
+                uart_rx = Some(raw.clone());
             }
             "--base-addr" => {
                 i += 1;
@@ -169,6 +232,14 @@ pub(crate) fn cmd_run(args: &[String]) {
                     process::exit(1);
                 };
                 tft_spec = Some(raw.clone());
+            }
+            "--tft-pins" => {
+                i += 1;
+                let Some(raw) = args.get(i) else {
+                    eprintln!("Missing value for --tft-pins");
+                    process::exit(1);
+                };
+                tft_pins = Some(raw.clone());
             }
             "--screenshot" => {
                 i += 1;
@@ -198,7 +269,7 @@ pub(crate) fn cmd_run(args: &[String]) {
         Some(p) => p,
         None => {
             eprintln!(
-                "Usage: pulse-cli run <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--max-cycles N] [--uart-rx \"...\"] [--base-addr HEX]"
+                "Usage: pulse-cli run <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--max-cycles N] [--uart-rx \"...\"] [--base-addr HEX] [--tft CTRL] [--tft-pins SPI:DC[:CS[:RST[:BL]]]] [--screenshot OUT.ppm]"
             );
             process::exit(1);
         }
@@ -207,7 +278,10 @@ pub(crate) fn cmd_run(args: &[String]) {
     let profile = resolve_profile_or_exit(mcu_id.as_deref());
     let input_path = PathBuf::from(&fw_path);
     let resolved_path = if profile.arch == McuArch::Mcs51
-        && input_path.extension().and_then(|e| e.to_str()) == Some("c")
+        && input_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("c"))
     {
         match compile_with_sdcc(&input_path) {
             Ok(p) => p,
@@ -221,14 +295,14 @@ pub(crate) fn cmd_run(args: &[String]) {
     };
 
     let mut sim = Simulator::with_profile(profile);
-    let mut tft_fb: Option<(u16, u16, Vec<u8>)> = None;
+    let mut tft_dims: Option<(u16, u16)> = None;
     if let Some(spec) = tft_spec.as_deref() {
-        match build_cli_tft_binding(spec, profile.arch) {
+        match build_cli_tft_binding(spec, profile.arch, tft_pins.as_deref()) {
             Ok(binding) => {
                 let w = binding.display.width();
                 let h = binding.display.height();
                 sim.attach_tft(binding);
-                tft_fb = Some((w, h, vec![0u8; (w as usize) * (h as usize) * 4]));
+                tft_dims = Some((w, h));
             }
             Err(e) => {
                 eprintln!("Error: {e}");
@@ -266,19 +340,6 @@ pub(crate) fn cmd_run(args: &[String]) {
         }
         let budget = cmp::min(frame_budget, remaining);
         let status = sim.run_frame(budget);
-        if let Some((fb_w, _fb_h, ref mut fb)) = tft_fb {
-            if let Some((rect, rgba)) = sim.take_tft_dirty_rgba() {
-                for row in 0..rect.height as usize {
-                    let dst_y = rect.y as usize + row;
-                    let dst_off = (dst_y * fb_w as usize + rect.x as usize) * 4;
-                    let src_off = row * rect.width as usize * 4;
-                    let len = rect.width as usize * 4;
-                    if dst_off + len <= fb.len() && src_off + len <= rgba.len() {
-                        fb[dst_off..dst_off + len].copy_from_slice(&rgba[src_off..src_off + len]);
-                    }
-                }
-            }
-        }
         let frame = sim.take_frame();
         if let Ok(dec) = decode_wire_v2(&frame) {
             for ev in &dec.events {
@@ -480,9 +541,9 @@ pub(crate) fn cmd_run(args: &[String]) {
     }
 
     if let Some(out_path) = screenshot_path.as_deref() {
-        match tft_fb {
-            Some((w, h, ref fb)) => {
-                if let Err(e) = write_ppm_rgb(out_path, w, h, fb) {
+        match (tft_dims, sim.tft_render_rgba()) {
+            (Some((w, h)), Some(fb)) => {
+                if let Err(e) = write_ppm_rgb(out_path, w, h, &fb) {
                     eprintln!("Error: {e}");
                     process::exit(1);
                 }
@@ -500,7 +561,7 @@ pub(crate) fn cmd_run(args: &[String]) {
                     non_black
                 );
             }
-            None => {
+            _ => {
                 eprintln!("Error: --screenshot requires --tft <st7789|ili9341|st7735|gc9a01>");
                 process::exit(1);
             }

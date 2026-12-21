@@ -127,5 +127,35 @@ pub fn diff_traces(
             ));
         }
     }
+    if ours.len() != ref_s51.len() {
+        return Err(format!(
+            "轨迹帧数不一致: pulse={} 帧, s51={} 帧",
+            ours.len(),
+            ref_s51.len()
+        ));
+    }
     Ok(len)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diff_traces_rejects_length_mismatch() {
+        let rom = [0u8; 65536];
+        let f = TraceFrame {
+            step: 0,
+            pc: 0,
+            a: 0,
+            b: 0,
+            psw: 0,
+            sp: 7,
+            dptr: 0,
+            regs: [0; 8],
+            cycles: 0,
+        };
+        let err = diff_traces(&rom, &[f.clone(), f.clone()], &[f], true).unwrap_err();
+        assert!(err.contains("轨迹帧数不一致"));
+    }
 }
