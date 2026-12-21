@@ -688,4 +688,149 @@ export const BLOCK_TEMPLATES: ReadonlyArray<BlockTemplate> = [
       };
     },
   },
+  {
+    id: "ds1302-clock",
+    label: "实时时钟 (DS1302 + LCD)",
+    description: "初始化 DS1302 时间并循环读取时/分/秒输出到串口与 LCD1602",
+    build: (ctx) => {
+      const rtcId = ctx.ds1302s[0]?.id ?? "ds1302";
+      const lcdId = ctx.lcd1602s[0]?.id;
+      return {
+        schema: BLOCK_PROGRAM_SCHEMA,
+        name: "实时时钟 (DS1302 + LCD)",
+        setup: [
+          { id: createBlockId("t"), type: "uart_init", baud: 9600 },
+          {
+            id: createBlockId("t"),
+            type: "ds1302_set_time",
+            deviceId: rtcId,
+            hour: { kind: "number", value: 18 },
+            minute: { kind: "number", value: 30 },
+            second: { kind: "number", value: 0 },
+          },
+          ...(lcdId
+            ? [
+                { id: createBlockId("t"), type: "lcd1602_clear" as const, deviceId: lcdId },
+                { id: createBlockId("t"), type: "lcd1602_print" as const, deviceId: lcdId, row: 0 as const, col: 0, text: "DS1302 Clock" },
+              ]
+            : []),
+          { id: createBlockId("t"), type: "uart_print", text: "DS1302 Ready", newline: true },
+        ],
+        loop: [
+          { id: createBlockId("t"), type: "var_set", name: "hh", value: { kind: "ds1302_read", deviceId: rtcId, field: "hour" } },
+          { id: createBlockId("t"), type: "var_set", name: "mm", value: { kind: "ds1302_read", deviceId: rtcId, field: "minute" } },
+          { id: createBlockId("t"), type: "var_set", name: "ss", value: { kind: "ds1302_read", deviceId: rtcId, field: "second" } },
+          { id: createBlockId("t"), type: "uart_print_expr", label: "TIME=", value: { kind: "var", name: "hh" }, newline: false },
+          { id: createBlockId("t"), type: "uart_print_expr", label: ":", value: { kind: "var", name: "mm" }, newline: false },
+          { id: createBlockId("t"), type: "uart_print_expr", label: ":", value: { kind: "var", name: "ss" }, newline: true },
+          ...(lcdId
+            ? [
+                { id: createBlockId("t"), type: "lcd1602_print_expr" as const, deviceId: lcdId, row: 1 as const, col: 0, label: "S=", value: { kind: "var" as const, name: "ss" } },
+              ]
+            : []),
+          { id: createBlockId("t"), type: "pin_toggle", pin: ctx.defaultPin },
+          { id: createBlockId("t"), type: "delay_ms", ms: 200 },
+        ],
+      };
+    },
+  },
+  {
+    id: "rotary-stepper",
+    label: "旋钮控步进电机 (编码器 + 步进)",
+    description: "读取 EC11 编码器旋转方向驱动步进电机正反转，按压旋钮打印状态",
+    build: (ctx) => {
+      const encId = ctx.rotaryEncoders[0]?.id ?? "encoder";
+      const stepId = ctx.steppers[0]?.id;
+      const rgbId = ctx.rgbLeds[0]?.id;
+      return {
+        schema: BLOCK_PROGRAM_SCHEMA,
+        name: "旋钮控步进电机 (编码器 + 步进)",
+        setup: [
+          { id: createBlockId("t"), type: "uart_init", baud: 9600 },
+          { id: createBlockId("t"), type: "uart_print", text: "Encoder Ready", newline: true },
+          { id: createBlockId("t"), type: "var_set", name: "pos", value: { kind: "number", value: 0 } },
+        ],
+        loop: [
+          { id: createBlockId("t"), type: "var_set", name: "dir", value: { kind: "encoder_step", deviceId: encId } },
+          {
+            id: createBlockId("t"),
+            type: "if_else",
+            cond: { kind: "binary", op: "==", left: { kind: "var", name: "dir" }, right: { kind: "number", value: 1 } },
+            thenBody: [
+              { id: createBlockId("t"), type: "var_change", name: "pos", delta: 1 },
+              ...(stepId
+                ? [{ id: createBlockId("t"), type: "stepper_step" as const, deviceId: stepId, steps: 4, dir: "cw" as const, delayMs: 20 }]
+                : []),
+              { id: createBlockId("t"), type: "uart_print_expr", label: "CW=", value: { kind: "var", name: "pos" }, newline: true },
+            ],
+            elseBody: [
+              {
+                id: createBlockId("t"),
+                type: "if_else",
+                cond: { kind: "binary", op: "==", left: { kind: "var", name: "dir" }, right: { kind: "number", value: 2 } },
+                thenBody: [
+                  { id: createBlockId("t"), type: "var_change", name: "pos", delta: -1 },
+                  ...(stepId
+                    ? [{ id: createBlockId("t"), type: "stepper_step" as const, deviceId: stepId, steps: 4, dir: "ccw" as const, delayMs: 20 }]
+                    : []),
+                  { id: createBlockId("t"), type: "uart_print_expr", label: "CCW=", value: { kind: "var", name: "pos" }, newline: true },
+                ],
+                elseBody: [],
+              },
+            ],
+          },
+          {
+            id: createBlockId("t"),
+            type: "if_else",
+            cond: { kind: "encoder_button", deviceId: encId },
+            thenBody: [
+              ...(rgbId
+                ? [{ id: createBlockId("t"), type: "rgb_led_set" as const, deviceId: rgbId, r: true, g: false, b: true }]
+                : []),
+              { id: createBlockId("t"), type: "uart_print", text: "BTN=1", newline: true },
+              { id: createBlockId("t"), type: "delay_ms", ms: 150 },
+            ],
+            elseBody: [],
+          },
+        ],
+      };
+    },
+  },
+  {
+    id: "smart-oled-adc",
+    label: "OLED 电位器与灯带 (STM32/ESP32)",
+    description: "采集 ADC 电位器数值显示在 SSD1306 OLED 上，并实时驱动 WS2812 灯带色彩",
+    build: (ctx) => {
+      const potId = ctx.adcPots[0]?.id ?? "pot";
+      const oledId = ctx.oleds[0]?.id ?? "oled";
+      const wsId = ctx.ws2812Strips[0]?.id ?? "ws2812";
+      return {
+        schema: BLOCK_PROGRAM_SCHEMA,
+        name: "OLED 电位器与灯带 (STM32/ESP32)",
+        setup: [
+          { id: createBlockId("t"), type: "oled_clear", deviceId: oledId },
+          { id: createBlockId("t"), type: "oled_print", deviceId: oledId, page: 0, col: 0, text: "PULSE ADC DEMO" },
+        ],
+        loop: [
+          { id: createBlockId("t"), type: "var_set", name: "raw", value: { kind: "adc_read", deviceId: potId } },
+          {
+            id: createBlockId("t"),
+            type: "var_set",
+            name: "lvl",
+            value: { kind: "binary", op: ">>", left: { kind: "var", name: "raw" }, right: { kind: "number", value: 4 } },
+          },
+          { id: createBlockId("t"), type: "oled_print_expr", deviceId: oledId, page: 2, col: 0, label: "ADC=", value: { kind: "var", name: "raw" } },
+          {
+            id: createBlockId("t"),
+            type: "ws2812_set_all",
+            deviceId: wsId,
+            r: { kind: "var", name: "lvl" },
+            g: { kind: "binary", op: "-", left: { kind: "number", value: 255 }, right: { kind: "var", name: "lvl" } },
+            b: { kind: "number", value: 120 },
+          },
+          { id: createBlockId("t"), type: "delay_ms", ms: 100 },
+        ],
+      };
+    },
+  },
 ];

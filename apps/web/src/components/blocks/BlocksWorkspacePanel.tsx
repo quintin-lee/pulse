@@ -137,6 +137,11 @@ export default function BlocksWorkspacePanel({
     if (ctx.matrixKeypads.length > 0) tags.push("矩阵键盘");
     if (ctx.ds18b20s.length > 0) tags.push("DS18B20");
     if (ctx.at24c02s.length > 0) tags.push("AT24C02");
+    if (ctx.ds1302s.length > 0) tags.push("DS1302");
+    if (ctx.rotaryEncoders.length > 0) tags.push("编码器");
+    if (ctx.adcPots.length > 0) tags.push("ADC");
+    if (ctx.oleds.length > 0) tags.push("OLED");
+    if (ctx.ws2812Strips.length > 0) tags.push("WS2812");
     return tags;
   }, [ctx]);
 
