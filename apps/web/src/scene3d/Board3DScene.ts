@@ -145,6 +145,13 @@ export class Board3DScene {
   private rafId = 0;
   private resizeObserver: ResizeObserver;
   private disposed = false;
+  private simRunning = false;
+  private needsRender = true;
+  private lastInteractionMs = 0;
+  private onControlsChange = () => {
+    this.needsRender = true;
+    this.lastInteractionMs = performance.now();
+  };
 
   constructor(private container: HTMLElement) {
     const w = Math.max(1, container.clientWidth);
@@ -203,6 +210,7 @@ export class Board3DScene {
     this.controls.maxPolarAngle = Math.PI * 0.48;
     this.controls.minDistance = 2.0;
     this.controls.maxDistance = 20;
+    this.controls.addEventListener("change", this.onControlsChange);
 
     this.setCameraPreset("iso");
 
@@ -267,6 +275,16 @@ export class Board3DScene {
     if (resetCamera) {
       this.setCameraPreset("iso");
     }
+    this.needsRender = true;
+  }
+
+  public setRunning(running: boolean) {
+    this.simRunning = running;
+    this.needsRender = true;
+  }
+
+  public requestRender() {
+    this.needsRender = true;
   }
 
   public setCameraPreset(preset: CameraPreset) {
@@ -288,6 +306,7 @@ export class Board3DScene {
       this.camera.position.set(0, dist * 0.78, dist * 0.74);
     }
     this.controls.update();
+    this.needsRender = true;
   }
 
   private clearBoard() {
@@ -333,6 +352,8 @@ export class Board3DScene {
   }
 
   private onPointerDown = (e: PointerEvent) => {
+    this.needsRender = true;
+    this.lastInteractionMs = performance.now();
     if (e.button !== 0) return;
     const hit = this.raycastHit(e.clientX, e.clientY);
     if (!hit) return;
@@ -343,6 +364,7 @@ export class Board3DScene {
 
   private onPointerMove = (e: PointerEvent) => {
     if (this.activeDown) {
+      this.needsRender = true;
       if (this.activeDown.onMove) {
         const hit = this.raycastHit(e.clientX, e.clientY);
         if (hit && hit.inter === this.activeDown) {
@@ -357,6 +379,7 @@ export class Board3DScene {
 
   private onPointerUp = () => {
     if (this.activeDown) {
+      this.needsRender = true;
       this.activeDown.onUp?.();
       this.activeDown = null;
     }
@@ -368,6 +391,7 @@ export class Board3DScene {
     if (hit?.inter.onWheel) {
       e.preventDefault();
       e.stopImmediatePropagation();
+      this.needsRender = true;
       hit.inter.onWheel(e.deltaY);
     }
   };
@@ -379,16 +403,26 @@ export class Board3DScene {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
+    this.needsRender = true;
   }
 
   private animate = (timeMs: number) => {
     if (this.disposed) return;
     this.rafId = requestAnimationFrame(this.animate);
+    const moved = this.controls.update();
+    if (
+      !this.simRunning &&
+      !moved &&
+      !this.needsRender &&
+      timeMs - this.lastInteractionMs >= 600
+    ) {
+      return;
+    }
+    this.needsRender = false;
     const nowSec = timeMs * 0.001;
     for (const w of this.widgets) {
       w.sync(nowSec);
     }
-    this.controls.update();
     this.renderer.render(this.scene, this.camera);
   };
 
@@ -396,6 +430,7 @@ export class Board3DScene {
     this.disposed = true;
     cancelAnimationFrame(this.rafId);
     this.resizeObserver.disconnect();
+    this.controls.removeEventListener("change", this.onControlsChange);
     const dom = this.renderer.domElement;
     dom.removeEventListener("pointerdown", this.onPointerDown);
     dom.removeEventListener("pointermove", this.onPointerMove);

@@ -83,9 +83,11 @@ export default function PeripheralSvdPanel({
   const writeReg32 = useCallback(
     async (addr: number, value: number) => {
       const v = value >>> 0;
-      for (let i = 0; i < 4; i++) {
-        backend.writeRegisterOrMem(2, addr + i, (v >>> (i * 8)) & 0xff);
-      }
+      await Promise.all(
+        [0, 1, 2, 3].map((i) =>
+          Promise.resolve(backend.writeRegisterOrMem(2, addr + i, (v >>> (i * 8)) & 0xff)),
+        ),
+      );
       await refreshGroup();
       try {
         const snap = await backend.fetchSnapshot();

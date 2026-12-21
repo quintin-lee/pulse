@@ -194,9 +194,12 @@ export default function LogicAnalyzerDrawer({
 
   const endCycle = Math.max(windowCycles, capture.latestCycle - viewEndOffset);
   const startCycle = Math.max(0, endCycle - windowCycles);
+  const decodeBucket = Math.floor(revision / 6);
 
   const decodedItems = useMemo<DecodedProtocolItem[]>(() => {
     if (protoMode === "none" || channels.length === 0) return [];
+    const dEnd = Math.max(windowCycles, capture.latestCycle - viewEndOffset);
+    const dStart = Math.max(0, dEnd - windowCycles);
     if (protoMode === "uart") {
       return decodeUartFrames(
         capture,
@@ -204,19 +207,19 @@ export default function LogicAnalyzerDrawer({
         uartBaud,
         clockHz,
         cyclesPerMachine,
-        startCycle,
-        endCycle,
+        dStart,
+        dEnd,
       );
     }
     if (protoMode === "i2c" && channels.length >= 2) {
-      return decodeI2cFrames(capture, channels[0].pinId, channels[1].pinId, startCycle, endCycle);
+      return decodeI2cFrames(capture, channels[0].pinId, channels[1].pinId, dStart, dEnd);
     }
     if (protoMode === "spi" && channels.length >= 2) {
       const csPin = channels.length >= 3 ? channels[2].pinId : null;
-      return decodeSpiFrames(capture, channels[0].pinId, channels[1].pinId, csPin, startCycle, endCycle);
+      return decodeSpiFrames(capture, channels[0].pinId, channels[1].pinId, csPin, dStart, dEnd);
     }
     return [];
-  }, [protoMode, channels, uartBaud, clockHz, cyclesPerMachine, startCycle, endCycle, revision, localTick, capture]);
+  }, [protoMode, channels, uartBaud, clockHz, cyclesPerMachine, viewEndOffset, windowCycles, decodeBucket, localTick, capture]);
 
   const handleExportVcd = () => {
     const vcd = exportLogicVcd(capture, channels, clockHz, cyclesPerMachine);
@@ -235,10 +238,14 @@ export default function LogicAnalyzerDrawer({
     if (!canvas) return;
     const { w, h } = canvasSize;
     const dpr = window.devicePixelRatio || 1;
-    canvas.width = w * dpr;
-    canvas.height = h * dpr;
-    canvas.style.width = `${w}px`;
-    canvas.style.height = `${h}px`;
+    const targetW = Math.round(w * dpr);
+    const targetH = Math.round(h * dpr);
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+      canvas.style.width = `${w}px`;
+      canvas.style.height = `${h}px`;
+    }
 
     const ctx = canvas.getContext("2d");
     if (!ctx) return;

@@ -9,6 +9,8 @@ interface Props {
   mcuLabel: string;
   clockLabel: string;
   boardRev: number;
+  running: boolean;
+  snapshotSeq?: number;
   cameraReq: { preset: CameraPreset; seq: number } | null;
 }
 
@@ -21,6 +23,8 @@ export default function Board3DCanvas({
   mcuLabel,
   clockLabel,
   boardRev,
+  running,
+  snapshotSeq,
   cameraReq,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -69,6 +73,16 @@ export default function Board3DCanvas({
     lastBoardRevRef.current = boardRev;
     sc.setBoard(board, config, mcuLabel, clockLabel, isNewBoard);
   }, [sceneReadySeq, board, config, mcuLabel, clockLabel, boardRev]);
+
+  // 同步运行态：暂停且相机静止时停止重复 WebGL 渲染以降低 GPU 占用
+  useEffect(() => {
+    sceneRef.current?.setRunning(running);
+  }, [sceneReadySeq, running]);
+
+  // 暂停态单步/复位/快照刷新时触发一次按需重绘
+  useEffect(() => {
+    if (!running) sceneRef.current?.requestRender();
+  }, [sceneReadySeq, running, snapshotSeq]);
 
   // 响应斜视 / 俯视视角预设请求
   useEffect(() => {

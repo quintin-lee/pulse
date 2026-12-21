@@ -1,4 +1,4 @@
-import type { BoardConfig } from "./schema";
+import { validateBoardConfig, type BoardConfig } from "./schema";
 
 export const PULSE_PROJECT_SCHEMA = "pulseproj/v1" as const;
 
@@ -60,6 +60,11 @@ export function parseProjectBundle(rawText: string): {
   const board = obj.boardConfig as Record<string, unknown> | undefined;
   if (!board || typeof board !== "object" || !Array.isArray(board.devices)) {
     return { ok: false, error: "工程文件缺少有效的 boardConfig.devices" };
+  }
+  try {
+    validateBoardConfig(board as unknown as BoardConfig);
+  } catch (err) {
+    return { ok: false, error: `工程板卡配置无效: ${err instanceof Error ? err.message : String(err)}` };
   }
   const breakpoints = Array.isArray(obj.breakpoints)
     ? obj.breakpoints.filter((n): n is number => typeof n === "number" && Number.isInteger(n) && n >= 0)

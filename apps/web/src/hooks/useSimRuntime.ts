@@ -76,6 +76,9 @@ export function useSimRuntime({
   const boardInitRef = useRef(false);
   const lastCyclesRef = useRef(0);
   const frameCountRef = useRef(0);
+  const runningRef = useRef(running);
+  runningRef.current = running;
+  const lastUiSnapTsRef = useRef(0);
 
   const [backend, setBackend] = useState<SimulatorBackend | null>(null);
   const [mcuProfiles, setMcuProfiles] = useState<McuProfileInfo[]>([]);
@@ -324,6 +327,7 @@ export function useSimRuntime({
     setStepDeltaCycles(0);
     setJumpAddrBoth(null);
     sim.play();
+    runningRef.current = true;
     setRunning(true);
   }, [simRef, prevStepCyclesRef, setJumpAddrBoth]);
 
@@ -332,6 +336,8 @@ export function useSimRuntime({
     if (!sim) return;
     sim.pause();
     boardRef.current?.pause();
+    runningRef.current = false;
+    lastUiSnapTsRef.current = 0;
     setRunning(false);
   }, [simRef, boardRef]);
 
@@ -341,6 +347,8 @@ export function useSimRuntime({
       if (!sim) return;
       prevStepCyclesRef.current = lastCyclesRef.current;
       setJumpAddrBoth(null);
+      runningRef.current = false;
+      lastUiSnapTsRef.current = 0;
       setRunning(false);
       if (useSourceStep && cdbLoaded) void sim.stepSource(1);
       else sim.step();
@@ -354,6 +362,8 @@ export function useSimRuntime({
       if (!sim) return;
       prevStepCyclesRef.current = lastCyclesRef.current;
       setJumpAddrBoth(null);
+      runningRef.current = false;
+      lastUiSnapTsRef.current = 0;
       setRunning(false);
       void sim.stepSource(mode);
     },
@@ -378,6 +388,8 @@ export function useSimRuntime({
     boardRef.current?.syncInputs();
     logicCaptureRef.current.reset();
     bumpLogicRev();
+    runningRef.current = false;
+    lastUiSnapTsRef.current = 0;
     setRunning(false);
     setJumpAddrBoth(null);
     bumpFirmwareRev();
@@ -468,7 +480,15 @@ export function useSimRuntime({
         setStepDeltaCycles(delta > 0 ? delta : 0);
         prevStepCyclesRef.current = null;
       }
-      setLastSnapshot(payload.snapshot);
+      const nowTs = performance.now();
+      if (
+        !runningRef.current ||
+        payload.snapshot.status !== 0 ||
+        nowTs - lastUiSnapTsRef.current >= 66
+      ) {
+        lastUiSnapTsRef.current = nowTs;
+        setLastSnapshot(payload.snapshot);
+      }
       const newWifi = payload.events.filter((ev) => ev.kind === EventKind.WifiEvent);
       if (newWifi.length > 0) {
         setWifiEvents((prev) => {
@@ -509,6 +529,8 @@ export function useSimRuntime({
       pushToast("error", `错误: ${msg}`);
       sim.pause();
       boardRef.current?.pause();
+      runningRef.current = false;
+      lastUiSnapTsRef.current = 0;
       setRunning(false);
     };
 

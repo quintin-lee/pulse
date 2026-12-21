@@ -79,16 +79,21 @@ export function useDebuggerState({
     openBottomTab("build");
   }, [compileLog, openBottomTab]);
 
-  /** 固件/板卡重载时清除全部断点与跳转 */
-  const clearAllBpsOnReload = useCallback(() => {
+  /** 清除全部断点与跳转 */
+  const breakpointsRef = useRef(breakpoints);
+  breakpointsRef.current = breakpoints;
+
+  const clearBreakpoints = useCallback(() => {
     const sim = simRef.current;
-    setBreakpoints((prev) => {
-      for (const addr of prev) sim?.setBreakpoint(addr, false);
-      return new Set();
-    });
+    for (const addr of breakpointsRef.current) sim?.setBreakpoint(addr, false);
+    breakpointsRef.current = new Set();
+    setBreakpoints(new Set());
     setBpResetRev((r) => r + 1);
     setJumpAddrBoth(null);
   }, [simRef, setJumpAddrBoth]);
+
+  /** 固件/板卡重载时清除全部断点与跳转 */
+  const clearAllBpsOnReload = clearBreakpoints;
 
   const clearCdbMaps = useCallback(() => {
     setValidSourceLines(new Map());
@@ -191,34 +196,20 @@ export function useDebuggerState({
     [setStatus],
   );
 
-  /** 切换某地址断点 */
   const toggleBreakpoint = useCallback(
     (addr: number) => {
       const sim = simRef.current;
-      setBreakpoints((prev) => {
-        const next = new Set(prev);
-        if (next.has(addr)) {
-          next.delete(addr);
-          sim?.setBreakpoint(addr, false);
-        } else {
-          next.add(addr);
-          sim?.setBreakpoint(addr, true);
-        }
-        return next;
-      });
+      const cur = breakpointsRef.current;
+      const enable = !cur.has(addr);
+      sim?.setBreakpoint(addr, enable);
+      const next = new Set(cur);
+      if (enable) next.add(addr);
+      else next.delete(addr);
+      breakpointsRef.current = next;
+      setBreakpoints(next);
     },
     [simRef],
   );
-
-  const clearBreakpoints = useCallback(() => {
-    const sim = simRef.current;
-    setBreakpoints((prev) => {
-      for (const addr of prev) sim?.setBreakpoint(addr, false);
-      return new Set();
-    });
-    setBpResetRev((r) => r + 1);
-    setJumpAddrBoth(null);
-  }, [simRef, setJumpAddrBoth]);
 
   const syncBreakpointSet = useCallback((addr: number, enabled: boolean) => {
     setBreakpoints((prev) => {

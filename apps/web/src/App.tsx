@@ -215,6 +215,7 @@ export default function App() {
       if (bundle.sourceCode) {
         dbg.setCFile(bundle.sourceFile);
         dbg.setCSource(bundle.sourceCode);
+        dbg.setSourceFiles([{ name: bundle.sourceFile, text: bundle.sourceCode }]);
       }
       dbg.clearBreakpoints();
       for (const addr of bundle.breakpoints) {
@@ -322,6 +323,8 @@ export default function App() {
                 mcuLabel={mcuProfile?.name ?? activeBoardConfig?.mcu.model ?? "STC89C52RC"}
                 clockLabel={formatClockMHz(clockHz)}
                 boardRev={boardRev}
+                running={running}
+                snapshotSeq={lastSnapshot ? Number(lastSnapshot.totalCycles) : 0}
                 cameraReq={layout.cameraReq}
               />
             )}

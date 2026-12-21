@@ -7,12 +7,14 @@ import {
   IconChevronDown,
   IconChip,
   IconCompile,
+  IconDownload,
   IconFolder,
   IconPause,
   IconPlay,
   IconReset,
   IconSliders,
   IconStep,
+  IconUpload,
 } from "./Icons";
 
 export const SPEED_STEPS = [0.1, 0.25, 0.5, 1, 2, 5] as const;
@@ -233,10 +235,17 @@ export default function TopToolbar({
           width={tight ? 136 : compact ? 156 : undefined}
           minWidth={tight || compact ? undefined : 172}
           title="切换虚拟外设实验板卡预设"
-          options={PRESET_IDS.map((id) => ({
-            value: id,
-            label: BOARD_PRESETS[id].name,
-          }))}
+          options={PRESET_IDS.map((id) => {
+            const preset = BOARD_PRESETS[id];
+            const isQemuOnly = id === "esp32-devkitc" || id === "esp32-s3-iot";
+            const blockedInWeb = isQemuOnly && !desktopMode;
+            return {
+              value: id,
+              label: blockedInWeb ? `${preset.name} (仅桌面端 QEMU)` : preset.name,
+              disabled: blockedInWeb,
+              title: blockedInWeb ? "经典 ESP32 / ESP32-S3 需在桌面端通过 QEMU 运行" : undefined,
+            };
+          })}
         />
         <button
           type="button"
@@ -256,6 +265,7 @@ export default function TopToolbar({
             disabled={!backendReady}
             title="将当前 MCU、自定义板卡、源码与断点打包导出为 .pulseproj 工程文件"
           >
+            <IconDownload size={13} />
             <span className="btn-label">导出工程</span>
           </button>
         )}
@@ -267,6 +277,7 @@ export default function TopToolbar({
             disabled={!backendReady}
             title="从 .pulseproj 工程文件恢复 MCU、板卡、源码与断点"
           >
+            <IconUpload size={13} />
             <span className="btn-label">导入工程</span>
           </button>
         )}

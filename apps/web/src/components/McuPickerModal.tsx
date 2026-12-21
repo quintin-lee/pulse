@@ -123,7 +123,13 @@ export default function McuPickerModal({
   };
 
   const clockChoices = (() => {
-    const list = [...CLOCK_PRESETS_HZ] as number[];
+    const base =
+      preview?.arch === "arm-cm"
+        ? [8_000_000, 16_000_000, 48_000_000, 72_000_000, 168_000_000]
+        : preview?.arch === "riscv32" || preview?.arch === "xtensa"
+          ? [40_000_000, 80_000_000, 160_000_000, 240_000_000]
+          : [...CLOCK_PRESETS_HZ];
+    const list: number[] = [...base];
     if (preview && !list.includes(preview.defaultClockHz)) list.push(preview.defaultClockHz);
     if (selectedClockHz > 0 && !list.includes(selectedClockHz)) list.push(selectedClockHz);
     list.sort((a, b) => a - b);
@@ -235,7 +241,10 @@ export default function McuPickerModal({
                       key={p.id}
                       type="button"
                       onClick={() => selectPreview(p)}
-                      onDblClick={() => onApply(p.id, p.defaultClockHz)}
+                      onDblClick={() => {
+                        if (p.runtimeEngine === "qemu" && !desktopMode) return;
+                        onApply(p.id, p.defaultClockHz);
+                      }}
                       style={{
                         textAlign: "left",
                         padding: "8px 10px",

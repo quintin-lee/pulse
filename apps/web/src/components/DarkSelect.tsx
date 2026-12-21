@@ -6,6 +6,7 @@ export interface DarkSelectOption {
   title?: string;
   group?: string;
   subtitle?: string;
+  disabled?: boolean;
 }
 
 interface Props {
@@ -62,6 +63,7 @@ export default function DarkSelect({
 
   const commit = useCallback(
     (opt: DarkSelectOption) => {
+      if (opt.disabled) return;
       setOpen(false);
       if (opt.value !== value) onChange(opt.value);
     },
@@ -211,8 +213,12 @@ export default function DarkSelect({
                   type="button"
                   role="option"
                   aria-selected={isSelected}
+                  aria-disabled={opt.disabled || undefined}
+                  disabled={opt.disabled}
                   title={opt.title}
-                  onMouseEnter={() => setActiveIdx(idx)}
+                  onMouseEnter={() => {
+                    if (!opt.disabled) setActiveIdx(idx);
+                  }}
                   onClick={() => commit(opt)}
                   style={{
                     width: "100%",
@@ -225,14 +231,20 @@ export default function DarkSelect({
                     borderRadius: 4,
                     background: isSelected
                       ? "rgba(59, 130, 246, 0.22)"
-                      : isActive
+                      : isActive && !opt.disabled
                       ? "#1e293b"
                       : "transparent",
-                    color: isSelected ? "#93c5fd" : isActive ? "#f8fafc" : "#cbd5e1",
+                    color: opt.disabled
+                      ? "#475569"
+                      : isSelected
+                      ? "#93c5fd"
+                      : isActive
+                      ? "#f8fafc"
+                      : "#cbd5e1",
                     fontSize: compact ? 11 : 13,
                     fontFamily: "inherit",
                     textAlign: "left",
-                    cursor: "pointer",
+                    cursor: opt.disabled ? "not-allowed" : "pointer",
                   }}
                 >
                   <span style={{ display: "flex", flexDirection: "column", minWidth: 0, flex: 1 }}>

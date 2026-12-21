@@ -20,6 +20,16 @@ export default defineConfig({
   build: {
     outDir: resolve(__dirname, "dist"), // 对应 tauri.conf.json 的 frontendDist: "../dist"
     emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes("node_modules/three") || id.includes("node_modules\\three")) {
+            return "vendor-three";
+          }
+          return undefined;
+        },
+      },
+    },
   },
   clearScreen: false,
   server: {
