@@ -1,9 +1,11 @@
-import { ArchId, EventKind, type CpuSnapshot, type SimEvent } from "../backend/protocol";
+import { ArchId, type CpuSnapshot, type SimEvent } from "../backend/protocol";
+import { pinLevelById, walkPinTimeline } from "./pinTimeline";
 import type { VirtualDevice } from "./types";
 
 export interface LedArrayConfig {
   id?: string;
   port: number;       // 0..3 对应 P0..P3；STM32 对应 PA..PI（0..8）
+  bitOffset?: number; // 可选端口起始位偏移（默认 0，STM32 可设为 8 观察 PA8..15）
   portLabel?: string; // 可选端口丝印名（如 "PA" / "PF" / "P1"）
   activeLow?: boolean;// 51 开发板多为共阳接法，低电平点亮
   x: number;
@@ -21,6 +23,7 @@ export class LedArrayDevice implements VirtualDevice {
     this.cfg = {
       ...config,
       id: config.id ?? `led-p${config.port}`,
+      bitOffset: config.bitOffset ?? 0,
       activeLow: config.activeLow ?? true,
       color: config.color ?? "#ff3b30",
     };
@@ -35,9 +38,9 @@ export class LedArrayDevice implements VirtualDevice {
     return { brightness: this.brightness, color: this.cfg.color, port: this.cfg.port };
   }
 
-  private readPortByteFrom(src: Uint8Array, archId?: number): number {
-    const idx = archId === ArchId.ArmCm ? this.cfg.port * 2 : this.cfg.port;
-    return src[idx] ?? 0;
+  private pinIdForLed(index: number, archId: number): number {
+    const stride = archId === ArchId.ArmCm ? 16 : 8;
+    return this.cfg.port * stride + this.cfg.bitOffset + index;
   }
 
   public update(
@@ -46,46 +49,32 @@ export class LedArrayDevice implements VirtualDevice {
     snapshot: CpuSnapshot,
     frameCycles: number,
   ) {
+    const archId = snapshot.archId ?? ArchId.Mcs51;
     if (frameCycles <= 0) {
       const curSrc = snapshot.gpio?.levels ?? snapshot.pins;
-      const cur = this.readPortByteFrom(curSrc, snapshot.archId);
       for (let i = 0; i < 8; i++) {
-        const isOn = (((cur >> i) & 1) === 0) === this.cfg.activeLow;
-        this.brightness[i] = isOn ? 1 : 0;
+        const bit = pinLevelById(curSrc, this.pinIdForLed(i, archId));
+        this.brightness[i] = (bit === 0) === this.cfg.activeLow ? 1 : 0;
       }
       return;
     }
 
     const onCycles = new Float64Array(8);
-    let curVal = this.readPortByteFrom(prevPins, snapshot.archId);
-    let lastCycle = 0;
-
-    const accumulate = (dt: number, val: number) => {
-      if (dt <= 0) return;
-      for (let i = 0; i < 8; i++) {
-        const bit = (val >> i) & 1;
-        if ((bit === 0) === this.cfg.activeLow) {
-          onCycles[i] += dt;
-        }
-      }
-    };
-
-    for (const ev of events) {
-      if (ev.kind === EventKind.PinChange && ev.port === this.cfg.port) {
-        accumulate(ev.cycleOffset - lastCycle, curVal);
-        if (snapshot.wireVersion === 2 && ev.pinOrSub !== undefined) {
-          const bit = snapshot.archId === 2 ? ev.pinOrSub % 16 : ev.pinOrSub % 8;
-          if (bit < 8) {
-            curVal = ev.value ? (curVal | (1 << bit)) : (curVal & ~(1 << bit));
+    walkPinTimeline(
+      events,
+      prevPins,
+      frameCycles,
+      (dt, pins) => {
+        for (let i = 0; i < 8; i++) {
+          const bit = pinLevelById(pins, this.pinIdForLed(i, archId));
+          if ((bit === 0) === this.cfg.activeLow) {
+            onCycles[i] += dt;
           }
-        } else {
-          curVal = ev.value;
         }
-        lastCycle = ev.cycleOffset;
-      }
-    }
-    // 结算帧尾剩余周期
-    accumulate(frameCycles - lastCycle, curVal);
+      },
+      undefined,
+      archId,
+    );
 
     // 伽马校正 + 轻微视觉余晖平滑
     for (let i = 0; i < 8; i++) {
@@ -136,10 +125,11 @@ export class LedArrayDevice implements VirtualDevice {
       // 引脚标签
       ctx.globalAlpha = 1;
       ctx.fillStyle = "#9aa0a6";
+      const pinBit = this.cfg.bitOffset + bit;
       const lbl =
         this.cfg.portLabel && /^P[A-I]$/.test(this.cfg.portLabel)
-          ? `${this.cfg.portLabel}${bit}`
-          : `P${port}.${bit}`;
+          ? `${this.cfg.portLabel}${pinBit}`
+          : `P${port}.${pinBit}`;
       ctx.fillText(lbl, cx, y + 47);
     }
     ctx.restore();

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ArchId, EventKind, type CpuSnapshot, type SimEvent } from "../backend/protocol";
 import { Lcd1602Device } from "./lcd1602";
+import { LedArrayDevice } from "./ledArray";
 import { LedMatrixDevice } from "./ledMatrix";
 import { SevenSeg4Device } from "./sevenSeg4";
 
@@ -91,5 +92,34 @@ describe("Wire v2 multi-arch 2D virtual devices", () => {
 
     lcd.update(events, prevPins, makeSnapshot(ArchId.ArmCm, prevPins));
     expect(lcd.getLines()[0].startsWith("A")).toBe(true);
+  });
+
+  it("LedArrayDevice uses pinTimeline for ARM-CM bank stride 2, bitOffset, and RISC-V stride 1", () => {
+    // ARM-CM: PA8..PA15 (port 0, bitOffset 8) active-high over 100 cycles
+    const armPrev = new Uint8Array(18);
+    const armEvents: SimEvent[] = [
+      { cycleOffset: 0, kind: EventKind.PinChange, port: 0, pinOrSub: 8, value: 1 }, // PA8 = 1 for full 100 cycles
+      { cycleOffset: 50, kind: EventKind.PinChange, port: 0, pinOrSub: 10, value: 1 }, // PA10 = 1 for 50 cycles
+    ];
+    const armLed = new LedArrayDevice({
+      port: 0,
+      bitOffset: 8,
+      portLabel: "PA",
+      activeLow: false,
+      x: 0,
+      y: 0,
+    });
+    armLed.update(armEvents, armPrev, makeSnapshot(ArchId.ArmCm, armPrev), 100);
+    expect(armLed.getSnapshot().brightness[0]).toBeCloseTo(0.8, 3); // PA8: duty=1 -> 0.8 * 1^0.55
+    expect(armLed.getSnapshot().brightness[2]).toBeGreaterThan(0.5); // PA10: duty=0.5 -> ~0.546
+    expect(armLed.getSnapshot().brightness[1]).toBe(0);
+
+    // RISC-V/ESP32: stride 1, port 1 = GPIO8..GPIO15
+    const rvLevels = new Uint8Array(4);
+    rvLevels[1] = 0b0000_0100; // GPIO10 high
+    const rvLed = new LedArrayDevice({ port: 1, activeLow: false, x: 0, y: 0 });
+    rvLed.update([], rvLevels, makeSnapshot(ArchId.Riscv32, rvLevels), 0);
+    expect(rvLed.getSnapshot().brightness[2]).toBe(1);
+    expect(rvLed.getSnapshot().brightness[0]).toBe(0);
   });
 });

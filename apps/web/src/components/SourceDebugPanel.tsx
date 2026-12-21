@@ -22,20 +22,9 @@ import {
 import { activeToolchainLabel } from "./TopToolbar";
 import CompileLogBox from "./debug/CompileLogBox";
 import WatchAndLocalsPanel, { type WatchVar } from "./debug/WatchAndLocalsPanel";
+import { fmtAddrHex, readLittleEndian } from "./sourceDebugUtils";
 
 export { watchVarReadSpace, type WatchMemSpace };
-
-function readLittleEndian(bytes: Uint8Array, offset: number, size: number): number {
-  let val = 0;
-  const count = Math.min(4, Math.max(1, size));
-  for (let i = 0; i < count && offset + i < bytes.length; i++) {
-    val |= bytes[offset + i] << (i * 8);
-  }
-  return val >>> 0;
-}
-
-const fmtAddrHex = (a: number, wide = false) =>
-  a.toString(16).toUpperCase().padStart(wide || a > 0xffff ? 8 : 4, "0");
 
 interface Props {
   backend: DebugBackend &
