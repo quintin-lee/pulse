@@ -1434,3 +1434,57 @@ fn adc_injected_awd_cont_multi_and_dac_wave_timer_trigger() {
     assert_ne!(f4.bus_read32(DAC + 0x34) & (1 << 13), 0); // DMAUDR1 (no DHR rewrite between pulses)
     assert!(f4.periph.adc1.analog_mv[4] > 75 && f4.periph.adc1.analog_mv[4] < 90);
 }
+
+#[test]
+fn rtc_alarm_b_wakeup_timer_ssr_and_leap_year_rollover() {
+    let mut f4 = stm32f4();
+    const RTC: u32 = 0x4000_2800;
+    f4.periph.rtc.set_clock_hz(100);
+    // Unlock RTC WPR
+    f4.bus_write32(RTC + 0x24, 0xCA);
+    f4.bus_write32(RTC + 0x24, 0x53);
+
+    // 1. Sub-seconds SSR counts down from PREDIV_S (255) toward 0 within a second
+    let ssr0 = f4.bus_read32(RTC + 0x28);
+    f4.total_cycles = 50;
+    let ssr50 = f4.bus_read32(RTC + 0x28);
+    assert_eq!(ssr0, 255);
+    assert!(ssr50 < ssr0 && ssr50 > 100);
+
+    // 2. Alarm B (ALRMBR, ALRBE|ALRBIE) sets ISR.ALRBF (bit 9) and pends IRQ 41
+    f4.bus_write32(RTC + 0x20, (1 << 31) | 0x01); // MSK4 | sec=01
+    f4.bus_write32(RTC + 0x08, (1 << 13) | (1 << 9)); // ALRBIE | ALRBE
+    f4.total_cycles = 100;
+    f4.periph.sync_all(f4.total_cycles);
+    assert_ne!(f4.bus_read32(RTC + 0x0C) & (1 << 9), 0); // ALRBF
+    assert!(f4.periph.nvic.is_pending(41));
+
+    // 3. Wakeup timer (WUCKSEL=4, WUTR=1 -> 2s, WUTE|WUTIE) sets WUTF, EXTI22, IRQ 3
+    f4.bus_write32(RTC + 0x14, 1); // WUTR = 1
+    f4.bus_write32(RTC + 0x08, (1 << 14) | (1 << 10) | 4); // WUTIE | WUTE | WUCKSEL=4
+    f4.total_cycles = 299;
+    f4.periph.sync_all(f4.total_cycles);
+    assert_eq!(f4.bus_read32(RTC + 0x0C) & (1 << 10), 0);
+    f4.total_cycles = 300;
+    f4.periph.sync_all(f4.total_cycles);
+    assert_ne!(f4.bus_read32(RTC + 0x0C) & (1 << 10), 0); // WUTF
+    assert_ne!(f4.bus_read32(0x4001_3C14) & (1 << 22), 0); // EXTI.PR bit 22
+    assert!(f4.periph.nvic.is_pending(3)); // RTC_WKUP
+
+    // 4. Leap-year calendar rollover: 2024-02-28 (Wed=3) 23:59:59 -> 2024-02-29 (Thu=4) -> 2024-03-01 (Fri=5)
+    let mut f4 = stm32f4();
+    f4.periph.rtc.set_clock_hz(1);
+    f4.bus_write32(RTC + 0x04, 0x0024_6228); // 2024-02-28 Wed
+    f4.bus_write32(RTC, 0x0023_5959); // 23:59:59
+    f4.total_cycles = 1;
+    assert_eq!(f4.bus_read32(RTC + 0x04), 0x0024_8229); // 2024-02-29 Thu
+    f4.total_cycles = 1 + 86_400;
+    assert_eq!(f4.bus_read32(RTC + 0x04), 0x0024_A301); // 2024-03-01 Fri
+
+    // Non-leap year: 2025-02-28 (Fri=5) 23:59:59 -> 2025-03-01 (Sat=6)
+    f4.total_cycles = 0;
+    f4.bus_write32(RTC + 0x04, 0x0025_A228);
+    f4.bus_write32(RTC, 0x0023_5959);
+    f4.total_cycles = 1;
+    assert_eq!(f4.bus_read32(RTC + 0x04), 0x0025_C301);
+}

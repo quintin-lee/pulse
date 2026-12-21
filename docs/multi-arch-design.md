@@ -341,12 +341,12 @@ graph TB
   - `PWR`（`CR`/`CSR`，F4 `VOS`/`VOSRDY`/`BRE`/`BRR`，联动 `SCB.SCR.SLEEPDEEP`/`SLEEPONEXIT` 与 `WFI`/`WFE` 实现 Sleep/Stop/Standby 低功耗与 PA0 `EWUP`/EXTI/RTC 唤醒）+ `BKP`（F1 42 个 16 位软复位保持寄存器）+ `FSMC`（F1 高密度/F4 `BCR`/`BTR`/`BWTR` + Bank1 NE1–NE3 分页外扩 SRAM `0x6000_0000..=0x6BFF_FFFF` + NE4 16-bit 8080 TFT）；
   - `DBGMCU`（F0/F1/F4 `IDCODE`/`CR`/冻结寄存器）+ 系统存储区出厂只读信息（96-bit UID、Flash 容量 KB 及 F4 `VREFINT_CAL`/`TS_CAL1`/`TS_CAL2`）；
   - `GPIOA–I`（支持 `CRL/CRH` 与 `MODER` 双变体、`IDR`/`ODR`/`BSRR`/`BRR`）+ `AFIO/SYSCFG` + `EXTI`；
-  - `SysTick`、`TIM1–TIM17`（含 F4 `TIM12–14`；基础/通用/高级定时器支持向上/向下计数、`CCxIF` 比较中断、输入捕获 `CCxOF`/`EGR.CCxG`、正交编码器 `SMCR.SMS=1..3`、高级 `BDTR.MOE` 门控与 32 位 `TIM2`/`TIM5`）；
+  - `SysTick`、`TIM1–TIM17`（含 F4 `TIM12–14`；基础/通用/高级定时器支持向上/向下/中心对齐 `CMS` 计数、`CCxIF` 比较中断、输入捕获 `CCxOF`/`EGR.CCxG`、正交编码器 `SMCR.SMS=1..3`、高级 `BDTR.MOE`/`RCR`/死区/刹车 `BIF` 与 `AOE`、主从 `TRGO` 级联与 32 位 `TIM2`/`TIM5`）；
   - `USART1–3` / `UART4–5` / `USART6`（F4）、`I2C1–3`（双向主从通道、`OAR`/`CCR`/`TRISE`/`TIMINGR`、EV 中断与虚拟从机总线）、`SPI1–3`（含 CRC/I2S 配置寄存器、`TXEIE`/`RXNEIE` 中断与 TFT 转发）；
-  - `ADC1–3` + `ADC_COMMON`（多通道 `SCAN` 序列、内部通道 `TS`/`VREFINT`/`VBAT`）、双通道 12 位 `DAC`（`DHR12R/L/8R`/双通道寄存器 + 软触发 + `PA4/PA5`→ADC 回环）；
+  - `ADC1–3` + `ADC_COMMON`（多通道 `SCAN` 序列、注入组 `JSQR`/`JDR`/`JOFR`、模拟看门狗 `AWD`、连续模式 `CONT`、定时器 `TRGO` 触发、F4 多 ADC 同步 `CDR`、内部通道 `TS`/`VREFINT`/`VBAT`）、双通道 12 位 `DAC`（`DHR12R/L/8R`/双通道寄存器 + 软触发/定时器 `TRGO` 触发 + 噪声/三角波发生器 + `DMAUDR` + `PA4/PA5`→ADC 回环）；
   - `bxCAN`（`CAN1` F1/F4 + `CAN2` F4，3 发送邮箱、2 个 3 深接收 FIFO、28 组 16/32 位掩码/列表滤波器、环回模式与 F4 CAN1↔CAN2 互通）；
   - `SDIO`（F1/F4 + 内置虚拟 SDHC 卡，支持 `CMD0/2/3/7/8/9/12/13/16/17/18/24/25/55` 与 `ACMD6/41/51` 及 IRQ 49）、`USB`（F1 USB FS Device + 512B PMA，F4 `USB_OTG_FS`/`HS` FIFO 与主机注入接口）、`ETH`（F4 MAC + 虚拟 PHY MDIO + TX/RX DMA 描述符环及 `MACCR.LM` 回环）、`DCMI`（F4 快照/连续捕获与像素注入）；
-  - `DMA1`（F0/F1 通道模式，含 F1 高密度 `DMA2` @ `0x4002_0400`）+ `DMA1/DMA2`（F4 8 Stream 模式，支持 `DBM`/`CT` 双缓冲乒乓切换）、`RTC`（F1 秒/闹钟中断、F4 BCD/WPR/Alarm A/`BKP0R..BKP19R` 软复位保持）、`CRC-32`（含 F0 `INIT`/`REV_IN`/`REV_OUT`）、`RNG`（F4 `0x5006_0800` + IRQ 80）、`IWDG` + `WWDG`（窗口刷新/提前唤醒 IRQ 0/超窗与欠载复位）。
+  - `DMA1`（F0/F1 通道模式，含 F1 高密度 `DMA2` @ `0x4002_0400`）+ `DMA1/DMA2`（F4 8 Stream 模式，支持硬件请求路由矩阵、逐事件步进、`HTIF`/`HTIE`/`CIRC`、`FCR` 状态与 `DBM`/`CT` 双缓冲乒乓切换）、`RTC`（F1 秒/闹钟中断、F4/F0 BCD/WPR/Alarm A & B/Wakeup Timer `WUTR`+EXTI22/亚秒 `SSR`/闰年日历进位/`BKP0R..BKP19R` 软复位保持）、`CRC-32`（含 F0 `INIT`/`REV_IN`/`REV_OUT`）、`RNG`（F4 `0x5006_0800` + IRQ 80）、`IWDG` + `WWDG`（窗口刷新/提前唤醒 IRQ 0/超窗与欠载复位）。
 
 **ESP32-C3 内核（`crates/pulse-riscv`）：**
 - **CPU**：实现 `RV32IMC` + 机器态 CSR（`mstatus`/`mtvec`/`mepc`/`mcause`/`mie`/`mip`），支持压缩指令 `C` 扩展，同时预留 `McuProfile` 扩展给 CH32V003 / GD32VF103。

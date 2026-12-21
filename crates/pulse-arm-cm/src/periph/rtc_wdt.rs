@@ -131,6 +131,8 @@ pub struct Stm32Rtc {
     f4_wpr_stage: u8,
     pub f4_wpr_unlocked: bool,
     pub f4_bkp: [u32; 20],
+    wut_next_cycle: u64,
+    pub exti_wkup_pending: bool,
 }
 
 impl Stm32Rtc {
@@ -162,6 +164,8 @@ impl Stm32Rtc {
             f4_wpr_stage: 0,
             f4_wpr_unlocked: false,
             f4_bkp: [0; 20],
+            wut_next_cycle: u64::MAX,
+            exti_wkup_pending: false,
         }
     }
 
@@ -180,6 +184,17 @@ impl Stm32Rtc {
         self.f4_isr = 0x0000_0027;
         self.f4_wpr_stage = 0;
         self.f4_wpr_unlocked = false;
+        self.wut_next_cycle = u64::MAX;
+        self.exti_wkup_pending = false;
+    }
+
+    #[inline]
+    pub fn wkup_irq_num(&self) -> u8 {
+        if self.variant == Stm32Variant::F4 {
+            3
+        } else {
+            self.irq_num
+        }
     }
 
     pub fn set_clock_hz(&mut self, clock_hz: u32) {
@@ -209,6 +224,82 @@ impl Stm32Rtc {
         ((v >> 4) & 0xF) * 10 + (v & 0xF)
     }
 
+    fn is_leap_year(year: u32) -> bool {
+        (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400)
+    }
+
+    fn days_in_month(year: u32, month: u32) -> u32 {
+        match month {
+            1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+            4 | 6 | 9 | 11 => 30,
+            2 => {
+                if Self::is_leap_year(year) {
+                    29
+                } else {
+                    28
+                }
+            }
+            _ => 30,
+        }
+    }
+
+    fn advance_bcd_date(dr: u32, days: u32) -> u32 {
+        let mut year = 2000 + Self::from_bcd((dr >> 16) & 0xFF);
+        let mut wdu = ((dr >> 13) & 0x07).clamp(1, 7);
+        let mut month = Self::from_bcd((dr >> 8) & 0x1F).clamp(1, 12);
+        let mut day = Self::from_bcd(dr & 0x3F).clamp(1, 31);
+        for _ in 0..days {
+            wdu = if wdu >= 7 { 1 } else { wdu + 1 };
+            day += 1;
+            let dim = Self::days_in_month(year, month);
+            if day > dim {
+                day = 1;
+                month += 1;
+                if month > 12 {
+                    month = 1;
+                    year += 1;
+                }
+            }
+        }
+        (Self::to_bcd(year % 100) << 16)
+            | (wdu << 13)
+            | (Self::to_bcd(month) << 8)
+            | Self::to_bcd(day)
+    }
+
+    pub fn current_dr(&self, now: u64) -> u32 {
+        let days = self.current_seconds(now) / 86_400;
+        if days == 0 {
+            self.f4_dr
+        } else {
+            Self::advance_bcd_date(self.f4_dr, days)
+        }
+    }
+
+    pub fn current_ssr(&self, now: u64) -> u32 {
+        let prediv_s = (self.f4_prer & 0x7FFF).max(1);
+        let hz = self.clock_hz.max(1) as u64;
+        let rem = now.saturating_sub(self.base_cycle) % hz;
+        let frac = (rem * ((prediv_s as u64) + 1)) / hz;
+        prediv_s.saturating_sub(frac as u32)
+    }
+
+    fn wut_period_cycles(&self) -> u64 {
+        let wucksel = self.f4_cr & 0x07;
+        if (wucksel & 0x04) != 0 {
+            let secs = (self.f4_wutr as u64) + 1 + if wucksel >= 6 { 0x10000 } else { 0 };
+            secs.saturating_mul(self.clock_hz as u64).max(1)
+        } else {
+            let div = 16u64 >> (wucksel & 3);
+            let ticks = (self.f4_wutr as u64) + 1;
+            ((ticks
+                .saturating_mul(div)
+                .saturating_mul(self.clock_hz as u64))
+                / 32_768)
+                .max(1)
+        }
+    }
+
     fn format_f4_tr(&self, now: u64) -> u32 {
         let sec_day = self.current_seconds(now) % 86_400;
         let h = sec_day / 3600;
@@ -217,17 +308,27 @@ impl Stm32Rtc {
         (Self::to_bcd(h) << 16) | (Self::to_bcd(m) << 8) | Self::to_bcd(s)
     }
 
-    fn alarm_a_matches(&self, tr: u32) -> bool {
-        let alrm = self.f4_alrmar;
+    fn alarm_matches(alrm: u32, tr: u32, dr: u32) -> bool {
         let sec_match = (alrm & (1 << 7)) != 0 || (alrm & 0x7F) == (tr & 0x7F);
         let min_match = (alrm & (1 << 15)) != 0 || ((alrm >> 8) & 0x7F) == ((tr >> 8) & 0x7F);
         let hr_match = (alrm & (1 << 23)) != 0 || ((alrm >> 16) & 0x3F) == ((tr >> 16) & 0x3F);
-        let date_match = (alrm & (1 << 31)) != 0 || ((alrm >> 24) & 0x3F) == (self.f4_dr & 0x3F);
+        let date_match = (alrm & (1 << 31)) != 0 || ((alrm >> 24) & 0x3F) == (dr & 0x3F);
         sec_match && min_match && hr_match && date_match
     }
 
     pub fn sync(&mut self, now: u64, nvic: &mut Nvic) {
         self.last_now = now;
+        if self.variant != Stm32Variant::F1
+            && (self.f4_cr & (1 << 10)) != 0
+            && now >= self.wut_next_cycle
+        {
+            self.f4_isr |= 1 << 10; // WUTF
+            self.exti_wkup_pending = true;
+            self.wut_next_cycle = now.saturating_add(self.wut_period_cycles());
+            if (self.f4_cr & (1 << 14)) != 0 {
+                nvic.pend(self.wkup_irq_num());
+            }
+        }
         let secs = self.current_seconds(now);
         if secs == self.last_sec {
             return;
@@ -245,11 +346,18 @@ impl Stm32Rtc {
                     nvic.pend(self.irq_num);
                 }
             }
-        } else if (self.f4_cr & (1 << 8)) != 0 {
+        } else {
             let tr = self.format_f4_tr(now);
-            if self.alarm_a_matches(tr) {
+            let dr = self.current_dr(now);
+            if (self.f4_cr & (1 << 8)) != 0 && Self::alarm_matches(self.f4_alrmar, tr, dr) {
                 self.f4_isr |= 1 << 8; // ALRAF
                 if (self.f4_cr & (1 << 12)) != 0 {
+                    nvic.pend(self.irq_num);
+                }
+            }
+            if (self.f4_cr & (1 << 9)) != 0 && Self::alarm_matches(self.f4_alrmbr, tr, dr) {
+                self.f4_isr |= 1 << 9; // ALRBF
+                if (self.f4_cr & (1 << 13)) != 0 {
                     nvic.pend(self.irq_num);
                 }
             }
@@ -257,18 +365,26 @@ impl Stm32Rtc {
     }
 
     pub fn next_deadline(&self, now: u64) -> u64 {
-        let irq_active = if self.variant == Stm32Variant::F1 {
+        let mut deadline = u64::MAX;
+        let sec_irq_active = if self.variant == Stm32Variant::F1 {
             (self.f1_crh & 0x03) != 0
         } else {
-            (self.f4_cr & (1 << 8)) != 0 && (self.f4_cr & (1 << 12)) != 0
+            ((self.f4_cr & (1 << 8)) != 0 && (self.f4_cr & (1 << 12)) != 0)
+                || ((self.f4_cr & (1 << 9)) != 0 && (self.f4_cr & (1 << 13)) != 0)
         };
-        if !irq_active {
-            return u64::MAX;
+        if sec_irq_active {
+            let hz = self.clock_hz as u64;
+            let elapsed = now.saturating_sub(self.base_cycle);
+            let rem = hz - (elapsed % hz);
+            deadline = now.saturating_add(rem.max(1));
         }
-        let hz = self.clock_hz as u64;
-        let elapsed = now.saturating_sub(self.base_cycle);
-        let rem = hz - (elapsed % hz);
-        now.saturating_add(rem.max(1))
+        if self.variant != Stm32Variant::F1
+            && (self.f4_cr & (1 << 10)) != 0
+            && (self.f4_cr & (1 << 14)) != 0
+        {
+            deadline = deadline.min(self.wut_next_cycle);
+        }
+        deadline
     }
 
     pub fn read32(&self, off: u32, now: u64) -> u32 {
@@ -288,13 +404,14 @@ impl Stm32Rtc {
         } else {
             match off {
                 0x00 => self.format_f4_tr(now),
-                0x04 => self.f4_dr,
+                0x04 => self.current_dr(now),
                 0x08 => self.f4_cr,
                 0x0C => self.f4_isr,
                 0x10 => self.f4_prer,
                 0x14 => self.f4_wutr,
                 0x1C => self.f4_alrmar,
                 0x20 => self.f4_alrmbr,
+                0x28 => self.current_ssr(now),
                 0x50..=0x9C if (off & 3) == 0 => self.f4_bkp[((off - 0x50) >> 2) as usize],
                 _ => 0,
             }
@@ -339,7 +456,16 @@ impl Stm32Rtc {
                     self.last_sec = self.base_seconds;
                 }
                 0x04 => self.f4_dr = val,
-                0x08 => self.f4_cr = val,
+                0x08 => {
+                    let prev_wute = (self.f4_cr & (1 << 10)) != 0;
+                    let now_wute = (val & (1 << 10)) != 0;
+                    self.f4_cr = val;
+                    if !prev_wute && now_wute {
+                        self.wut_next_cycle = now.saturating_add(self.wut_period_cycles());
+                    } else if !now_wute {
+                        self.wut_next_cycle = u64::MAX;
+                    }
+                }
                 0x0C => {
                     if (val & (1 << 7)) != 0 {
                         self.f4_isr |= (1 << 7) | (1 << 6);

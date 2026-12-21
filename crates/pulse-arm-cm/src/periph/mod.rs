@@ -428,6 +428,10 @@ impl Stm32Peripherals {
             t.sync(now, &mut self.nvic);
         }
         self.rtc.sync(now, &mut self.nvic);
+        if self.rtc.exti_wkup_pending {
+            self.rtc.exti_wkup_pending = false;
+            self.exti.pr |= 1 << 22;
+        }
         let _ = self.iwdg.sync(now);
         self.wwdg.sync(now, &mut self.nvic);
         self.route_timer_events(now);
@@ -596,6 +600,10 @@ impl Stm32Peripherals {
     /// Stop/Standby 模式下仅同步保持运行域的外设（RTC 与 IWDG）
     pub fn sync_low_power(&mut self, now: u64) {
         self.rtc.sync(now, &mut self.nvic);
+        if self.rtc.exti_wkup_pending {
+            self.rtc.exti_wkup_pending = false;
+            self.exti.pr |= 1 << 22;
+        }
         let _ = self.iwdg.sync(now);
     }
 
@@ -628,7 +636,9 @@ impl Stm32Peripherals {
 
     #[inline]
     pub fn has_stop_wakeup(&self) -> bool {
-        self.exti.pr != 0 || self.nvic.is_pending(self.rtc.irq_num)
+        self.exti.pr != 0
+            || self.nvic.is_pending(self.rtc.irq_num)
+            || self.nvic.is_pending(self.rtc.wkup_irq_num())
     }
 
     #[inline]

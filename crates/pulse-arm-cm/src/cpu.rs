@@ -1440,7 +1440,9 @@ impl McuCore for ArmCmMcu {
                     self.reset();
                     return 1;
                 }
-                if self.periph.nvic.is_pending(self.periph.rtc.irq_num) {
+                if self.periph.nvic.is_pending(self.periph.rtc.irq_num)
+                    || self.periph.nvic.is_pending(self.periph.rtc.wkup_irq_num())
+                {
                     self.wake_from_standby();
                     return 1;
                 }
@@ -1504,7 +1506,9 @@ impl McuCore for ArmCmMcu {
                     self.periph.sync_low_power(self.total_cycles);
                     self.refresh_scheduler();
                     if self.power_mode == crate::periph::LowPowerMode::Standby {
-                        if self.periph.nvic.is_pending(self.periph.rtc.irq_num) {
+                        if self.periph.nvic.is_pending(self.periph.rtc.irq_num)
+                            || self.periph.nvic.is_pending(self.periph.rtc.wkup_irq_num())
+                        {
                             self.wake_from_standby();
                             continue;
                         }
@@ -1522,7 +1526,9 @@ impl McuCore for ArmCmMcu {
                             continue;
                         }
                         if self.power_mode == crate::periph::LowPowerMode::Standby {
-                            if self.periph.nvic.is_pending(self.periph.rtc.irq_num) {
+                            if self.periph.nvic.is_pending(self.periph.rtc.irq_num)
+                                || self.periph.nvic.is_pending(self.periph.rtc.wkup_irq_num())
+                            {
                                 self.wake_from_standby();
                             }
                         } else if self.periph.has_stop_wakeup() {
