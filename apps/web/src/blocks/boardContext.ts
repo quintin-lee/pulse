@@ -150,6 +150,29 @@ export interface TftLcdDescriptor {
   bl?: string;
 }
 
+export interface TrafficLightDescriptor {
+  id: string;
+  red: string;
+  yellow: string;
+  green: string;
+  activeLow: boolean;
+}
+
+export interface ServoSg90Descriptor {
+  id: string;
+  pwm: string;
+  initialAngle: number;
+}
+
+export interface EnvSensorDescriptor {
+  id: string;
+  pin: string;
+  kind: "light" | "sound" | "distance";
+  label: string;
+  threshold: number;
+  activeLow: boolean;
+}
+
 export interface BoardBlockContext {
   arch: BlockTargetArch;
   mcuModel: string;
@@ -180,6 +203,9 @@ export interface BoardBlockContext {
   oleds: OledSsd1306Descriptor[];
   ws2812Strips: Ws2812StripDescriptor[];
   tfts: TftLcdDescriptor[];
+  trafficLights: TrafficLightDescriptor[];
+  servos: ServoSg90Descriptor[];
+  envSensors: EnvSensorDescriptor[];
 }
 
 export function resolveBlockArch(
@@ -237,6 +263,9 @@ export function extractBoardBlockContext(
   const oleds: OledSsd1306Descriptor[] = [];
   const ws2812Strips: Ws2812StripDescriptor[] = [];
   const tfts: TftLcdDescriptor[] = [];
+  const trafficLights: TrafficLightDescriptor[] = [];
+  const servos: ServoSg90Descriptor[] = [];
+  const envSensors: EnvSensorDescriptor[] = [];
 
   for (const dev of boardConfig?.devices ?? []) {
     switch (dev.type) {
@@ -424,6 +453,36 @@ export function extractBoardBlockContext(
         });
         break;
       }
+      case "traffic-light":
+        trafficLights.push({
+          id: dev.id,
+          red: dev.pins.red,
+          yellow: dev.pins.yellow,
+          green: dev.pins.green,
+          activeLow: dev.props?.activeLow ?? arch === "mcs51",
+        });
+        break;
+      case "servo-sg90":
+        servos.push({
+          id: dev.id,
+          pwm: dev.pins.pwm,
+          initialAngle: dev.props?.initialAngle ?? 90,
+        });
+        break;
+      case "env-sensor": {
+        const kind = dev.props?.kind ?? "light";
+        const defLabel =
+          kind === "sound" ? "声音传感器" : kind === "distance" ? "超声波测距" : "光线传感器";
+        envSensors.push({
+          id: dev.id,
+          pin: dev.pins.pin,
+          kind,
+          label: dev.props?.label ?? defLabel,
+          threshold: dev.props?.threshold ?? 50,
+          activeLow: dev.props?.activeLow ?? true,
+        });
+        break;
+      }
       default:
         break;
     }
@@ -472,6 +531,9 @@ export function extractBoardBlockContext(
     oleds,
     ws2812Strips,
     tfts,
+    trafficLights,
+    servos,
+    envSensors,
   };
 }
 

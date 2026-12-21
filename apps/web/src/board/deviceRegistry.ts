@@ -48,7 +48,7 @@ function defaultSummarizePins(dev: DeviceConfig): string {
 /** 活跃板载虚拟外设类型（不含已退役的板载 logic-analyzer，其功能由底部 LogicAnalyzerDrawer 承担） */
 export type ActiveDeviceType = Exclude<DeviceConfig["type"], "logic-analyzer">;
 
-/** 20 类虚拟外设的单一事实来源注册表（驱动 Builder、PinMap、2D/3D 兜底渲染） */
+/** 23 类虚拟外设的单一事实来源注册表（驱动 Builder、PinMap、2D/3D 兜底渲染） */
 export const DEVICE_REGISTRY: { [K in ActiveDeviceType]: DeviceDescriptor<Extract<DeviceConfig, { type: K }>> } = {
   "led-array": {
     type: "led-array",
@@ -478,6 +478,67 @@ export const DEVICE_REGISTRY: { [K in ActiveDeviceType]: DeviceDescriptor<Extrac
         pins: { pwm: h.pin("P1.4", "PA6", "GPIO10"), dir: h.pin("P1.5", "PA7", "GPIO11") },
       };
     },
+  },
+  "traffic-light": {
+    type: "traffic-light",
+    label: "红绿灯",
+    builderLabel: "交通红绿灯 (红/黄/绿)",
+    shortTag: "TRF",
+    category: "display",
+    color: "#ef4444",
+    defaultSize: { w: 112, h: 164 },
+    summarizePins: defaultSummarizePins,
+    createDefault: (id, x, y, mcu) => {
+      const h = makePinHelper(mcu);
+      return {
+        id,
+        type: "traffic-light",
+        x,
+        y,
+        pins: {
+          red: h.pin("P1.0", "PA0", "GPIO2"),
+          yellow: h.pin("P1.1", "PA1", "GPIO4"),
+          green: h.pin("P1.2", "PA2", "GPIO5"),
+        },
+        props: { activeLow: !h.isArm && !h.isEsp },
+      };
+    },
+  },
+  "servo-sg90": {
+    type: "servo-sg90",
+    label: "SG90 舵机",
+    builderLabel: "SG90 微型舵机 (0–180°)",
+    shortTag: "SRV",
+    category: "actuator",
+    color: "#0284c7",
+    defaultSize: { w: 164, h: 112 },
+    summarizePins: defaultSummarizePins,
+    createDefault: (id, x, y, mcu) => ({
+      id,
+      type: "servo-sg90",
+      x,
+      y,
+      pins: { pwm: makePinHelper(mcu).pin("P1.3", "PA6", "GPIO10") },
+      props: { initialAngle: 90 },
+    }),
+  },
+  "env-sensor": {
+    type: "env-sensor",
+    label: "环境传感器",
+    builderLabel: "环境传感器 (光敏/声音/测距)",
+    shortTag: "ENV",
+    category: "input",
+    color: "#14b8a6",
+    defaultSize: { w: 204, h: 68 },
+    summarizePins: defaultSummarizePins,
+    createDefault: (id, x, y, mcu) => ({
+      id,
+      type: "env-sensor",
+      x,
+      y,
+      pins: { pin: makePinHelper(mcu).pin("P3.2", "PA0", "GPIO0") },
+      props: { kind: "light", initialValue: 40, threshold: 50, activeLow: true },
+    }),
   },
 };
 

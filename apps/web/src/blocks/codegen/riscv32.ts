@@ -55,6 +55,18 @@ function collectOutputPinMask(
         add(dev?.b ?? "GPIO5");
         break;
       }
+      case "traffic_light_set": {
+        const dev = ctx.trafficLights.find((d) => d.id === node.deviceId) ?? ctx.trafficLights[0];
+        add(dev?.red ?? "GPIO2");
+        add(dev?.yellow ?? "GPIO4");
+        add(dev?.green ?? "GPIO5");
+        break;
+      }
+      case "servo_set_angle": {
+        const dev = ctx.servos.find((d) => d.id === node.deviceId) ?? ctx.servos[0];
+        add(dev?.pwm ?? "GPIO10");
+        break;
+      }
       case "buzzer_beep": {
         const dev = ctx.buzzers.find((d) => d.id === node.deviceId) ?? ctx.buzzers[0];
         add(dev?.pin ?? "GPIO6");
@@ -866,6 +878,25 @@ function renderExpr(expr: ExprNode, ctx: BoardBlockContext, cb: CodeBuilder): st
       const ch = parseEsp32Pin(dev.pin) ?? 0;
       return `pulse_adc_read(${ch}U)`;
     }
+    case "env_sensor_read": {
+      const dev = resolveDeviceOrFallback(
+        ctx.envSensors,
+        expr.deviceId,
+        {
+          id: expr.deviceId,
+          pin: "GPIO0",
+          kind: "light",
+          label: expr.deviceId,
+          threshold: 50,
+          activeLow: true,
+        },
+        "环境传感器",
+        warnings,
+      );
+      emitEspAdcHelper(cb);
+      const ch = parseEsp32Pin(dev.pin) ?? 0;
+      return `((pulse_adc_read(${ch}U) * 100U) / 4095U)`;
+    }
     case "tft_touch": {
       emitEspTftTouchHelper(cb);
       if (expr.field === "pressed") return "pulse_touch_is_pressed()";
@@ -1118,6 +1149,49 @@ function emitNodes(
           return `${high ? "ESP_GPIO_OUT_W1TS" : "ESP_GPIO_OUT_W1TC"} = (1UL << ${n}U);`;
         };
         cb.emit(indent, `${set(dev.r, node.r)} ${set(dev.g, node.g)} ${set(dev.b, node.b)}`, node.id);
+        break;
+      }
+      case "traffic_light_set": {
+        const dev = resolveDeviceOrFallback(
+          ctx.trafficLights,
+          node.deviceId,
+          { id: node.deviceId, red: "GPIO2", yellow: "GPIO4", green: "GPIO5", activeLow: false },
+          "红绿灯",
+          cb.warnings,
+        );
+        const set = (pinStr: string, on: boolean) => {
+          const n = parseEsp32Pin(pinStr) ?? 2;
+          const high = on !== dev.activeLow;
+          return `${high ? "ESP_GPIO_OUT_W1TS" : "ESP_GPIO_OUT_W1TC"} = (1UL << ${n}U);`;
+        };
+        cb.emit(indent, `${set(dev.red, node.red)} ${set(dev.yellow, node.yellow)} ${set(dev.green, node.green)}`, node.id);
+        break;
+      }
+      case "servo_set_angle": {
+        const dev = resolveDeviceOrFallback(
+          ctx.servos,
+          node.deviceId,
+          { id: node.deviceId, pwm: "GPIO10", initialAngle: 90 },
+          "SG90 舵机",
+          cb.warnings,
+        );
+        const n = parseEsp32Pin(dev.pwm) ?? 10;
+        const angleExpr = renderExpr(node.angle, ctx, cb);
+        cb.addHelper(
+          "servo_sg90",
+          `static void pulse_servo_write(int32_t angle) {
+    if (angle < 0) angle = 0;
+    if (angle > 180) angle = 180;
+    uint32_t high_us = (uint32_t)(500 + (angle * 2000) / 180);
+    for (int k = 0; k < 2; k++) {
+        ESP_GPIO_OUT_W1TS = (1UL << ${n}U);
+        pulse_delay_us(high_us);
+        ESP_GPIO_OUT_W1TC = (1UL << ${n}U);
+        pulse_delay_ms(18U);
+    }
+}`,
+        );
+        cb.emit(indent, `pulse_servo_write(${angleExpr});`, node.id);
         break;
       }
       case "buzzer_beep": {

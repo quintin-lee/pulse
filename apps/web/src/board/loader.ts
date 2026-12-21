@@ -24,6 +24,9 @@ import { OledSsd1306Device } from "../devices/oledSsd1306";
 import { TftLcdDevice } from "../devices/tftLcd";
 import { Ws2812StripDevice } from "../devices/ws2812Strip";
 import { AdcPotDevice } from "../devices/adcPot";
+import { EnvSensorDevice } from "../devices/envSensor";
+import { ServoSg90Device } from "../devices/servoSg90";
+import { TrafficLightDevice } from "../devices/trafficLight";
 import {
   busDeviceSpecLine,
   isBusDevice,
@@ -127,6 +130,7 @@ export function loadBoardFromConfig(
   const buzzers: BuzzerDevice[] = [];
   const encoders: RotaryEncoderDevice[] = [];
   const adcPots: AdcPotDevice[] = [];
+  const envSensors: EnvSensorDevice[] = [];
   const busDevices: Array<{ index: number; dev: BusDeviceBase }> = [];
   const register = (cfg: DeviceConfig, device: VirtualDevice) => {
     devices.push({ config: cfg, device });
@@ -454,6 +458,57 @@ export function loadBoardFromConfig(
         register(dev, pot);
         break;
       }
+
+      case "traffic-light": {
+        register(
+          dev,
+          new TrafficLightDevice({
+            id: dev.id,
+            ...dev.pins,
+            activeLow: dev.props?.activeLow,
+            x: dev.x,
+            y: dev.y,
+          }),
+        );
+        break;
+      }
+
+      case "servo-sg90": {
+        register(
+          dev,
+          new ServoSg90Device({
+            id: dev.id,
+            pwm: dev.pins.pwm,
+            initialAngle: dev.props?.initialAngle,
+            clockHz: config.mcu.clockHz,
+            cyclesPerMachine,
+            x: dev.x,
+            y: dev.y,
+          }),
+        );
+        break;
+      }
+
+      case "env-sensor": {
+        const sensor = new EnvSensorDevice({
+          id: dev.id,
+          pin: dev.pins.pin,
+          kind: dev.props?.kind,
+          label: dev.props?.label,
+          initialValue: dev.props?.initialValue,
+          threshold: dev.props?.threshold,
+          activeLow: dev.props?.activeLow,
+          x: dev.x,
+          y: dev.y,
+          onChange: (pinId, mv) => {
+            syncPortInputs();
+            backend.setPinInput?.(pinId, 3, mv);
+          },
+        });
+        envSensors.push(sensor);
+        register(dev, sensor);
+        break;
+      }
     }
   }
 
@@ -497,6 +552,13 @@ export function loadBoardFromConfig(
     for (const pot of adcPots) {
       if (pot.onPointerDown(px, py)) { dirty = true; break; }
     }
+    for (const sen of envSensors) {
+      if (sen.onPointerDown(px, py)) {
+        syncPortInputs();
+        dirty = true;
+        break;
+      }
+    }
     for (const { dev } of busDevices) {
       if (dev.onPointerDown(px, py)) {
         dirty = true;
@@ -511,11 +573,14 @@ export function loadBoardFromConfig(
     if (dirty) renderer.renderOnly();
   };
   const onPointerMove = (e: PointerEvent) => {
-    if (adcPots.length === 0 && !attachedTft) return;
+    if (adcPots.length === 0 && envSensors.length === 0 && !attachedTft) return;
     const { px, py } = toCanvasCoords(e);
     let dirty = false;
     for (const pot of adcPots) {
       if (pot.onPointerMove(px)) dirty = true;
+    }
+    for (const sen of envSensors) {
+      if (sen.onPointerMove(px)) dirty = true;
     }
     if (attachedTft?.onPointerMove(px, py)) dirty = true;
     if (dirty) renderer.renderOnly();
@@ -536,6 +601,9 @@ export function loadBoardFromConfig(
     }
     for (const pot of adcPots) {
       if (pot.onPointerUp()) dirty = true;
+    }
+    for (const sen of envSensors) {
+      if (sen.onPointerUp()) dirty = true;
     }
     if (attachedTft?.onPointerUp()) dirty = true;
     if (dirty) renderer.renderOnly();
@@ -596,6 +664,7 @@ export function loadBoardFromConfig(
     for (const { pinId } of src.universalPinLevels()) ownedPinIds.add(pinId);
   }
   for (const pot of adcPots) ownedPinIds.add(pot.pinId);
+  for (const sen of envSensors) ownedPinIds.add(sen.pinId);
 
   function syncPortInputs(): void {
     for (const port of ownedPorts) {
@@ -616,6 +685,11 @@ export function loadBoardFromConfig(
       }
       for (const pot of adcPots) {
         backend.setPinInput(pot.pinId, 3, pot.getMillivolts());
+      }
+      for (const sen of envSensors) {
+        if (sen.ownedPorts().length === 0) {
+          backend.setPinInput(sen.pinId, 3, sen.getMillivolts());
+        }
       }
     }
   }

@@ -3,10 +3,13 @@ import type { BoardConfig } from "../board/schema";
 import { AdcPotDevice } from "../devices/adcPot";
 import { BuzzerDevice } from "../devices/buzzer";
 import { LedArrayDevice } from "../devices/ledArray";
+import { EnvSensorDevice } from "../devices/envSensor";
 import { OledSsd1306Device } from "../devices/oledSsd1306";
 import { PushButtonsDevice } from "../devices/pushButtons";
 import { RgbLedDevice } from "../devices/rgbLed";
+import { ServoSg90Device } from "../devices/servoSg90";
 import { TftLcdDevice } from "../devices/tftLcd";
+import { TrafficLightDevice } from "../devices/trafficLight";
 import { Ws2812StripDevice } from "../devices/ws2812Strip";
 import { sanitizeVarName } from "./treeOps";
 import { BUZZER_NOTE_FREQ, type BlockNode, type BlockProgram, type ExprNode, type TftTouchField } from "./types";
@@ -70,6 +73,9 @@ export interface BlockRunnerHost {
   ledArrayBit(deviceId: string, index: number, on: boolean): void;
   rgbLedSet(deviceId: string, r: boolean, g: boolean, b: boolean): void;
   buzzerBeep(deviceId: string, freqHz: number, durationMs: number): void;
+  trafficLightSet?(deviceId: string, red: boolean, yellow: boolean, green: boolean): void;
+  servoSetAngle?(deviceId: string, angle: number): void;
+  envSensorRead?(deviceId: string): number;
   sevenSegShow?(deviceId: string, value: number): void;
   lcdClear?(deviceId: string): void;
   lcdPrint?(deviceId: string, row: number, col: number, text: string): void;
@@ -227,6 +233,15 @@ export function createBoardRunnerHost(
     buzzerBeep(id, freqHz, durationMs) {
       find(BuzzerDevice, id)?.beepDirect(freqHz, durationMs);
     },
+    trafficLightSet(id, red, yellow, green) {
+      find(TrafficLightDevice, id)?.setDirect(red, yellow, green);
+    },
+    servoSetAngle(id, angle) {
+      find(ServoSg90Device, id)?.setAngleDirect(angle);
+    },
+    envSensorRead(id) {
+      return find(EnvSensorDevice, id)?.getValue() ?? 0;
+    },
     uartPrint(text) {
       onUartText?.(text);
     },
@@ -306,6 +321,8 @@ export class WebBlockRunner {
         return this.host.buttonPressed(expr.deviceId, expr.index) ? 1 : 0;
       case "adc_read":
         return this.host.adcRead(expr.deviceId);
+      case "env_sensor_read":
+        return this.host.envSensorRead ? this.host.envSensorRead(expr.deviceId) : 0;
       case "ds18b20_read_c":
         return this.host.ds18b20ReadC ? this.host.ds18b20ReadC(expr.deviceId) : 25;
       case "tft_touch":
@@ -508,6 +525,14 @@ export class WebBlockRunner {
           return 0;
         case "rgb_led_set":
           this.host.rgbLedSet(node.deviceId, node.r, node.g, node.b);
+          this.host.render();
+          return 0;
+        case "traffic_light_set":
+          this.host.trafficLightSet?.(node.deviceId, node.red, node.yellow, node.green);
+          this.host.render();
+          return 0;
+        case "servo_set_angle":
+          this.host.servoSetAngle?.(node.deviceId, this.evalExpr(node.angle));
           this.host.render();
           return 0;
         case "buzzer_beep":

@@ -158,6 +158,8 @@ export function cloneBlockNode(node: BlockNode, reassignIds = false): BlockNode 
       return { ...node, id, value: cloneExpr(node.value) };
     case "uart_print_expr":
       return { ...node, id, value: cloneExpr(node.value) };
+    case "servo_set_angle":
+      return { ...node, id, angle: cloneExpr(node.angle) };
     default:
       return { ...node, id };
   }
@@ -607,6 +609,9 @@ function collectListVars(list: readonly BlockNode[], out: Set<string>): void {
       case "uart_print_expr":
         collectExprVars(node.value, out);
         break;
+      case "servo_set_angle":
+        collectExprVars(node.angle, out);
+        break;
       case "repeat":
         collectListVars(node.body, out);
         break;
@@ -669,6 +674,8 @@ const VALID_BLOCK_TYPES = new Set<string>([
   "lcd1602_print_expr",
   "lcd1602_clear",
   "rgb_led_set",
+  "traffic_light_set",
+  "servo_set_angle",
   "buzzer_beep",
   "buzzer_note",
   "shift595_write",
@@ -732,6 +739,7 @@ function isValidExpr(raw: unknown, depth: number): raw is ExprNode {
     case "encoder_step":
     case "encoder_button":
     case "adc_read":
+    case "env_sensor_read":
       return typeof obj.deviceId === "string";
     case "uart_available":
     case "uart_read":
@@ -917,6 +925,21 @@ function isValidBlockList(raw: unknown, depth: number): raw is BlockNode[] {
       return false;
     }
     if (obj.type === "wait_until" && !isValidExpr(obj.cond, 0)) {
+      return false;
+    }
+    if (
+      obj.type === "traffic_light_set" &&
+      (typeof obj.deviceId !== "string" ||
+        typeof obj.red !== "boolean" ||
+        typeof obj.yellow !== "boolean" ||
+        typeof obj.green !== "boolean")
+    ) {
+      return false;
+    }
+    if (
+      obj.type === "servo_set_angle" &&
+      (typeof obj.deviceId !== "string" || !isValidExpr(obj.angle, 0))
+    ) {
       return false;
     }
     if (

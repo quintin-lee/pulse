@@ -244,6 +244,9 @@ export default function BlocksWorkspacePanel({
     if (ctx.oleds.length > 0) tags.push("OLED");
     if (ctx.ws2812Strips.length > 0) tags.push("WS2812");
     if (ctx.tfts.length > 0) tags.push(`TFT(${ctx.tfts[0].controller.toUpperCase()})`);
+    if (ctx.trafficLights.length > 0) tags.push("红绿灯");
+    if (ctx.servos.length > 0) tags.push("舵机");
+    if (ctx.envSensors.length > 0) tags.push("环境传感器");
     return tags;
   }, [ctx]);
 

@@ -5,6 +5,7 @@ import type { OledSsd1306Device } from "../devices/oledSsd1306";
 import { RGB_LED_SIZE, type RgbLedDevice } from "../devices/rgbLed";
 import { SHIFT_595_SIZE, type Shift595Device } from "../devices/shift595";
 import { TFT_PRESETS, type TftLcdDevice } from "../devices/tftLcd";
+import { TRAFFIC_LIGHT_SIZE, type TrafficLightDevice } from "../devices/trafficLight";
 import type { Ws2812StripDevice } from "../devices/ws2812Strip";
 import { createDipChip } from "./materials";
 import { makePcbBase } from "./primitives";
@@ -589,6 +590,69 @@ export function buildTftLcd3D(
       } else if (hadFrame) {
         hadFrame = false;
         drawPlaceholder();
+      }
+    },
+    dispose() {
+      for (const d of disposables) d.dispose();
+    },
+  };
+}
+
+/** 21. 少儿编程交通灯（红/黄/绿三色立体灯箱） */
+export function buildTrafficLight3D(
+  cfg: Extract<DeviceConfig, { type: "traffic-light" }>,
+  dev: TrafficLightDevice,
+  ctx: WidgetContext,
+): Device3DWidget {
+  const group = new THREE.Group();
+  const disposables: Array<{ dispose(): void }> = [];
+  const { cx, cz, ww, wd } = boardRectToWorld(
+    ctx.boardW,
+    ctx.boardH,
+    cfg.x,
+    cfg.y,
+    TRAFFIC_LIGHT_SIZE.w,
+    TRAFFIC_LIGHT_SIZE.h,
+  );
+  group.position.set(cx, 0, cz);
+  group.add(makePcbBase(ww, wd, 0.05, ctx.mats.darkHousing, disposables));
+
+  const bodyGeo = new THREE.BoxGeometry(ww * 0.6, 0.24, wd * 0.8);
+  const body = new THREE.Mesh(bodyGeo, ctx.mats.icBlack);
+  body.position.set(0, 0.14, 0);
+  body.castShadow = true;
+  group.add(body);
+  disposables.push(bodyGeo);
+
+  const colors = [0xef4444, 0xfacc15, 0x22c55e];
+  const offColors = [0x3b1518, 0x3b3211, 0x123221];
+  const lensGeo = new THREE.SphereGeometry(0.11, 16, 12);
+  disposables.push(lensGeo);
+  const mats: THREE.MeshStandardMaterial[] = [];
+  for (let i = 0; i < 3; i++) {
+    const mat = new THREE.MeshStandardMaterial({
+      color: offColors[i],
+      emissive: colors[i],
+      emissiveIntensity: 0,
+      roughness: 0.25,
+    });
+    mats.push(mat);
+    disposables.push(mat);
+    const lens = new THREE.Mesh(lensGeo, mat);
+    lens.position.set(0, 0.25, (i - 1) * (wd * 0.24));
+    group.add(lens);
+  }
+
+  return {
+    group,
+    interactables: [],
+    sync() {
+      const snap = dev.getSnapshot();
+      const duties = [snap.red, snap.yellow, snap.green];
+      for (let i = 0; i < 3; i++) {
+        const d = duties[i];
+        mats[i].color.setHex(d > 0.05 ? colors[i] : offColors[i]);
+        mats[i].emissiveIntensity = d > 0.05 ? 1.8 * Math.min(1, d + 0.25) : 0;
       }
     },
     dispose() {

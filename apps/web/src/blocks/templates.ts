@@ -1268,4 +1268,80 @@ export const BLOCK_TEMPLATES: ReadonlyArray<BlockTemplate> = [
       };
     },
   },
+  {
+    id: "kids-smart-gate",
+    label: "智能红绿灯道闸 (舵机+光敏)",
+    description: "光线充足或按下开关时亮绿灯抬起舵机栏杆，否则亮红灯放下栏杆",
+    recommended: (ctx) => ctx.trafficLights.length > 0 && ctx.servos.length > 0,
+    build: (ctx) => {
+      const trfId = ctx.trafficLights[0]?.id ?? "traffic";
+      const srvId = ctx.servos[0]?.id ?? "servo";
+      const envId = ctx.envSensors[0]?.id ?? "light";
+      return {
+        schema: BLOCK_PROGRAM_SCHEMA,
+        name: "智能红绿灯道闸",
+        setup: [
+          {
+            id: createBlockId("t"),
+            type: "traffic_light_set",
+            deviceId: trfId,
+            red: true,
+            yellow: false,
+            green: false,
+          },
+          {
+            id: createBlockId("t"),
+            type: "servo_set_angle",
+            deviceId: srvId,
+            angle: { kind: "number", value: 0 },
+          },
+        ],
+        loop: [
+          {
+            id: createBlockId("t"),
+            type: "if_else",
+            cond: {
+              kind: "binary",
+              op: ">=",
+              left: { kind: "env_sensor_read", deviceId: envId },
+              right: { kind: "number", value: 50 },
+            },
+            thenBody: [
+              {
+                id: createBlockId("t"),
+                type: "traffic_light_set",
+                deviceId: trfId,
+                red: false,
+                yellow: false,
+                green: true,
+              },
+              {
+                id: createBlockId("t"),
+                type: "servo_set_angle",
+                deviceId: srvId,
+                angle: { kind: "number", value: 90 },
+              },
+            ],
+            elseBody: [
+              {
+                id: createBlockId("t"),
+                type: "traffic_light_set",
+                deviceId: trfId,
+                red: true,
+                yellow: false,
+                green: false,
+              },
+              {
+                id: createBlockId("t"),
+                type: "servo_set_angle",
+                deviceId: srvId,
+                angle: { kind: "number", value: 0 },
+              },
+            ],
+          },
+          { id: createBlockId("t"), type: "delay_ms", ms: 200 },
+        ],
+      };
+    },
+  },
 ];

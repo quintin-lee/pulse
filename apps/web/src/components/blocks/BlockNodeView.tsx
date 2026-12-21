@@ -1170,6 +1170,83 @@ function BlockCard({
             </>
           )}
 
+          {node.type === "traffic_light_set" && (
+            <>
+              <span className="block-kw">红绿灯</span>
+              {([
+                { key: "red", label: "红", cls: "on-r" },
+                { key: "yellow", label: "黄", cls: "on-y" },
+                { key: "green", label: "绿", cls: "on-g" },
+              ] as const).map((item) => (
+                <button
+                  key={item.key}
+                  type="button"
+                  className={`block-toggle-chip${node[item.key] ? ` ${item.cls}` : ""}`}
+                  onClick={() =>
+                    set((n) =>
+                      n.type === "traffic_light_set" ? { ...n, [item.key]: !n[item.key] } : n,
+                    )
+                  }
+                >
+                  {item.label}
+                </button>
+              ))}
+              {([
+                { label: "红灯", red: true, yellow: false, green: false },
+                { label: "黄灯", red: false, yellow: true, green: false },
+                { label: "绿灯", red: false, yellow: false, green: true },
+                { label: "全灭", red: false, yellow: false, green: false },
+              ] as const).map((p) => (
+                <button
+                  key={p.label}
+                  type="button"
+                  className="block-act-btn"
+                  onClick={() =>
+                    set((n) =>
+                      n.type === "traffic_light_set"
+                        ? { ...n, red: p.red, yellow: p.yellow, green: p.green }
+                        : n,
+                    )
+                  }
+                >
+                  {p.label}
+                </button>
+              ))}
+            </>
+          )}
+
+          {node.type === "servo_set_angle" && (
+            <>
+              <span className="block-kw">舵机角度</span>
+              <ExprEditor
+                value={node.angle}
+                ctx={ctx}
+                varNames={varNames}
+                uiMode={uiMode}
+                onChange={(angle) =>
+                  set((n) => (n.type === "servo_set_angle" ? { ...n, angle } : n))
+                }
+              />
+              <span className="block-kw">°</span>
+              {[0, 45, 90, 135, 180].map((deg) => (
+                <button
+                  key={deg}
+                  type="button"
+                  className="block-act-btn"
+                  onClick={() =>
+                    set((n) =>
+                      n.type === "servo_set_angle"
+                        ? { ...n, angle: { kind: "number", value: deg } }
+                        : n,
+                    )
+                  }
+                >
+                  {deg}°
+                </button>
+              ))}
+            </>
+          )}
+
           {node.type === "buzzer_note" && (
             <>
               <span className="block-kw">演奏</span>

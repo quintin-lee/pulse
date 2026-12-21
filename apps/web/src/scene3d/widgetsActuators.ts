@@ -1,6 +1,8 @@
 import * as THREE from "three";
 import type { DeviceConfig } from "../board/schema";
 import type { AdcPotDevice } from "../devices/adcPot";
+import { ENV_SENSOR_SIZE, type EnvSensorDevice } from "../devices/envSensor";
+import { SERVO_SG90_SIZE, type ServoSg90Device } from "../devices/servoSg90";
 import { DC_MOTOR_SIZE, type DcMotorDevice } from "../devices/dcMotor";
 import { ROTARY_ENCODER_SIZE, type RotaryEncoderDevice } from "../devices/rotaryEncoder";
 import { STEPPER_SIZE, type StepperDevice } from "../devices/stepper";
@@ -478,6 +480,138 @@ export function buildAdcPot3D(
       c.fillStyle = "#fbbf24";
       c.font = "bold 20px ui-monospace, monospace";
       c.fillText(`${(mv / 1000).toFixed(2)}V (${mv}mV)`, 8, 44);
+      scr.update();
+    },
+    dispose() {
+      for (const d of disposables) d.dispose();
+    },
+  };
+}
+
+/** 22. SG90 蓝壳微型舵机（旋转白色舵臂） */
+export function buildServoSg903D(
+  cfg: Extract<DeviceConfig, { type: "servo-sg90" }>,
+  dev: ServoSg90Device,
+  ctx: WidgetContext,
+): Device3DWidget {
+  const group = new THREE.Group();
+  const disposables: Array<{ dispose(): void }> = [];
+  const { cx, cz, ww, wd } = boardRectToWorld(
+    ctx.boardW,
+    ctx.boardH,
+    cfg.x,
+    cfg.y,
+    SERVO_SG90_SIZE.w,
+    SERVO_SG90_SIZE.h,
+  );
+  group.position.set(cx, 0, cz);
+  group.add(makePcbBase(ww, wd, 0.04, ctx.mats.darkHousing, disposables));
+
+  const bodyGeo = new THREE.BoxGeometry(0.68, 0.34, 0.36);
+  const bodyMat = new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.35, metalness: 0.1 });
+  const body = new THREE.Mesh(bodyGeo, bodyMat);
+  body.position.set(-0.18, 0.21, 0);
+  body.castShadow = true;
+  group.add(body);
+
+  const earGeo = new THREE.BoxGeometry(0.92, 0.04, 0.34);
+  const ear = new THREE.Mesh(earGeo, bodyMat);
+  ear.position.set(-0.18, 0.31, 0);
+  group.add(ear);
+
+  const pivot = new THREE.Group();
+  pivot.position.set(-0.32, 0.4, 0);
+  const hubGeo = new THREE.CylinderGeometry(0.08, 0.08, 0.06, 16);
+  const hub = new THREE.Mesh(hubGeo, ctx.mats.whitePlastic);
+  pivot.add(hub);
+  const hornGeo = new THREE.BoxGeometry(0.42, 0.04, 0.09);
+  const horn = new THREE.Mesh(hornGeo, ctx.mats.whitePlastic);
+  horn.position.set(-0.18, 0.03, 0);
+  horn.castShadow = true;
+  pivot.add(horn);
+  group.add(pivot);
+  disposables.push(bodyGeo, bodyMat, earGeo, hubGeo, hornGeo);
+
+  return {
+    group,
+    interactables: [],
+    sync() {
+      const { angle } = dev.getSnapshot();
+      pivot.rotation.y = -(angle * Math.PI) / 180;
+    },
+    dispose() {
+      for (const d of disposables) d.dispose();
+    },
+  };
+}
+
+/** 23. 少儿环境传感器模块（光敏 / 声音 / 测距） */
+export function buildEnvSensor3D(
+  cfg: Extract<DeviceConfig, { type: "env-sensor" }>,
+  dev: EnvSensorDevice,
+  ctx: WidgetContext,
+): Device3DWidget {
+  const group = new THREE.Group();
+  const disposables: Array<{ dispose(): void }> = [];
+  const { cx, cz, ww, wd } = boardRectToWorld(
+    ctx.boardW,
+    ctx.boardH,
+    cfg.x,
+    cfg.y,
+    ENV_SENSOR_SIZE.w,
+    ENV_SENSOR_SIZE.h,
+  );
+  group.position.set(cx, 0, cz);
+  group.add(makePcbBase(ww, wd, 0.04, ctx.mats.darkHousing, disposables));
+
+  const scr = createCanvasScreen(THREE, 200, 64);
+  const scrGeo = new THREE.PlaneGeometry(ww * 0.9, wd * 0.8);
+  const scrMat = new THREE.MeshStandardMaterial({
+    map: scr.texture,
+    emissive: new THREE.Color(0xffffff),
+    emissiveMap: scr.texture,
+    emissiveIntensity: 0.4,
+  });
+  const scrMesh = new THREE.Mesh(scrGeo, scrMat);
+  scrMesh.rotation.x = -Math.PI / 2;
+  scrMesh.position.set(0, 0.042, 0);
+  group.add(scrMesh);
+  disposables.push(scr, scrGeo, scrMat);
+
+  let prevKey = "";
+  const interactables: Interactable3D[] = [
+    {
+      object: group,
+      onDown: () => {
+        const next = dev.getValue() + 15;
+        dev.setValue(next > 100 ? 0 : next);
+      },
+      onWheel: (deltaY) => {
+        dev.setValue(dev.getValue() + (deltaY < 0 ? 5 : -5));
+      },
+    },
+  ];
+
+  return {
+    group,
+    interactables,
+    sync() {
+      const s = dev.getSnapshot();
+      const key = `${s.kind}:${s.value}:${s.triggered}`;
+      if (key === prevKey) return;
+      prevKey = key;
+      const { ctx: c, canvas } = scr;
+      c.fillStyle = "#0b1220";
+      c.fillRect(0, 0, canvas.width, canvas.height);
+      const color = s.kind === "light" ? "#facc15" : s.kind === "sound" ? "#38bdf8" : "#14b8a6";
+      const unit = s.kind === "light" ? "%" : s.kind === "sound" ? "dB" : "cm";
+      c.fillStyle = "#e2e8f0";
+      c.font = "bold 16px ui-monospace, monospace";
+      c.fillText(`${s.label}: ${s.value}${unit}`, 10, 24);
+      c.fillStyle = "#1e293b";
+      c.fillRect(10, 38, canvas.width - 20, 12);
+      c.fillStyle = s.triggered ? color : "#64748b";
+      c.fillRect(10, 38, ((canvas.width - 20) * s.value) / 100, 12);
       scr.update();
     },
     dispose() {

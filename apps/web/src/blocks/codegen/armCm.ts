@@ -241,6 +241,19 @@ function scanBlockPins(
         recordPinUsage(dev?.b ?? "PA2", "out", usedPorts, outPins, inPins);
         break;
       }
+      case "traffic_light_set": {
+        const dev = ctx.trafficLights.find((d) => d.id === node.deviceId) ?? ctx.trafficLights[0];
+        recordPinUsage(dev?.red ?? "PA0", "out", usedPorts, outPins, inPins);
+        recordPinUsage(dev?.yellow ?? "PA1", "out", usedPorts, outPins, inPins);
+        recordPinUsage(dev?.green ?? "PA2", "out", usedPorts, outPins, inPins);
+        break;
+      }
+      case "servo_set_angle": {
+        const dev = ctx.servos.find((d) => d.id === node.deviceId) ?? ctx.servos[0];
+        recordPinUsage(dev?.pwm ?? "PA6", "out", usedPorts, outPins, inPins);
+        scanExprPins(node.angle, ctx, usedPorts, outPins, inPins);
+        break;
+      }
       case "buzzer_beep": {
         const dev = ctx.buzzers.find((d) => d.id === node.deviceId) ?? ctx.buzzers[0];
         recordPinUsage(dev?.pin ?? "PA3", "out", usedPorts, outPins, inPins);
@@ -1328,6 +1341,25 @@ function renderExpr(expr: ExprNode, regs: FamilyRegs, ctx: BoardBlockContext, cb
       const ch = stm32PinToAdcChannel(dev.pin);
       return `pulse_adc_read(${ch}U)`;
     }
+    case "env_sensor_read": {
+      const dev = resolveDeviceOrFallback(
+        ctx.envSensors,
+        expr.deviceId,
+        {
+          id: expr.deviceId,
+          pin: "PA0",
+          kind: "light",
+          label: expr.deviceId,
+          threshold: 50,
+          activeLow: true,
+        },
+        "环境传感器",
+        warnings,
+      );
+      emitArmAdcHelper(cb, regs);
+      const ch = stm32PinToAdcChannel(dev.pin);
+      return `((pulse_adc_read(${ch}U) * 100U) / 4095U)`;
+    }
     case "tft_touch": {
       emitArmTftTouchHelper(cb, regs);
       if (expr.field === "pressed") return "pulse_touch_is_pressed()";
@@ -1717,6 +1749,51 @@ function emitNodes(
           return `PULSE_GPIO_BSRR(${p.portIdx}) = (1UL << ${high ? `${p.bit}U` : `(${p.bit}U + 16U)`});`;
         };
         cb.emit(indent, `${setPin(rp, node.r)} ${setPin(gp, node.g)} ${setPin(bp, node.b)}`, node.id);
+        break;
+      }
+      case "traffic_light_set": {
+        const dev = resolveDeviceOrFallback(
+          ctx.trafficLights,
+          node.deviceId,
+          { id: node.deviceId, red: "PA0", yellow: "PA1", green: "PA2", activeLow: false },
+          "红绿灯",
+          cb.warnings,
+        );
+        const rp = parseStm32Pin(dev.red) ?? { portLetter: "A", portIdx: 0, bit: 0 };
+        const yp = parseStm32Pin(dev.yellow) ?? { portLetter: "A", portIdx: 0, bit: 1 };
+        const gp = parseStm32Pin(dev.green) ?? { portLetter: "A", portIdx: 0, bit: 2 };
+        const setPin = (p: { portIdx: number; bit: number }, on: boolean) => {
+          const high = on !== dev.activeLow;
+          return `PULSE_GPIO_BSRR(${p.portIdx}) = (1UL << ${high ? `${p.bit}U` : `(${p.bit}U + 16U)`});`;
+        };
+        cb.emit(indent, `${setPin(rp, node.red)} ${setPin(yp, node.yellow)} ${setPin(gp, node.green)}`, node.id);
+        break;
+      }
+      case "servo_set_angle": {
+        const dev = resolveDeviceOrFallback(
+          ctx.servos,
+          node.deviceId,
+          { id: node.deviceId, pwm: "PA6", initialAngle: 90 },
+          "SG90 舵机",
+          cb.warnings,
+        );
+        const p = parseStm32Pin(dev.pwm) ?? { portLetter: "A", portIdx: 0, bit: 6 };
+        const angleExpr = renderExpr(node.angle, regs, ctx, cb);
+        cb.addHelper(
+          "servo_sg90",
+          `static void pulse_servo_write(int32_t angle) {
+    if (angle < 0) angle = 0;
+    if (angle > 180) angle = 180;
+    uint32_t high_us = (uint32_t)(500 + (angle * 2000) / 180);
+    for (int k = 0; k < 2; k++) {
+        PULSE_GPIO_BSRR(${p.portIdx}) = (1UL << ${p.bit}U);
+        pulse_delay_us(high_us);
+        PULSE_GPIO_BSRR(${p.portIdx}) = (1UL << (${p.bit}U + 16U));
+        pulse_delay_ms(18U);
+    }
+}`,
+        );
+        cb.emit(indent, `pulse_servo_write(${angleExpr});`, node.id);
         break;
       }
       case "buzzer_beep": {

@@ -1753,6 +1753,12 @@ option:checked {
   border-color: #22c55e;
 }
 
+.block-toggle-chip.on-y {
+  background: rgba(250, 204, 21, 0.25);
+  color: #fde047;
+  border-color: #facc15;
+}
+
 .block-toggle-chip.on-b {
   background: rgba(59, 130, 246, 0.25);
   color: #93c5fd;

@@ -20,6 +20,9 @@ import type { SevenSeg4Device } from "../devices/sevenSeg4";
 import type { Shift595Device } from "../devices/shift595";
 import type { TftLcdDevice } from "../devices/tftLcd";
 import type { StepperDevice } from "../devices/stepper";
+import type { EnvSensorDevice } from "../devices/envSensor";
+import type { ServoSg90Device } from "../devices/servoSg90";
+import type { TrafficLightDevice } from "../devices/trafficLight";
 import type { Ws2812StripDevice } from "../devices/ws2812Strip";
 import { SharedMaterials } from "./materials";
 import { buildPcbAndMcu } from "./pcbBuilder";
@@ -46,12 +49,15 @@ import {
   buildRgbLed3D,
   buildShift5953D,
   buildTftLcd3D,
+  buildTrafficLight3D,
   buildWs2812Strip3D,
 } from "./widgetsDisplay";
 import {
   buildAdcPot3D,
   buildDcMotor3D,
+  buildEnvSensor3D,
   buildRotaryEncoder3D,
+  buildServoSg903D,
   buildStepper3D,
 } from "./widgetsActuators";
 import { buildAt24c023D, buildDs13023D, buildDs18b203D } from "./widgetsBus";
@@ -85,6 +91,9 @@ const WIDGET_3D_FACTORIES: Partial<Record<LoadedDeviceEntry["config"]["type"], W
   "tft-lcd": (c, d, ctx) => buildTftLcd3D(c as Extract<typeof c, { type: "tft-lcd" }>, d as TftLcdDevice, ctx),
   "ws2812-strip": (c, d, ctx) => buildWs2812Strip3D(c as Extract<typeof c, { type: "ws2812-strip" }>, d as Ws2812StripDevice, ctx),
   "adc-pot": (c, d, ctx) => buildAdcPot3D(c as Extract<typeof c, { type: "adc-pot" }>, d as AdcPotDevice, ctx),
+  "traffic-light": (c, d, ctx) => buildTrafficLight3D(c as Extract<typeof c, { type: "traffic-light" }>, d as TrafficLightDevice, ctx),
+  "servo-sg90": (c, d, ctx) => buildServoSg903D(c as Extract<typeof c, { type: "servo-sg90" }>, d as ServoSg90Device, ctx),
+  "env-sensor": (c, d, ctx) => buildEnvSensor3D(c as Extract<typeof c, { type: "env-sensor" }>, d as EnvSensorDevice, ctx),
 };
 
 /** 通用 3D 占位封装：未来新增 2D 外设无需强制编写 Three.js 专属模型 */

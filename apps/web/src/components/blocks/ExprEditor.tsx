@@ -83,6 +83,11 @@ function defaultExprForKind(kind: ExprKind, ctx: BoardBlockContext, varNames: st
         kind: "adc_read",
         deviceId: ctx.adcPots[0]?.id ?? "pot",
       };
+    case "env_sensor_read":
+      return {
+        kind: "env_sensor_read",
+        deviceId: ctx.envSensors[0]?.id ?? "env",
+      };
     case "tft_touch":
       return {
         kind: "tft_touch",
@@ -159,6 +164,7 @@ export default function ExprEditor({
           <option value="dip_read">拨码开关</option>
           <option value="keypad_scan">矩阵键盘</option>
           <option value="ds18b20_read_c">温度传感器</option>
+          <option value="env_sensor_read">环境传感器 (光/声/距)</option>
           <option value="at24c02_read">读 EEPROM</option>
           <option value="ds1302_read">读时钟</option>
           <option value="encoder_step">编码器旋转</option>
@@ -547,6 +553,32 @@ export default function ExprEditor({
             )}
           </select>
           <span className="block-kw">(0-4095)</span>
+        </>
+      )}
+
+      {value.kind === "env_sensor_read" && (
+        <>
+          <select
+            className="block-pill-select"
+            value={value.deviceId}
+            onChange={(e) =>
+              onChange({
+                kind: "env_sensor_read",
+                deviceId: (e.currentTarget as HTMLSelectElement).value,
+              })
+            }
+          >
+            {ctx.envSensors.length > 0 ? (
+              ctx.envSensors.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.label}
+                </option>
+              ))
+            ) : (
+              <option value={value.deviceId}>{value.deviceId}</option>
+            )}
+          </select>
+          <span className="block-kw">(0-100)</span>
         </>
       )}
 

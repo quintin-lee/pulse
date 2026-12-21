@@ -76,7 +76,7 @@ describe("multi-arch block C codegen and templates", () => {
 
   it("builds all 15 starter templates cleanly for classic 8051 board", () => {
     const ctx = extractBoardBlockContext(BOARD_PRESETS["stc12-1t-lab"], null);
-    expect(BLOCK_TEMPLATES.length).toBe(20);
+    expect(BLOCK_TEMPLATES.length).toBe(21);
     for (const tpl of BLOCK_TEMPLATES) {
       const prog = tpl.build(ctx);
       const res = generateBlockC(prog, ctx);

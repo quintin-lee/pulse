@@ -226,6 +226,7 @@ export type ExprNode =
   | { kind: "encoder_step"; deviceId: string }
   | { kind: "encoder_button"; deviceId: string }
   | { kind: "adc_read"; deviceId: string }
+  | { kind: "env_sensor_read"; deviceId: string }
   | { kind: "tft_touch"; deviceId: string; field: TftTouchField }
   | { kind: "uart_available" }
   | { kind: "uart_read" }
@@ -306,6 +307,20 @@ export type BlockNode = (
       r: boolean;
       g: boolean;
       b: boolean;
+    }
+  | {
+      id: string;
+      type: "traffic_light_set";
+      deviceId: string;
+      red: boolean;
+      yellow: boolean;
+      green: boolean;
+    }
+  | {
+      id: string;
+      type: "servo_set_angle";
+      deviceId: string;
+      angle: ExprNode;
     }
   | {
       id: string;
@@ -501,7 +516,10 @@ export type BoardDeviceListKey =
   | "adcPots"
   | "oleds"
   | "ws2812Strips"
-  | "tfts";
+  | "tfts"
+  | "trafficLights"
+  | "servos"
+  | "envSensors";
 
 export interface BlockMeta {
   type: BlockType;
@@ -831,6 +849,36 @@ export const BLOCK_CATALOG: ReadonlyArray<BlockMeta> = [
       r: true,
       g: false,
       b: false,
+    }),
+  },
+  {
+    type: "traffic_light_set",
+    category: "devices",
+    label: "红绿灯切换",
+    color: "#22c55e",
+    isContainer: false,
+    deviceKey: "trafficLights",
+    defaultNode: (ctx, id) => ({
+      id,
+      type: "traffic_light_set",
+      deviceId: ctx.trafficLights[0]?.id ?? "traffic",
+      red: true,
+      yellow: false,
+      green: false,
+    }),
+  },
+  {
+    type: "servo_set_angle",
+    category: "devices",
+    label: "SG90 舵机角度",
+    color: "#22c55e",
+    isContainer: false,
+    deviceKey: "servos",
+    defaultNode: (ctx, id) => ({
+      id,
+      type: "servo_set_angle",
+      deviceId: ctx.servos[0]?.id ?? "servo",
+      angle: { kind: "number", value: 90 },
     }),
   },
   {

@@ -26,6 +26,8 @@ export class RecordingRunnerHost implements BlockRunnerHost {
   public ledMasks: number[] = [];
   public rgbHistory: RecordedRgb[] = [];
   public buzzerNotes: RecordedNote[] = [];
+  public trafficLights: Array<{ red: boolean; yellow: boolean; green: boolean }> = [];
+  public servoAngles: number[] = [];
   public matrixBitmaps: number[][] = [];
   public matrixRows: Array<{ row: number; pattern: number }> = [];
   public sevenSegValues: number[] = [];
@@ -37,6 +39,7 @@ export class RecordingRunnerHost implements BlockRunnerHost {
   private buttons = new Map<number, boolean>();
   private tempC = 25;
   private adcVal = 2048;
+  private envVal = 40;
 
   public setButton(index: number, pressed: boolean): void {
     this.buttons.set(index, pressed);
@@ -48,6 +51,10 @@ export class RecordingRunnerHost implements BlockRunnerHost {
 
   public setAdc(val: number): void {
     this.adcVal = val;
+  }
+
+  public setEnvValue(val: number): void {
+    this.envVal = val;
   }
 
   public tftClear(_deviceId: string, _rgb565: number): void {}
@@ -102,6 +109,15 @@ export class RecordingRunnerHost implements BlockRunnerHost {
   }
   public buzzerBeep(_deviceId: string, freqHz: number, durationMs: number): void {
     this.buzzerNotes.push({ freqHz: Math.round(freqHz), durationMs: Math.round(durationMs) });
+  }
+  public trafficLightSet(_deviceId: string, red: boolean, yellow: boolean, green: boolean): void {
+    this.trafficLights.push({ red, yellow, green });
+  }
+  public servoSetAngle(_deviceId: string, angle: number): void {
+    this.servoAngles.push(Math.max(0, Math.min(180, Math.round(angle))));
+  }
+  public envSensorRead(_deviceId: string): number {
+    return this.envVal;
   }
   public sevenSegShow(_deviceId: string, value: number): void {
     this.sevenSegValues.push(Math.trunc(value));

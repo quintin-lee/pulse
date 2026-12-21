@@ -154,6 +154,39 @@ export const GENERIC_FORMS: Partial<Record<DeviceConfig["type"], GenericForm>> =
     texts: [{ key: "label", label: "电位器标签", placeholder: "如 POT1 / VR1" }],
     numbers: [{ key: "initialMv", label: "初始电压 (mV)", def: 1650, min: 0, max: 3300, step: 50 }],
   },
+  "traffic-light": {
+    pins: [
+      { key: "red", label: "红灯引脚", kind: "pin" },
+      { key: "yellow", label: "黄灯引脚", kind: "pin" },
+      { key: "green", label: "绿灯引脚", kind: "pin" },
+    ],
+    flags: [{ key: "activeLow", label: "低电平点亮（8051 推荐）", def: true }],
+  },
+  "servo-sg90": {
+    pins: [{ key: "pwm", label: "PWM 控制引脚", kind: "pin" }],
+    numbers: [{ key: "initialAngle", label: "初始角度 (0–180°)", def: 90, min: 0, max: 180, step: 5 }],
+  },
+  "env-sensor": {
+    pins: [{ key: "pin", label: "DO/ADC 引脚", kind: "pin" }],
+    selects: [
+      {
+        key: "kind",
+        label: "传感器类型",
+        def: "light",
+        options: [
+          { value: "light", label: "光敏电阻（光线 %）" },
+          { value: "sound", label: "声音传感器（dB）" },
+          { value: "distance", label: "超声波测距（cm）" },
+        ],
+      },
+    ],
+    texts: [{ key: "label", label: "显示名称", placeholder: "留空使用默认名称" }],
+    numbers: [
+      { key: "initialValue", label: "初始值 (0–100)", def: 40, min: 0, max: 100, step: 1 },
+      { key: "threshold", label: "触发阈值 (0–100)", def: 50, min: 0, max: 100, step: 1 },
+    ],
+    flags: [{ key: "activeLow", label: "触发时输出低电平 (DO)", def: true }],
+  },
 };
 
 export function ColorField({

@@ -60,6 +60,7 @@ export function extractExprDeviceId(expr: ExprNode | null | undefined): string |
     case "encoder_step":
     case "encoder_button":
     case "adc_read":
+    case "env_sensor_read":
     case "tft_touch":
       return expr.deviceId || null;
     case "at24c02_read":
@@ -91,6 +92,7 @@ const EXPR_FIELDS = [
   "h",
   "index",
   "pos",
+  "angle",
   "steps",
   "speed",
   "row",

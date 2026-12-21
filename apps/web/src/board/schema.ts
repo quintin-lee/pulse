@@ -238,6 +238,36 @@ export type DeviceConfig =
         round?: boolean;
         spiChannel?: number;
       };
+    }
+  | {
+      id: string;
+      type: "traffic-light";
+      x: number;
+      y: number;
+      pins: { red: PinName; yellow: PinName; green: PinName };
+      props?: { activeLow?: boolean };
+    }
+  | {
+      id: string;
+      type: "servo-sg90";
+      x: number;
+      y: number;
+      pins: { pwm: PinName };
+      props?: { initialAngle?: number };
+    }
+  | {
+      id: string;
+      type: "env-sensor";
+      x: number;
+      y: number;
+      pins: { pin: PinName };
+      props?: {
+        kind?: "light" | "sound" | "distance";
+        label?: string;
+        initialValue?: number;
+        threshold?: number;
+        activeLow?: boolean;
+      };
     };
 
 export type DeviceType = DeviceConfig["type"];
@@ -277,6 +307,9 @@ export function namedDevicePins(dev: DeviceConfig): Array<[string, PinName]> {
     case "ws2812-strip":
     case "adc-pot":
     case "tft-lcd":
+    case "traffic-light":
+    case "servo-sg90":
+    case "env-sensor":
       return Object.entries(dev.pins).filter((e): e is [string, PinName] => typeof e[1] === "string");
     default:
       return [];
@@ -459,6 +492,9 @@ export function validateBoardConfig(cfg: BoardConfig): ValidationResult {
       case "ws2812-strip":
       case "adc-pot":
       case "tft-lcd":
+      case "traffic-light":
+      case "servo-sg90":
+      case "env-sensor":
         for (const [, pin] of namedDevicePins(dev)) parsePin(pin);
         break;
       default:

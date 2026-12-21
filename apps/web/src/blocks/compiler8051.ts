@@ -205,6 +205,7 @@ interface CompileState {
   byteTables: Array<{ label: string; bytes: number[] }>;
   uartInited: boolean;
   needDelay: boolean;
+  needDelay50us: boolean;
   needUartPuts: boolean;
   needUartPrintU8: boolean;
   needLcdPrintU8: boolean;
@@ -644,6 +645,31 @@ function emitExpr8(st: CompileState, expr: ExprNode): void {
       st.warnings.push("8051 内核不含片上 ADC，已返回 0");
       asm.emit(0xe4); // CLR A
       break;
+    case "env_sensor_read": {
+      const dev = resolveDeviceOrFallback(
+        st.ctx.envSensors,
+        expr.deviceId,
+        {
+          id: expr.deviceId,
+          pin: "P3.2",
+          kind: "light",
+          label: expr.deviceId,
+          threshold: 50,
+          activeLow: true,
+        },
+        "环境传感器",
+        st.warnings,
+      );
+      const p = parseMcs51Pin(dev.pin);
+      const bitAddr = p?.bitAddr ?? 0xb2;
+      // 触发时返回 100，未触发返回 0（16 位有符号 B=0, A=0|100）
+      asm.emit(0xa2, bitAddr); // MOV C, pin
+      if (dev.activeLow) asm.emit(0xb3); // CPL C
+      asm.emit(0xe4, 0x33); // CLR A ; RLC A (0 or 1)
+      asm.emit(0x75, 0xf0, 100); // MOV B, #100
+      asm.emit(0xa4); // MUL AB -> A = 0 or 100, B = 0
+      break;
+    }
     case "tft_touch":
       st.warnings.push("8051 内核不支持 TFT 电容触摸，已返回 0");
       asm.emit(0xe4); // CLR A
@@ -859,6 +885,76 @@ function emitStatements(st: CompileState, nodes: readonly BlockNode[]): void {
           const high = on !== dev.commonAnode;
           asm.emit(high ? 0xd2 : 0xc2, p.bitAddr);
         }
+        break;
+      }
+      case "traffic_light_set": {
+        const dev = resolveDeviceOrFallback(
+          st.ctx.trafficLights,
+          node.deviceId,
+          { id: node.deviceId, red: "P1.0", yellow: "P1.1", green: "P1.2", activeLow: true },
+          "红绿灯",
+          st.warnings,
+        );
+        const pairs: Array<[string, boolean]> = [
+          [dev.red, node.red],
+          [dev.yellow, node.yellow],
+          [dev.green, node.green],
+        ];
+        for (const [pinStr, on] of pairs) {
+          const p = parseMcs51Pin(pinStr);
+          if (!p) continue;
+          const high = on !== dev.activeLow;
+          asm.emit(high ? 0xd2 : 0xc2, p.bitAddr);
+        }
+        break;
+      }
+      case "servo_set_angle": {
+        const dev = resolveDeviceOrFallback(
+          st.ctx.servos,
+          node.deviceId,
+          { id: node.deviceId, pwm: "P1.3", initialAngle: 90 },
+          "SG90 舵机",
+          st.warnings,
+        );
+        const p = parseMcs51Pin(dev.pwm);
+        const bitAddr = p?.bitAddr ?? 0x93;
+        st.needDelay = true;
+        st.needDelay50us = true;
+        emitExpr8(st, node.angle);
+        // 钳位 0..180: CJNE A, #181, +0 ; JC ok ; MOV A, #180
+        asm.emit(0xb4, 181, 0x00); // CJNE A, #181, next
+        asm.emit(0x40, 0x02); // JC +2 (skip MOV A, #180)
+        asm.emit(0x74, 180); // MOV A, #180
+        // 50us 脉宽单位 = 10 + (angle / 9) * 2 + (rem >= 5 ? 1 : 0) => 10..50 (500..2500us)
+        asm.emit(0x75, 0xf0, 9); // MOV B, #9
+        asm.emit(0x84); // DIV AB (A=q, B=r)
+        asm.emit(0x25, 0xe0); // ADD A, ACC (2*q)
+        asm.emit(0xfd); // MOV R5, A
+        asm.emit(0xe5, 0xf0); // MOV A, B (r)
+        asm.emit(0xb4, 5, 0x00); // CJNE A, #5, next
+        asm.emit(0x40, 0x01); // JC +1
+        asm.emit(0x0d); // INC R5
+        asm.emit(0xed, 0x24, 10, 0xfd); // MOV A, R5 ; ADD A, #10 ; MOV R5, A
+        // 输出 2 个 PWM 帧保证 2D/3D 解码立即响应
+        const lpFrame = asm.newLabel("SRV_FRM");
+        const lpHigh = asm.newLabel("SRV_HI");
+        asm.emit(0x7b, 2); // MOV R3, #2
+        asm.label(lpFrame);
+        asm.emit(0xd2, bitAddr); // SETB pwm
+        asm.emit(0xcd); // XCH A, R5 (save R5 in A)
+        asm.emit(0xfc); // MOV R4, A
+        asm.emit(0xfd); // MOV R5, A (restore)
+        asm.label(lpHigh);
+        asm.lcall("_delay_50us");
+        asm.emit(0xdc, 0x00);
+        const djnzHiPos = asm.bytes.length - 1;
+        asm.bytes[djnzHiPos] = (asm.getLabel(lpHigh) - (djnzHiPos + 1)) & 0xff;
+        asm.emit(0xc2, bitAddr); // CLR pwm
+        asm.emit(0x7e, 0x00, 0x7f, 18); // MOV R6, #0 ; MOV R7, #18 (18ms low)
+        asm.lcall("_delay_ms");
+        asm.emit(0xdb, 0x00);
+        const djnzFrmPos = asm.bytes.length - 1;
+        asm.bytes[djnzFrmPos] = (asm.getLabel(lpFrame) - (djnzFrmPos + 1)) & 0xff;
         break;
       }
       case "delay_ms": {
@@ -1342,6 +1438,29 @@ function emitRuntimeHelpers(st: CompileState): void {
     // 回填 JNZ lpOuter
     const targetOuter = asm.getLabel(lpOuter);
     asm.bytes[jnzPos] = (targetOuter - (jnzPos + 1)) & 0xff;
+  }
+
+  if (st.needDelay50us) {
+    // 精确校准约 50us 延时（兼容 12T/1T 及不同晶振）
+    const targetCycles = Math.max(3, Math.round((st.ctx.clockHz / st.ctx.cyclesPerMachine) * 50e-6));
+    const outer = Math.max(1, Math.min(250, Math.ceil(targetCycles / (200 * 3))));
+    const inner = Math.max(1, Math.min(250, Math.round(targetCycles / (outer * 3))));
+    const lpO = asm.newLabel("D50_O");
+    const lpI = asm.newLabel("D50_I");
+    asm.label("_delay_50us");
+    asm.emit(0xc0, 0x00); // PUSH AR0 (save R0)
+    asm.emit(0xc0, 0x01); // PUSH AR1 (save R1)
+    asm.emit(0x78, outer); // MOV R0, #outer
+    asm.label(lpO);
+    asm.emit(0x79, inner); // MOV R1, #inner
+    asm.label(lpI);
+    asm.emit(0x00, 0xd9, 0xfd); // NOP ; DJNZ R1, -3
+    asm.emit(0xd8, 0x00);
+    const djO = asm.bytes.length - 1;
+    asm.bytes[djO] = (asm.getLabel(lpO) - (djO + 1)) & 0xff;
+    asm.emit(0xd0, 0x01); // POP AR1
+    asm.emit(0xd0, 0x00); // POP AR0
+    asm.emit(0x22); // RET
   }
 
   if (st.needUartPuts) {
@@ -2308,6 +2427,7 @@ export function compileBlocksTo8051(
       byteTables: [],
       uartInited: false,
       needDelay: false,
+      needDelay50us: false,
       needUartPuts: false,
       needUartPrintU8: false,
       needLcdPrintU8: false,

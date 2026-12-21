@@ -401,6 +401,24 @@ function renderExpr(
     case "adc_read":
       warnings.push("8051 内核不含片上 ADC，已返回 0（请在 STM32/ESP32 目标下使用）");
       return "0u";
+    case "env_sensor_read": {
+      const dev = resolveDeviceOrFallback(
+        ctx.envSensors,
+        expr.deviceId,
+        {
+          id: expr.deviceId,
+          pin: "P3.2",
+          kind: "light",
+          label: expr.deviceId,
+          threshold: 50,
+          activeLow: true,
+        },
+        "环境传感器",
+        warnings,
+      );
+      const p = parseMcs51Pin(dev.pin) ?? { port: 3, bit: 2, sfrName: "P3" as const, sfrAddr: 0xb0, bitAddr: 0xb2 };
+      return dev.activeLow ? `(${p.sfrName}_${p.bit} ? 0 : 100)` : `(${p.sfrName}_${p.bit} ? 100 : 0)`;
+    }
     case "tft_touch":
       warnings.push("8051 内核不支持 TFT 电容触摸 (CST816S)，已返回 0");
       return "0u";
@@ -1190,6 +1208,57 @@ function emitNodes(
         } else {
           cb.warn("RGB LED 引脚格式不支持 8051");
         }
+        break;
+      }
+      case "traffic_light_set": {
+        const dev = resolveDeviceOrFallback(
+          ctx.trafficLights,
+          node.deviceId,
+          { id: node.deviceId, red: "P1.0", yellow: "P1.1", green: "P1.2", activeLow: true },
+          "红绿灯",
+          cb.warnings,
+        );
+        const rp = parseMcs51Pin(dev.red);
+        const yp = parseMcs51Pin(dev.yellow);
+        const gp = parseMcs51Pin(dev.green);
+        const lv = (on: boolean) => (on !== dev.activeLow ? 1 : 0);
+        if (rp && yp && gp) {
+          cb.emit(
+            indent,
+            `${rp.sfrName}_${rp.bit} = ${lv(node.red)}; ${yp.sfrName}_${yp.bit} = ${lv(node.yellow)}; ${gp.sfrName}_${gp.bit} = ${lv(node.green)};`,
+            node.id,
+          );
+        } else {
+          cb.warn("红绿灯引脚格式不支持 8051");
+        }
+        break;
+      }
+      case "servo_set_angle": {
+        const dev = resolveDeviceOrFallback(
+          ctx.servos,
+          node.deviceId,
+          { id: node.deviceId, pwm: "P1.3", initialAngle: 90 },
+          "SG90 舵机",
+          cb.warnings,
+        );
+        const p = parseMcs51Pin(dev.pwm) ?? { port: 1, bit: 3, sfrName: "P1" as const, sfrAddr: 0x90, bitAddr: 0x93 };
+        const angleExpr = renderExpr(node.angle, ctx, cb);
+        cb.addHelper(
+          "servo_sg90",
+          `static void pulse_servo_write(int16_t angle) {
+    uint8_t k, i, units;
+    if (angle < 0) angle = 0;
+    if (angle > 180) angle = 180;
+    units = (uint8_t)(10 + (angle / 9) * 2);
+    for (k = 0; k < 2; k++) {
+        ${p.sfrName}_${p.bit} = 1;
+        for (i = 0; i < units; i++) { /* ~50us */ __asm nop __endasm; }
+        ${p.sfrName}_${p.bit} = 0;
+        pulse_delay_ms(18);
+    }
+}`,
+        );
+        cb.emit(indent, `pulse_servo_write(${angleExpr});`, node.id);
         break;
       }
       case "buzzer_beep": {
