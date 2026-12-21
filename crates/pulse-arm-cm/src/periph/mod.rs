@@ -1,22 +1,27 @@
-mod analog_ctrl;
+mod adc;
 mod comm;
 mod core_periph;
+mod dma;
+mod exti;
 mod gpio;
 mod rcc;
+mod rtc_wdt;
 mod timer;
 mod usart;
 
-pub use analog_ctrl::{Adc1, Dma1, Dma2, Dma2Stream, DmaChannel, Exti, Iwdg, Stm32Rtc};
+pub use adc::Adc1;
 pub use comm::{I2c1, Spi};
 pub use core_periph::{Nvic, Scb, SysTick};
+pub use dma::{Dma1, Dma2, Dma2Stream, DmaChannel};
+pub use exti::Exti;
 pub use gpio::GpioBank;
-pub use rcc::Rcc;
-pub use timer::BasicTimer;
-pub use usart::Usart;
-
 use pulse_core::arch::PinLevel;
 use pulse_core::display::SpiTftBinding;
 use pulse_core::events::EventV2Buffer;
+pub use rcc::Rcc;
+pub use rtc_wdt::{Iwdg, Stm32Rtc};
+pub use timer::BasicTimer;
+pub use usart::Usart;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stm32Variant {
@@ -52,6 +57,29 @@ pub struct Stm32Peripherals {
 }
 
 pub type Stm32F0Peripherals = Stm32Peripherals;
+
+#[derive(Clone, Copy)]
+enum PeriphTarget {
+    SysTick,
+    Nvic,
+    Scb,
+    FpuSysReg,
+    Gpio(usize),
+    Rcc,
+    FlashAcr,
+    Dma1,
+    Dma1F4,
+    Dma2,
+    Tim(usize),
+    Rtc,
+    Iwdg,
+    Usart(usize),
+    I2c1,
+    Adc1,
+    Spi(usize),
+    Afio(usize),
+    Exti,
+}
 
 impl Stm32Peripherals {
     pub fn new(clock_hz: u32, flash_base: u32, variant: Stm32Variant) -> Self {
@@ -175,183 +203,146 @@ impl Stm32Peripherals {
         d.min(self.iwdg.next_deadline(now))
     }
 
-    /// 无副作用只读访问外设寄存器（供调试器 / SVD 视图 / GDB 内存读取使用）
-    pub fn peek32(&self, addr: u32) -> u32 {
-        if self.variant == Stm32Variant::F4 {
+    #[inline]
+    fn decode_addr(
+        variant: Stm32Variant,
+        gpio_len: usize,
+        addr: u32,
+    ) -> Option<(PeriphTarget, u32)> {
+        // Common Cortex-M core & shared APB1/APB2 addresses
+        match addr {
+            0xE000_E010..=0xE000_E01F => return Some((PeriphTarget::SysTick, addr - 0xE000_E010)),
+            0xE000_E100..=0xE000_E4FF => return Some((PeriphTarget::Nvic, addr - 0xE000_E100)),
+            0xE000_ED00..=0xE000_ED8F => return Some((PeriphTarget::Scb, addr - 0xE000_ED00)),
+            0x4000_0000..=0x4000_00FF => return Some((PeriphTarget::Tim(0), addr - 0x4000_0000)),
+            0x4000_0400..=0x4000_04FF => return Some((PeriphTarget::Tim(1), addr - 0x4000_0400)),
+            0x4000_0800..=0x4000_08FF => return Some((PeriphTarget::Tim(2), addr - 0x4000_0800)),
+            0x4000_2800..=0x4000_28FF => return Some((PeriphTarget::Rtc, addr - 0x4000_2800)),
+            0x4000_3000..=0x4000_300F => return Some((PeriphTarget::Iwdg, addr - 0x4000_3000)),
+            0x4000_3800..=0x4000_38FF => return Some((PeriphTarget::Spi(1), addr - 0x4000_3800)),
+            0x4000_4400..=0x4000_44FF => return Some((PeriphTarget::Usart(1), addr - 0x4000_4400)),
+            0x4000_4800..=0x4000_48FF => return Some((PeriphTarget::Usart(2), addr - 0x4000_4800)),
+            0x4000_5400..=0x4000_54FF => return Some((PeriphTarget::I2c1, addr - 0x4000_5400)),
+            0x4001_3000..=0x4001_30FF => return Some((PeriphTarget::Spi(0), addr - 0x4001_3000)),
+            _ => {}
+        }
+
+        if variant == Stm32Variant::F4 {
             return match addr {
-                0xE000_E010..=0xE000_E01F => self.systick.peek32(addr - 0xE000_E010),
-                0xE000_E100..=0xE000_E4FF => self.nvic.read32(addr - 0xE000_E100),
-                0xE000_ED00..=0xE000_ED8F => self.scb.read32(addr - 0xE000_ED00),
-                0xE000_EF30..=0xE000_EF4F => self.scb.read_fpu_sysreg(addr - 0xE000_EF30),
+                0xE000_EF30..=0xE000_EF4F => Some((PeriphTarget::FpuSysReg, addr - 0xE000_EF30)),
                 0x4002_0000..=0x4002_23FF => {
                     let bank = ((addr - 0x4002_0000) / 0x400) as usize;
                     let off = (addr - 0x4002_0000) % 0x400;
-                    if bank < self.gpio.len() && off <= 0xFF {
-                        self.gpio[bank].read32(off)
+                    if bank < gpio_len && off <= 0xFF {
+                        Some((PeriphTarget::Gpio(bank), off))
                     } else {
-                        0
+                        None
                     }
                 }
-                0x4002_3800..=0x4002_38FF => self.rcc.read32(addr - 0x4002_3800),
-                0x4002_3C00 => self.flash_acr,
-                0x4002_6000..=0x4002_60FF => self.dma1_f4.peek32(addr - 0x4002_6000),
-                0x4002_6400..=0x4002_64FF => self.dma2.peek32(addr - 0x4002_6400),
-                0x4000_0000..=0x4000_00FF => self.tim[0].peek32(addr - 0x4000_0000),
-                0x4000_0400..=0x4000_04FF => self.tim[1].peek32(addr - 0x4000_0400),
-                0x4000_0800..=0x4000_08FF => self.tim[2].peek32(addr - 0x4000_0800),
-                0x4000_2800..=0x4000_28FF => self.rtc.read32(addr - 0x4000_2800, 0),
-                0x4000_3000..=0x4000_300F => self.iwdg.peek32(addr - 0x4000_3000),
-                0x4000_4400..=0x4000_44FF => self.usart[1].peek32(addr - 0x4000_4400),
-                0x4000_4800..=0x4000_48FF => self.usart[2].peek32(addr - 0x4000_4800),
-                0x4000_5400..=0x4000_54FF => self.i2c1.peek32(addr - 0x4000_5400),
-                0x4001_1000..=0x4001_10FF => self.usart[0].peek32(addr - 0x4001_1000),
-                0x4001_2000..=0x4001_20FF => self.adc1.peek32(addr - 0x4001_2000),
-                0x4001_3000..=0x4001_30FF => self.spi1.peek32(addr - 0x4001_3000),
-                0x4000_3800..=0x4000_38FF => self.spi2.peek32(addr - 0x4000_3800),
-                0x4001_3800..=0x4001_381C => self.afio_regs[((addr - 0x4001_3800) >> 2) as usize],
-                0x4001_3C00..=0x4001_3C1C => self.exti.read32(addr - 0x4001_3C00),
-                _ => 0,
+                0x4002_3800..=0x4002_38FF => Some((PeriphTarget::Rcc, addr - 0x4002_3800)),
+                0x4002_3C00 => Some((PeriphTarget::FlashAcr, 0)),
+                0x4002_6000..=0x4002_60FF => Some((PeriphTarget::Dma1F4, addr - 0x4002_6000)),
+                0x4002_6400..=0x4002_64FF => Some((PeriphTarget::Dma2, addr - 0x4002_6400)),
+                0x4001_1000..=0x4001_10FF => Some((PeriphTarget::Usart(0), addr - 0x4001_1000)),
+                0x4001_2000..=0x4001_20FF => Some((PeriphTarget::Adc1, addr - 0x4001_2000)),
+                0x4001_3800..=0x4001_381C => {
+                    Some((PeriphTarget::Afio(((addr - 0x4001_3800) >> 2) as usize), 0))
+                }
+                0x4001_3C00..=0x4001_3C1C => Some((PeriphTarget::Exti, addr - 0x4001_3C00)),
+                _ => None,
             };
         }
+
+        // STM32F0 / STM32F1 shared + variant-specific GPIO bases
         match addr {
-            0xE000_E010..=0xE000_E01F => self.systick.peek32(addr - 0xE000_E010),
-            0xE000_E100..=0xE000_E4FF => self.nvic.read32(addr - 0xE000_E100),
-            0xE000_ED00..=0xE000_ED8F => self.scb.read32(addr - 0xE000_ED00),
-            0x4002_0000..=0x4002_00FF => self.dma1.peek32(addr - 0x4002_0000),
-            0x4002_1000..=0x4002_10FF => self.rcc.read32(addr - 0x4002_1000),
-            0x4002_2000 => self.flash_acr,
-            0x4000_2800..=0x4000_28FF => self.rtc.read32(addr - 0x4000_2800, 0),
-            0x4000_3000..=0x4000_300F => self.iwdg.peek32(addr - 0x4000_3000),
-            0x4001_3800..=0x4001_38FF => self.usart[0].peek32(addr - 0x4001_3800),
-            0x4000_4400..=0x4000_44FF => self.usart[1].peek32(addr - 0x4000_4400),
-            0x4000_4800..=0x4000_48FF => self.usart[2].peek32(addr - 0x4000_4800),
-            0x4000_0000..=0x4000_00FF => self.tim[0].peek32(addr - 0x4000_0000),
-            0x4000_0400..=0x4000_04FF => self.tim[1].peek32(addr - 0x4000_0400),
-            0x4000_0800..=0x4000_08FF => self.tim[2].peek32(addr - 0x4000_0800),
-            0x4000_5400..=0x4000_54FF => self.i2c1.peek32(addr - 0x4000_5400),
-            0x4001_2400..=0x4001_24FF => self.adc1.peek32(addr - 0x4001_2400),
-            0x4001_3000..=0x4001_30FF => self.spi1.peek32(addr - 0x4001_3000),
-            0x4000_3800..=0x4000_38FF => self.spi2.peek32(addr - 0x4000_3800),
-            0x4001_0000..=0x4001_001C => self.afio_regs[((addr - 0x4001_0000) >> 2) as usize],
-            0x4001_0400..=0x4001_041C => self.exti.read32(addr - 0x4001_0400),
-            0x4800_0000..=0x4800_00FF if self.variant == Stm32Variant::F0 => {
-                self.gpio[0].read32(addr - 0x4800_0000)
+            0x4002_0000..=0x4002_00FF => Some((PeriphTarget::Dma1, addr - 0x4002_0000)),
+            0x4002_1000..=0x4002_10FF => Some((PeriphTarget::Rcc, addr - 0x4002_1000)),
+            0x4002_2000 => Some((PeriphTarget::FlashAcr, 0)),
+            0x4001_3800..=0x4001_38FF => Some((PeriphTarget::Usart(0), addr - 0x4001_3800)),
+            0x4001_2400..=0x4001_24FF => Some((PeriphTarget::Adc1, addr - 0x4001_2400)),
+            // AFIO (F1) / SYSCFG (F0) & EXTI (F0/F1 共用)
+            0x4001_0000..=0x4001_001C => {
+                Some((PeriphTarget::Afio(((addr - 0x4001_0000) >> 2) as usize), 0))
             }
-            0x4800_0400..=0x4800_04FF if self.variant == Stm32Variant::F0 => {
-                self.gpio[1].read32(addr - 0x4800_0400)
+            0x4001_0400..=0x4001_041C => Some((PeriphTarget::Exti, addr - 0x4001_0400)),
+            // STM32F0 GPIO
+            0x4800_0000..=0x4800_00FF if variant == Stm32Variant::F0 => {
+                Some((PeriphTarget::Gpio(0), addr - 0x4800_0000))
             }
-            0x4800_0800..=0x4800_08FF if self.variant == Stm32Variant::F0 => {
-                self.gpio[2].read32(addr - 0x4800_0800)
+            0x4800_0400..=0x4800_04FF if variant == Stm32Variant::F0 => {
+                Some((PeriphTarget::Gpio(1), addr - 0x4800_0400))
             }
-            0x4001_0800..=0x4001_08FF if self.variant == Stm32Variant::F1 => {
-                self.gpio[0].read32(addr - 0x4001_0800)
+            0x4800_0800..=0x4800_08FF if variant == Stm32Variant::F0 => {
+                Some((PeriphTarget::Gpio(2), addr - 0x4800_0800))
             }
-            0x4001_0C00..=0x4001_0CFF if self.variant == Stm32Variant::F1 => {
-                self.gpio[1].read32(addr - 0x4001_0C00)
+            // STM32F1 GPIO
+            0x4001_0800..=0x4001_08FF if variant == Stm32Variant::F1 => {
+                Some((PeriphTarget::Gpio(0), addr - 0x4001_0800))
             }
-            0x4001_1000..=0x4001_10FF if self.variant == Stm32Variant::F1 => {
-                self.gpio[2].read32(addr - 0x4001_1000)
+            0x4001_0C00..=0x4001_0CFF if variant == Stm32Variant::F1 => {
+                Some((PeriphTarget::Gpio(1), addr - 0x4001_0C00))
             }
-            _ => 0,
+            0x4001_1000..=0x4001_10FF if variant == Stm32Variant::F1 => {
+                Some((PeriphTarget::Gpio(2), addr - 0x4001_1000))
+            }
+            _ => None,
+        }
+    }
+
+    /// 无副作用只读访问外设寄存器（供调试器 / SVD 视图 / GDB 内存读取使用）
+    pub fn peek32(&self, addr: u32) -> u32 {
+        let Some((target, off)) = Self::decode_addr(self.variant, self.gpio.len(), addr) else {
+            return 0;
+        };
+        match target {
+            PeriphTarget::SysTick => self.systick.peek32(off),
+            PeriphTarget::Nvic => self.nvic.read32(off),
+            PeriphTarget::Scb => self.scb.read32(off),
+            PeriphTarget::FpuSysReg => self.scb.read_fpu_sysreg(off),
+            PeriphTarget::Gpio(bank) => self.gpio[bank].read32(off),
+            PeriphTarget::Rcc => self.rcc.read32(off),
+            PeriphTarget::FlashAcr => self.flash_acr,
+            PeriphTarget::Dma1 => self.dma1.peek32(off),
+            PeriphTarget::Dma1F4 => self.dma1_f4.peek32(off),
+            PeriphTarget::Dma2 => self.dma2.peek32(off),
+            PeriphTarget::Tim(i) => self.tim[i].peek32(off),
+            PeriphTarget::Rtc => self.rtc.read32(off, 0),
+            PeriphTarget::Iwdg => self.iwdg.peek32(off),
+            PeriphTarget::Usart(i) => self.usart[i].peek32(off),
+            PeriphTarget::I2c1 => self.i2c1.peek32(off),
+            PeriphTarget::Adc1 => self.adc1.peek32(off),
+            PeriphTarget::Spi(0) => self.spi1.peek32(off),
+            PeriphTarget::Spi(_) => self.spi2.peek32(off),
+            PeriphTarget::Afio(idx) => self.afio_regs[idx],
+            PeriphTarget::Exti => self.exti.read32(off),
         }
     }
 
     pub fn read32(&mut self, addr: u32, now: u64) -> u32 {
-        if self.variant == Stm32Variant::F4 {
-            return match addr {
-                0xE000_E010..=0xE000_E01F => {
-                    self.systick.read32(addr - 0xE000_E010, now, &mut self.scb)
-                }
-                0xE000_E100..=0xE000_E4FF => self.nvic.read32(addr - 0xE000_E100),
-                0xE000_ED00..=0xE000_ED8F => self.scb.read32(addr - 0xE000_ED00),
-                0xE000_EF30..=0xE000_EF4F => self.scb.read_fpu_sysreg(addr - 0xE000_EF30),
-                0x4002_0000..=0x4002_23FF => {
-                    let bank = ((addr - 0x4002_0000) / 0x400) as usize;
-                    let off = (addr - 0x4002_0000) % 0x400;
-                    if bank < self.gpio.len() && off <= 0xFF {
-                        self.gpio[bank].read32(off)
-                    } else {
-                        0
-                    }
-                }
-                0x4002_3800..=0x4002_38FF => self.rcc.read32(addr - 0x4002_3800),
-                0x4002_3C00 => self.flash_acr,
-                0x4002_6000..=0x4002_60FF => self.dma1_f4.read32(addr - 0x4002_6000),
-                0x4002_6400..=0x4002_64FF => self.dma2.read32(addr - 0x4002_6400),
-                0x4000_0000..=0x4000_00FF => {
-                    self.tim[0].read32(addr - 0x4000_0000, now, &mut self.nvic)
-                }
-                0x4000_0400..=0x4000_04FF => {
-                    self.tim[1].read32(addr - 0x4000_0400, now, &mut self.nvic)
-                }
-                0x4000_0800..=0x4000_08FF => {
-                    self.tim[2].read32(addr - 0x4000_0800, now, &mut self.nvic)
-                }
-                0x4000_2800..=0x4000_28FF => self.rtc.read32(addr - 0x4000_2800, now),
-                0x4000_3000..=0x4000_300F => self.iwdg.read32(addr - 0x4000_3000),
-                0x4000_4400..=0x4000_44FF => self.usart[1].read32(addr - 0x4000_4400),
-                0x4000_4800..=0x4000_48FF => self.usart[2].read32(addr - 0x4000_4800),
-                0x4000_5400..=0x4000_54FF => self.i2c1.read32(addr - 0x4000_5400),
-                0x4001_1000..=0x4001_10FF => self.usart[0].read32(addr - 0x4001_1000),
-                0x4001_2000..=0x4001_20FF => self.adc1.read32(addr - 0x4001_2000),
-                0x4001_3000..=0x4001_30FF => self.spi1.read32(addr - 0x4001_3000),
-                0x4000_3800..=0x4000_38FF => self.spi2.read32(addr - 0x4000_3800),
-                0x4001_3800..=0x4001_381C => self.afio_regs[((addr - 0x4001_3800) >> 2) as usize],
-                0x4001_3C00..=0x4001_3C1C => self.exti.read32(addr - 0x4001_3C00),
-                _ => 0,
-            };
-        }
-        match addr {
-            0xE000_E010..=0xE000_E01F => {
-                self.systick.read32(addr - 0xE000_E010, now, &mut self.scb)
-            }
-            0xE000_E100..=0xE000_E4FF => self.nvic.read32(addr - 0xE000_E100),
-            0xE000_ED00..=0xE000_ED8F => self.scb.read32(addr - 0xE000_ED00),
-            0x4002_0000..=0x4002_00FF => self.dma1.read32(addr - 0x4002_0000),
-            0x4002_1000..=0x4002_10FF => self.rcc.read32(addr - 0x4002_1000),
-            0x4002_2000 => self.flash_acr,
-            0x4000_2800..=0x4000_28FF => self.rtc.read32(addr - 0x4000_2800, now),
-            0x4000_3000..=0x4000_300F => self.iwdg.read32(addr - 0x4000_3000),
-            0x4001_3800..=0x4001_38FF => self.usart[0].read32(addr - 0x4001_3800),
-            0x4000_4400..=0x4000_44FF => self.usart[1].read32(addr - 0x4000_4400),
-            0x4000_4800..=0x4000_48FF => self.usart[2].read32(addr - 0x4000_4800),
-            0x4000_0000..=0x4000_00FF => {
-                self.tim[0].read32(addr - 0x4000_0000, now, &mut self.nvic)
-            }
-            0x4000_0400..=0x4000_04FF => {
-                self.tim[1].read32(addr - 0x4000_0400, now, &mut self.nvic)
-            }
-            0x4000_0800..=0x4000_08FF => {
-                self.tim[2].read32(addr - 0x4000_0800, now, &mut self.nvic)
-            }
-            0x4000_5400..=0x4000_54FF => self.i2c1.read32(addr - 0x4000_5400),
-            0x4001_2400..=0x4001_24FF => self.adc1.read32(addr - 0x4001_2400),
-            0x4001_3000..=0x4001_30FF => self.spi1.read32(addr - 0x4001_3000),
-            0x4000_3800..=0x4000_38FF => self.spi2.read32(addr - 0x4000_3800),
-            // AFIO (F1) / SYSCFG (F0) & EXTI (F0/F1 共用)
-            0x4001_0000..=0x4001_001C => self.afio_regs[((addr - 0x4001_0000) >> 2) as usize],
-            0x4001_0400..=0x4001_041C => self.exti.read32(addr - 0x4001_0400),
-            // STM32F0 GPIO
-            0x4800_0000..=0x4800_00FF if self.variant == Stm32Variant::F0 => {
-                self.gpio[0].read32(addr - 0x4800_0000)
-            }
-            0x4800_0400..=0x4800_04FF if self.variant == Stm32Variant::F0 => {
-                self.gpio[1].read32(addr - 0x4800_0400)
-            }
-            0x4800_0800..=0x4800_08FF if self.variant == Stm32Variant::F0 => {
-                self.gpio[2].read32(addr - 0x4800_0800)
-            }
-            // STM32F1 GPIO
-            0x4001_0800..=0x4001_08FF if self.variant == Stm32Variant::F1 => {
-                self.gpio[0].read32(addr - 0x4001_0800)
-            }
-            0x4001_0C00..=0x4001_0CFF if self.variant == Stm32Variant::F1 => {
-                self.gpio[1].read32(addr - 0x4001_0C00)
-            }
-            0x4001_1000..=0x4001_10FF if self.variant == Stm32Variant::F1 => {
-                self.gpio[2].read32(addr - 0x4001_1000)
-            }
-            _ => 0,
+        let Some((target, off)) = Self::decode_addr(self.variant, self.gpio.len(), addr) else {
+            return 0;
+        };
+        match target {
+            PeriphTarget::SysTick => self.systick.read32(off, now, &mut self.scb),
+            PeriphTarget::Nvic => self.nvic.read32(off),
+            PeriphTarget::Scb => self.scb.read32(off),
+            PeriphTarget::FpuSysReg => self.scb.read_fpu_sysreg(off),
+            PeriphTarget::Gpio(bank) => self.gpio[bank].read32(off),
+            PeriphTarget::Rcc => self.rcc.read32(off),
+            PeriphTarget::FlashAcr => self.flash_acr,
+            PeriphTarget::Dma1 => self.dma1.read32(off),
+            PeriphTarget::Dma1F4 => self.dma1_f4.read32(off),
+            PeriphTarget::Dma2 => self.dma2.read32(off),
+            PeriphTarget::Tim(i) => self.tim[i].read32(off, now, &mut self.nvic),
+            PeriphTarget::Rtc => self.rtc.read32(off, now),
+            PeriphTarget::Iwdg => self.iwdg.read32(off),
+            PeriphTarget::Usart(i) => self.usart[i].read32(off),
+            PeriphTarget::I2c1 => self.i2c1.read32(off),
+            PeriphTarget::Adc1 => self.adc1.read32(off),
+            PeriphTarget::Spi(0) => self.spi1.read32(off),
+            PeriphTarget::Spi(_) => self.spi2.read32(off),
+            PeriphTarget::Afio(idx) => self.afio_regs[idx],
+            PeriphTarget::Exti => self.exti.read32(off),
         }
     }
 
@@ -363,213 +354,50 @@ impl Stm32Peripherals {
         events: &mut EventV2Buffer,
         cycle_offset: u32,
     ) {
-        if self.variant == Stm32Variant::F4 {
-            if (0x6C00_0000..=0x6FFF_FFFF).contains(&addr) {
-                self.write_fsmc_tft16(addr, val as u16);
-                return;
-            }
-            match addr {
-                0xE000_E010..=0xE000_E01F => {
-                    self.systick
-                        .write32(addr - 0xE000_E010, val, now, &mut self.scb)
-                }
-                0xE000_E100..=0xE000_E4FF => self.nvic.write32(addr - 0xE000_E100, val),
-                0xE000_ED00..=0xE000_ED8F => self.scb.write32(addr - 0xE000_ED00, val),
-                0xE000_EF30..=0xE000_EF4F => self.scb.write_fpu_sysreg(addr - 0xE000_EF30, val),
-                0x4002_0000..=0x4002_23FF => {
-                    let bank = ((addr - 0x4002_0000) / 0x400) as usize;
-                    let off = (addr - 0x4002_0000) % 0x400;
-                    if bank < self.gpio.len() && off <= 0xFF {
-                        self.gpio[bank].write32(off, val, events, cycle_offset);
-                    }
-                }
-                0x4002_3800..=0x4002_38FF => self.rcc.write32(addr - 0x4002_3800, val),
-                0x4002_3C00 => self.flash_acr = val,
-                0x4002_6000..=0x4002_60FF => self.dma1_f4.write32(addr - 0x4002_6000, val),
-                0x4002_6400..=0x4002_64FF => self.dma2.write32(addr - 0x4002_6400, val),
-                0x4000_0000..=0x4000_00FF => self.tim[0].write32(
-                    addr - 0x4000_0000,
-                    val,
-                    now,
-                    &mut self.nvic,
-                    events,
-                    cycle_offset,
-                ),
-                0x4000_0400..=0x4000_04FF => self.tim[1].write32(
-                    addr - 0x4000_0400,
-                    val,
-                    now,
-                    &mut self.nvic,
-                    events,
-                    cycle_offset,
-                ),
-                0x4000_0800..=0x4000_08FF => self.tim[2].write32(
-                    addr - 0x4000_0800,
-                    val,
-                    now,
-                    &mut self.nvic,
-                    events,
-                    cycle_offset,
-                ),
-                0x4000_2800..=0x4000_28FF => self.rtc.write32(addr - 0x4000_2800, val, now),
-                0x4000_3000..=0x4000_300F => self.iwdg.write32(addr - 0x4000_3000, val, now),
-                0x4000_4400..=0x4000_44FF => self.usart[1].write32(
-                    addr - 0x4000_4400,
-                    val,
-                    &mut self.nvic,
-                    events,
-                    cycle_offset,
-                ),
-                0x4000_4800..=0x4000_48FF => self.usart[2].write32(
-                    addr - 0x4000_4800,
-                    val,
-                    &mut self.nvic,
-                    events,
-                    cycle_offset,
-                ),
-                0x4000_5400..=0x4000_54FF => {
-                    self.i2c1
-                        .write32(addr - 0x4000_5400, val, events, cycle_offset)
-                }
-                0x4001_1000..=0x4001_10FF => self.usart[0].write32(
-                    addr - 0x4001_1000,
-                    val,
-                    &mut self.nvic,
-                    events,
-                    cycle_offset,
-                ),
-                0x4001_2000..=0x4001_20FF => {
-                    self.adc1.write32(addr - 0x4001_2000, val, &mut self.nvic)
-                }
-                0x4001_3000..=0x4001_30FF => {
-                    let off = addr - 0x4001_3000;
-                    self.spi1
-                        .write32(off, val, &mut self.nvic, events, cycle_offset);
-                    if off == 0x0C {
-                        self.forward_spi_to_tft(1, val);
-                    }
-                }
-                0x4000_3800..=0x4000_38FF => {
-                    let off = addr - 0x4000_3800;
-                    self.spi2
-                        .write32(off, val, &mut self.nvic, events, cycle_offset);
-                    if off == 0x0C {
-                        self.forward_spi_to_tft(2, val);
-                    }
-                }
-                0x4001_3800..=0x4001_381C => {
-                    self.afio_regs[((addr - 0x4001_3800) >> 2) as usize] = val;
-                }
-                0x4001_3C00..=0x4001_3C1C => {
-                    self.exti.write32(addr - 0x4001_3C00, val, &mut self.nvic);
-                }
-                _ => {}
-            }
+        if self.variant == Stm32Variant::F4 && (0x6C00_0000..=0x6FFF_FFFF).contains(&addr) {
+            self.write_fsmc_tft16(addr, val as u16);
             return;
         }
-        match addr {
-            0xE000_E010..=0xE000_E01F => {
-                self.systick
-                    .write32(addr - 0xE000_E010, val, now, &mut self.scb)
+        let Some((target, off)) = Self::decode_addr(self.variant, self.gpio.len(), addr) else {
+            return;
+        };
+        match target {
+            PeriphTarget::SysTick => self.systick.write32(off, val, now, &mut self.scb),
+            PeriphTarget::Nvic => self.nvic.write32(off, val),
+            PeriphTarget::Scb => self.scb.write32(off, val),
+            PeriphTarget::FpuSysReg => self.scb.write_fpu_sysreg(off, val),
+            PeriphTarget::Gpio(bank) => self.gpio[bank].write32(off, val, events, cycle_offset),
+            PeriphTarget::Rcc => self.rcc.write32(off, val),
+            PeriphTarget::FlashAcr => self.flash_acr = val,
+            PeriphTarget::Dma1 => self.dma1.write32(off, val),
+            PeriphTarget::Dma1F4 => self.dma1_f4.write32(off, val),
+            PeriphTarget::Dma2 => self.dma2.write32(off, val),
+            PeriphTarget::Tim(i) => {
+                self.tim[i].write32(off, val, now, &mut self.nvic, events, cycle_offset)
             }
-            0xE000_E100..=0xE000_E4FF => self.nvic.write32(addr - 0xE000_E100, val),
-            0xE000_ED00..=0xE000_ED8F => self.scb.write32(addr - 0xE000_ED00, val),
-            0x4002_0000..=0x4002_00FF => self.dma1.write32(addr - 0x4002_0000, val),
-            0x4002_1000..=0x4002_10FF => self.rcc.write32(addr - 0x4002_1000, val),
-            0x4002_2000 => self.flash_acr = val,
-            0x4000_2800..=0x4000_28FF => self.rtc.write32(addr - 0x4000_2800, val, now),
-            0x4000_3000..=0x4000_300F => self.iwdg.write32(addr - 0x4000_3000, val, now),
-            0x4001_3800..=0x4001_38FF => self.usart[0].write32(
-                addr - 0x4001_3800,
-                val,
-                &mut self.nvic,
-                events,
-                cycle_offset,
-            ),
-            0x4000_4400..=0x4000_44FF => self.usart[1].write32(
-                addr - 0x4000_4400,
-                val,
-                &mut self.nvic,
-                events,
-                cycle_offset,
-            ),
-            0x4000_4800..=0x4000_48FF => self.usart[2].write32(
-                addr - 0x4000_4800,
-                val,
-                &mut self.nvic,
-                events,
-                cycle_offset,
-            ),
-            0x4000_0000..=0x4000_00FF => self.tim[0].write32(
-                addr - 0x4000_0000,
-                val,
-                now,
-                &mut self.nvic,
-                events,
-                cycle_offset,
-            ),
-            0x4000_0400..=0x4000_04FF => self.tim[1].write32(
-                addr - 0x4000_0400,
-                val,
-                now,
-                &mut self.nvic,
-                events,
-                cycle_offset,
-            ),
-            0x4000_0800..=0x4000_08FF => self.tim[2].write32(
-                addr - 0x4000_0800,
-                val,
-                now,
-                &mut self.nvic,
-                events,
-                cycle_offset,
-            ),
-            0x4000_5400..=0x4000_54FF => {
-                self.i2c1
-                    .write32(addr - 0x4000_5400, val, events, cycle_offset)
+            PeriphTarget::Rtc => self.rtc.write32(off, val, now),
+            PeriphTarget::Iwdg => self.iwdg.write32(off, val, now),
+            PeriphTarget::Usart(i) => {
+                self.usart[i].write32(off, val, &mut self.nvic, events, cycle_offset)
             }
-            0x4001_2400..=0x4001_24FF => self.adc1.write32(addr - 0x4001_2400, val, &mut self.nvic),
-            0x4001_3000..=0x4001_30FF => {
-                let off = addr - 0x4001_3000;
+            PeriphTarget::I2c1 => self.i2c1.write32(off, val, events, cycle_offset),
+            PeriphTarget::Adc1 => self.adc1.write32(off, val, &mut self.nvic),
+            PeriphTarget::Spi(0) => {
                 self.spi1
                     .write32(off, val, &mut self.nvic, events, cycle_offset);
                 if off == 0x0C {
                     self.forward_spi_to_tft(1, val);
                 }
             }
-            0x4000_3800..=0x4000_38FF => {
-                let off = addr - 0x4000_3800;
+            PeriphTarget::Spi(_) => {
                 self.spi2
                     .write32(off, val, &mut self.nvic, events, cycle_offset);
                 if off == 0x0C {
                     self.forward_spi_to_tft(2, val);
                 }
             }
-            0x4001_0000..=0x4001_001C => {
-                self.afio_regs[((addr - 0x4001_0000) >> 2) as usize] = val;
-            }
-            0x4001_0400..=0x4001_041C => {
-                self.exti.write32(addr - 0x4001_0400, val, &mut self.nvic);
-            }
-            0x4800_0000..=0x4800_00FF if self.variant == Stm32Variant::F0 => {
-                self.gpio[0].write32(addr - 0x4800_0000, val, events, cycle_offset)
-            }
-            0x4800_0400..=0x4800_04FF if self.variant == Stm32Variant::F0 => {
-                self.gpio[1].write32(addr - 0x4800_0400, val, events, cycle_offset)
-            }
-            0x4800_0800..=0x4800_08FF if self.variant == Stm32Variant::F0 => {
-                self.gpio[2].write32(addr - 0x4800_0800, val, events, cycle_offset)
-            }
-            0x4001_0800..=0x4001_08FF if self.variant == Stm32Variant::F1 => {
-                self.gpio[0].write32(addr - 0x4001_0800, val, events, cycle_offset)
-            }
-            0x4001_0C00..=0x4001_0CFF if self.variant == Stm32Variant::F1 => {
-                self.gpio[1].write32(addr - 0x4001_0C00, val, events, cycle_offset)
-            }
-            0x4001_1000..=0x4001_10FF if self.variant == Stm32Variant::F1 => {
-                self.gpio[2].write32(addr - 0x4001_1000, val, events, cycle_offset)
-            }
-            _ => {}
+            PeriphTarget::Afio(idx) => self.afio_regs[idx] = val,
+            PeriphTarget::Exti => self.exti.write32(off, val, &mut self.nvic),
         }
     }
 

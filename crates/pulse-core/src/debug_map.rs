@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// C/Rust 源码位置（文件 + 行号）
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -94,7 +94,7 @@ pub struct DebugMap {
     /// 按指令起始地址升序排列，支持二分定位任意 PC 所属源码行
     addr_lines: Vec<(u32, SourceLoc)>,
     /// 反向映射：(file, line) -> 首个指令地址（前端点击源码行号设断点用）
-    line_to_addr: HashMap<(String, u32), u32>,
+    line_to_addr: BTreeMap<(String, u32), u32>,
     /// 函数符号及地址范围表（防止 CRT0 等无源码区误匹配，同时提供符号标注）
     funcs: Vec<FuncSymbol>,
     /// 全局变量地址表
@@ -149,16 +149,14 @@ fn parse_cdb_reg_list(after_paren: &str) -> Vec<u8> {
 impl DebugMap {
     /// 解析 SDCC --debug 生成的 .cdb 文件文本
     pub fn parse_cdb(cdb: &str) -> Self {
-        use std::collections::HashSet;
-
         let mut map = Self::default();
-        let mut sym_space: HashMap<String, (MemSpace, u8)> = HashMap::new();
-        let mut local_pending: HashMap<String, (String, String, MemSpace, u8)> = HashMap::new();
+        let mut sym_space: BTreeMap<String, (MemSpace, u8)> = BTreeMap::new();
+        let mut local_pending: BTreeMap<String, (String, String, MemSpace, u8)> = BTreeMap::new();
         let mut local_addrs: Vec<(String, u32)> = Vec::new();
-        let mut seen_reg_locals: HashSet<(String, String, Vec<u8>)> = HashSet::new();
+        let mut seen_reg_locals: BTreeSet<(String, String, Vec<u8>)> = BTreeSet::new();
         let mut var_addrs: Vec<(String, String, Option<String>, u32)> = Vec::new();
-        let mut func_starts: HashMap<String, u32> = HashMap::new();
-        let mut func_ends: HashMap<String, u32> = HashMap::new();
+        let mut func_starts: BTreeMap<String, u32> = BTreeMap::new();
+        let mut func_ends: BTreeMap<String, u32> = BTreeMap::new();
 
         for raw in cdb.lines() {
             let line = raw.trim();
@@ -318,7 +316,7 @@ impl DebugMap {
             }
         }
 
-        let mut seen_locals: HashSet<(String, String, u32)> = HashSet::new();
+        let mut seen_locals: BTreeSet<(String, String, u32)> = BTreeSet::new();
         for (meta, addr) in local_addrs {
             if let Some((func_name, var_name, space, size)) = local_pending.get(&meta) {
                 if !seen_locals.insert((func_name.clone(), var_name.clone(), addr)) {
@@ -339,8 +337,8 @@ impl DebugMap {
         }
 
         let mut resolved_vars: Vec<(String, Option<String>, MemSpace, u32, u8)> = Vec::new();
-        let mut name_counts: HashMap<String, usize> = HashMap::new();
-        let mut seen_keys: HashSet<(String, u32)> = HashSet::new();
+        let mut name_counts: BTreeMap<String, usize> = BTreeMap::new();
+        let mut seen_keys: BTreeSet<(String, u32)> = BTreeSet::new();
         for (sym_key, bare_name, mod_name, addr) in var_addrs {
             if let Some(&(space, size)) = sym_space.get(&sym_key) {
                 if !seen_keys.insert((sym_key, addr)) {
@@ -479,9 +477,32 @@ impl DebugMap {
         !self.addr_lines.is_empty()
     }
 
-    /// 是否完全未加载任何调试信息（行号映射、函数符号、全局变量均为空）
+    /// 是否完全未加载任何调试信息（行号映射、函数符号、全局变量与局部变量均为空）
     pub fn is_empty(&self) -> bool {
-        self.addr_lines.is_empty() && self.funcs.is_empty() && self.globals.is_empty()
+        self.addr_lines.is_empty()
+            && self.funcs.is_empty()
+            && self.globals.is_empty()
+            && self.locals.is_empty()
+    }
+
+    /// 构造指定 PC / SP 对应的调用栈帧（供各架构 `call_stack` 复用）
+    pub fn make_call_frame(&self, pc: u32, sp: u32) -> crate::machine::CallFrame {
+        let (func, offset) = self
+            .lookup_func(pc)
+            .map(|(n, o)| (n.to_string(), o))
+            .unwrap_or_default();
+        let (file, line) = self
+            .lookup_pc(pc)
+            .map(|l| (l.file.clone(), l.line))
+            .unwrap_or_default();
+        crate::machine::CallFrame {
+            pc,
+            sp,
+            func,
+            offset,
+            file,
+            line,
+        }
     }
 
     /// 出现在行号映射中的全部源文件（按名称排序、去重）
@@ -508,29 +529,13 @@ impl DebugMap {
     pub fn to_debug_info_json(&self) -> String {
         use core::fmt::Write as _;
 
-        fn push_escaped(out: &mut String, s: &str) {
-            for ch in s.chars() {
-                match ch {
-                    '\\' => out.push_str("\\\\"),
-                    '"' => out.push_str("\\\""),
-                    '\n' => out.push_str("\\n"),
-                    '\r' => out.push_str("\\r"),
-                    '\t' => out.push_str("\\t"),
-                    c if (c as u32) < 0x20 => {
-                        let _ = write!(out, "\\u{:04x}", c as u32);
-                    }
-                    c => out.push(c),
-                }
-            }
-        }
-
         let mut out = String::from("{\"source\":null,\"files\":[");
         for (idx, name) in self.files().into_iter().enumerate() {
             if idx > 0 {
                 out.push(',');
             }
             out.push_str("{\"name\":\"");
-            push_escaped(&mut out, &name);
+            crate::arch::push_json_escaped(&mut out, &name);
             out.push_str("\",\"path\":null,\"text\":null,\"lines\":[");
             for (li, (line, addr)) in self.line_addrs(&name).into_iter().enumerate() {
                 if li > 0 {
@@ -863,5 +868,29 @@ L:Ldemo.page_test$tmp$1_0$40:100
         let arm_locals = m.eval_locals_32("foo", 0x2000_1000, 'r', |_, _| None, |_| None);
         assert_eq!(arm_locals[3].location, "r10");
         assert_eq!(arm_locals[3].value, None);
+    }
+
+    #[test]
+    fn is_empty_includes_locals_and_make_call_frame_resolves_symbol() {
+        let mut dbg = DebugMap::default();
+        assert!(dbg.is_empty());
+        dbg.add_local(LocalVar {
+            name: "x".to_string(),
+            func: "foo".to_string(),
+            location: LocalVarLocation::Reg32(0),
+            size: 4,
+            is_param: false,
+        });
+        assert!(!dbg.is_empty());
+
+        dbg.add_func_symbol("foo", 0x0800_0100, 0x0800_0120);
+        dbg.add_line(0x0800_0108, "main.c".to_string(), 42);
+        dbg.finalize();
+        let frame = dbg.make_call_frame(0x0800_0108, 0x2000_1000);
+        assert_eq!(frame.func, "foo");
+        assert_eq!(frame.offset, 8);
+        assert_eq!(frame.file, "main.c");
+        assert_eq!(frame.line, 42);
+        assert_eq!(frame.sp, 0x2000_1000);
     }
 }

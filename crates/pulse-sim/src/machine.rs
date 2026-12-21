@@ -7,7 +7,9 @@ use pulse_arm_cm::ArmCmMcu;
 use pulse_mcs51::Mcu;
 use pulse_riscv::Esp32C3Mcu;
 
-pub use pulse_core::machine::{McuCore, RunStatus, SimSession, WatchpointHit, WatchpointKind};
+pub use pulse_core::machine::{
+    McuCore, RunStatus, SimSession, WatchpointHit, WatchpointKind, WatchpointTable,
+};
 
 #[derive(Clone)]
 enum StoredFirmware {
@@ -50,7 +52,7 @@ pub fn create_mcu_core(profile: &'static McuProfile) -> Result<Box<dyn McuCore +
         McuArch::ArmCortexM => Ok(Box::new(ArmCmMcu::with_profile(profile))),
         McuArch::Riscv32 => Ok(Box::new(Esp32C3Mcu::with_profile(profile))),
         other => Err(format!(
-            "当前阶段尚未启用架构 {} 的纯 Rust 内核（将在后续 Milestone 接入）",
+            "架构 {} 不提供纯 Rust 内核（桌面端请通过 QEMU 运行时启动）",
             other.as_str()
         )),
     }

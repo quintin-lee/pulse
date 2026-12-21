@@ -47,31 +47,19 @@ pub const fn default_mcu_profile() -> &'static McuProfile {
 
 /// 按 ID 或旧别名查找 MCU 型号（忽略大小写）
 pub fn find_mcu_profile(id: &str) -> Option<&'static McuProfile> {
-    let key = id.trim().to_ascii_lowercase();
-    for p in MCU_PROFILES {
-        if p.id == key {
-            return Some(p);
-        }
+    if let Some(p) = find_mcs51_profile(id)
+        .or_else(|| find_arm_cm_profile(id))
+        .or_else(|| find_riscv_profile(id))
+    {
+        return Some(p);
     }
+    let key = id.trim().to_ascii_lowercase();
     match key.as_str() {
-        "8051" => Some(&PROFILE_AT89C51),
-        "8052" | "stc89c52" => Some(&PROFILE_STC89C52RC),
-        "stc89c51" => Some(&PROFILE_STC89C51RC),
-        "stc89c516" | "stc89c516rd+" => Some(&PROFILE_STC89C516RDP),
-        "stc90c516" | "stc90c516rd+" => Some(&PROFILE_STC90C516RDP),
-        "stc12c2052" => Some(&PROFILE_STC12C2052AD),
-        "stc15" | "stc15f2k60" => Some(&PROFILE_STC15F2K60S2),
-        "stc8a" | "stc8a8k64" => Some(&PROFILE_STC8A8K64D4),
-        "stc8g" => Some(&PROFILE_STC8G1K08),
-        "stc8h" | "stc8h8k64" => Some(&PROFILE_STC8H8K64U),
-        "mcs51" => Some(&PROFILE_GENERIC_8052),
-        "stm32f030c8t6" | "stm32f0" => Some(&PROFILE_STM32F030),
-        "stm32f103" | "bluepill" | "stm32f1" => Some(&PROFILE_STM32F103C8T6),
-        "stm32f407" | "stm32f407ze" | "stm32f4" => Some(&PROFILE_STM32F407ZET6),
-        "esp32c3" | "esp32-c3-supermini" | "riscv32" => Some(&PROFILE_ESP32_C3),
         "esp32" | "esp32-devkitc" => Some(&PROFILE_ESP32_DEVKITC),
         "esp32s3" | "esp32-s3" => Some(&PROFILE_ESP32_S3),
-        _ => None,
+        _ => [&PROFILE_ESP32_DEVKITC, &PROFILE_ESP32_S3]
+            .into_iter()
+            .find(|p| p.id == key),
     }
 }
 

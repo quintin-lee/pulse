@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use pulse_core::debug_map::{DebugMap, LocalVar, LocalVarLocation};
 
@@ -496,8 +496,8 @@ struct AbbrevEntry {
     attrs: Vec<(u64, u64, Option<i64>)>,
 }
 
-fn parse_abbrev_table(section: &[u8], offset: usize) -> HashMap<u64, AbbrevEntry> {
-    let mut table = HashMap::new();
+fn parse_abbrev_table(section: &[u8], offset: usize) -> BTreeMap<u64, AbbrevEntry> {
+    let mut table = BTreeMap::new();
     let Some(slice) = section.get(offset..) else {
         return table;
     };
@@ -771,7 +771,7 @@ pub fn parse_debug_info_locals(
         let mut r = Reader::new(&debug_info[dies_start..unit_end]);
 
         let mut func_stack: Vec<Option<String>> = Vec::new();
-        let mut type_sizes: HashMap<u32, u8> = HashMap::new();
+        let mut type_sizes: BTreeMap<u32, u8> = BTreeMap::new();
         let mut pending_locals: Vec<(String, String, LocalVarLocation, Option<u32>, bool)> =
             Vec::new();
 

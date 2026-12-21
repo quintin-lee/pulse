@@ -490,13 +490,13 @@ fn push_kv_str(out: &mut String, key: &str, val: &str, first: bool) {
         out.push(',');
     }
     out.push('"');
-    push_escaped(out, key);
+    push_json_escaped(out, key);
     out.push_str("\":\"");
-    push_escaped(out, val);
+    push_json_escaped(out, val);
     out.push('"');
 }
 
-fn push_escaped(out: &mut String, s: &str) {
+pub(crate) fn push_json_escaped(out: &mut String, s: &str) {
     for ch in s.chars() {
         match ch {
             '"' => out.push_str("\\\""),

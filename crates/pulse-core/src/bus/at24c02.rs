@@ -179,8 +179,8 @@ impl At24c02 {
         }
     }
 
-    pub(super) fn set_param(&mut self, key: &str, _value: f64) {
-        if key == "clear" {
+    pub(super) fn set_param(&mut self, key: &str, value: f64) {
+        if key == "clear" && value > 0.0 {
             self.core.clear();
         }
     }
@@ -194,5 +194,3 @@ impl At24c02 {
         s
     }
 }
-
-// ───────────────────────── DS1302 ─────────────────────────

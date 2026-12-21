@@ -148,26 +148,7 @@ impl McuCore for Mcu {
     fn call_stack(&self, dbg: &DebugMap, max_depth: usize) -> Vec<CallFrame> {
         let cap = max_depth.clamp(1, 32);
         let sp_cur = self.sfr[(memory::SP - 0x80) as usize] as u32;
-        let make_frame = |pc: u32, sp: u32| -> CallFrame {
-            let (func, offset) = dbg
-                .lookup_func(pc)
-                .map(|(n, o)| (n.to_string(), o))
-                .unwrap_or_default();
-            let (file, line) = dbg
-                .lookup_pc(pc)
-                .map(|l| (l.file.clone(), l.line))
-                .unwrap_or_default();
-            CallFrame {
-                pc,
-                sp,
-                func,
-                offset,
-                file,
-                line,
-            }
-        };
-
-        let mut frames = vec![make_frame(self.pc as u32, sp_cur)];
+        let mut frames = vec![dbg.make_call_frame(self.pc as u32, sp_cur)];
         if !dbg.has_funcs() || cap <= 1 {
             return frames;
         }
@@ -182,7 +163,7 @@ impl McuCore for Mcu {
                 && ret_addr <= u16::MAX as u32
                 && dbg.has_func_containing(ret_addr.saturating_sub(1))
             {
-                frames.push(make_frame(ret_addr, (cursor - 2) as u32));
+                frames.push(dbg.make_call_frame(ret_addr, (cursor - 2) as u32));
                 cursor -= 2;
             } else {
                 cursor -= 1;

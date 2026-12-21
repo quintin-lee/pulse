@@ -28,6 +28,71 @@ pub struct WatchpointHit {
     pub addr: u32,
 }
 
+/// 跨架构复用的硬件数据观察点表与命中槽（供 ARM Cortex-M / RISC-V 内核共享）
+#[derive(Debug, Default, Clone)]
+pub struct WatchpointTable {
+    entries: Vec<(u32, u32, WatchpointKind)>,
+    hit: Option<WatchpointHit>,
+}
+
+impl WatchpointTable {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn clear_hit(&mut self) {
+        self.hit = None;
+    }
+
+    pub fn set(&mut self, addr: u32, len: u32, kind: WatchpointKind, enabled: bool) -> bool {
+        let wp = (addr, len.max(1), kind);
+        if enabled {
+            if !self.entries.contains(&wp) {
+                self.entries.push(wp);
+            }
+        } else {
+            self.entries.retain(|x| *x != wp);
+        }
+        true
+    }
+
+    #[inline(always)]
+    pub fn check(&mut self, addr: u32, size: u32, is_write: bool) {
+        if self.entries.is_empty() || self.hit.is_some() {
+            return;
+        }
+        let acc_end = addr.saturating_add(size.max(1));
+        for &(wp_addr, wp_len, wp_kind) in &self.entries {
+            let matches_kind = matches!(
+                (wp_kind, is_write),
+                (WatchpointKind::Write, true)
+                    | (WatchpointKind::Read, false)
+                    | (WatchpointKind::Access, _)
+            );
+            if !matches_kind {
+                continue;
+            }
+            let wp_end = wp_addr.saturating_add(wp_len.max(1));
+            if addr < wp_end && wp_addr < acc_end {
+                self.hit = Some(WatchpointHit {
+                    kind: wp_kind,
+                    addr: wp_addr,
+                });
+                return;
+            }
+        }
+    }
+
+    #[inline(always)]
+    pub fn has_hit(&self) -> bool {
+        self.hit.is_some()
+    }
+
+    pub fn take_hit(&mut self) -> Option<WatchpointHit> {
+        self.hit.take()
+    }
+}
+
 /// 调用栈帧（供前后端 Call Stack 视图与帧切换使用）
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallFrame {
@@ -110,23 +175,7 @@ pub trait McuCore: Send {
 
     /// 解析当前调用栈（默认返回仅包含当前 PC 的顶帧）
     fn call_stack(&self, dbg: &DebugMap, _max_depth: usize) -> Vec<CallFrame> {
-        let pc = self.pc();
-        let (func, offset) = dbg
-            .lookup_func(pc)
-            .map(|(n, o)| (n.to_string(), o))
-            .unwrap_or_default();
-        let (file, line) = dbg
-            .lookup_pc(pc)
-            .map(|l| (l.file.clone(), l.line))
-            .unwrap_or_default();
-        vec![CallFrame {
-            pc,
-            sp: 0,
-            func,
-            offset,
-            file,
-            line,
-        }]
+        vec![dbg.make_call_frame(self.pc(), 0)]
     }
 
     /// 读取指定调用帧所属函数的局部变量实时值
@@ -254,5 +303,40 @@ pub trait SimSession: Send {
     /// 渲染当前 TFT 全屏 RGBA8888 像素数据
     fn tft_render_rgba(&self) -> Option<Vec<u8>> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn watchpoint_table_matches_kind_and_overlap() {
+        let mut wps = WatchpointTable::new();
+        assert!(wps.set(0x2000_0010, 4, WatchpointKind::Write, true));
+        wps.check(0x2000_0010, 4, false);
+        assert!(!wps.has_hit());
+
+        // Partial overlap at high byte triggers write watchpoint
+        wps.check(0x2000_0013, 2, true);
+        assert!(wps.has_hit());
+        assert_eq!(
+            wps.take_hit(),
+            Some(WatchpointHit {
+                kind: WatchpointKind::Write,
+                addr: 0x2000_0010
+            })
+        );
+        assert!(!wps.has_hit());
+
+        // Read & Access watchpoints, plus clear_hit and removal
+        assert!(wps.set(0x2000_0020, 0, WatchpointKind::Access, true));
+        wps.check(0x2000_0020, 1, false);
+        assert!(wps.has_hit());
+        wps.clear_hit();
+        assert!(!wps.has_hit());
+        assert!(wps.set(0x2000_0020, 1, WatchpointKind::Access, false));
+        wps.check(0x2000_0020, 1, false);
+        assert!(!wps.has_hit());
     }
 }

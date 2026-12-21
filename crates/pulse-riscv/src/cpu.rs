@@ -5,7 +5,7 @@ use pulse_core::debug_map::{DebugMap, SourceStepMode};
 use pulse_core::events::{EventKind, EventV2, MAX_FRAME_EVENTS_V2};
 use pulse_core::firmware::{FirmwareError, FirmwareImage};
 use pulse_core::machine::{
-    CallFrame, LocalVarValue, McuCore, RunStatus, WatchpointHit, WatchpointKind,
+    CallFrame, LocalVarValue, McuCore, RunStatus, WatchpointHit, WatchpointKind, WatchpointTable,
 };
 use pulse_core::wire::{TlvType, WireV2Builder};
 use pulse_debug::elf::ElfImage;
@@ -31,8 +31,7 @@ pub struct Esp32C3Mcu {
     pub regs: Rv32Regs,
     pub periph: Esp32C3Peripherals,
     pub breakpoints: BTreeSet<u32>,
-    pub watchpoints: Vec<(u32, u32, WatchpointKind)>,
-    pub watchpoint_hit: Option<WatchpointHit>,
+    pub watchpoints: WatchpointTable,
     pub total_cycles: u64,
     pub frame_start_cycles: u64,
     pub clock_hz: u32,
@@ -64,8 +63,7 @@ impl Esp32C3Mcu {
             regs,
             periph: Esp32C3Peripherals::new(),
             breakpoints: BTreeSet::new(),
-            watchpoints: Vec::new(),
-            watchpoint_hit: None,
+            watchpoints: WatchpointTable::new(),
             total_cycles: 0,
             frame_start_cycles: 0,
             clock_hz: profile.default_clock_hz,
@@ -112,36 +110,9 @@ impl Esp32C3Mcu {
         });
     }
 
-    #[inline(always)]
-    fn check_watchpoint(&mut self, addr: u32, size: u32, is_write: bool) {
-        if self.watchpoints.is_empty() || self.watchpoint_hit.is_some() {
-            return;
-        }
-        let acc_end = addr.saturating_add(size.max(1));
-        for &(wp_addr, wp_len, wp_kind) in &self.watchpoints {
-            let matches_kind = matches!(
-                (wp_kind, is_write),
-                (WatchpointKind::Write, true)
-                    | (WatchpointKind::Read, false)
-                    | (WatchpointKind::Access, _)
-            );
-            if !matches_kind {
-                continue;
-            }
-            let wp_end = wp_addr.saturating_add(wp_len.max(1));
-            if addr < wp_end && wp_addr < acc_end {
-                self.watchpoint_hit = Some(WatchpointHit {
-                    kind: wp_kind,
-                    addr: wp_addr,
-                });
-                return;
-            }
-        }
-    }
-
     #[inline]
     pub fn bus_read8(&mut self, addr: u32) -> u8 {
-        self.check_watchpoint(addr, 1, false);
+        self.watchpoints.check(addr, 1, false);
         if let Some(off) = flash_offset(addr) {
             return self.flash.get(off).copied().unwrap_or(0xFF);
         }
@@ -157,7 +128,7 @@ impl Esp32C3Mcu {
 
     #[inline]
     pub fn bus_read16(&mut self, addr: u32) -> u16 {
-        self.check_watchpoint(addr, 2, false);
+        self.watchpoints.check(addr, 2, false);
         if let Some(off) = flash_offset(addr) {
             if off + 1 < self.flash.len() {
                 return u16::from_le_bytes([self.flash[off], self.flash[off + 1]]);
@@ -175,7 +146,7 @@ impl Esp32C3Mcu {
 
     #[inline]
     pub fn bus_read32(&mut self, addr: u32) -> u32 {
-        self.check_watchpoint(addr, 4, false);
+        self.watchpoints.check(addr, 4, false);
         if let Some(off) = flash_offset(addr) {
             if off + 3 < self.flash.len() {
                 return u32::from_le_bytes([
@@ -208,7 +179,7 @@ impl Esp32C3Mcu {
 
     #[inline]
     pub fn bus_write8(&mut self, addr: u32, val: u8) {
-        self.check_watchpoint(addr, 1, true);
+        self.watchpoints.check(addr, 1, true);
         if let Some(off) = sram_offset(addr) {
             if let Some(slot) = self.sram.get_mut(off) {
                 *slot = val;
@@ -227,7 +198,7 @@ impl Esp32C3Mcu {
 
     #[inline]
     pub fn bus_write16(&mut self, addr: u32, val: u16) {
-        self.check_watchpoint(addr, 2, true);
+        self.watchpoints.check(addr, 2, true);
         if let Some(off) = sram_offset(addr) {
             if off + 1 < self.sram.len() {
                 let bytes = val.to_le_bytes();
@@ -242,7 +213,7 @@ impl Esp32C3Mcu {
 
     #[inline]
     pub fn bus_write32(&mut self, addr: u32, val: u32) {
-        self.check_watchpoint(addr, 4, true);
+        self.watchpoints.check(addr, 4, true);
         if let Some(off) = sram_offset(addr) {
             if off + 3 < self.sram.len() {
                 let bytes = val.to_le_bytes();
@@ -403,7 +374,7 @@ impl McuCore for Esp32C3Mcu {
         self.halted = false;
         self.faulted = None;
         self.bkpt_hit_pending = false;
-        self.watchpoint_hit = None;
+        self.watchpoints.clear_hit();
     }
 
     fn load_firmware(&mut self, image: FirmwareImage<'_>) -> Result<usize, FirmwareError> {
@@ -491,7 +462,7 @@ impl McuCore for Esp32C3Mcu {
             }
             self.periph
                 .sync_to_cycle(self.total_cycles, self.frame_start_cycles);
-            if self.watchpoint_hit.is_some() {
+            if self.watchpoints.has_hit() {
                 let pc = self.regs.pc;
                 self.push_debug_event(EventKind::BreakpointHit, pc);
                 return RunStatus::BreakpointHit(pc);
@@ -529,7 +500,7 @@ impl McuCore for Esp32C3Mcu {
                 self.push_debug_event(EventKind::Fault, pc);
                 return RunStatus::Fault(pc);
             }
-            if self.watchpoint_hit.is_some() || self.bkpt_hit_pending {
+            if self.watchpoints.has_hit() || self.bkpt_hit_pending {
                 self.bkpt_hit_pending = false;
                 let pc = self.regs.pc;
                 self.push_debug_event(EventKind::BreakpointHit, pc);
@@ -569,7 +540,7 @@ impl McuCore for Esp32C3Mcu {
                 || ((ins16 & 3) == 3 && self.fetch_u32(self.regs.pc) == 0x0000_8067); // JALR x0, ra, 0
 
             self.step();
-            if self.watchpoint_hit.is_some() || self.bkpt_hit_pending {
+            if self.watchpoints.has_hit() || self.bkpt_hit_pending {
                 self.bkpt_hit_pending = false;
                 let pc = self.regs.pc;
                 self.push_debug_event(EventKind::BreakpointHit, pc);
@@ -610,19 +581,11 @@ impl McuCore for Esp32C3Mcu {
     }
 
     fn set_watchpoint(&mut self, addr: u32, len: u32, kind: WatchpointKind, enabled: bool) -> bool {
-        let wp = (addr, len.max(1), kind);
-        if enabled {
-            if !self.watchpoints.contains(&wp) {
-                self.watchpoints.push(wp);
-            }
-        } else {
-            self.watchpoints.retain(|x| *x != wp);
-        }
-        true
+        self.watchpoints.set(addr, len, kind, enabled)
     }
 
     fn take_watchpoint_hit(&mut self) -> Option<WatchpointHit> {
-        self.watchpoint_hit.take()
+        self.watchpoints.take_hit()
     }
 
     fn set_port_external_in(&mut self, port: u8, value: u8) {
@@ -738,26 +701,7 @@ impl McuCore for Esp32C3Mcu {
     fn call_stack(&self, dbg: &DebugMap, max_depth: usize) -> Vec<CallFrame> {
         let cap = max_depth.clamp(1, 32);
         let sp = self.regs.reg(2);
-        let make_frame = |pc: u32, frame_sp: u32| -> CallFrame {
-            let (func, offset) = dbg
-                .lookup_func(pc)
-                .map(|(n, o)| (n.to_string(), o))
-                .unwrap_or_default();
-            let (file, line) = dbg
-                .lookup_pc(pc)
-                .map(|l| (l.file.clone(), l.line))
-                .unwrap_or_default();
-            CallFrame {
-                pc,
-                sp: frame_sp,
-                func,
-                offset,
-                file,
-                line,
-            }
-        };
-
-        let mut frames = vec![make_frame(self.regs.pc, sp)];
+        let mut frames = vec![dbg.make_call_frame(self.regs.pc, sp)];
         if cap <= 1 {
             return frames;
         }
@@ -766,7 +710,7 @@ impl McuCore for Esp32C3Mcu {
         if ra != 0 {
             let probe = ra.saturating_sub(2);
             if !dbg.has_funcs() || dbg.has_func_containing(probe) {
-                frames.push(make_frame(probe, sp));
+                frames.push(dbg.make_call_frame(probe, sp));
             }
         }
 
@@ -799,7 +743,7 @@ impl McuCore for Esp32C3Mcu {
             if (!dbg.has_funcs() || dbg.has_func_containing(probe))
                 && frames.last().map(|f| f.pc) != Some(probe)
             {
-                frames.push(make_frame(probe, fp));
+                frames.push(dbg.make_call_frame(probe, fp));
             }
             if saved_fp <= fp {
                 break;

@@ -5,7 +5,7 @@ use pulse_core::debug_map::{DebugMap, SourceStepMode};
 use pulse_core::events::{EventKind, EventV2Buffer};
 use pulse_core::firmware::{load_intel_hex_into_region, FirmwareError, FirmwareImage};
 use pulse_core::machine::{
-    CallFrame, LocalVarValue, McuCore, RunStatus, WatchpointHit, WatchpointKind,
+    CallFrame, LocalVarValue, McuCore, RunStatus, WatchpointHit, WatchpointKind, WatchpointTable,
 };
 use pulse_core::scheduler::EventScheduler;
 use pulse_core::wire::{TlvType, WireV2Builder};
@@ -32,8 +32,7 @@ pub struct ArmCmMcu {
     pub scheduler: EventScheduler,
     pub breakpoints: HashSet<u32>,
     pub bp_count: usize,
-    pub watchpoints: Vec<(u32, u32, WatchpointKind)>,
-    pub watchpoint_hit: Option<WatchpointHit>,
+    pub watchpoints: WatchpointTable,
     pub events: EventV2Buffer,
     pub sleeping: bool,
     pub faulted: Option<u32>,
@@ -70,8 +69,7 @@ impl ArmCmMcu {
             scheduler: EventScheduler::new(),
             breakpoints: HashSet::new(),
             bp_count: 0,
-            watchpoints: Vec::new(),
-            watchpoint_hit: None,
+            watchpoints: WatchpointTable::new(),
             events: EventV2Buffer::new(),
             sleeping: false,
             faulted: None,
@@ -109,38 +107,11 @@ impl ArmCmMcu {
         self.regs.r[14] = 0xFFFF_FFFF;
         self.regs.r[15] = reset_pc;
         self.regs.xpsr = XPSR_T;
-        self.watchpoint_hit = None;
-    }
-
-    #[inline(always)]
-    fn check_watchpoint(&mut self, addr: u32, size: u32, is_write: bool) {
-        if self.watchpoints.is_empty() || self.watchpoint_hit.is_some() {
-            return;
-        }
-        let acc_end = addr.saturating_add(size.max(1));
-        for &(wp_addr, wp_len, wp_kind) in &self.watchpoints {
-            let matches_kind = matches!(
-                (wp_kind, is_write),
-                (WatchpointKind::Write, true)
-                    | (WatchpointKind::Read, false)
-                    | (WatchpointKind::Access, _)
-            );
-            if !matches_kind {
-                continue;
-            }
-            let wp_end = wp_addr.saturating_add(wp_len.max(1));
-            if addr < wp_end && wp_addr < acc_end {
-                self.watchpoint_hit = Some(WatchpointHit {
-                    kind: wp_kind,
-                    addr: wp_addr,
-                });
-                return;
-            }
-        }
+        self.watchpoints.clear_hit();
     }
 
     pub fn bus_read8(&mut self, addr: u32) -> u8 {
-        self.check_watchpoint(addr, 1, false);
+        self.watchpoints.check(addr, 1, false);
         let f_start = self.profile.flash_base;
         let f_end = f_start.saturating_add(self.flash.len() as u32);
         if addr >= f_start && addr < f_end {
@@ -181,7 +152,7 @@ impl ArmCmMcu {
     }
 
     pub fn bus_read32(&mut self, addr: u32) -> u32 {
-        self.check_watchpoint(addr, 4, false);
+        self.watchpoints.check(addr, 4, false);
         let f_start = self.profile.flash_base;
         let f_end = f_start.saturating_add(self.flash.len() as u32);
         if addr >= f_start && addr.saturating_add(3) < f_end {
@@ -297,7 +268,7 @@ impl ArmCmMcu {
     }
 
     pub fn bus_write8(&mut self, addr: u32, val: u8) {
-        self.check_watchpoint(addr, 1, true);
+        self.watchpoints.check(addr, 1, true);
         if !self.ccm.is_empty()
             && addr >= CCM_BASE
             && addr < CCM_BASE.saturating_add(self.ccm.len() as u32)
@@ -324,7 +295,7 @@ impl ArmCmMcu {
     }
 
     pub fn bus_write16(&mut self, addr: u32, val: u16) {
-        self.check_watchpoint(addr, 2, true);
+        self.watchpoints.check(addr, 2, true);
         if (0x6C00_0000..=0x6FFF_FFFF).contains(&addr)
             && self.periph.variant == crate::periph::Stm32Variant::F4
         {
@@ -364,7 +335,7 @@ impl ArmCmMcu {
     }
 
     pub fn bus_write32(&mut self, addr: u32, val: u32) {
-        self.check_watchpoint(addr, 4, true);
+        self.watchpoints.check(addr, 4, true);
         if !self.ccm.is_empty()
             && addr >= CCM_BASE
             && addr.saturating_add(3) < CCM_BASE.saturating_add(self.ccm.len() as u32)
@@ -721,7 +692,7 @@ impl McuCore for ArmCmMcu {
 
             self.step();
 
-            if self.watchpoint_hit.is_some() {
+            if self.watchpoints.has_hit() {
                 let pc = self.regs.pc();
                 self.events
                     .push(self.cycle_offset(), EventKind::BreakpointHit, 0, 0, pc);
@@ -754,7 +725,7 @@ impl McuCore for ArmCmMcu {
         self.frame_start_cycle = self.total_cycles;
         if !dbg.has_line_info() {
             self.step();
-            if self.watchpoint_hit.is_some() {
+            if self.watchpoints.has_hit() {
                 let pc = self.regs.pc();
                 self.events
                     .push(self.cycle_offset(), EventKind::BreakpointHit, 0, 0, pc);
@@ -781,7 +752,7 @@ impl McuCore for ArmCmMcu {
 
         for _ in 0..max_ins {
             self.step();
-            if self.watchpoint_hit.is_some() {
+            if self.watchpoints.has_hit() {
                 let pc = self.regs.pc();
                 self.events
                     .push(self.cycle_offset(), EventKind::BreakpointHit, 0, 0, pc);
@@ -829,19 +800,11 @@ impl McuCore for ArmCmMcu {
     }
 
     fn set_watchpoint(&mut self, addr: u32, len: u32, kind: WatchpointKind, enabled: bool) -> bool {
-        let wp = (addr, len.max(1), kind);
-        if enabled {
-            if !self.watchpoints.contains(&wp) {
-                self.watchpoints.push(wp);
-            }
-        } else {
-            self.watchpoints.retain(|x| *x != wp);
-        }
-        true
+        self.watchpoints.set(addr, len, kind, enabled)
     }
 
     fn take_watchpoint_hit(&mut self) -> Option<WatchpointHit> {
-        self.watchpoint_hit.take()
+        self.watchpoints.take_hit()
     }
 
     fn set_port_external_in(&mut self, port: u8, value: u8) {
@@ -927,26 +890,7 @@ impl McuCore for ArmCmMcu {
     fn call_stack(&self, dbg: &DebugMap, max_depth: usize) -> Vec<CallFrame> {
         let cap = max_depth.clamp(1, 32);
         let sp = self.regs.reg(13);
-        let make_frame = |pc: u32, frame_sp: u32| -> CallFrame {
-            let (func, offset) = dbg
-                .lookup_func(pc)
-                .map(|(n, o)| (n.to_string(), o))
-                .unwrap_or_default();
-            let (file, line) = dbg
-                .lookup_pc(pc)
-                .map(|l| (l.file.clone(), l.line))
-                .unwrap_or_default();
-            CallFrame {
-                pc,
-                sp: frame_sp,
-                func,
-                offset,
-                file,
-                line,
-            }
-        };
-
-        let mut frames = vec![make_frame(self.regs.pc(), sp)];
+        let mut frames = vec![dbg.make_call_frame(self.regs.pc(), sp)];
         if cap <= 1 {
             return frames;
         }
@@ -956,7 +900,7 @@ impl McuCore for ArmCmMcu {
             let lr_pc = lr_raw & !1;
             let probe = lr_pc.saturating_sub(2);
             if !dbg.has_funcs() || dbg.has_func_containing(probe) {
-                frames.push(make_frame(probe, sp));
+                frames.push(dbg.make_call_frame(probe, sp));
             }
         }
 
@@ -971,7 +915,7 @@ impl McuCore for ArmCmMcu {
                     let probe = (word & !1).saturating_sub(2);
                     if dbg.has_func_containing(probe) && frames.last().map(|f| f.pc) != Some(probe)
                     {
-                        frames.push(make_frame(probe, scan.saturating_add(4)));
+                        frames.push(dbg.make_call_frame(probe, scan.saturating_add(4)));
                     }
                 }
                 scan = scan.saturating_add(4);
