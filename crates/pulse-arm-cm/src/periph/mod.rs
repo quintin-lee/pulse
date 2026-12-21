@@ -35,7 +35,7 @@ use pulse_core::arch::PinLevel;
 use pulse_core::display::SpiTftBinding;
 use pulse_core::events::EventV2Buffer;
 pub use pwr_bkp::{Bkp, FlashCtrl, FlashOp, FsmcCtrl, Pwr};
-pub use rcc::Rcc;
+pub use rcc::{ClockTree, Rcc};
 pub use rtc_wdt::{Iwdg, Stm32Rtc};
 pub use sdio::Sdio;
 pub use timer::BasicTimer;
@@ -850,7 +850,7 @@ impl Stm32Peripherals {
             }
             PeriphTarget::FpuSysReg => self.scb.write_fpu_sysreg(off, val),
             PeriphTarget::Gpio(bank) => self.gpio[bank].write32(off, val, events, cycle_offset),
-            PeriphTarget::Rcc => self.rcc.write32(off, val),
+            PeriphTarget::Rcc => self.apply_rcc_write(off, val),
             PeriphTarget::Flash => self.flash.write32(off, val, &mut self.nvic),
             PeriphTarget::Pwr => self.pwr.write32(off, val),
             PeriphTarget::Bkp => self.bkp.write32(off, val),
@@ -971,6 +971,345 @@ impl Stm32Peripherals {
             PeriphTarget::Dcmi => self.dcmi.write32(off, val, &mut self.nvic),
             PeriphTarget::Afio(idx) => self.afio_regs[idx] = val,
             PeriphTarget::Exti => self.exti.write32(off, val, &mut self.nvic),
+        }
+    }
+
+    fn apply_rcc_write(&mut self, off: u32, val: u32) {
+        let old = self.rcc.read32(off);
+        self.rcc.write32(off, val);
+        let rising = val & !old;
+        if rising == 0 {
+            return;
+        }
+        match self.variant {
+            Stm32Variant::F4 => match off {
+                0x10 => {
+                    // AHB1RSTR
+                    for i in 0..9usize {
+                        if (rising & (1 << i)) != 0 && i < self.gpio.len() {
+                            self.gpio[i].reset();
+                        }
+                    }
+                    if (rising & (1 << 12)) != 0 {
+                        self.crc.reset();
+                    }
+                    if (rising & (1 << 21)) != 0 {
+                        self.dma1_f4.reset();
+                    }
+                    if (rising & (1 << 22)) != 0 {
+                        self.dma2.reset();
+                    }
+                    if (rising & (1 << 25)) != 0 {
+                        self.eth.reset();
+                    }
+                    if (rising & (1 << 29)) != 0 {
+                        self.usb_otg_hs.reset();
+                    }
+                }
+                0x14 => {
+                    // AHB2RSTR
+                    if (rising & (1 << 0)) != 0 {
+                        self.dcmi.reset();
+                    }
+                    if (rising & (1 << 6)) != 0 {
+                        self.rng.reset();
+                    }
+                    if (rising & (1 << 7)) != 0 {
+                        self.usb_otg_fs.reset();
+                    }
+                }
+                0x18 if (rising & 1) != 0 => {
+                    self.fsmc.reset();
+                }
+                0x20 => {
+                    // APB1RSTR
+                    for (i, t) in self.tim.iter_mut().enumerate() {
+                        if (rising & (1 << i)) != 0 {
+                            t.reset();
+                        }
+                    }
+                    if (rising & (1 << 3)) != 0 {
+                        self.tim5.reset();
+                    }
+                    if (rising & (1 << 4)) != 0 {
+                        self.tim6.reset();
+                    }
+                    if (rising & (1 << 5)) != 0 {
+                        self.tim7.reset();
+                    }
+                    if (rising & (1 << 6)) != 0 {
+                        self.tim12.reset();
+                    }
+                    if (rising & (1 << 7)) != 0 {
+                        self.tim13.reset();
+                    }
+                    if (rising & (1 << 8)) != 0 {
+                        self.tim14.reset();
+                    }
+                    if (rising & (1 << 11)) != 0 {
+                        self.wwdg.reset();
+                    }
+                    if (rising & (1 << 14)) != 0 {
+                        self.spi2.reset();
+                    }
+                    if (rising & (1 << 15)) != 0 {
+                        self.spi3.reset();
+                    }
+                    for i in 0..4usize {
+                        if (rising & (1 << (17 + i))) != 0 {
+                            self.usart[1 + i].reset();
+                        }
+                    }
+                    if (rising & (1 << 21)) != 0 {
+                        self.i2c1.reset();
+                    }
+                    if (rising & (1 << 22)) != 0 {
+                        self.i2c2.reset();
+                    }
+                    if (rising & (1 << 23)) != 0 {
+                        self.i2c3.reset();
+                    }
+                    if (rising & (1 << 25)) != 0 {
+                        self.can1.reset();
+                    }
+                    if (rising & (1 << 26)) != 0 {
+                        self.can2.reset();
+                    }
+                    if (rising & (1 << 28)) != 0 {
+                        self.pwr.reset();
+                    }
+                    if (rising & (1 << 29)) != 0 {
+                        self.dac.reset();
+                    }
+                }
+                0x24 => {
+                    // APB2RSTR
+                    if (rising & (1 << 0)) != 0 {
+                        self.tim1.reset();
+                    }
+                    if (rising & (1 << 1)) != 0 {
+                        self.tim8.reset();
+                    }
+                    if (rising & (1 << 4)) != 0 {
+                        self.usart[0].reset();
+                    }
+                    if (rising & (1 << 5)) != 0 {
+                        self.usart[5].reset();
+                    }
+                    if (rising & (1 << 8)) != 0 {
+                        self.adc1.reset();
+                        self.adc2.reset();
+                        self.adc3.reset();
+                        self.adc_common.reset();
+                    }
+                    if (rising & (1 << 11)) != 0 {
+                        self.sdio.reset();
+                    }
+                    if (rising & (1 << 12)) != 0 {
+                        self.spi1.reset();
+                    }
+                    if (rising & (1 << 14)) != 0 {
+                        self.afio_regs = [0; 8];
+                    }
+                    for (i, t) in self.tim_ext.iter_mut().enumerate().take(3) {
+                        if (rising & (1 << (16 + i))) != 0 {
+                            t.reset();
+                        }
+                    }
+                }
+                0x70 if (rising & (1 << 16)) != 0 => {
+                    self.rtc.reset_backup_domain();
+                }
+                _ => {}
+            },
+            Stm32Variant::F1 => match off {
+                0x0C => {
+                    // APB2RSTR
+                    if (rising & (1 << 0)) != 0 {
+                        self.afio_regs = [0; 8];
+                    }
+                    for i in 0..7usize {
+                        if (rising & (1 << (2 + i))) != 0 && i < self.gpio.len() {
+                            self.gpio[i].reset();
+                        }
+                    }
+                    if (rising & (1 << 9)) != 0 {
+                        self.adc1.reset();
+                    }
+                    if (rising & (1 << 10)) != 0 {
+                        self.adc2.reset();
+                    }
+                    if (rising & (1 << 11)) != 0 {
+                        self.tim1.reset();
+                    }
+                    if (rising & (1 << 12)) != 0 {
+                        self.spi1.reset();
+                    }
+                    if (rising & (1 << 13)) != 0 {
+                        self.tim8.reset();
+                    }
+                    if (rising & (1 << 14)) != 0 {
+                        self.usart[0].reset();
+                    }
+                    if (rising & (1 << 15)) != 0 {
+                        self.adc3.reset();
+                    }
+                }
+                0x10 => {
+                    // APB1RSTR
+                    for (i, t) in self.tim.iter_mut().enumerate() {
+                        if (rising & (1 << i)) != 0 {
+                            t.reset();
+                        }
+                    }
+                    if (rising & (1 << 3)) != 0 {
+                        self.tim5.reset();
+                    }
+                    if (rising & (1 << 4)) != 0 {
+                        self.tim6.reset();
+                    }
+                    if (rising & (1 << 5)) != 0 {
+                        self.tim7.reset();
+                    }
+                    if (rising & (1 << 11)) != 0 {
+                        self.wwdg.reset();
+                    }
+                    if (rising & (1 << 14)) != 0 {
+                        self.spi2.reset();
+                    }
+                    if (rising & (1 << 15)) != 0 {
+                        self.spi3.reset();
+                    }
+                    for i in 0..4usize {
+                        if (rising & (1 << (17 + i))) != 0 {
+                            self.usart[1 + i].reset();
+                        }
+                    }
+                    if (rising & (1 << 21)) != 0 {
+                        self.i2c1.reset();
+                    }
+                    if (rising & (1 << 22)) != 0 {
+                        self.i2c2.reset();
+                    }
+                    if (rising & (1 << 23)) != 0 {
+                        self.usb_fs.reset();
+                    }
+                    if (rising & (1 << 25)) != 0 {
+                        self.can1.reset();
+                    }
+                    if (rising & (1 << 27)) != 0 {
+                        self.bkp.reset();
+                    }
+                    if (rising & (1 << 28)) != 0 {
+                        self.pwr.reset();
+                    }
+                    if (rising & (1 << 29)) != 0 {
+                        self.dac.reset();
+                    }
+                }
+                0x20 if (rising & (1 << 16)) != 0 => {
+                    self.bkp.dr.fill(0);
+                    self.rtc.reset_backup_domain();
+                }
+                _ => {}
+            },
+            Stm32Variant::F0 => match off {
+                0x28 => {
+                    // AHBRSTR
+                    for i in 0..3usize {
+                        if (rising & (1 << (17 + i))) != 0 && i < self.gpio.len() {
+                            self.gpio[i].reset();
+                        }
+                    }
+                }
+                0x0C => {
+                    // APB2RSTR
+                    if (rising & (1 << 0)) != 0 {
+                        self.afio_regs = [0; 8];
+                    }
+                    if (rising & (1 << 9)) != 0 {
+                        self.adc1.reset();
+                    }
+                    if (rising & (1 << 11)) != 0 {
+                        self.tim1.reset();
+                    }
+                    if (rising & (1 << 12)) != 0 {
+                        self.spi1.reset();
+                    }
+                    if (rising & (1 << 14)) != 0 {
+                        self.usart[0].reset();
+                    }
+                    for i in 0..3usize {
+                        if (rising & (1 << (16 + i))) != 0 {
+                            self.tim_ext[1 + i].reset();
+                        }
+                    }
+                }
+                0x10 => {
+                    // APB1RSTR
+                    if (rising & (1 << 1)) != 0 {
+                        self.tim[1].reset();
+                    }
+                    if (rising & (1 << 4)) != 0 {
+                        self.tim6.reset();
+                    }
+                    if (rising & (1 << 5)) != 0 {
+                        self.tim7.reset();
+                    }
+                    if (rising & (1 << 8)) != 0 {
+                        self.tim_ext[0].reset();
+                    }
+                    if (rising & (1 << 11)) != 0 {
+                        self.wwdg.reset();
+                    }
+                    if (rising & (1 << 14)) != 0 {
+                        self.spi2.reset();
+                    }
+                    if (rising & (1 << 17)) != 0 {
+                        self.usart[1].reset();
+                    }
+                    if (rising & (1 << 21)) != 0 {
+                        self.i2c1.reset();
+                    }
+                    if (rising & (1 << 22)) != 0 {
+                        self.i2c2.reset();
+                    }
+                    if (rising & (1 << 28)) != 0 {
+                        self.pwr.reset();
+                    }
+                }
+                0x20 if (rising & (1 << 16)) != 0 => {
+                    self.rtc.reset_backup_domain();
+                }
+                _ => {}
+            },
+        }
+    }
+
+    pub fn update_timer_clock_divs(&mut self, now: u64) {
+        let tree = self.rcc.clock_tree();
+        let apb1_tim_div = (tree.hclk_hz / tree.tim1_hz.max(1)).max(1);
+        let apb2_tim_div = (tree.hclk_hz / tree.tim2_hz.max(1)).max(1);
+        for t in &mut self.tim {
+            t.set_bus_div(apb1_tim_div, now, &mut self.nvic);
+        }
+        self.tim5.set_bus_div(apb1_tim_div, now, &mut self.nvic);
+        self.tim6.set_bus_div(apb1_tim_div, now, &mut self.nvic);
+        self.tim7.set_bus_div(apb1_tim_div, now, &mut self.nvic);
+        self.tim12.set_bus_div(apb1_tim_div, now, &mut self.nvic);
+        self.tim13.set_bus_div(apb1_tim_div, now, &mut self.nvic);
+        self.tim14.set_bus_div(apb1_tim_div, now, &mut self.nvic);
+        self.tim1.set_bus_div(apb2_tim_div, now, &mut self.nvic);
+        self.tim8.set_bus_div(apb2_tim_div, now, &mut self.nvic);
+        if self.variant == Stm32Variant::F0 {
+            self.tim_ext[0].set_bus_div(apb1_tim_div, now, &mut self.nvic);
+            for t in &mut self.tim_ext[1..4] {
+                t.set_bus_div(apb2_tim_div, now, &mut self.nvic);
+            }
+        } else {
+            for t in &mut self.tim_ext {
+                t.set_bus_div(apb2_tim_div, now, &mut self.nvic);
+            }
         }
     }
 

@@ -182,6 +182,17 @@ impl Stm32Rtc {
         self.f4_wpr_unlocked = false;
     }
 
+    pub fn set_clock_hz(&mut self, clock_hz: u32) {
+        if clock_hz > 0 {
+            self.clock_hz = clock_hz;
+        }
+    }
+
+    pub fn reset_backup_domain(&mut self) {
+        let clk = self.clock_hz;
+        *self = Self::new(self.variant, clk);
+    }
+
     #[inline]
     pub fn current_seconds(&self, now: u64) -> u32 {
         let elapsed = now.saturating_sub(self.base_cycle) / (self.clock_hz as u64);

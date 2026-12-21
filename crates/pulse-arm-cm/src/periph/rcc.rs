@@ -1,9 +1,24 @@
 use super::Stm32Variant;
 
+/// RCC 推导出的实时总线时钟树（Hz）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClockTree {
+    pub sysclk_hz: u32,
+    pub hclk_hz: u32,
+    pub pclk1_hz: u32,
+    pub pclk2_hz: u32,
+    pub tim1_hz: u32,
+    pub tim2_hz: u32,
+}
+
 /// STM32F0/F1 (0x4002_1000) & STM32F4 (0x4002_3800) RCC：自动置位就绪标志与时钟切换响应位
 #[derive(Debug, Clone)]
 pub struct Rcc {
     pub variant: Stm32Variant,
+    pub hse_hz: u32,
+    pub hsi_hz: u32,
+    pub clock_dirty: bool,
+    pub strict_clock_gating: bool,
     pub cr: u32,
     pub pllcfgr: u32,
     pub cfgr: u32,
@@ -30,6 +45,14 @@ impl Rcc {
     pub fn new(variant: Stm32Variant) -> Self {
         Self {
             variant,
+            hse_hz: 8_000_000,
+            hsi_hz: if variant == Stm32Variant::F4 {
+                16_000_000
+            } else {
+                8_000_000
+            },
+            clock_dirty: false,
+            strict_clock_gating: false,
             cr: 0x0000_0083, // HSION + HSIRDY
             pllcfgr: 0x2400_3010,
             cfgr: 0,
@@ -59,6 +82,159 @@ impl Rcc {
 
     pub fn reset(&mut self) {
         *self = Self::new(self.variant);
+    }
+
+    pub fn take_clock_dirty(&mut self) -> bool {
+        let dirty = self.clock_dirty;
+        self.clock_dirty = false;
+        dirty
+    }
+
+    #[inline]
+    fn ahb_div(hpre: u32) -> u32 {
+        match hpre {
+            0..=7 => 1,
+            8 => 2,
+            9 => 4,
+            10 => 8,
+            11 => 16,
+            12 => 64,
+            13 => 128,
+            14 => 256,
+            _ => 512,
+        }
+    }
+
+    #[inline]
+    fn apb_div(ppre: u32) -> u32 {
+        match ppre {
+            0..=3 => 1,
+            4 => 2,
+            5 => 4,
+            6 => 8,
+            _ => 16,
+        }
+    }
+
+    pub fn clock_tree(&self) -> ClockTree {
+        let sw = self.cfgr & 0x03;
+        match self.variant {
+            Stm32Variant::F4 => {
+                let pllm = (self.pllcfgr & 0x3F).max(1);
+                let plln = ((self.pllcfgr >> 6) & 0x1FF).max(1);
+                let pllp = (((self.pllcfgr >> 16) & 0x03) + 1) * 2;
+                let pll_src = if (self.pllcfgr & (1 << 22)) != 0 {
+                    self.hse_hz
+                } else {
+                    self.hsi_hz
+                };
+                let pllclk = ((pll_src as u64) * (plln as u64) / ((pllm as u64) * (pllp as u64)))
+                    .max(1) as u32;
+                let sysclk_hz = match sw {
+                    1 => self.hse_hz,
+                    2 => pllclk,
+                    _ => self.hsi_hz,
+                }
+                .max(1);
+                let hclk_hz = (sysclk_hz / Self::ahb_div((self.cfgr >> 4) & 0x0F)).max(1);
+                let p1_div = Self::apb_div((self.cfgr >> 10) & 0x07);
+                let p2_div = Self::apb_div((self.cfgr >> 13) & 0x07);
+                let pclk1_hz = (hclk_hz / p1_div).max(1);
+                let pclk2_hz = (hclk_hz / p2_div).max(1);
+                let tim1_hz = if p1_div == 1 {
+                    pclk1_hz
+                } else {
+                    pclk1_hz.saturating_mul(2)
+                };
+                let tim2_hz = if p2_div == 1 {
+                    pclk2_hz
+                } else {
+                    pclk2_hz.saturating_mul(2)
+                };
+                ClockTree {
+                    sysclk_hz,
+                    hclk_hz,
+                    pclk1_hz,
+                    pclk2_hz,
+                    tim1_hz,
+                    tim2_hz,
+                }
+            }
+            Stm32Variant::F1 => {
+                let pll_src = if (self.cfgr & (1 << 16)) != 0 {
+                    if (self.cfgr & (1 << 17)) != 0 {
+                        self.hse_hz / 2
+                    } else {
+                        self.hse_hz
+                    }
+                } else {
+                    self.hsi_hz / 2
+                };
+                let pllmul = (((self.cfgr >> 18) & 0x0F) + 2).min(16);
+                let pllclk = pll_src.saturating_mul(pllmul).max(1);
+                let sysclk_hz = match sw {
+                    1 => self.hse_hz,
+                    2 => pllclk,
+                    _ => self.hsi_hz,
+                }
+                .max(1);
+                let hclk_hz = (sysclk_hz / Self::ahb_div((self.cfgr >> 4) & 0x0F)).max(1);
+                let p1_div = Self::apb_div((self.cfgr >> 8) & 0x07);
+                let p2_div = Self::apb_div((self.cfgr >> 11) & 0x07);
+                let pclk1_hz = (hclk_hz / p1_div).max(1);
+                let pclk2_hz = (hclk_hz / p2_div).max(1);
+                let tim1_hz = if p1_div == 1 {
+                    pclk1_hz
+                } else {
+                    pclk1_hz.saturating_mul(2)
+                };
+                let tim2_hz = if p2_div == 1 {
+                    pclk2_hz
+                } else {
+                    pclk2_hz.saturating_mul(2)
+                };
+                ClockTree {
+                    sysclk_hz,
+                    hclk_hz,
+                    pclk1_hz,
+                    pclk2_hz,
+                    tim1_hz,
+                    tim2_hz,
+                }
+            }
+            Stm32Variant::F0 => {
+                let prediv = (self.cfgr2 & 0x0F) + 1;
+                let pll_src = if (self.cfgr & (1 << 16)) != 0 {
+                    self.hse_hz / prediv
+                } else {
+                    self.hsi_hz / 2
+                };
+                let pllmul = (((self.cfgr >> 18) & 0x0F) + 2).min(16);
+                let pllclk = pll_src.saturating_mul(pllmul).max(1);
+                let sysclk_hz = match sw {
+                    1 => self.hse_hz,
+                    2 => pllclk,
+                    _ => self.hsi_hz,
+                }
+                .max(1);
+                let hclk_hz = (sysclk_hz / Self::ahb_div((self.cfgr >> 4) & 0x0F)).max(1);
+                let p_div = Self::apb_div((self.cfgr >> 8) & 0x07);
+                let pclk1_hz = (hclk_hz / p_div).max(1);
+                let tim1_hz = if p_div == 1 {
+                    pclk1_hz
+                } else {
+                    pclk1_hz.saturating_mul(2)
+                };
+                ClockTree {
+                    sysclk_hz,
+                    hclk_hz,
+                    pclk1_hz,
+                    pclk2_hz: pclk1_hz,
+                    tim1_hz,
+                    tim2_hz: tim1_hz,
+                }
+            }
+        }
     }
 
     pub fn read32(&self, off: u32) -> u32 {
@@ -130,10 +306,14 @@ impl Rcc {
         if self.variant == Stm32Variant::F4 {
             match off {
                 0x00 => self.write_cr(val, true),
-                0x04 => self.pllcfgr = val,
+                0x04 => {
+                    self.pllcfgr = val;
+                    self.clock_dirty = true;
+                }
                 0x08 => {
                     let sw = val & 0x03;
                     self.cfgr = (val & !0x0C) | (sw << 2);
+                    self.clock_dirty = true;
                 }
                 0x0C => self.cir = val,
                 0x10 => self.ahb1rstr = val,
@@ -172,6 +352,7 @@ impl Rcc {
             0x04 => {
                 let sw = val & 0x03;
                 self.cfgr = (val & !0x0C) | (sw << 2); // SWS mirrors SW
+                self.clock_dirty = true;
             }
             0x08 => self.cir = val,
             0x0C => self.apb2rstr = val,
@@ -197,7 +378,10 @@ impl Rcc {
                 self.csr = c;
             }
             0x28 => self.ahbrstr = val,
-            0x2C => self.cfgr2 = val,
+            0x2C => {
+                self.cfgr2 = val;
+                self.clock_dirty = true;
+            }
             0x30 => self.cfgr3 = val,
             0x34 => {
                 let mut c = val;

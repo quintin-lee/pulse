@@ -762,6 +762,14 @@ impl ArmCmMcu {
         if let Some(op) = self.periph.flash.take_pending_op() {
             self.execute_flash_op(op);
         }
+        if self.periph.rcc.take_clock_dirty() {
+            let tree = self.periph.rcc.clock_tree();
+            self.clock_hz = tree.hclk_hz;
+            self.periph.iwdg.set_clock_hz(tree.hclk_hz);
+            self.periph.rtc.set_clock_hz(tree.hclk_hz);
+            self.periph.systick.calib = (tree.hclk_hz / 100).min(0x00FF_FFFF);
+            self.periph.update_timer_clock_divs(self.total_cycles);
+        }
         while let Some(ch) = self.periph.dma1.take_pending_channel() {
             self.execute_f1_dma_channel(ch, false);
         }

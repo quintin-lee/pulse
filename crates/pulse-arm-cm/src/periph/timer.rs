@@ -25,6 +25,7 @@ pub struct BasicTimer {
     pub bdtr: u32,
     pub last_sync: u64,
     pub sub_cycles: u64,
+    pub bus_div: u32,
 }
 
 impl BasicTimer {
@@ -50,6 +51,7 @@ impl BasicTimer {
             bdtr: 0,
             last_sync: 0,
             sub_cycles: 0,
+            bus_div: 1,
         }
     }
 
@@ -61,8 +63,15 @@ impl BasicTimer {
 
     pub fn reset(&mut self) {
         let is_adv = self.is_advanced;
+        let bus_div = self.bus_div;
         *self = Self::new(self.channel, self.irq_num, self.is_32bit);
         self.is_advanced = is_adv;
+        self.bus_div = bus_div;
+    }
+
+    pub fn set_bus_div(&mut self, div: u32, now: u64, nvic: &mut Nvic) {
+        self.sync(now, nvic);
+        self.bus_div = div.max(1);
     }
 
     #[inline(always)]
@@ -186,7 +195,7 @@ impl BasicTimer {
         if (self.cr1 & 0x01) == 0 || self.is_encoder_mode() {
             return;
         }
-        let div = (self.psc as u64) + 1;
+        let div = ((self.psc as u64) + 1).saturating_mul(self.bus_div.max(1) as u64);
         let total = self.sub_cycles + elapsed;
         let ticks = total / div;
         self.sub_cycles = total % div;
@@ -262,7 +271,7 @@ impl BasicTimer {
                 }
             }
         }
-        let div = (self.psc as u64) + 1;
+        let div = ((self.psc as u64) + 1).saturating_mul(self.bus_div.max(1) as u64);
         let cycles_left = ticks_left
             .saturating_mul(div)
             .saturating_sub(self.sub_cycles);

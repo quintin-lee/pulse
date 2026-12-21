@@ -1057,3 +1057,66 @@ fn real_flash_erase_and_program_f1_f4() {
     assert_eq!(f4.bus_read32(0x0801_0000), 0xFFFF_FFFF);
     assert_eq!(f4.bus_read32(0x0800_C000), 0x1122_3344); // Sector 3 intact
 }
+
+#[test]
+fn rcc_clock_tree_timer_scaling_and_rstr_resets() {
+    // F4: HSE=8MHz, PLLM=8, PLLN=336, PLLP=2, HPRE=/1, PPRE1=/4, PPRE2=/2, SW=PLL
+    let mut f4 = stm32f4();
+    const F4_RCC: u32 = 0x4002_3800;
+    f4.bus_write32(F4_RCC + 0x04, 8 | (336 << 6) | (0 << 16) | (1 << 22));
+    f4.bus_write32(F4_RCC + 0x08, (5 << 10) | (4 << 13) | 2);
+    let tree = f4.periph.rcc.clock_tree();
+    assert_eq!(tree.sysclk_hz, 168_000_000);
+    assert_eq!(tree.hclk_hz, 168_000_000);
+    assert_eq!(tree.pclk1_hz, 42_000_000);
+    assert_eq!(tree.pclk2_hz, 84_000_000);
+    assert_eq!(tree.tim1_hz, 84_000_000);
+    assert_eq!(tree.tim2_hz, 168_000_000);
+    assert_eq!(f4.clock_hz, 168_000_000);
+    assert_eq!(f4.periph.tim[0].bus_div, 2);
+    assert_eq!(f4.periph.tim1.bus_div, 1);
+
+    // TIM2 counts at half the rate of TIM1 when both have PSC=0
+    f4.bus_write32(0x4000_002C, 1000); // TIM2 ARR
+    f4.bus_write32(0x4001_002C, 1000); // TIM1 ARR
+    f4.bus_write32(0x4000_0000, 1); // TIM2 CEN
+    f4.bus_write32(0x4001_0000, 1); // TIM1 CEN
+    f4.total_cycles += 100;
+    assert_eq!(f4.bus_read32(0x4000_0024), 50); // TIM2 CNT
+    assert_eq!(f4.bus_read32(0x4001_0024), 100); // TIM1 CNT
+
+    // F4 RSTR: reset TIM2 (APB1RSTR bit 0) and GPIOA (AHB1RSTR bit 0)
+    f4.bus_write32(0x4002_0014, 0x00A5); // GPIOA ODR
+    f4.bus_write32(F4_RCC + 0x20, 1); // APB1RSTR TIM2RST
+    f4.bus_write32(F4_RCC + 0x20, 0);
+    assert_eq!(f4.bus_read32(0x4000_002C), 0xFFFF_FFFF);
+    assert_eq!(f4.periph.tim[0].bus_div, 2); // RCC bus_div preserved
+    f4.bus_write32(F4_RCC + 0x10, 1); // AHB1RSTR GPIOARST
+    f4.bus_write32(F4_RCC + 0x10, 0);
+    assert_eq!(f4.bus_read32(0x4002_0014), 0);
+
+    // F1: HSE=8MHz, PLLMUL=9 (7<<18), PLLSRC=1 (bit 16), PPRE1=/2 (4<<8), SW=PLL
+    let mut f1 = stm32f1();
+    const F1_RCC: u32 = 0x4002_1000;
+    f1.bus_write32(F1_RCC + 0x04, (7 << 18) | (1 << 16) | (4 << 8) | 2);
+    let t1 = f1.periph.rcc.clock_tree();
+    assert_eq!(t1.sysclk_hz, 72_000_000);
+    assert_eq!(t1.pclk1_hz, 36_000_000);
+    assert_eq!(t1.tim1_hz, 72_000_000);
+    assert_eq!(t1.pclk2_hz, 72_000_000);
+
+    // F1 RSTR: reset GPIOA (APB2RSTR bit 2) and TIM2 (APB1RSTR bit 0)
+    f1.bus_write32(0x4001_080C, 0x005A);
+    f1.bus_write32(F1_RCC + 0x0C, 1 << 2);
+    f1.bus_write32(F1_RCC + 0x0C, 0);
+    assert_eq!(f1.bus_read32(0x4001_080C), 0);
+    f1.bus_write32(0x4000_002C, 123);
+    f1.bus_write32(F1_RCC + 0x10, 1);
+    f1.bus_write32(F1_RCC + 0x10, 0);
+    assert_eq!(f1.bus_read32(0x4000_002C), 0xFFFF);
+
+    // F0: HSI/2 = 4MHz, PLLMUL=12 (10<<18), SW=PLL
+    let mut f0 = stm32f0();
+    f0.bus_write32(0x4002_1004, (10 << 18) | 2);
+    assert_eq!(f0.periph.rcc.clock_tree().sysclk_hz, 48_000_000);
+}
