@@ -30,7 +30,7 @@ function stubProfile(arch: McuProfileInfo["arch"], family: string): McuProfileIn
     supportsWifi: false,
     features:
       arch === "arm-cm"
-        ? { arch: "arm-cm", hasFpu: family === "STM32F4", hasDma: true, hasCcmRam: family === "STM32F4", hasIwdg: true }
+        ? { arch: "arm-cm", hasFpu: family === "STM32F4", hasDma: true, hasCcmRam: family === "STM32F4", hasIwdg: true, caps: 0 }
         : arch === "riscv32"
           ? { arch: "riscv32", hasUsbJtag: true, hasLedc: true, hasSarAdc: true }
           : {

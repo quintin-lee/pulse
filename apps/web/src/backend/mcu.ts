@@ -23,6 +23,7 @@ export interface ArmCmFeatures {
   hasDma: boolean;
   hasCcmRam: boolean;
   hasIwdg: boolean;
+  caps: number;
 }
 
 export interface Riscv32Features {

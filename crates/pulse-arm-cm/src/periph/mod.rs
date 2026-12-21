@@ -1,5 +1,6 @@
 mod adc;
 mod can;
+pub mod caps;
 mod comm;
 mod core_periph;
 mod crc_rng;
@@ -21,6 +22,10 @@ mod wwdg;
 
 pub use adc::{Adc1, AdcCommon};
 pub use can::{CanController, CanFrame};
+pub use caps::{
+    CAP_CAN, CAP_CSS, CAP_DCMI, CAP_ETH, CAP_FSMC, CAP_I2C4, CAP_I2C5, CAP_LSE, CAP_OTG_HS,
+    CAP_P2P, CAP_RNG, CAP_SPI4, CAP_SPI5, CAP_TIM15_17, CAP_USBPD,
+};
 pub use comm::{I2c, I2c1, Spi};
 pub use core_periph::{CoreDebug, Dwt, Itm, Mpu, Nvic, Scb, SysTick};
 pub use crc_rng::{CrcUnit, RngUnit};
