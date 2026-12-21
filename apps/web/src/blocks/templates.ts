@@ -510,4 +510,182 @@ export const BLOCK_TEMPLATES: ReadonlyArray<BlockTemplate> = [
       };
     },
   },
+  {
+    id: "ds18b20-lcd",
+    label: "温度计 (DS18B20 + LCD)",
+    description: "通过 1-Wire 读取 DS18B20 温度并显示到 LCD1602 与串口，超温点亮 LED",
+    build: (ctx) => {
+      const dsId = ctx.ds18b20s[0]?.id ?? "ds18b20";
+      const lcdId = ctx.lcd1602s[0]?.id ?? "lcd";
+      const ledId = ctx.ledArrays[0]?.id;
+      return {
+        schema: BLOCK_PROGRAM_SCHEMA,
+        name: "温度计 (DS18B20 + LCD)",
+        setup: [
+          { id: createBlockId("t"), type: "uart_init", baud: 9600 },
+          { id: createBlockId("t"), type: "uart_print", text: "DS18B20 Ready", newline: true },
+          {
+            id: createBlockId("t"),
+            type: "lcd1602_print",
+            deviceId: lcdId,
+            row: 0,
+            col: 0,
+            text: "Thermometer",
+          },
+          { id: createBlockId("t"), type: "var_set", name: "temp", value: { kind: "number", value: 0 } },
+        ],
+        loop: [
+          {
+            id: createBlockId("t"),
+            type: "var_set",
+            name: "temp",
+            value: { kind: "ds18b20_read_c", deviceId: dsId },
+          },
+          {
+            id: createBlockId("t"),
+            type: "lcd1602_print_expr",
+            deviceId: lcdId,
+            row: 1,
+            col: 0,
+            label: "Temp:",
+            value: { kind: "var", name: "temp" },
+          },
+          {
+            id: createBlockId("t"),
+            type: "uart_print_expr",
+            label: "T=",
+            value: { kind: "var", name: "temp" },
+            newline: true,
+          },
+          ...(ledId
+            ? [
+                {
+                  id: createBlockId("t"),
+                  type: "if_else" as const,
+                  cond: {
+                    kind: "binary" as const,
+                    op: ">=" as const,
+                    left: { kind: "var" as const, name: "temp" },
+                    right: { kind: "number" as const, value: 30 },
+                  },
+                  thenBody: [
+                    {
+                      id: createBlockId("t"),
+                      type: "led_array_write" as const,
+                      deviceId: ledId,
+                      mask: { kind: "number" as const, value: 0xff, hex: true },
+                    },
+                  ],
+                  elseBody: [
+                    {
+                      id: createBlockId("t"),
+                      type: "led_array_write" as const,
+                      deviceId: ledId,
+                      mask: { kind: "number" as const, value: 0 },
+                    },
+                  ],
+                },
+              ]
+            : []),
+          { id: createBlockId("t"), type: "delay_ms", ms: 500 },
+        ],
+      };
+    },
+  },
+  {
+    id: "eeprom-counter",
+    label: "EEPROM 开机计数 (AT24C02)",
+    description: "从 AT24C02 0x00 地址读取开机次数，自增写回并通过 LCD/串口输出",
+    build: (ctx) => {
+      const eeId = ctx.at24c02s[0]?.id ?? "eeprom";
+      const lcdId = ctx.lcd1602s[0]?.id ?? "lcd";
+      const ledId = ctx.ledArrays[0]?.id;
+      return {
+        schema: BLOCK_PROGRAM_SCHEMA,
+        name: "EEPROM 开机计数 (AT24C02)",
+        setup: [
+          { id: createBlockId("t"), type: "uart_init", baud: 9600 },
+          {
+            id: createBlockId("t"),
+            type: "var_set",
+            name: "boots",
+            value: {
+              kind: "at24c02_read",
+              deviceId: eeId,
+              addr: { kind: "number", value: 0, hex: true },
+            },
+          },
+          {
+            id: createBlockId("t"),
+            type: "if_else",
+            cond: {
+              kind: "binary",
+              op: "==",
+              left: { kind: "var", name: "boots" },
+              right: { kind: "number", value: 0xff, hex: true },
+            },
+            thenBody: [
+              {
+                id: createBlockId("t"),
+                type: "var_set",
+                name: "boots",
+                value: { kind: "number", value: 0 },
+              },
+            ],
+            elseBody: [],
+          },
+          { id: createBlockId("t"), type: "var_change", name: "boots", delta: 1 },
+          {
+            id: createBlockId("t"),
+            type: "at24c02_write",
+            deviceId: eeId,
+            addr: { kind: "number", value: 0, hex: true },
+            value: { kind: "var", name: "boots" },
+          },
+          {
+            id: createBlockId("t"),
+            type: "lcd1602_print_expr",
+            deviceId: lcdId,
+            row: 0,
+            col: 0,
+            label: "Boot:",
+            value: { kind: "var", name: "boots" },
+          },
+          {
+            id: createBlockId("t"),
+            type: "uart_print_expr",
+            label: "BOOT=",
+            value: { kind: "var", name: "boots" },
+            newline: true,
+          },
+        ],
+        loop: [
+          {
+            id: createBlockId("t"),
+            type: "for_range",
+            varName: "i",
+            from: 0,
+            to: 7,
+            step: 1,
+            body: [
+              ledId
+                ? {
+                    id: createBlockId("t"),
+                    type: "led_array_write",
+                    deviceId: ledId,
+                    mask: {
+                      kind: "binary",
+                      op: "<<",
+                      left: { kind: "number", value: 1 },
+                      right: { kind: "var", name: "i" },
+                    },
+                  }
+                : { id: createBlockId("t"), type: "pin_toggle", pin: ctx.defaultPin },
+              { id: createBlockId("t"), type: "delay_ms", ms: 120 },
+            ],
+          },
+        ],
+      };
+    },
+  },
 ];

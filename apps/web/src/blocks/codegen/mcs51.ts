@@ -313,6 +313,28 @@ function renderExpr(
       );
       return "pulse_keypad_scan()";
     }
+    case "ds18b20_read_c": {
+      const dev = resolveDeviceOrFallback(
+        ctx.ds18b20s,
+        expr.deviceId,
+        { id: expr.deviceId, dq: "P3.7" },
+        "DS18B20",
+        warnings,
+      );
+      emitDs18b20Helper(cb, dev.dq, ctx);
+      return "pulse_ds18b20_read_c()";
+    }
+    case "at24c02_read": {
+      const dev = resolveDeviceOrFallback(
+        ctx.at24c02s,
+        expr.deviceId,
+        { id: expr.deviceId, scl: "P2.1", sda: "P2.0", addr: 0 },
+        "AT24C02",
+        warnings,
+      );
+      emitAt24c02Helper(cb, dev.scl, dev.sda, dev.addr);
+      return `pulse_at24c02_read((uint8_t)(${renderExpr(expr.addr, ctx, cb)}))`;
+    }
     case "uart_available":
       return "RI";
     case "uart_read":
@@ -411,11 +433,166 @@ static void pulse_stepper_step(uint8_t steps, uint8_t ccw, uint16_t delay_ms) {
   );
 }
 
+function emitDs18b20Helper(cb: CodeBuilder, dqPin: string, ctx: BoardBlockContext): void {
+  const dq = parseMcs51Pin(dqPin) ?? { port: 3, bit: 7, sfrName: "P3" as const, sfrAddr: 0xb0, bitAddr: 0xb7 };
+  const scale = Math.max(1, Math.min(12, Math.round(ctx.clockHz / (ctx.cyclesPerMachine * 921_600))));
+  cb.addHelper(
+    "ds18b20",
+    `static void pulse_ow_delay(uint8_t n) {
+  uint8_t s;
+  while (n--) {
+    for (s = 0; s < ${scale}u; s++) {
+    }
+  }
+}
+static uint8_t pulse_ow_reset(void) {
+  uint8_t present;
+  ${dq.sfrName}_${dq.bit} = 1;
+  ${dq.sfrName}_${dq.bit} = 0;
+  pulse_ow_delay(150);
+  pulse_ow_delay(150);
+  ${dq.sfrName}_${dq.bit} = 1;
+  pulse_ow_delay(30);
+  present = ${dq.sfrName}_${dq.bit} ? 0 : 1;
+  pulse_ow_delay(200);
+  return present;
+}
+static void pulse_ow_write_byte(uint8_t dat) {
+  uint8_t i;
+  for (i = 0; i < 8u; i++) {
+    ${dq.sfrName}_${dq.bit} = 0;
+    if (dat & 0x01u) ${dq.sfrName}_${dq.bit} = 1;
+    pulse_ow_delay(30);
+    ${dq.sfrName}_${dq.bit} = 1;
+    dat >>= 1;
+  }
+}
+static uint8_t pulse_ow_read_bit(void) {
+  uint8_t b;
+  ${dq.sfrName}_${dq.bit} = 0;
+  ${dq.sfrName}_${dq.bit} = 1;
+  __asm nop __endasm;
+  b = ${dq.sfrName}_${dq.bit};
+  pulse_ow_delay(25);
+  return b;
+}
+static uint8_t pulse_ow_read_byte(void) {
+  uint8_t i;
+  uint8_t dat = 0;
+  for (i = 0; i < 8u; i++) {
+    dat >>= 1;
+    if (pulse_ow_read_bit()) dat |= 0x80u;
+  }
+  return dat;
+}
+static uint8_t pulse_ds18b20_read_c(void) {
+  uint16_t wait = 0;
+  uint8_t lo;
+  uint8_t hi;
+  if (!pulse_ow_reset()) return 0;
+  pulse_ow_write_byte(0xCCu);
+  pulse_ow_write_byte(0x44u);
+  while (!pulse_ow_read_bit() && wait < 40000u) {
+    wait++;
+  }
+  if (!pulse_ow_reset()) return 0;
+  pulse_ow_write_byte(0xCCu);
+  pulse_ow_write_byte(0xBEu);
+  lo = pulse_ow_read_byte();
+  hi = pulse_ow_read_byte();
+  if (hi & 0x80u) return 0;
+  return (uint8_t)(((hi << 4) & 0xF0u) | ((lo >> 4) & 0x0Fu));
+}`,
+  );
+}
+
+function emitAt24c02Helper(cb: CodeBuilder, sclPin: string, sdaPin: string, addr: number): void {
+  const scl = parseMcs51Pin(sclPin) ?? { port: 2, bit: 1, sfrName: "P2" as const, sfrAddr: 0xa0, bitAddr: 0xa1 };
+  const sda = parseMcs51Pin(sdaPin) ?? { port: 2, bit: 0, sfrName: "P2" as const, sfrAddr: 0xa0, bitAddr: 0xa0 };
+  const devW = (0xa0 | ((addr & 7) << 1)) & 0xff;
+  const devR = (devW | 1) & 0xff;
+  cb.addHelper(
+    "at24c02",
+    `static void pulse_i2c_delay(void) {
+  __asm nop __endasm;
+  __asm nop __endasm;
+  __asm nop __endasm;
+  __asm nop __endasm;
+}
+static void pulse_i2c_start(void) {
+  ${sda.sfrName}_${sda.bit} = 1;
+  ${scl.sfrName}_${scl.bit} = 1;
+  pulse_i2c_delay();
+  ${sda.sfrName}_${sda.bit} = 0;
+  pulse_i2c_delay();
+  ${scl.sfrName}_${scl.bit} = 0;
+}
+static void pulse_i2c_stop(void) {
+  ${sda.sfrName}_${sda.bit} = 0;
+  ${scl.sfrName}_${scl.bit} = 1;
+  pulse_i2c_delay();
+  ${sda.sfrName}_${sda.bit} = 1;
+  pulse_i2c_delay();
+}
+static void pulse_i2c_send(uint8_t dat) {
+  uint8_t i;
+  for (i = 0; i < 8u; i++) {
+    ${sda.sfrName}_${sda.bit} = (dat & 0x80u) ? 1 : 0;
+    dat <<= 1;
+    ${scl.sfrName}_${scl.bit} = 1;
+    pulse_i2c_delay();
+    ${scl.sfrName}_${scl.bit} = 0;
+  }
+  ${sda.sfrName}_${sda.bit} = 1;
+  ${scl.sfrName}_${scl.bit} = 1;
+  pulse_i2c_delay();
+  ${scl.sfrName}_${scl.bit} = 0;
+}
+static uint8_t pulse_i2c_recv_nack(void) {
+  uint8_t i;
+  uint8_t dat = 0;
+  ${sda.sfrName}_${sda.bit} = 1;
+  for (i = 0; i < 8u; i++) {
+    dat <<= 1;
+    ${scl.sfrName}_${scl.bit} = 1;
+    pulse_i2c_delay();
+    if (${sda.sfrName}_${sda.bit}) dat |= 1u;
+    ${scl.sfrName}_${scl.bit} = 0;
+  }
+  ${sda.sfrName}_${sda.bit} = 1;
+  ${scl.sfrName}_${scl.bit} = 1;
+  pulse_i2c_delay();
+  ${scl.sfrName}_${scl.bit} = 0;
+  return dat;
+}
+static void pulse_at24c02_write(uint8_t word_addr, uint8_t val) {
+  pulse_i2c_start();
+  pulse_i2c_send(0x${devW.toString(16).toUpperCase().padStart(2, "0")}u);
+  pulse_i2c_send(word_addr);
+  pulse_i2c_send(val);
+  pulse_i2c_stop();
+}
+static uint8_t pulse_at24c02_read(uint8_t word_addr) {
+  uint8_t val;
+  pulse_i2c_start();
+  pulse_i2c_send(0x${devW.toString(16).toUpperCase().padStart(2, "0")}u);
+  pulse_i2c_send(word_addr);
+  pulse_i2c_start();
+  pulse_i2c_send(0x${devR.toString(16).toUpperCase().padStart(2, "0")}u);
+  val = pulse_i2c_recv_nack();
+  pulse_i2c_stop();
+  return val;
+}`,
+  );
+}
+
 function exprUsesUartRx(expr: ExprNode): boolean {
   switch (expr.kind) {
     case "uart_available":
     case "uart_read":
       return true;
+    case "at24c02_read":
+      return exprUsesUartRx(expr.addr);
     case "binary":
       return exprUsesUartRx(expr.left) || exprUsesUartRx(expr.right);
     case "unary":
@@ -439,6 +616,9 @@ function scanUartRxInNodes(nodes: readonly BlockNode[]): boolean {
         break;
       case "led_matrix_row":
         if (exprUsesUartRx(node.row) || exprUsesUartRx(node.pattern)) return true;
+        break;
+      case "at24c02_write":
+        if (exprUsesUartRx(node.addr) || exprUsesUartRx(node.value)) return true;
         break;
       case "seven_seg_show":
       case "shift595_write":
@@ -833,6 +1013,20 @@ function emitNodes(
         const rExpr = renderExpr(node.row, ctx, cb);
         const pExpr = renderExpr(node.pattern, ctx, cb);
         cb.emit(indent, `pulse_matrix_row((uint8_t)(${rExpr}), (uint8_t)(${pExpr}));`, node.id);
+        break;
+      }
+      case "at24c02_write": {
+        const dev = resolveDeviceOrFallback(
+          ctx.at24c02s,
+          node.deviceId,
+          { id: node.deviceId, scl: "P2.1", sda: "P2.0", addr: 0 },
+          "AT24C02",
+          cb.warnings,
+        );
+        emitAt24c02Helper(cb, dev.scl, dev.sda, dev.addr);
+        const aExpr = renderExpr(node.addr, ctx, cb);
+        const vExpr = renderExpr(node.value, ctx, cb);
+        cb.emit(indent, `pulse_at24c02_write((uint8_t)(${aExpr}), (uint8_t)(${vExpr}));`, node.id);
         break;
       }
       case "uart_init":

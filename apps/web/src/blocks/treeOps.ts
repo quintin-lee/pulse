@@ -49,6 +49,8 @@ function cloneExpr(expr: ExprNode): ExprNode {
       };
     case "unary":
       return { ...expr, operand: cloneExpr(expr.operand) };
+    case "at24c02_read":
+      return { ...expr, addr: cloneExpr(expr.addr) };
     default:
       return { ...expr };
   }
@@ -97,6 +99,13 @@ export function cloneBlockNode(node: BlockNode, reassignIds = false): BlockNode 
         id,
         row: cloneExpr(node.row),
         pattern: cloneExpr(node.pattern),
+      };
+    case "at24c02_write":
+      return {
+        ...node,
+        id,
+        addr: cloneExpr(node.addr),
+        value: cloneExpr(node.value),
       };
     case "uart_print_expr":
       return { ...node, id, value: cloneExpr(node.value) };
@@ -464,6 +473,9 @@ function collectExprVars(expr: ExprNode, out: Set<string>): void {
     case "unary":
       collectExprVars(expr.operand, out);
       break;
+    case "at24c02_read":
+      collectExprVars(expr.addr, out);
+      break;
     default:
       break;
   }
@@ -494,6 +506,10 @@ function collectListVars(list: readonly BlockNode[], out: Set<string>): void {
       case "led_matrix_row":
         collectExprVars(node.row, out);
         collectExprVars(node.pattern, out);
+        break;
+      case "at24c02_write":
+        collectExprVars(node.addr, out);
+        collectExprVars(node.value, out);
         break;
       case "uart_print_expr":
         collectExprVars(node.value, out);
@@ -560,6 +576,7 @@ const VALID_BLOCK_TYPES = new Set<string>([
   "stepper_step",
   "dc_motor_set",
   "led_matrix_row",
+  "at24c02_write",
   "uart_init",
   "uart_print",
   "uart_print_expr",
@@ -585,7 +602,10 @@ function isValidExpr(raw: unknown, depth: number): raw is ExprNode {
         Number.isInteger(obj.index)
       );
     case "keypad_scan":
+    case "ds18b20_read_c":
       return typeof obj.deviceId === "string";
+    case "at24c02_read":
+      return typeof obj.deviceId === "string" && isValidExpr(obj.addr, depth + 1);
     case "uart_available":
     case "uart_read":
       return true;
@@ -632,6 +652,12 @@ function isValidBlockList(raw: unknown, depth: number): raw is BlockNode[] {
       return false;
     }
     if (obj.type === "lcd1602_print_expr" && !isValidExpr(obj.value, 0)) {
+      return false;
+    }
+    if (
+      obj.type === "at24c02_write" &&
+      (!isValidExpr(obj.addr, 0) || !isValidExpr(obj.value, 0))
+    ) {
       return false;
     }
     if (

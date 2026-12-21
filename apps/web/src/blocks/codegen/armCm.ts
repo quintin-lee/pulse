@@ -155,6 +155,18 @@ function scanExprPins(
       if (p) usedPorts.add(p.portIdx);
       break;
     }
+    case "ds18b20_read_c": {
+      const dev = ctx.ds18b20s.find((d) => d.id === expr.deviceId) ?? ctx.ds18b20s[0];
+      recordPinUsage(dev?.dq ?? "PA8", "out", usedPorts, outPins, inPins);
+      break;
+    }
+    case "at24c02_read": {
+      const dev = ctx.at24c02s.find((d) => d.id === expr.deviceId) ?? ctx.at24c02s[0];
+      recordPinUsage(dev?.scl ?? "PB6", "out", usedPorts, outPins, inPins);
+      recordPinUsage(dev?.sda ?? "PB7", "out", usedPorts, outPins, inPins);
+      scanExprPins(expr.addr, ctx, usedPorts, outPins, inPins);
+      break;
+    }
     case "binary":
       scanExprPins(expr.left, ctx, usedPorts, outPins, inPins);
       scanExprPins(expr.right, ctx, usedPorts, outPins, inPins);
@@ -237,6 +249,14 @@ function scanBlockPins(
         recordPortUsage(dev?.cols ?? "PB", usedPorts, outPorts);
         scanExprPins(node.row, ctx, usedPorts, outPins, inPins);
         scanExprPins(node.pattern, ctx, usedPorts, outPins, inPins);
+        break;
+      }
+      case "at24c02_write": {
+        const dev = ctx.at24c02s.find((d) => d.id === node.deviceId) ?? ctx.at24c02s[0];
+        recordPinUsage(dev?.scl ?? "PB6", "out", usedPorts, outPins, inPins);
+        recordPinUsage(dev?.sda ?? "PB7", "out", usedPorts, outPins, inPins);
+        scanExprPins(node.addr, ctx, usedPorts, outPins, inPins);
+        scanExprPins(node.value, ctx, usedPorts, outPins, inPins);
         break;
       }
       case "lcd1602_print":
@@ -476,6 +496,160 @@ function emitLcdPrintU32Helper(
   );
 }
 
+function emitDelayUsHelper(cb: CodeBuilder, ctx: BoardBlockContext): void {
+  const iterPerUs = Math.max(1, Math.round(ctx.clockHz / 8_000_000));
+  cb.addHelper(
+    "delay_us",
+    `static void pulse_delay_us(uint32_t us) {
+  volatile uint32_t i;
+  volatile uint32_t j;
+  for (i = 0; i < us; i++) {
+    for (j = 0; j < ${iterPerUs}UL; j++) {
+    }
+  }
+}`,
+  );
+}
+
+function emitArmDs18b20Helper(cb: CodeBuilder, dqPin: string, ctx: BoardBlockContext): void {
+  const dq = parseStm32Pin(dqPin) ?? { portLetter: "A", portIdx: 0, bit: 8 };
+  emitDelayUsHelper(cb, ctx);
+  cb.addHelper(
+    "ds18b20",
+    `static void pulse_ow_low(void) {
+  pulse_gpio_mode(${dq.portIdx}, ${dq.bit}, 1);
+  PULSE_GPIO_BSRR(${dq.portIdx}) = (1UL << (${dq.bit}U + 16U));
+}
+static void pulse_ow_release(void) {
+  pulse_gpio_mode(${dq.portIdx}, ${dq.bit}, 0);
+}
+static uint8_t pulse_ow_sample(void) {
+  return (uint8_t)((PULSE_GPIO_IDR(${dq.portIdx}) >> ${dq.bit}U) & 1UL);
+}
+static uint8_t pulse_ow_reset(void) {
+  pulse_ow_low();
+  pulse_delay_us(500);
+  pulse_ow_release();
+  pulse_delay_us(65);
+  uint8_t present = pulse_ow_sample() ? 0U : 1U;
+  pulse_delay_us(420);
+  return present;
+}
+static void pulse_ow_write_byte(uint8_t dat) {
+  for (uint8_t i = 0; i < 8U; i++) {
+    pulse_ow_low();
+    if (dat & 1U) pulse_ow_release();
+    pulse_delay_us(60);
+    pulse_ow_release();
+    dat >>= 1;
+  }
+}
+static uint8_t pulse_ow_read_bit(void) {
+  pulse_ow_low();
+  pulse_delay_us(2);
+  pulse_ow_release();
+  pulse_delay_us(10);
+  uint8_t b = pulse_ow_sample();
+  pulse_delay_us(50);
+  return b;
+}
+static uint8_t pulse_ow_read_byte(void) {
+  uint8_t dat = 0;
+  for (uint8_t i = 0; i < 8U; i++) {
+    dat >>= 1;
+    if (pulse_ow_read_bit()) dat |= 0x80U;
+  }
+  return dat;
+}
+static uint8_t pulse_ds18b20_read_c(void) {
+  if (!pulse_ow_reset()) return 0U;
+  pulse_ow_write_byte(0xCCU);
+  pulse_ow_write_byte(0x44U);
+  for (uint32_t w = 0; w < 40000UL && !pulse_ow_read_bit(); w++) {}
+  if (!pulse_ow_reset()) return 0U;
+  pulse_ow_write_byte(0xCCU);
+  pulse_ow_write_byte(0xBEU);
+  uint8_t lo = pulse_ow_read_byte();
+  uint8_t hi = pulse_ow_read_byte();
+  if (hi & 0x80U) return 0U;
+  return (uint8_t)(((hi << 4) & 0xF0U) | ((lo >> 4) & 0x0FU));
+}`,
+  );
+}
+
+function emitArmAt24c02Helper(
+  cb: CodeBuilder,
+  sclPin: string,
+  sdaPin: string,
+  addr: number,
+  ctx: BoardBlockContext,
+): void {
+  const scl = parseStm32Pin(sclPin) ?? { portLetter: "B", portIdx: 1, bit: 6 };
+  const sda = parseStm32Pin(sdaPin) ?? { portLetter: "B", portIdx: 1, bit: 7 };
+  const devW = (0xa0 | ((addr & 7) << 1)) & 0xff;
+  const devR = (devW | 1) & 0xff;
+  emitDelayUsHelper(cb, ctx);
+  cb.addHelper(
+    "at24c02",
+    `static void pulse_i2c_scl(uint8_t high) {
+  PULSE_GPIO_BSRR(${scl.portIdx}) = high ? (1UL << ${scl.bit}U) : (1UL << (${scl.bit}U + 16U));
+}
+static void pulse_i2c_sda(uint8_t high) {
+  if (high) {
+    pulse_gpio_mode(${sda.portIdx}, ${sda.bit}, 0);
+  } else {
+    pulse_gpio_mode(${sda.portIdx}, ${sda.bit}, 1);
+    PULSE_GPIO_BSRR(${sda.portIdx}) = (1UL << (${sda.bit}U + 16U));
+  }
+}
+static void pulse_i2c_start(void) {
+  pulse_i2c_sda(1); pulse_i2c_scl(1); pulse_delay_us(5);
+  pulse_i2c_sda(0); pulse_delay_us(5); pulse_i2c_scl(0);
+}
+static void pulse_i2c_stop(void) {
+  pulse_i2c_sda(0); pulse_i2c_scl(1); pulse_delay_us(5);
+  pulse_i2c_sda(1); pulse_delay_us(5);
+}
+static void pulse_i2c_send(uint8_t dat) {
+  for (uint8_t i = 0; i < 8U; i++) {
+    pulse_i2c_sda((dat & 0x80U) ? 1U : 0U);
+    dat <<= 1;
+    pulse_i2c_scl(1); pulse_delay_us(5); pulse_i2c_scl(0);
+  }
+  pulse_i2c_sda(1); pulse_i2c_scl(1); pulse_delay_us(5); pulse_i2c_scl(0);
+}
+static uint8_t pulse_i2c_recv_nack(void) {
+  uint8_t dat = 0;
+  pulse_i2c_sda(1);
+  for (uint8_t i = 0; i < 8U; i++) {
+    dat <<= 1;
+    pulse_i2c_scl(1); pulse_delay_us(5);
+    if ((PULSE_GPIO_IDR(${sda.portIdx}) >> ${sda.bit}U) & 1UL) dat |= 1U;
+    pulse_i2c_scl(0);
+  }
+  pulse_i2c_sda(1); pulse_i2c_scl(1); pulse_delay_us(5); pulse_i2c_scl(0);
+  return dat;
+}
+static void pulse_at24c02_write(uint8_t word_addr, uint8_t val) {
+  pulse_i2c_start();
+  pulse_i2c_send(0x${devW.toString(16).toUpperCase().padStart(2, "0")}U);
+  pulse_i2c_send(word_addr);
+  pulse_i2c_send(val);
+  pulse_i2c_stop();
+}
+static uint8_t pulse_at24c02_read(uint8_t word_addr) {
+  pulse_i2c_start();
+  pulse_i2c_send(0x${devW.toString(16).toUpperCase().padStart(2, "0")}U);
+  pulse_i2c_send(word_addr);
+  pulse_i2c_start();
+  pulse_i2c_send(0x${devR.toString(16).toUpperCase().padStart(2, "0")}U);
+  uint8_t val = pulse_i2c_recv_nack();
+  pulse_i2c_stop();
+  return val;
+}`,
+  );
+}
+
 function emitBuzzerHelper(cb: CodeBuilder, pin: { portIdx: number; bit: number }, passive: boolean): void {
   cb.addHelper(
     "buzzer",
@@ -577,6 +751,28 @@ function renderExpr(expr: ExprNode, regs: FamilyRegs, ctx: BoardBlockContext, cb
 }`,
       );
       return "pulse_keypad_scan()";
+    }
+    case "ds18b20_read_c": {
+      const dev = resolveDeviceOrFallback(
+        ctx.ds18b20s,
+        expr.deviceId,
+        { id: expr.deviceId, dq: "PA8" },
+        "DS18B20",
+        warnings,
+      );
+      emitArmDs18b20Helper(cb, dev.dq, ctx);
+      return "pulse_ds18b20_read_c()";
+    }
+    case "at24c02_read": {
+      const dev = resolveDeviceOrFallback(
+        ctx.at24c02s,
+        expr.deviceId,
+        { id: expr.deviceId, scl: "PB6", sda: "PB7", addr: 0 },
+        "AT24C02",
+        warnings,
+      );
+      emitArmAt24c02Helper(cb, dev.scl, dev.sda, dev.addr, ctx);
+      return `pulse_at24c02_read((uint8_t)(${renderExpr(expr.addr, regs, ctx, cb)}))`;
     }
     case "uart_available":
       return `((REG32(${hex32(regs.usart1Base + regs.usartSrOff)}) & ${hex32(regs.usartRxneMask)}) != 0UL)`;
@@ -1009,6 +1205,22 @@ static void pulse_stepper_step(uint8_t steps, uint8_t ccw, uint16_t delay_ms) {
         cb.emit(
           indent,
           `pulse_matrix_row((uint8_t)(${renderExpr(node.row, regs, ctx, cb)}), (uint8_t)(${renderExpr(node.pattern, regs, ctx, cb)}));`,
+          node.id,
+        );
+        break;
+      }
+      case "at24c02_write": {
+        const dev = resolveDeviceOrFallback(
+          ctx.at24c02s,
+          node.deviceId,
+          { id: node.deviceId, scl: "PB6", sda: "PB7", addr: 0 },
+          "AT24C02",
+          cb.warnings,
+        );
+        emitArmAt24c02Helper(cb, dev.scl, dev.sda, dev.addr, ctx);
+        cb.emit(
+          indent,
+          `pulse_at24c02_write((uint8_t)(${renderExpr(node.addr, regs, ctx, cb)}), (uint8_t)(${renderExpr(node.value, regs, ctx, cb)}));`,
           node.id,
         );
         break;

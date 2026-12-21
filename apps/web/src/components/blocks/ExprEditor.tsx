@@ -38,6 +38,17 @@ function defaultExprForKind(kind: ExprKind, ctx: BoardBlockContext, varNames: st
         kind: "keypad_scan",
         deviceId: ctx.matrixKeypads[0]?.id ?? "keypad",
       };
+    case "ds18b20_read_c":
+      return {
+        kind: "ds18b20_read_c",
+        deviceId: ctx.ds18b20s[0]?.id ?? "ds18b20",
+      };
+    case "at24c02_read":
+      return {
+        kind: "at24c02_read",
+        deviceId: ctx.at24c02s[0]?.id ?? "eeprom",
+        addr: { kind: "number", value: 0, hex: true },
+      };
     case "uart_available":
       return { kind: "uart_available" };
     case "uart_read":
@@ -75,6 +86,8 @@ export default function ExprEditor({ value, ctx, varNames, onChange, compact = f
         <option value="button_pressed">按键</option>
         <option value="dip_read">拨码</option>
         <option value="keypad_scan">矩阵键盘</option>
+        <option value="ds18b20_read_c">温度传感器</option>
+        <option value="at24c02_read">读 EEPROM</option>
         <option value="uart_available">串口可读</option>
         <option value="uart_read">读串口</option>
         <option value="binary">运算</option>
@@ -266,6 +279,65 @@ export default function ExprEditor({ value, ctx, varNames, onChange, compact = f
             )}
           </select>
           <span className="block-kw">按键值</span>
+        </>
+      )}
+
+      {value.kind === "ds18b20_read_c" && (
+        <>
+          <select
+            className="block-pill-select"
+            value={value.deviceId}
+            onChange={(e) =>
+              onChange({
+                kind: "ds18b20_read_c",
+                deviceId: (e.currentTarget as HTMLSelectElement).value,
+              })
+            }
+          >
+            {ctx.ds18b20s.length > 0 ? (
+              ctx.ds18b20s.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.id}
+                </option>
+              ))
+            ) : (
+              <option value={value.deviceId}>{value.deviceId}</option>
+            )}
+          </select>
+          <span className="block-kw">°C</span>
+        </>
+      )}
+
+      {value.kind === "at24c02_read" && (
+        <>
+          <select
+            className="block-pill-select"
+            value={value.deviceId}
+            onChange={(e) =>
+              onChange({
+                ...value,
+                deviceId: (e.currentTarget as HTMLSelectElement).value,
+              })
+            }
+          >
+            {ctx.at24c02s.length > 0 ? (
+              ctx.at24c02s.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.id}
+                </option>
+              ))
+            ) : (
+              <option value={value.deviceId}>{value.deviceId}</option>
+            )}
+          </select>
+          <span className="block-kw">地址</span>
+          <ExprEditor
+            value={value.addr}
+            ctx={ctx}
+            varNames={varNames}
+            compact
+            onChange={(addr) => onChange({ ...value, addr })}
+          />
         </>
       )}
 

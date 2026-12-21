@@ -89,6 +89,18 @@ export interface MatrixKeypadDescriptor {
   labels: string[];
 }
 
+export interface Ds18b20Descriptor {
+  id: string;
+  dq: string;
+}
+
+export interface At24c02Descriptor {
+  id: string;
+  scl: string;
+  sda: string;
+  addr: number;
+}
+
 export interface BoardBlockContext {
   arch: BlockTargetArch;
   mcuModel: string;
@@ -111,6 +123,8 @@ export interface BoardBlockContext {
   dcMotors: DcMotorDescriptor[];
   ledMatrices: LedMatrixDescriptor[];
   matrixKeypads: MatrixKeypadDescriptor[];
+  ds18b20s: Ds18b20Descriptor[];
+  at24c02s: At24c02Descriptor[];
 }
 
 export function resolveBlockArch(
@@ -160,6 +174,8 @@ export function extractBoardBlockContext(
   const dcMotors: DcMotorDescriptor[] = [];
   const ledMatrices: LedMatrixDescriptor[] = [];
   const matrixKeypads: MatrixKeypadDescriptor[] = [];
+  const ds18b20s: Ds18b20Descriptor[] = [];
+  const at24c02s: At24c02Descriptor[] = [];
 
   for (const dev of boardConfig?.devices ?? []) {
     switch (dev.type) {
@@ -268,6 +284,20 @@ export function extractBoardBlockContext(
           ],
         });
         break;
+      case "ds18b20":
+        ds18b20s.push({
+          id: dev.id,
+          dq: dev.pins.dq,
+        });
+        break;
+      case "at24c02":
+        at24c02s.push({
+          id: dev.id,
+          scl: dev.pins.scl,
+          sda: dev.pins.sda,
+          addr: Math.max(0, Math.min(7, dev.props?.addr ?? 0)),
+        });
+        break;
       default:
         break;
     }
@@ -308,6 +338,8 @@ export function extractBoardBlockContext(
     dcMotors,
     ledMatrices,
     matrixKeypads,
+    ds18b20s,
+    at24c02s,
   };
 }
 

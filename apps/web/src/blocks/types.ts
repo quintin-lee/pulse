@@ -35,6 +35,8 @@ export type ExprNode =
   | { kind: "button_pressed"; deviceId: string; index: number }
   | { kind: "dip_read"; deviceId: string; index: number }
   | { kind: "keypad_scan"; deviceId: string }
+  | { kind: "ds18b20_read_c"; deviceId: string }
+  | { kind: "at24c02_read"; deviceId: string; addr: ExprNode }
   | { kind: "uart_available" }
   | { kind: "uart_read" }
   | { kind: "binary"; op: BinaryOp; left: ExprNode; right: ExprNode }
@@ -133,6 +135,13 @@ export type BlockNode =
       deviceId: string;
       row: ExprNode;
       pattern: ExprNode;
+    }
+  | {
+      id: string;
+      type: "at24c02_write";
+      deviceId: string;
+      addr: ExprNode;
+      value: ExprNode;
     }
   | { id: string; type: "uart_init"; baud: 9600 | 115200 }
   | { id: string; type: "uart_print"; text: string; newline: boolean }
@@ -519,6 +528,20 @@ export const BLOCK_CATALOG: ReadonlyArray<BlockMeta> = [
       deviceId: ctx.ledMatrices[0]?.id ?? "matrix",
       row: { kind: "number", value: 0 },
       pattern: { kind: "number", value: 0xaa, hex: true },
+    }),
+  },
+  {
+    type: "at24c02_write",
+    category: "devices",
+    label: "AT24C02 写入 EEPROM",
+    color: "#22c55e",
+    isContainer: false,
+    defaultNode: (ctx, id) => ({
+      id,
+      type: "at24c02_write",
+      deviceId: ctx.at24c02s[0]?.id ?? "eeprom",
+      addr: { kind: "number", value: 0, hex: true },
+      value: { kind: "var", name: "count" },
     }),
   },
   {

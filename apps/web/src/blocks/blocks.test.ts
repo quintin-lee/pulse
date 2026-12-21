@@ -289,4 +289,37 @@ describe("boardContext and 8051 C codegen", () => {
     });
     expect(bad.ok).toBe(false);
   });
+
+  it("extracts DS18B20/AT24C02 context and validates bus peripheral blocks", () => {
+    const sensorCtx = extractBoardBlockContext(BOARD_PRESETS["sensor-lab"], null);
+    expect(sensorCtx.ds18b20s.length).toBe(1);
+    expect(sensorCtx.at24c02s.length).toBe(1);
+    expect(sensorCtx.ds18b20s[0].dq).toBe("P3.7");
+    expect(sensorCtx.at24c02s[0].scl).toBe("P2.1");
+
+    let prog = createEmptyProgram("Sensors");
+    prog = insertBlockAt(prog, { root: "loop" }, 0, {
+      id: "ds",
+      type: "var_set",
+      name: "temp",
+      value: { kind: "ds18b20_read_c", deviceId: "ds18b20" },
+    });
+    prog = insertBlockAt(prog, { root: "loop" }, 1, {
+      id: "ew",
+      type: "at24c02_write",
+      deviceId: "eeprom",
+      addr: { kind: "var", name: "ee_addr" },
+      value: { kind: "at24c02_read", deviceId: "eeprom", addr: { kind: "var", name: "rd_addr" } },
+    });
+    expect(collectVarNames(prog)).toEqual(["ee_addr", "rd_addr", "temp"]);
+    expect(validateBlockProgram(JSON.parse(JSON.stringify(prog))).ok).toBe(true);
+    expect(
+      validateBlockProgram({
+        schema: BLOCK_PROGRAM_SCHEMA,
+        name: "BadEe",
+        setup: [],
+        loop: [{ id: "e1", type: "at24c02_write", deviceId: "eeprom", addr: null, value: { kind: "number", value: 1 } }],
+      }).ok,
+    ).toBe(false);
+  });
 });

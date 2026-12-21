@@ -76,7 +76,7 @@ describe("multi-arch block C codegen and templates", () => {
 
   it("builds all 9 starter templates cleanly for classic 8051 board", () => {
     const ctx = extractBoardBlockContext(BOARD_PRESETS["stc12-1t-lab"], null);
-    expect(BLOCK_TEMPLATES.length).toBe(9);
+    expect(BLOCK_TEMPLATES.length).toBe(11);
     for (const tpl of BLOCK_TEMPLATES) {
       const prog = tpl.build(ctx);
       const res = generateBlockC(prog, ctx);
@@ -315,5 +315,63 @@ describe("multi-arch block C codegen and templates", () => {
     const esp = generateBlockC(prog, espCtx);
     expect(esp.code).toContain("int32_t f_0");
     expect(esp.code).toContain("break;");
+  });
+
+  it("generates DS18B20 and AT24C02 drivers across mcs51, arm-cm and riscv32", () => {
+    const prog: BlockProgram = {
+      schema: BLOCK_PROGRAM_SCHEMA,
+      name: "Bus Sensors",
+      setup: [
+        {
+          id: "w1",
+          type: "at24c02_write",
+          deviceId: "eeprom",
+          addr: { kind: "number", value: 0, hex: true },
+          value: { kind: "number", value: 0x42, hex: true },
+        },
+      ],
+      loop: [
+        {
+          id: "t1",
+          type: "var_set",
+          name: "temp",
+          value: { kind: "ds18b20_read_c", deviceId: "ds18b20" },
+        },
+        {
+          id: "r1",
+          type: "var_set",
+          name: "saved",
+          value: { kind: "at24c02_read", deviceId: "eeprom", addr: { kind: "number", value: 0, hex: true } },
+        },
+      ],
+    };
+
+    const mcs = generateBlockC(prog, extractBoardBlockContext(BOARD_PRESETS["sensor-lab"], null));
+    expect(mcs.code).toContain("pulse_ds18b20_read_c()");
+    expect(mcs.code).toContain("pulse_at24c02_write(");
+    expect(mcs.code).toContain("pulse_at24c02_read(");
+    expect(mcs.code).toContain("0xA0u");
+    expect(mcs.code).toContain("0xA1u");
+
+    const armCtx = {
+      ...extractBoardBlockContext(BOARD_PRESETS["minimal-led"], null),
+      arch: "arm-cm" as const,
+      mcuModel: "stm32f407zet6",
+      stm32Family: "F4" as const,
+      clockHz: 168_000_000,
+      defaultPin: "PA0",
+      defaultPort: "PA",
+    };
+    const arm = generateBlockC(prog, armCtx);
+    expect(arm.code).toContain("pulse_ds18b20_read_c()");
+    expect(arm.code).toContain("pulse_at24c02_write(");
+    expect(arm.code).toContain("pulse_at24c02_read(");
+
+    const espCtx = { ...armCtx, arch: "riscv32" as const, mcuModel: "esp32-c3", defaultPin: "GPIO2" };
+    const esp = generateBlockC(prog, espCtx);
+    expect(esp.code).toContain("ESP_GPIO_ENABLE_W1TC");
+    expect(esp.code).toContain("pulse_ds18b20_read_c()");
+    expect(esp.code).toContain("pulse_at24c02_write(");
+    expect(esp.code).toContain("pulse_at24c02_read(");
   });
 });

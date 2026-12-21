@@ -18,6 +18,7 @@ const GPIO_OUT_REG = "0x60004004UL";
 const GPIO_OUT_W1TS_REG = "0x60004008UL";
 const GPIO_OUT_W1TC_REG = "0x6000400CUL";
 const GPIO_ENABLE_W1TS_REG = "0x60004024UL";
+const GPIO_ENABLE_W1TC_REG = "0x60004028UL";
 const GPIO_IN_REG = "0x6000403CUL";
 const UART0_FIFO_REG = "0x60000000UL";
 const UART0_STATUS_REG = "0x6000001CUL";
@@ -70,6 +71,11 @@ function collectOutputPinMask(
         if (dev?.dir) add(dev.dir);
         break;
       }
+      case "at24c02_write": {
+        const dev = ctx.at24c02s.find((d) => d.id === node.deviceId) ?? ctx.at24c02s[0];
+        add(dev?.scl ?? "GPIO8");
+        break;
+      }
       case "repeat":
       case "for_range":
         mask |= collectOutputPinMask(node.body, ctx);
@@ -97,6 +103,7 @@ function emitBaseHelpers(cb: CodeBuilder, ctx: BoardBlockContext): void {
 #define ESP_GPIO_OUT_W1TS    REG32(${GPIO_OUT_W1TS_REG})
 #define ESP_GPIO_OUT_W1TC    REG32(${GPIO_OUT_W1TC_REG})
 #define ESP_GPIO_ENABLE_W1TS REG32(${GPIO_ENABLE_W1TS_REG})
+#define ESP_GPIO_ENABLE_W1TC REG32(${GPIO_ENABLE_W1TC_REG})
 #define ESP_GPIO_IN          REG32(${GPIO_IN_REG})
 #define ESP_UART0_FIFO       REG32(${UART0_FIFO_REG})`,
   );
@@ -109,6 +116,161 @@ function emitBaseHelpers(cb: CodeBuilder, ctx: BoardBlockContext): void {
     for (j = 0; j < ${iterPerMs}UL; j++) {
     }
   }
+}`,
+  );
+}
+
+function emitDelayUsHelper(cb: CodeBuilder, ctx: BoardBlockContext): void {
+  const iterPerUs = Math.max(1, Math.round(ctx.clockHz / 10_000_000));
+  cb.addHelper(
+    "delay_us",
+    `static void pulse_delay_us(uint32_t us) {
+  volatile uint32_t i;
+  volatile uint32_t j;
+  for (i = 0; i < us; i++) {
+    for (j = 0; j < ${iterPerUs}UL; j++) {
+    }
+  }
+}`,
+  );
+}
+
+function emitEspDs18b20Helper(cb: CodeBuilder, dqPin: string, ctx: BoardBlockContext): void {
+  const dq = parseEsp32Pin(dqPin) ?? 4;
+  emitDelayUsHelper(cb, ctx);
+  cb.addHelper(
+    "ds18b20",
+    `static void pulse_ow_low(void) {
+  ESP_GPIO_ENABLE_W1TS = (1UL << ${dq}U);
+  ESP_GPIO_OUT_W1TC = (1UL << ${dq}U);
+}
+static void pulse_ow_release(void) {
+  ESP_GPIO_ENABLE_W1TC = (1UL << ${dq}U);
+}
+static uint8_t pulse_ow_sample(void) {
+  return (uint8_t)((ESP_GPIO_IN >> ${dq}U) & 1UL);
+}
+static uint8_t pulse_ow_reset(void) {
+  pulse_ow_low();
+  pulse_delay_us(500);
+  pulse_ow_release();
+  pulse_delay_us(65);
+  uint8_t present = pulse_ow_sample() ? 0U : 1U;
+  pulse_delay_us(420);
+  return present;
+}
+static void pulse_ow_write_byte(uint8_t dat) {
+  for (uint8_t i = 0; i < 8U; i++) {
+    pulse_ow_low();
+    if (dat & 1U) pulse_ow_release();
+    pulse_delay_us(60);
+    pulse_ow_release();
+    dat >>= 1;
+  }
+}
+static uint8_t pulse_ow_read_bit(void) {
+  pulse_ow_low();
+  pulse_delay_us(2);
+  pulse_ow_release();
+  pulse_delay_us(10);
+  uint8_t b = pulse_ow_sample();
+  pulse_delay_us(50);
+  return b;
+}
+static uint8_t pulse_ow_read_byte(void) {
+  uint8_t dat = 0;
+  for (uint8_t i = 0; i < 8U; i++) {
+    dat >>= 1;
+    if (pulse_ow_read_bit()) dat |= 0x80U;
+  }
+  return dat;
+}
+static uint8_t pulse_ds18b20_read_c(void) {
+  if (!pulse_ow_reset()) return 0U;
+  pulse_ow_write_byte(0xCCU);
+  pulse_ow_write_byte(0x44U);
+  for (uint32_t w = 0; w < 40000UL && !pulse_ow_read_bit(); w++) {}
+  if (!pulse_ow_reset()) return 0U;
+  pulse_ow_write_byte(0xCCU);
+  pulse_ow_write_byte(0xBEU);
+  uint8_t lo = pulse_ow_read_byte();
+  uint8_t hi = pulse_ow_read_byte();
+  if (hi & 0x80U) return 0U;
+  return (uint8_t)(((hi << 4) & 0xF0U) | ((lo >> 4) & 0x0FU));
+}`,
+  );
+}
+
+function emitEspAt24c02Helper(
+  cb: CodeBuilder,
+  sclPin: string,
+  sdaPin: string,
+  addr: number,
+  ctx: BoardBlockContext,
+): void {
+  const scl = parseEsp32Pin(sclPin) ?? 8;
+  const sda = parseEsp32Pin(sdaPin) ?? 9;
+  const devW = (0xa0 | ((addr & 7) << 1)) & 0xff;
+  const devR = (devW | 1) & 0xff;
+  emitDelayUsHelper(cb, ctx);
+  cb.addHelper(
+    "at24c02",
+    `static void pulse_i2c_scl(uint8_t high) {
+  if (high) ESP_GPIO_OUT_W1TS = (1UL << ${scl}U);
+  else ESP_GPIO_OUT_W1TC = (1UL << ${scl}U);
+}
+static void pulse_i2c_sda(uint8_t high) {
+  if (high) {
+    ESP_GPIO_ENABLE_W1TC = (1UL << ${sda}U);
+  } else {
+    ESP_GPIO_ENABLE_W1TS = (1UL << ${sda}U);
+    ESP_GPIO_OUT_W1TC = (1UL << ${sda}U);
+  }
+}
+static void pulse_i2c_start(void) {
+  pulse_i2c_sda(1); pulse_i2c_scl(1); pulse_delay_us(5);
+  pulse_i2c_sda(0); pulse_delay_us(5); pulse_i2c_scl(0);
+}
+static void pulse_i2c_stop(void) {
+  pulse_i2c_sda(0); pulse_i2c_scl(1); pulse_delay_us(5);
+  pulse_i2c_sda(1); pulse_delay_us(5);
+}
+static void pulse_i2c_send(uint8_t dat) {
+  for (uint8_t i = 0; i < 8U; i++) {
+    pulse_i2c_sda((dat & 0x80U) ? 1U : 0U);
+    dat <<= 1;
+    pulse_i2c_scl(1); pulse_delay_us(5); pulse_i2c_scl(0);
+  }
+  pulse_i2c_sda(1); pulse_i2c_scl(1); pulse_delay_us(5); pulse_i2c_scl(0);
+}
+static uint8_t pulse_i2c_recv_nack(void) {
+  uint8_t dat = 0;
+  pulse_i2c_sda(1);
+  for (uint8_t i = 0; i < 8U; i++) {
+    dat <<= 1;
+    pulse_i2c_scl(1); pulse_delay_us(5);
+    if ((ESP_GPIO_IN >> ${sda}U) & 1UL) dat |= 1U;
+    pulse_i2c_scl(0);
+  }
+  pulse_i2c_sda(1); pulse_i2c_scl(1); pulse_delay_us(5); pulse_i2c_scl(0);
+  return dat;
+}
+static void pulse_at24c02_write(uint8_t word_addr, uint8_t val) {
+  pulse_i2c_start();
+  pulse_i2c_send(0x${devW.toString(16).toUpperCase().padStart(2, "0")}U);
+  pulse_i2c_send(word_addr);
+  pulse_i2c_send(val);
+  pulse_i2c_stop();
+}
+static uint8_t pulse_at24c02_read(uint8_t word_addr) {
+  pulse_i2c_start();
+  pulse_i2c_send(0x${devW.toString(16).toUpperCase().padStart(2, "0")}U);
+  pulse_i2c_send(word_addr);
+  pulse_i2c_start();
+  pulse_i2c_send(0x${devR.toString(16).toUpperCase().padStart(2, "0")}U);
+  uint8_t val = pulse_i2c_recv_nack();
+  pulse_i2c_stop();
+  return val;
 }`,
   );
 }
@@ -217,6 +379,28 @@ function renderExpr(expr: ExprNode, ctx: BoardBlockContext, cb: CodeBuilder): st
     case "keypad_scan":
       warnings.push("ESP32-C3 暂未映射 8 位端口矩阵键盘扫描，已返回 0");
       return "0U";
+    case "ds18b20_read_c": {
+      const dev = resolveDeviceOrFallback(
+        ctx.ds18b20s,
+        expr.deviceId,
+        { id: expr.deviceId, dq: "GPIO4" },
+        "DS18B20",
+        warnings,
+      );
+      emitEspDs18b20Helper(cb, dev.dq, ctx);
+      return "pulse_ds18b20_read_c()";
+    }
+    case "at24c02_read": {
+      const dev = resolveDeviceOrFallback(
+        ctx.at24c02s,
+        expr.deviceId,
+        { id: expr.deviceId, scl: "GPIO8", sda: "GPIO9", addr: 0 },
+        "AT24C02",
+        warnings,
+      );
+      emitEspAt24c02Helper(cb, dev.scl, dev.sda, dev.addr, ctx);
+      return `pulse_at24c02_read((uint8_t)(${renderExpr(expr.addr, ctx, cb)}))`;
+    }
     case "uart_available":
       return `((REG32(${UART0_STATUS_REG}) & 0xFFUL) > 0UL)`;
     case "uart_read":
@@ -528,6 +712,22 @@ static void pulse_stepper_step(uint8_t steps, uint8_t ccw, uint16_t delay_ms) {
           node.id,
         );
         break;
+      case "at24c02_write": {
+        const dev = resolveDeviceOrFallback(
+          ctx.at24c02s,
+          node.deviceId,
+          { id: node.deviceId, scl: "GPIO8", sda: "GPIO9", addr: 0 },
+          "AT24C02",
+          cb.warnings,
+        );
+        emitEspAt24c02Helper(cb, dev.scl, dev.sda, dev.addr, ctx);
+        cb.emit(
+          indent,
+          `pulse_at24c02_write((uint8_t)(${renderExpr(node.addr, ctx, cb)}), (uint8_t)(${renderExpr(node.value, ctx, cb)}));`,
+          node.id,
+        );
+        break;
+      }
       case "seven_seg_show":
       case "lcd1602_print":
       case "lcd1602_print_expr":

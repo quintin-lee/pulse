@@ -324,4 +324,41 @@ describe("offline 8051 direct-to-IHX block compiler", () => {
     // _buzzer_beep 使用 MOV R4, 0x05 (AC 05) 而非错误操作码 AD 05
     expect(flat.includes("AC05DCFE")).toBe(true);
   });
+
+  it("compiles DS18B20 and AT24C02 sensor programs to valid 8051 HEX", () => {
+    const ctx = extractBoardBlockContext(BOARD_PRESETS["sensor-lab"], null);
+    const prog: BlockProgram = {
+      schema: BLOCK_PROGRAM_SCHEMA,
+      name: "Sensors 8051",
+      setup: [
+        {
+          id: "w1",
+          type: "at24c02_write",
+          deviceId: "eeprom",
+          addr: { kind: "number", value: 0 },
+          value: { kind: "number", value: 7 },
+        },
+      ],
+      loop: [
+        {
+          id: "t1",
+          type: "var_set",
+          name: "temp",
+          value: { kind: "ds18b20_read_c", deviceId: "ds18b20" },
+        },
+        {
+          id: "r1",
+          type: "var_set",
+          name: "boots",
+          value: { kind: "at24c02_read", deviceId: "eeprom", addr: { kind: "number", value: 0 } },
+        },
+      ],
+    };
+    const res = compileBlocksTo8051(prog, ctx);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    verifyIntelHexChecksums(res.hex);
+    expect(res.varAddrs.has("temp")).toBe(true);
+    expect(res.varAddrs.has("boots")).toBe(true);
+  });
 });

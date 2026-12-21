@@ -217,6 +217,8 @@ interface CompileState {
     colActiveLow: boolean;
   } | null;
   needKeypad: { portSfr: number } | null;
+  needDs18b20: { dqBit: number } | null;
+  needAt24c02: { sclBit: number; sdaBit: number; devAddr: number } | null;
   funcLabels: Map<string, string>;
   loopCounterDepth: number;
   loopStack: Array<{ breakLbl: string; continueLbl: string }>;
@@ -330,6 +332,34 @@ function emitExpr(st: CompileState, expr: ExprNode): void {
       const portSfr = parseMcs51Port(dev.port)?.sfrAddr ?? 0x90;
       st.needKeypad = { portSfr };
       asm.lcall("_keypad_scan");
+      break;
+    }
+    case "ds18b20_read_c": {
+      const dev = resolveDeviceOrFallback(
+        st.ctx.ds18b20s,
+        expr.deviceId,
+        { id: expr.deviceId, dq: "P3.7" },
+        "DS18B20",
+        st.warnings,
+      );
+      const dqBit = parseMcs51Pin(dev.dq)?.bitAddr ?? 0xb7;
+      st.needDs18b20 = { dqBit };
+      asm.lcall("_ds18b20_read_c");
+      break;
+    }
+    case "at24c02_read": {
+      const dev = resolveDeviceOrFallback(
+        st.ctx.at24c02s,
+        expr.deviceId,
+        { id: expr.deviceId, scl: "P2.1", sda: "P2.0", addr: 0 },
+        "AT24C02",
+        st.warnings,
+      );
+      const sclBit = parseMcs51Pin(dev.scl)?.bitAddr ?? 0xa1;
+      const sdaBit = parseMcs51Pin(dev.sda)?.bitAddr ?? 0xa0;
+      st.needAt24c02 = { sclBit, sdaBit, devAddr: dev.addr & 7 };
+      emitExpr(st, expr.addr);
+      asm.lcall("_at24c02_read");
       break;
     }
     case "uart_available":
@@ -739,6 +769,25 @@ function emitStatements(st: CompileState, nodes: readonly BlockNode[]): void {
         asm.emit(0xf5, SFR_B); // MOV B, A (pattern)
         asm.emit(0xd0, SFR_ACC); // POP ACC (row)
         asm.lcall("_matrix_row");
+        break;
+      }
+      case "at24c02_write": {
+        const dev = resolveDeviceOrFallback(
+          st.ctx.at24c02s,
+          node.deviceId,
+          { id: node.deviceId, scl: "P2.1", sda: "P2.0", addr: 0 },
+          "AT24C02",
+          st.warnings,
+        );
+        const sclBit = parseMcs51Pin(dev.scl)?.bitAddr ?? 0xa1;
+        const sdaBit = parseMcs51Pin(dev.sda)?.bitAddr ?? 0xa0;
+        st.needAt24c02 = { sclBit, sdaBit, devAddr: dev.addr & 7 };
+        emitExpr(st, node.addr);
+        asm.emit(0xc0, SFR_ACC); // PUSH ACC (wordAddr)
+        emitExpr(st, node.value);
+        asm.emit(0xfe); // MOV R6, A (val)
+        asm.emit(0xd0, SFR_ACC, 0xfd); // POP ACC ; MOV R5, A (wordAddr)
+        asm.lcall("_at24c02_write");
         break;
       }
       case "uart_init":
@@ -1303,6 +1352,167 @@ function emitRuntimeHelpers(st: CompileState): void {
     asm.emit(0xe4, 0x22); // CLR A ; RET
   }
 
+  if (st.needDs18b20) {
+    const { dqBit } = st.needDs18b20;
+    const owScale = Math.max(
+      1,
+      Math.min(12, Math.round(st.ctx.clockHz / (st.ctx.cyclesPerMachine * 921_600))),
+    );
+    const delayLp = asm.newLabel("OW_DLP");
+    const wrLp = asm.newLabel("OW_WR");
+    const rdLp = asm.newLabel("OW_RD");
+    const pollLp = asm.newLabel("DS_POLL");
+    const convDone = asm.newLabel("DS_DONE");
+    const absent = asm.newLabel("DS_ABS");
+
+    // _ow_delay: R4 = count
+    asm.label("_ow_delay");
+    if (owScale === 1) {
+      asm.emit(0xdc, 0xfe, 0x22); // DJNZ R4, -2 ; RET
+    } else {
+      asm.emit(0x78, owScale); // MOV R0, #owScale
+      asm.label(delayLp);
+      asm.emit(0xa9, 0x04); // MOV R1, 0x04 (R4)
+      asm.emit(0xd9, 0xfe); // DJNZ R1, -2
+      asm.emit(0xd8, 0xfa); // DJNZ R0, -6
+      asm.emit(0x22); // RET
+    }
+
+    // _ow_reset: returns C=0 if device present, C=1 if absent
+    asm.label("_ow_reset");
+    asm.emit(0xd2, dqBit); // SETB dq
+    asm.emit(0xc2, dqBit); // CLR dq
+    asm.emit(0x7c, 150); asm.lcall("_ow_delay");
+    asm.emit(0x7c, 150); asm.lcall("_ow_delay");
+    asm.emit(0xd2, dqBit); // SETB dq
+    asm.emit(0x7c, 28); asm.lcall("_ow_delay");
+    asm.emit(0xa2, dqBit); // MOV C, dq
+    asm.emit(0x7c, 200); asm.lcall("_ow_delay");
+    asm.emit(0x22); // RET
+
+    // _ow_write_byte: A = byte (uses R2, R4)
+    asm.label("_ow_write_byte");
+    asm.emit(0x7a, 0x08); // MOV R2, #8
+    asm.label(wrLp);
+    asm.emit(0x13); // RRC A (LSB -> C)
+    asm.emit(0xc2, dqBit); // CLR dq
+    asm.emit(0x50, 0x02); // JNC +2 (keep low for 0)
+    asm.emit(0xd2, dqBit); // SETB dq (release for 1)
+    asm.emit(0x7c, 30); asm.lcall("_ow_delay");
+    asm.emit(0xd2, dqBit); // SETB dq
+    asm.djnzR2(wrLp);
+    asm.emit(0x22); // RET
+
+    // _ow_read_bit: returns bit in C (uses R4)
+    asm.label("_ow_read_bit");
+    asm.emit(0xc2, dqBit); // CLR dq
+    asm.emit(0xd2, dqBit); // SETB dq
+    asm.emit(0x00, 0x00); // NOP ; NOP
+    asm.emit(0xa2, dqBit); // MOV C, dq
+    asm.emit(0x7c, 25); asm.lcall("_ow_delay");
+    asm.emit(0x22); // RET
+
+    // _ow_read_byte: returns byte in A (uses R2, R3, R4)
+    asm.label("_ow_read_byte");
+    asm.emit(0x7a, 0x08, 0x7b, 0x00); // MOV R2, #8 ; MOV R3, #0
+    asm.label(rdLp);
+    asm.lcall("_ow_read_bit");
+    asm.emit(0xeb, 0x13, 0xfb); // MOV A, R3 ; RRC A ; MOV R3, A
+    asm.djnzR2(rdLp);
+    asm.emit(0xeb, 0x22); // MOV A, R3 ; RET
+
+    // _ds18b20_read_c: returns integer C (0 if absent/negative) in A
+    asm.label("_ds18b20_read_c");
+    asm.lcall("_ow_reset");
+    asm.emit(0x50, 0x03); asm.ljmp(absent); // JC absent
+    asm.emit(0x74, 0xcc); asm.lcall("_ow_write_byte"); // SKIP ROM
+    asm.emit(0x74, 0x44); asm.lcall("_ow_write_byte"); // CONVERT T
+    asm.emit(0x7d, 0x00, 0x7e, 0x00); // MOV R5, #0 ; MOV R6, #0
+    asm.label(pollLp);
+    asm.lcall("_ow_read_bit");
+    asm.emit(0x50, 0x03); asm.ljmp(convDone); // JC convDone
+    const pollNext = asm.newLabel("DS_PN");
+    asm.emit(0xde, 0x02); // DJNZ R6, +2 (skip 2B SJMP -> LJMP pollLp)
+    asm.sjmp(pollNext);
+    asm.ljmp(pollLp);
+    asm.label(pollNext);
+    asm.emit(0xdd, 0x03); // DJNZ R5, +3 (skip 3B LJMP absent -> LJMP pollLp)
+    asm.ljmp(absent);
+    asm.ljmp(pollLp);
+
+    asm.label(convDone);
+    asm.lcall("_ow_reset");
+    asm.emit(0x50, 0x03); asm.ljmp(absent); // JC absent
+    asm.emit(0x74, 0xcc); asm.lcall("_ow_write_byte"); // SKIP ROM
+    asm.emit(0x74, 0xbe); asm.lcall("_ow_write_byte"); // READ SCRATCHPAD
+    asm.lcall("_ow_read_byte");
+    asm.emit(0xfd); // MOV R5, A (lo)
+    asm.lcall("_ow_read_byte");
+    asm.emit(0xfe); // MOV R6, A (hi)
+    asm.emit(0xee, 0x54, 0x80); // MOV A, R6 ; ANL A, #0x80
+    asm.jnzLong(absent);
+    // Combine ((hi << 4) & 0xF0) | ((lo >> 4) & 0x0F)
+    asm.emit(0xed, 0xc4, 0x54, 0x0f, 0xfd); // MOV A, R5 ; SWAP A ; ANL A, #0x0F ; MOV R5, A
+    asm.emit(0xee, 0xc4, 0x54, 0xf0, 0x4d, 0x22); // MOV A, R6 ; SWAP A ; ANL A, #0xF0 ; ORL A, R5 ; RET
+    asm.label(absent);
+    asm.emit(0xe4, 0x22); // CLR A ; RET
+  }
+
+  if (st.needAt24c02) {
+    const { sclBit, sdaBit, devAddr } = st.needAt24c02;
+    const devW = (0xa0 | ((devAddr & 7) << 1)) & 0xff;
+    const devR = (devW | 1) & 0xff;
+    const sendLp = asm.newLabel("I2C_SL");
+    const recvLp = asm.newLabel("I2C_RL");
+
+    asm.label("_i2c_start");
+    asm.emit(0xd2, sdaBit, 0xd2, sclBit, 0x00, 0xc2, sdaBit, 0x00, 0xc2, sclBit, 0x22);
+
+    asm.label("_i2c_stop");
+    asm.emit(0xc2, sdaBit, 0x00, 0xd2, sclBit, 0x00, 0xd2, sdaBit, 0x22);
+
+    // _i2c_send: A = byte (uses R2)
+    asm.label("_i2c_send");
+    asm.emit(0x7a, 0x08); // MOV R2, #8
+    asm.label(sendLp);
+    asm.emit(0x33, 0x92, sdaBit); // RLC A ; MOV sda, C
+    asm.emit(0xd2, sclBit, 0x00, 0xc2, sclBit); // SETB scl ; NOP ; CLR scl
+    asm.djnzR2(sendLp);
+    asm.emit(0xd2, sdaBit, 0xd2, sclBit, 0x00, 0xc2, sclBit, 0x22); // ACK clock
+
+    // _i2c_recv_nack: returns A (uses R2, R3)
+    asm.label("_i2c_recv_nack");
+    asm.emit(0xd2, sdaBit, 0x7a, 0x08, 0x7b, 0x00); // SETB sda ; MOV R2, #8 ; MOV R3, #0
+    asm.label(recvLp);
+    asm.emit(0xd2, sclBit, 0x00, 0xa2, sdaBit); // SETB scl ; NOP ; MOV C, sda
+    asm.emit(0xeb, 0x33, 0xfb); // MOV A, R3 ; RLC A ; MOV R3, A
+    asm.emit(0xc2, sclBit); // CLR scl
+    asm.djnzR2(recvLp);
+    asm.emit(0xd2, sdaBit, 0xd2, sclBit, 0x00, 0xc2, sclBit, 0xeb, 0x22); // NACK + return A
+
+    // _at24c02_write: R5 = wordAddr, R6 = val
+    asm.label("_at24c02_write");
+    asm.lcall("_i2c_start");
+    asm.emit(0x74, devW); asm.lcall("_i2c_send");
+    asm.emit(0xed); asm.lcall("_i2c_send"); // MOV A, R5
+    asm.emit(0xee); asm.lcall("_i2c_send"); // MOV A, R6
+    asm.lcall("_i2c_stop");
+    asm.emit(0x22);
+
+    // _at24c02_read: A = wordAddr, returns A
+    asm.label("_at24c02_read");
+    asm.emit(0xfd); // MOV R5, A
+    asm.lcall("_i2c_start");
+    asm.emit(0x74, devW); asm.lcall("_i2c_send");
+    asm.emit(0xed); asm.lcall("_i2c_send"); // MOV A, R5
+    asm.lcall("_i2c_start");
+    asm.emit(0x74, devR); asm.lcall("_i2c_send");
+    asm.lcall("_i2c_recv_nack");
+    asm.emit(0xfd); // MOV R5, A (save read byte)
+    asm.lcall("_i2c_stop");
+    asm.emit(0xed, 0x22); // MOV A, R5 ; RET
+  }
+
   for (const s of st.strings) {
     asm.label(s.label);
     asm.emitCString(s.text);
@@ -1316,6 +1526,8 @@ function exprUsesUart(expr: ExprNode): boolean {
       return true;
     case "unary":
       return exprUsesUart(expr.operand);
+    case "at24c02_read":
+      return exprUsesUart(expr.addr);
     case "binary":
       return exprUsesUart(expr.left) || exprUsesUart(expr.right);
     default:
@@ -1372,6 +1584,9 @@ function prescanNodes(
       case "led_matrix_row":
         if (exprUsesUart(node.row) || exprUsesUart(node.pattern)) flags.usesUart = true;
         break;
+      case "at24c02_write":
+        if (exprUsesUart(node.addr) || exprUsesUart(node.value)) flags.usesUart = true;
+        break;
       case "repeat":
       case "for_range":
         prescanNodes(node.body, ctx, st, flags);
@@ -1418,6 +1633,8 @@ export function compileBlocksTo8051(
       needStepper: null,
       needMatrix: null,
       needKeypad: null,
+      needDs18b20: null,
+      needAt24c02: null,
       funcLabels: new Map(),
       loopCounterDepth: 0,
       loopStack: [],
