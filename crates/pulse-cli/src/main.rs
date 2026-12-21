@@ -29,6 +29,7 @@ macro_rules! outln {
     };
 }
 
+mod cmd_debug;
 mod cmd_diff;
 mod cmd_disasm;
 mod cmd_mcus;
@@ -59,6 +60,9 @@ fn main() {
         Some("run") => {
             cmd_run::cmd_run(&args[2..]);
         }
+        Some("debug") => {
+            cmd_debug::cmd_debug(&args[2..]);
+        }
         Some("disasm") => {
             cmd_disasm::cmd_disasm(&args[2..]);
         }
@@ -69,6 +73,7 @@ fn main() {
             outln!("Usage:");
             outln!("  pulse-cli diff <firmware.c|firmware.ihx> [max_steps]");
             outln!("  pulse-cli run <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--max-cycles N] [--uart-rx \"...\"] [--base-addr HEX] [--tft CTRL] [--tft-pins SPI:DC[:CS[:RST[:BL]]]] [--screenshot OUT.ppm]");
+            outln!("  pulse-cli debug <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--cdb FILE] [--base-addr HEX] [--uart-rx \"...\"] [--cmd \"c1; c2\"]");
             outln!("  pulse-cli disasm <fw.ihx|fw.elf|fw.bin> [start_hex] [count] [--mcu ID] [--base-addr HEX]");
             outln!("  pulse-cli mcus [ID] [--arch ARCH] [--engine ENGINE] [--json]");
         }
@@ -163,14 +168,23 @@ pub(crate) fn load_firmware_into_sim(
 // ---------------------------------------------------------------------------
 
 pub(crate) fn compile_with_sdcc(c_file: &Path) -> Result<PathBuf, String> {
+    compile_with_sdcc_opts(c_file, false)
+}
+
+pub(crate) fn compile_with_sdcc_opts(c_file: &Path, debug: bool) -> Result<PathBuf, String> {
     let out_dir = std::env::temp_dir().join(format!("pulse-diff-{}", process::id()));
     std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
 
     let stem = c_file.file_stem().and_then(|s| s.to_str()).unwrap_or("fw");
     let ihx_path = out_dir.join(format!("{stem}.ihx"));
 
-    let status = Command::new("sdcc")
-        .args(["-mmcs51", "--model-small", "-o"])
+    let mut cmd = Command::new("sdcc");
+    cmd.arg("-mmcs51");
+    if debug {
+        cmd.arg("--debug");
+    }
+    let status = cmd
+        .args(["--model-small", "-o"])
         .arg(&ihx_path)
         .arg(c_file)
         .status()

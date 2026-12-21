@@ -113,7 +113,7 @@ pub(crate) fn cmd_disasm(args: &[String]) {
     }
 }
 
-fn format_disasm_tsv_lines(tsv: &str, debug_map: &pulse_sim::DebugMap) -> Vec<String> {
+pub(crate) fn format_disasm_tsv_lines(tsv: &str, debug_map: &pulse_sim::DebugMap) -> Vec<String> {
     let mut out = Vec::new();
     let mut prev_loc: Option<(String, u32)> = None;
     for line in tsv.lines() {

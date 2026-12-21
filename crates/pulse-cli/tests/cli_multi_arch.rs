@@ -272,3 +272,86 @@ fn run_tft_firmware_exports_ppm_screenshot() {
     assert_eq!(raw.len(), header.len() + 240 * 240 * 3);
     assert!(raw[header.len()..].iter().any(|&b| b != 0));
 }
+
+#[test]
+fn debug_mcs51_auto_cdb_source_stepping_and_inspect() {
+    let fw = repo_root().join("apps/web/src/examples/bin/blink_led.ihx");
+    let out = Command::new(cli_bin())
+        .args([
+            "debug",
+            fw.to_str().unwrap(),
+            "--cmd",
+            "si; n; regs; dasm; x iram 0 16; l; bt; globals; q",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("CDB (auto):"), "stdout:\n{stdout}");
+    assert!(stdout.contains("PC="), "stdout:\n{stdout}");
+    assert!(stdout.contains("A="), "stdout:\n{stdout}");
+    assert!(stdout.contains("blink_led.c"), "stdout:\n{stdout}");
+    assert!(stdout.contains("IRAM @ 0x0000"), "stdout:\n{stdout}");
+}
+
+#[test]
+fn debug_stm32f030_breakpoint_and_continue() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let fw = repo_root().join("examples/firmware/stm32f030_blink_uart.bin");
+    let mut child = Command::new(cli_bin())
+        .args(["debug", fw.to_str().unwrap(), "--mcu", "stm32f030"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"si 2\nregs\nc 200000\nuart\nq\n")
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("xPSR="), "stdout:\n{stdout}");
+    assert!(stdout.contains("Hello STM32F030!"), "stdout:\n{stdout}");
+}
+
+#[test]
+fn debug_esp32c3_step_and_continue() {
+    let fw = repo_root().join("examples/firmware/esp32c3_oled_rgb_adc.bin");
+    let out = Command::new(cli_bin())
+        .args([
+            "debug",
+            fw.to_str().unwrap(),
+            "--mcu",
+            "esp32-c3",
+            "--cmd",
+            "si 3; regs; dasm 4; c 200000; uart; q",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("mstatus="), "stdout:\n{stdout}");
+    assert!(
+        stdout.contains("Hello ESP32-C3 RV32IMC!"),
+        "stdout:\n{stdout}"
+    );
+}

@@ -11,7 +11,7 @@ use pulse_sim::{EventKind, McuArch, McuProfile, Simulator};
 
 use crate::{compile_with_sdcc, load_firmware_into_sim, parse_hex_u32, resolve_profile_or_exit};
 
-fn is_halt_spin_loop(sim: &Simulator, arch: McuArch) -> bool {
+pub(crate) fn is_halt_spin_loop(sim: &Simulator, arch: McuArch) -> bool {
     let pc = sim.pc();
     match arch {
         McuArch::Mcs51 => pc <= 0xFFFE && sim.read_memory(0, pc, 2).as_slice() == [0x80, 0xFE],
@@ -166,6 +166,167 @@ fn write_ppm_rgb(
         out.push(px[2]);
     }
     std::fs::write(path, out).map_err(|e| format!("Failed to write {}: {e}", path.display()))
+}
+
+pub(crate) fn format_frame_state(frame: &[u8], profile: &McuProfile) -> Option<Vec<String>> {
+    let dec = decode_wire_v2(frame).ok()?;
+    let mut lines = Vec::new();
+    let read_u32 = |buf: &[u8], off: usize| -> u32 {
+        u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
+    };
+    let mut gpio_payload: Option<&[u8]> = None;
+    for tlv in &dec.tlvs {
+        match TlvType::from_u8(tlv.raw_type) {
+            Some(TlvType::CoreRegsMcs51) => {
+                lines.extend(format_mcs51_final_state(
+                    tlv.payload,
+                    dec.header.pc,
+                    profile,
+                ));
+            }
+            Some(TlvType::CoreRegsArmCm) if tlv.payload.len() >= 80 => {
+                let sp = read_u32(tlv.payload, 13 * 4);
+                let lr = read_u32(tlv.payload, 14 * 4);
+                let pc = read_u32(tlv.payload, 15 * 4);
+                let xpsr = read_u32(tlv.payload, 64);
+                let msp = read_u32(tlv.payload, 68);
+                let psp = read_u32(tlv.payload, 72);
+                let primask = read_u32(tlv.payload, 76);
+                let extra = if tlv.payload.len() >= 92 {
+                    format!(
+                        "  BASEPRI={:02X}  FAULTMASK={}  CONTROL={:X}",
+                        read_u32(tlv.payload, 80) & 0xFF,
+                        read_u32(tlv.payload, 84) & 1,
+                        read_u32(tlv.payload, 88) & 7
+                    )
+                } else {
+                    String::new()
+                };
+                lines.push(format!(
+                    "PC={pc:08X}  SP={sp:08X}  LR={lr:08X}  xPSR={xpsr:08X}  MSP={msp:08X}  PSP={psp:08X}  PRIMASK={primask}{extra}"
+                ));
+                for row in 0..3 {
+                    let base = row * 4;
+                    lines.push(format!(
+                        "R{:<2}={:08X}  R{:<2}={:08X}  R{:<2}={:08X}  R{:<2}={:08X}",
+                        base,
+                        read_u32(tlv.payload, base * 4),
+                        base + 1,
+                        read_u32(tlv.payload, (base + 1) * 4),
+                        base + 2,
+                        read_u32(tlv.payload, (base + 2) * 4),
+                        base + 3,
+                        read_u32(tlv.payload, (base + 3) * 4),
+                    ));
+                }
+                lines.push(format!("R12={:08X}", read_u32(tlv.payload, 12 * 4)));
+            }
+            Some(TlvType::FpuRegsArmCm) if tlv.payload.len() >= 136 => {
+                let fpscr = read_u32(tlv.payload, 128);
+                let fpccr = read_u32(tlv.payload, 132);
+                let active_s: Vec<(usize, u32)> = (0..32)
+                    .filter_map(|i| {
+                        let bits = read_u32(tlv.payload, i * 4);
+                        (bits != 0).then_some((i, bits))
+                    })
+                    .collect();
+                if fpscr != 0 || (fpccr & 1) != 0 || !active_s.is_empty() {
+                    let lspact_tag = if (fpccr & 1) != 0 { " [LSPACT]" } else { "" };
+                    lines.push(format!(
+                        "FPU: FPSCR={fpscr:08X}  FPCCR={fpccr:08X}{lspact_tag}"
+                    ));
+                    for chunk in active_s.chunks(4) {
+                        let row: Vec<String> = chunk
+                            .iter()
+                            .map(|&(i, bits)| {
+                                format!("S{:<2}={:.6} ({bits:08X})", i, f32::from_bits(bits))
+                            })
+                            .collect();
+                        lines.push(row.join("  "));
+                    }
+                }
+            }
+            Some(TlvType::CoreRegsRiscv32) if tlv.payload.len() >= 144 => {
+                let pc = read_u32(tlv.payload, 128);
+                let mstatus = read_u32(tlv.payload, 132);
+                let mcause = read_u32(tlv.payload, 136);
+                let mepc = read_u32(tlv.payload, 140);
+                lines.push(format!(
+                    "PC={pc:08X}  mstatus={mstatus:08X}  mcause={mcause:08X}  mepc={mepc:08X}"
+                ));
+                lines.push(format!(
+                    "ra={:08X}  sp={:08X}  gp={:08X}  tp={:08X}",
+                    read_u32(tlv.payload, 4),
+                    read_u32(tlv.payload, 8),
+                    read_u32(tlv.payload, 12),
+                    read_u32(tlv.payload, 16)
+                ));
+                lines.push(format!(
+                    "a0={:08X}  a1={:08X}  a2={:08X}  a3={:08X}  a4={:08X}  a5={:08X}  a6={:08X}  a7={:08X}",
+                    read_u32(tlv.payload, 10 * 4),
+                    read_u32(tlv.payload, 11 * 4),
+                    read_u32(tlv.payload, 12 * 4),
+                    read_u32(tlv.payload, 13 * 4),
+                    read_u32(tlv.payload, 14 * 4),
+                    read_u32(tlv.payload, 15 * 4),
+                    read_u32(tlv.payload, 16 * 4),
+                    read_u32(tlv.payload, 17 * 4),
+                ));
+                lines.push(format!(
+                    "t0={:08X}  t1={:08X}  t2={:08X}  t3={:08X}  t4={:08X}  t5={:08X}  t6={:08X}",
+                    read_u32(tlv.payload, 5 * 4),
+                    read_u32(tlv.payload, 6 * 4),
+                    read_u32(tlv.payload, 7 * 4),
+                    read_u32(tlv.payload, 28 * 4),
+                    read_u32(tlv.payload, 29 * 4),
+                    read_u32(tlv.payload, 30 * 4),
+                    read_u32(tlv.payload, 31 * 4),
+                ));
+                lines.push(format!(
+                    "s0={:08X}  s1={:08X}  s2={:08X}  s3={:08X}  s4={:08X}  s5={:08X}",
+                    read_u32(tlv.payload, 8 * 4),
+                    read_u32(tlv.payload, 9 * 4),
+                    read_u32(tlv.payload, 18 * 4),
+                    read_u32(tlv.payload, 19 * 4),
+                    read_u32(tlv.payload, 20 * 4),
+                    read_u32(tlv.payload, 21 * 4),
+                ));
+                lines.push(format!(
+                    "s6={:08X}  s7={:08X}  s8={:08X}  s9={:08X}  s10={:08X} s11={:08X}",
+                    read_u32(tlv.payload, 22 * 4),
+                    read_u32(tlv.payload, 23 * 4),
+                    read_u32(tlv.payload, 24 * 4),
+                    read_u32(tlv.payload, 25 * 4),
+                    read_u32(tlv.payload, 26 * 4),
+                    read_u32(tlv.payload, 27 * 4),
+                ));
+            }
+            Some(TlvType::GpioSnapshot) if tlv.payload.len() >= 4 => {
+                gpio_payload = Some(tlv.payload);
+            }
+            _ => {}
+        }
+    }
+
+    if let Some(gp) = gpio_payload {
+        if profile.arch != McuArch::Mcs51 {
+            let pin_count = u16::from_le_bytes([gp[0], gp[1]]) as usize;
+            let bank_bytes = pin_count.div_ceil(8);
+            if gp.len() >= 4 + bank_bytes * 2 {
+                lines.push(String::new());
+                lines.push(format!("=== GPIO Levels ({pin_count} pins) ==="));
+                let levels = &gp[4..4 + bank_bytes];
+                let dirs = &gp[4 + bank_bytes..4 + bank_bytes * 2];
+                for bank in 0..bank_bytes {
+                    lines.push(format!(
+                        "BANK{bank}: levels=0x{:02X}  dirs=0x{:02X}",
+                        levels[bank], dirs[bank]
+                    ));
+                }
+            }
+        }
+    }
+    Some(lines)
 }
 
 pub(crate) fn cmd_run(args: &[String]) {
@@ -376,158 +537,9 @@ pub(crate) fn cmd_run(args: &[String]) {
 
     outln!();
     outln!("=== Final State ===");
-    if let Ok(dec) = decode_wire_v2(&last_frame) {
-        let read_u32 = |buf: &[u8], off: usize| -> u32 {
-            u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
-        };
-        let mut gpio_payload: Option<&[u8]> = None;
-        for tlv in &dec.tlvs {
-            match TlvType::from_u8(tlv.raw_type) {
-                Some(TlvType::CoreRegsMcs51) => {
-                    for line in format_mcs51_final_state(tlv.payload, dec.header.pc, profile) {
-                        outln!("{line}");
-                    }
-                }
-                Some(TlvType::CoreRegsArmCm) if tlv.payload.len() >= 80 => {
-                    let sp = read_u32(tlv.payload, 13 * 4);
-                    let lr = read_u32(tlv.payload, 14 * 4);
-                    let pc = read_u32(tlv.payload, 15 * 4);
-                    let xpsr = read_u32(tlv.payload, 64);
-                    let msp = read_u32(tlv.payload, 68);
-                    let psp = read_u32(tlv.payload, 72);
-                    let primask = read_u32(tlv.payload, 76);
-                    let extra = if tlv.payload.len() >= 92 {
-                        format!(
-                            "  BASEPRI={:02X}  FAULTMASK={}  CONTROL={:X}",
-                            read_u32(tlv.payload, 80) & 0xFF,
-                            read_u32(tlv.payload, 84) & 1,
-                            read_u32(tlv.payload, 88) & 7
-                        )
-                    } else {
-                        String::new()
-                    };
-                    outln!(
-                        "PC={pc:08X}  SP={sp:08X}  LR={lr:08X}  xPSR={xpsr:08X}  MSP={msp:08X}  PSP={psp:08X}  PRIMASK={primask}{extra}"
-                    );
-                    for row in 0..3 {
-                        let base = row * 4;
-                        outln!(
-                            "R{:<2}={:08X}  R{:<2}={:08X}  R{:<2}={:08X}  R{:<2}={:08X}",
-                            base,
-                            read_u32(tlv.payload, base * 4),
-                            base + 1,
-                            read_u32(tlv.payload, (base + 1) * 4),
-                            base + 2,
-                            read_u32(tlv.payload, (base + 2) * 4),
-                            base + 3,
-                            read_u32(tlv.payload, (base + 3) * 4),
-                        );
-                    }
-                    outln!("R12={:08X}", read_u32(tlv.payload, 12 * 4));
-                }
-                Some(TlvType::FpuRegsArmCm) if tlv.payload.len() >= 136 => {
-                    let fpscr = read_u32(tlv.payload, 128);
-                    let fpccr = read_u32(tlv.payload, 132);
-                    let active_s: Vec<(usize, u32)> = (0..32)
-                        .filter_map(|i| {
-                            let bits = read_u32(tlv.payload, i * 4);
-                            (bits != 0).then_some((i, bits))
-                        })
-                        .collect();
-                    if fpscr != 0 || (fpccr & 1) != 0 || !active_s.is_empty() {
-                        let lspact_tag = if (fpccr & 1) != 0 { " [LSPACT]" } else { "" };
-                        outln!("FPU: FPSCR={fpscr:08X}  FPCCR={fpccr:08X}{lspact_tag}");
-                        for chunk in active_s.chunks(4) {
-                            let row: Vec<String> = chunk
-                                .iter()
-                                .map(|&(i, bits)| {
-                                    format!("S{:<2}={:.6} ({bits:08X})", i, f32::from_bits(bits))
-                                })
-                                .collect();
-                            outln!("{}", row.join("  "));
-                        }
-                    }
-                }
-                Some(TlvType::CoreRegsRiscv32) if tlv.payload.len() >= 144 => {
-                    let pc = read_u32(tlv.payload, 128);
-                    let mstatus = read_u32(tlv.payload, 132);
-                    let mcause = read_u32(tlv.payload, 136);
-                    let mepc = read_u32(tlv.payload, 140);
-                    outln!(
-                        "PC={pc:08X}  mstatus={mstatus:08X}  mcause={mcause:08X}  mepc={mepc:08X}"
-                    );
-                    outln!(
-                        "ra={:08X}  sp={:08X}  gp={:08X}  tp={:08X}",
-                        read_u32(tlv.payload, 4),
-                        read_u32(tlv.payload, 8),
-                        read_u32(tlv.payload, 12),
-                        read_u32(tlv.payload, 16)
-                    );
-                    outln!(
-                        "a0={:08X}  a1={:08X}  a2={:08X}  a3={:08X}  a4={:08X}  a5={:08X}  a6={:08X}  a7={:08X}",
-                        read_u32(tlv.payload, 10 * 4),
-                        read_u32(tlv.payload, 11 * 4),
-                        read_u32(tlv.payload, 12 * 4),
-                        read_u32(tlv.payload, 13 * 4),
-                        read_u32(tlv.payload, 14 * 4),
-                        read_u32(tlv.payload, 15 * 4),
-                        read_u32(tlv.payload, 16 * 4),
-                        read_u32(tlv.payload, 17 * 4),
-                    );
-                    outln!(
-                        "t0={:08X}  t1={:08X}  t2={:08X}  t3={:08X}  t4={:08X}  t5={:08X}  t6={:08X}",
-                        read_u32(tlv.payload, 5 * 4),
-                        read_u32(tlv.payload, 6 * 4),
-                        read_u32(tlv.payload, 7 * 4),
-                        read_u32(tlv.payload, 28 * 4),
-                        read_u32(tlv.payload, 29 * 4),
-                        read_u32(tlv.payload, 30 * 4),
-                        read_u32(tlv.payload, 31 * 4),
-                    );
-                    outln!(
-                        "s0={:08X}  s1={:08X}  s2={:08X}  s3={:08X}  s4={:08X}  s5={:08X}",
-                        read_u32(tlv.payload, 8 * 4),
-                        read_u32(tlv.payload, 9 * 4),
-                        read_u32(tlv.payload, 18 * 4),
-                        read_u32(tlv.payload, 19 * 4),
-                        read_u32(tlv.payload, 20 * 4),
-                        read_u32(tlv.payload, 21 * 4),
-                    );
-                    outln!(
-                        "s6={:08X}  s7={:08X}  s8={:08X}  s9={:08X}  s10={:08X} s11={:08X}",
-                        read_u32(tlv.payload, 22 * 4),
-                        read_u32(tlv.payload, 23 * 4),
-                        read_u32(tlv.payload, 24 * 4),
-                        read_u32(tlv.payload, 25 * 4),
-                        read_u32(tlv.payload, 26 * 4),
-                        read_u32(tlv.payload, 27 * 4),
-                    );
-                }
-                Some(TlvType::GpioSnapshot) if tlv.payload.len() >= 4 => {
-                    gpio_payload = Some(tlv.payload);
-                }
-                _ => {}
-            }
-        }
-
-        if let Some(gp) = gpio_payload {
-            if profile.arch != McuArch::Mcs51 {
-                let pin_count = u16::from_le_bytes([gp[0], gp[1]]) as usize;
-                let bank_bytes = pin_count.div_ceil(8);
-                if gp.len() >= 4 + bank_bytes * 2 {
-                    outln!();
-                    outln!("=== GPIO Levels ({pin_count} pins) ===");
-                    let levels = &gp[4..4 + bank_bytes];
-                    let dirs = &gp[4 + bank_bytes..4 + bank_bytes * 2];
-                    for bank in 0..bank_bytes {
-                        outln!(
-                            "BANK{bank}: levels=0x{:02X}  dirs=0x{:02X}",
-                            levels[bank],
-                            dirs[bank]
-                        );
-                    }
-                }
-            }
+    if let Some(lines) = format_frame_state(&last_frame, profile) {
+        for line in lines {
+            outln!("{line}");
         }
     } else {
         outln!("PC={:08X}", sim.pc());
