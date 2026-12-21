@@ -333,7 +333,7 @@ graph TB
 ### 4.3 关键子系统拆解
 
 **STM32 内核（`crates/pulse-arm-cm`）：**
-- **CPU & FPU**：实现 ARMv6-M（Cortex-M0 `STM32F030`）、ARMv7-M（Cortex-M3 Thumb-2 `STM32F103C8T6` / 高密度 `STM32F103ZET6`）与 ARMv7E-M（Cortex-M4F `STM32F407ZET6`，168MHz、512KB Flash、128KB SRAM + `0x1000_0000` 64KB CCM RAM + `0x4002_4000` 4KB 软复位保持 Backup SRAM），涵盖 `STRD`/`LDRD`/32 位移位/符号零扩展/位域/`CLZ`/`MUL`、SRAM/外设位带别名（Bit-Banding，F1/F4）与 **FPv4-SP 单精度 FPU**（含 `FPCCR.LSPACT` 惰性状态保存与 `FPDSCR` 传播）。
+- **CPU & FPU**：实现 ARMv6-M（Cortex-M0 `STM32F030`）、ARMv7-M（Cortex-M3 Thumb-2 `STM32F103C8T6` / 高密度 `STM32F103ZET6`）与 ARMv7E-M（Cortex-M4F `STM32F401CCU6` / `STM32F411CEU6` Black Pill 与 `STM32F407ZET6`，168MHz、512KB Flash、128KB SRAM + `0x1000_0000` 64KB CCM RAM + `0x4002_4000` 4KB 软复位保持 Backup SRAM），涵盖 `STRD`/`LDRD`/32 位移位/符号零扩展/位域/`CLZ`/`MUL`、SRAM/外设位带别名（Bit-Banding，F1/F4）与 **FPv4-SP 单精度 FPU**（含 `FPCCR.LSPACT` 惰性状态保存与 `FPDSCR` 传播）。
 - **核心调试与保护**：F1/F4 实现 `CoreDebug`（`DEMCR.TRCENA`）、`DWT`（`CYCCNT` 周期计数）与 `ITM`（`STIM0..31` SWO 输出经 `EventKind::Swo` 上报）；F4 实现 8 区域 `MPU`（含子区域、`XN` 与 `PRIVDEFENA`）及 `MemManage` / `HardFault` 异常升级。
 - **启动与异常**：复位自动读取 `0x0800_0000`（`MSP`）与 `0x0800_0004`（`PC | 1`），完整实现异常进栈（基本 8 字与扩展 26 字浮点帧）、`BASEPRI`/`BASEPRI_MAX` 屏蔽、`WFI` 在被屏蔽挂起中断上的唤醒及 `EXC_RETURN`（`0xFFFF_FFE1/9/D` 与 `0xFFFF_FFF1/9/D`）返回。
 - **完整外设集**：

@@ -353,7 +353,7 @@ export interface VirtualDevice {
 - **32 位架构视图（ARM Cortex-M / RISC-V RV32 / Xtensa）**：
   - 展示 `R0–R15` / `MSP` / `PSP` / `xPSR` / `PRIMASK` / `BASEPRI` / `FAULTMASK` / `CONTROL`（均支持暂停态双击改值）、`N/Z/C/V` 标志，以及 RISC-V `x0–x31` / `pc`（支持双击改值）/ `mstatus` / `mcause` / `mepc` 与 Xtensa `A0–A15` / `PC` / `PS` / `SAR`。
   - **Cortex-M4F FPv4-SP 浮点监视（STM32F4）**：解码 Wire v2 `FpuRegsArmCm (0x05)` TLV，显示 `FPSCR`（可双击修改）、舍入模式 `RM`、`FZ`、`FPCCR` 与 `LSPACT` 延迟压栈待冲刷徽标，以及 `S0–S31`（支持 `f32`/`hex` 切换、S16–S31 折叠与双击按 Hex 改值）。
-  - **GPIO Bank 与 SVD 外设位域**：支持 STM32 最多 9 组（`GPIOA–GPIOI`）及 ESP32 分组 16-bit 实时引脚视图；内嵌 **外设寄存器语义视图 (`PeripheralSvdPanel.tsx`)**，基于 `backend/svdCatalog.ts` 无副作用读取并拆解 STM32F0/F1/F4（含 `SCB / FPU` 的 `ICSR/VTOR/CPACR/FPCCR/FPCAR/FPDSCR`）及 ESP32-C3 外设位域。
+  - **GPIO Bank 与 SVD 外设位域**：支持 STM32 最多 9 组（`GPIOA–GPIOI`）及 ESP32 分组 16-bit 实时引脚视图；内嵌 **外设寄存器语义视图 (`PeripheralSvdPanel.tsx`)**，基于 `backend/svdCatalog.ts` 无副作用读取并拆解 STM32F0/F1/F4（含 `FLASH`、`CoreDebug / DWT / ITM`、`MPU`、`DMA1/DMA2`、`SCB / FPU` 的 `ICSR/VTOR/CPACR/FPCCR/FPCAR/FPDSCR` 及 `CAN`/`ETH`/`USB_OTG_FS`/`DCMI`/`FSMC`/`RTC` 扩展寄存器）及 ESP32-C3 外设位域。
 
 **双击改值**（仅暂停态允许，`running` 由 App.tsx 状态驱动）：
 1. 双击 SFR 单元格 → 弹出输入框（hex 0–FF）
