@@ -126,6 +126,17 @@ export function cloneBlockNode(node: BlockNode, reassignIds = false): BlockNode 
         g: cloneExpr(node.g),
         b: cloneExpr(node.b),
       };
+    case "tft_fill_rect":
+      return {
+        ...node,
+        id,
+        x: cloneExpr(node.x),
+        y: cloneExpr(node.y),
+        w: cloneExpr(node.w),
+        h: cloneExpr(node.h),
+      };
+    case "tft_print_expr":
+      return { ...node, id, value: cloneExpr(node.value) };
     case "uart_print_expr":
       return { ...node, id, value: cloneExpr(node.value) };
     default:
@@ -543,6 +554,15 @@ function collectListVars(list: readonly BlockNode[], out: Set<string>): void {
         collectExprVars(node.g, out);
         collectExprVars(node.b, out);
         break;
+      case "tft_fill_rect":
+        collectExprVars(node.x, out);
+        collectExprVars(node.y, out);
+        collectExprVars(node.w, out);
+        collectExprVars(node.h, out);
+        break;
+      case "tft_print_expr":
+        collectExprVars(node.value, out);
+        break;
       case "uart_print_expr":
         collectExprVars(node.value, out);
         break;
@@ -614,6 +634,10 @@ const VALID_BLOCK_TYPES = new Set<string>([
   "oled_print",
   "oled_print_expr",
   "ws2812_set_all",
+  "tft_clear",
+  "tft_fill_rect",
+  "tft_print",
+  "tft_print_expr",
   "uart_init",
   "uart_print",
   "uart_print_expr",
@@ -724,6 +748,57 @@ function isValidBlockList(raw: unknown, depth: number): raw is BlockNode[] {
     if (
       obj.type === "ws2812_set_all" &&
       (!isValidExpr(obj.r, 0) || !isValidExpr(obj.g, 0) || !isValidExpr(obj.b, 0))
+    ) {
+      return false;
+    }
+    if (
+      obj.type === "tft_clear" &&
+      (typeof obj.deviceId !== "string" ||
+        typeof obj.color !== "number" ||
+        !Number.isFinite(obj.color))
+    ) {
+      return false;
+    }
+    if (
+      obj.type === "tft_fill_rect" &&
+      (typeof obj.deviceId !== "string" ||
+        typeof obj.color !== "number" ||
+        !Number.isFinite(obj.color) ||
+        !isValidExpr(obj.x, 0) ||
+        !isValidExpr(obj.y, 0) ||
+        !isValidExpr(obj.w, 0) ||
+        !isValidExpr(obj.h, 0))
+    ) {
+      return false;
+    }
+    if (
+      obj.type === "tft_print" &&
+      (typeof obj.deviceId !== "string" ||
+        typeof obj.x !== "number" ||
+        !Number.isFinite(obj.x) ||
+        typeof obj.y !== "number" ||
+        !Number.isFinite(obj.y) ||
+        typeof obj.text !== "string" ||
+        typeof obj.color !== "number" ||
+        !Number.isFinite(obj.color) ||
+        typeof obj.bg !== "number" ||
+        !Number.isFinite(obj.bg))
+    ) {
+      return false;
+    }
+    if (
+      obj.type === "tft_print_expr" &&
+      (typeof obj.deviceId !== "string" ||
+        typeof obj.x !== "number" ||
+        !Number.isFinite(obj.x) ||
+        typeof obj.y !== "number" ||
+        !Number.isFinite(obj.y) ||
+        typeof obj.label !== "string" ||
+        typeof obj.color !== "number" ||
+        !Number.isFinite(obj.color) ||
+        typeof obj.bg !== "number" ||
+        !Number.isFinite(obj.bg) ||
+        !isValidExpr(obj.value, 0))
     ) {
       return false;
     }

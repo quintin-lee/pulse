@@ -771,6 +771,19 @@ function scanUartRxInNodes(nodes: readonly BlockNode[]): boolean {
           return true;
         }
         break;
+      case "tft_fill_rect":
+        if (
+          exprUsesUartRx(node.x) ||
+          exprUsesUartRx(node.y) ||
+          exprUsesUartRx(node.w) ||
+          exprUsesUartRx(node.h)
+        ) {
+          return true;
+        }
+        break;
+      case "tft_print_expr":
+        if (exprUsesUartRx(node.value)) return true;
+        break;
       case "seven_seg_show":
       case "shift595_write":
       case "uart_print_expr":
@@ -1203,6 +1216,10 @@ function emitNodes(
       case "oled_print":
       case "oled_print_expr":
       case "ws2812_set_all":
+      case "tft_clear":
+      case "tft_fill_rect":
+      case "tft_print":
+      case "tft_print_expr":
         cb.warn(`8051 暂不支持 ${node.type}（面向 STM32/ESP32 板卡），已输出占位注释`);
         cb.emit(indent, `/* ${node.type} is only supported on STM32/ESP32 */`, node.id);
         break;

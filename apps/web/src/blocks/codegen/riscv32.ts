@@ -1,6 +1,7 @@
 import {
   resolveDeviceOrFallback,
   type BoardBlockContext,
+  type TftLcdDescriptor,
 } from "../boardContext";
 import { collectVarNames, sanitizeVarName } from "../treeOps";
 import type { BlockNode, BlockProgram, ExprNode, GeneratedCResult } from "../types";
@@ -82,6 +83,17 @@ function collectOutputPinMask(
         const dev = ctx.ds1302s.find((d) => d.id === node.deviceId) ?? ctx.ds1302s[0];
         add(dev?.rst ?? "GPIO10");
         add(dev?.sclk ?? "GPIO11");
+        break;
+      }
+      case "tft_clear":
+      case "tft_fill_rect":
+      case "tft_print":
+      case "tft_print_expr": {
+        const dev = ctx.tfts.find((d) => d.id === node.deviceId) ?? ctx.tfts[0];
+        add(dev?.dc ?? "GPIO2");
+        if (dev?.cs) add(dev.cs);
+        if (dev?.rst) add(dev.rst);
+        if (dev?.bl) add(dev.bl);
         break;
       }
       case "repeat":
@@ -398,10 +410,10 @@ function emitEspAdcHelper(cb: CodeBuilder): void {
 
 function emitEspOledHelper(cb: CodeBuilder, i2cAddr: number): void {
   const addr7 = i2cAddr & 0x7f;
+  cb.addHelper("oled_font", OLED_FONT_5X7_C);
   cb.addHelper(
     "oled_ssd1306",
-    `${OLED_FONT_5X7_C}
-static void pulse_oled_tx(uint8_t ctrl, const uint8_t *buf, uint8_t len) {
+    `static void pulse_oled_tx(uint8_t ctrl, const uint8_t *buf, uint8_t len) {
   REG32(0x600130F8UL) = 0x${addr7.toString(16).toUpperCase()}UL;
   REG32(0x6001301CUL) = ctrl;
   for (uint8_t i = 0; i < len; i++) {
@@ -470,6 +482,142 @@ function emitEspWs2812Helper(cb: CodeBuilder): void {
 static void pulse_ws2812_set_all(uint8_t count, uint8_t r, uint8_t g, uint8_t b) {
   for (uint8_t i = 0; i < count; i++) {
     pulse_ws2812_send_pixel(g, r, b);
+  }
+}`,
+  );
+}
+
+function emitEspTftHelper(cb: CodeBuilder, dev: TftLcdDescriptor): void {
+  cb.addHelper("oled_font", OLED_FONT_5X7_C);
+  const w = dev.width;
+  const h = dev.height;
+  const dc = parseEsp32Pin(dev.dc) ?? 2;
+  const cs = dev.cs ? parseEsp32Pin(dev.cs) : null;
+  const rst = dev.rst ? parseEsp32Pin(dev.rst) : null;
+  const bl = dev.bl ? parseEsp32Pin(dev.bl) : null;
+  const csLow = cs !== null ? `  ESP_GPIO_OUT_W1TC = (1UL << ${cs}U);\n` : "";
+  const csHigh = cs !== null ? `  ESP_GPIO_OUT_W1TS = (1UL << ${cs}U);\n` : "";
+  const rstHigh = rst !== null ? `  ESP_GPIO_OUT_W1TS = (1UL << ${rst}U);\n` : "";
+  const blHigh = bl !== null ? `  ESP_GPIO_OUT_W1TS = (1UL << ${bl}U);\n` : "";
+
+  cb.addHelper(
+    "tft",
+    `#define PULSE_TFT_W ${w}U
+#define PULSE_TFT_H ${h}U
+#define PULSE_SPI2_CMD     REG32(0x60024000UL)
+#define PULSE_SPI2_USER    REG32(0x60024010UL)
+#define PULSE_SPI2_MS_DLEN REG32(0x6002401CUL)
+#define PULSE_SPI2_W0      REG32(0x60024098UL)
+static uint8_t pulse_tft_inited = 0U;
+static void pulse_tft_spi_tx(uint8_t is_data, uint32_t w0, uint32_t nbytes) {
+${csLow}  if (is_data) { ESP_GPIO_OUT_W1TS = (1UL << ${dc}U); } else { ESP_GPIO_OUT_W1TC = (1UL << ${dc}U); }
+  PULSE_SPI2_W0 = w0;
+  PULSE_SPI2_MS_DLEN = (nbytes * 8UL) - 1UL;
+  PULSE_SPI2_CMD = (1UL << 24);
+}
+static void pulse_tft_cmd(uint8_t cmd) {
+  pulse_tft_spi_tx(0U, (uint32_t)cmd, 1UL);
+}
+static void pulse_tft_data1(uint8_t d) {
+  pulse_tft_spi_tx(1U, (uint32_t)d, 1UL);
+}
+static void pulse_tft_data4(uint8_t b0, uint8_t b1, uint8_t b2, uint8_t b3) {
+  uint32_t w0 = (uint32_t)b0 | ((uint32_t)b1 << 8) | ((uint32_t)b2 << 16) | ((uint32_t)b3 << 24);
+  pulse_tft_spi_tx(1U, w0, 4UL);
+}
+static void pulse_tft_end(void) {
+${csHigh || "  (void)0;\n"}}
+static void pulse_tft_init(void) {
+  if (pulse_tft_inited) return;
+  pulse_tft_inited = 1U;
+  PULSE_SPI2_USER = (1UL << 27);
+${rstHigh}${blHigh}${csHigh}  pulse_tft_cmd(0x11U);
+  pulse_tft_cmd(0x3AU);
+  pulse_tft_data1(0x55U);
+  pulse_tft_cmd(0x36U);
+  pulse_tft_data1(0x00U);
+  pulse_tft_cmd(0x20U);
+  pulse_tft_cmd(0x29U);
+  pulse_tft_end();
+}
+static void pulse_tft_set_window(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1) {
+  pulse_tft_cmd(0x2AU);
+  pulse_tft_data4((uint8_t)(x0 >> 8), (uint8_t)(x0 & 0xFFU), (uint8_t)(x1 >> 8), (uint8_t)(x1 & 0xFFU));
+  pulse_tft_cmd(0x2BU);
+  pulse_tft_data4((uint8_t)(y0 >> 8), (uint8_t)(y0 & 0xFFU), (uint8_t)(y1 >> 8), (uint8_t)(y1 & 0xFFU));
+  pulse_tft_cmd(0x2CU);
+}
+static void pulse_tft_fill_rect(uint16_t x, uint16_t y, uint16_t rw, uint16_t rh, uint16_t color) {
+  pulse_tft_init();
+  if (rw == 0U || rh == 0U || x >= PULSE_TFT_W || y >= PULSE_TFT_H) return;
+  if ((uint32_t)x + (uint32_t)rw > PULSE_TFT_W) rw = (uint16_t)(PULSE_TFT_W - x);
+  if ((uint32_t)y + (uint32_t)rh > PULSE_TFT_H) rh = (uint16_t)(PULSE_TFT_H - y);
+  pulse_tft_set_window(x, y, (uint16_t)(x + rw - 1U), (uint16_t)(y + rh - 1U));
+  uint8_t hi = (uint8_t)(color >> 8);
+  uint8_t lo = (uint8_t)(color & 0xFFU);
+  uint32_t pair = (uint32_t)hi | ((uint32_t)lo << 8) | ((uint32_t)hi << 16) | ((uint32_t)lo << 24);
+  uint32_t total = (uint32_t)rw * (uint32_t)rh;
+  uint32_t pairs = total >> 1;
+  for (uint32_t i = 0; i < pairs; i++) {
+    pulse_tft_spi_tx(1U, pair, 4UL);
+  }
+  if (total & 1UL) {
+    pulse_tft_spi_tx(1U, (uint32_t)hi | ((uint32_t)lo << 8), 2UL);
+  }
+  pulse_tft_end();
+}
+static void pulse_tft_clear(uint16_t color) {
+  pulse_tft_fill_rect(0U, 0U, PULSE_TFT_W, PULSE_TFT_H, color);
+}
+static void pulse_tft_draw_char(uint16_t x, uint16_t y, char ch, uint16_t fg, uint16_t bg, uint8_t scale) {
+  if (scale == 0U) scale = 1U;
+  uint16_t cw = (uint16_t)(6U * scale);
+  uint16_t ch_h = (uint16_t)(8U * scale);
+  if ((uint32_t)x + (uint32_t)cw > PULSE_TFT_W || (uint32_t)y + (uint32_t)ch_h > PULSE_TFT_H) return;
+  uint8_t c = (uint8_t)ch;
+  if (c >= 'a' && c <= 'z') c = (uint8_t)(c - 32U);
+  if (c < 0x20U || c > 0x5FU) c = 0x20U;
+  pulse_tft_init();
+  pulse_tft_set_window(x, y, (uint16_t)(x + cw - 1U), (uint16_t)(y + ch_h - 1U));
+  for (uint8_t row = 0U; row < 8U; row++) {
+    for (uint8_t sy = 0U; sy < scale; sy++) {
+      for (uint8_t col = 0U; col < 6U; col++) {
+        uint8_t on = (uint8_t)(col < 5U && row < 7U && ((PULSE_FONT5X7[c - 0x20U][col] >> row) & 1U));
+        uint16_t px = on ? fg : bg;
+        uint32_t px2 = (uint32_t)(px >> 8) | ((uint32_t)(px & 0xFFU) << 8);
+        for (uint8_t sx = 0U; sx < scale; sx++) {
+          pulse_tft_spi_tx(1U, px2, 2UL);
+        }
+      }
+    }
+  }
+  pulse_tft_end();
+}
+static void pulse_tft_puts(uint16_t x, uint16_t y, const char *s, uint16_t fg, uint16_t bg, uint8_t scale) {
+  if (scale == 0U) scale = 1U;
+  uint16_t cx = x;
+  while (*s) {
+    pulse_tft_draw_char(cx, y, *s++, fg, bg, scale);
+    cx = (uint16_t)(cx + 6U * scale);
+  }
+}
+static void pulse_tft_print_u32(uint16_t x, uint16_t y, const char *label, uint32_t v, uint16_t fg, uint16_t bg, uint8_t scale) {
+  char buf[11];
+  uint8_t n = 0U;
+  if (scale == 0U) scale = 1U;
+  uint16_t cx = x;
+  while (*label) {
+    pulse_tft_draw_char(cx, y, *label++, fg, bg, scale);
+    cx = (uint16_t)(cx + 6U * scale);
+  }
+  if (v == 0UL) {
+    pulse_tft_draw_char(cx, y, '0', fg, bg, scale);
+    return;
+  }
+  while (v > 0UL) { buf[n++] = (char)('0' + (v % 10UL)); v /= 10UL; }
+  while (n > 0U) {
+    pulse_tft_draw_char(cx, y, buf[--n], fg, bg, scale);
+    cx = (uint16_t)(cx + 6U * scale);
   }
 }`,
   );
@@ -1046,6 +1194,122 @@ static void pulse_stepper_step(uint8_t steps, uint8_t ccw, uint16_t delay_ms) {
         cb.emit(
           indent,
           `pulse_ws2812_set_all(${dev.count}U, (uint8_t)(${renderExpr(node.r, ctx, cb)}), (uint8_t)(${renderExpr(node.g, ctx, cb)}), (uint8_t)(${renderExpr(node.b, ctx, cb)}));`,
+          node.id,
+        );
+        break;
+      }
+      case "tft_clear": {
+        const dev = resolveDeviceOrFallback(
+          ctx.tfts,
+          node.deviceId,
+          {
+            id: node.deviceId,
+            controller: "gc9a01",
+            width: 240,
+            height: 240,
+            round: true,
+            spiChannel: 2,
+            sck: "GPIO6",
+            mosi: "GPIO7",
+            dc: "GPIO2",
+            cs: "GPIO10",
+          },
+          "TFT 彩屏",
+          cb.warnings,
+        );
+        emitEspTftHelper(cb, dev);
+        const col = Math.trunc(node.color) & 0xffff;
+        cb.emit(indent, `pulse_tft_clear(0x${col.toString(16).toUpperCase().padStart(4, "0")}U);`, node.id);
+        break;
+      }
+      case "tft_fill_rect": {
+        const dev = resolveDeviceOrFallback(
+          ctx.tfts,
+          node.deviceId,
+          {
+            id: node.deviceId,
+            controller: "gc9a01",
+            width: 240,
+            height: 240,
+            round: true,
+            spiChannel: 2,
+            sck: "GPIO6",
+            mosi: "GPIO7",
+            dc: "GPIO2",
+            cs: "GPIO10",
+          },
+          "TFT 彩屏",
+          cb.warnings,
+        );
+        emitEspTftHelper(cb, dev);
+        const col = Math.trunc(node.color) & 0xffff;
+        cb.emit(
+          indent,
+          `pulse_tft_fill_rect((uint16_t)(${renderExpr(node.x, ctx, cb)}), (uint16_t)(${renderExpr(node.y, ctx, cb)}), (uint16_t)(${renderExpr(node.w, ctx, cb)}), (uint16_t)(${renderExpr(node.h, ctx, cb)}), 0x${col.toString(16).toUpperCase().padStart(4, "0")}U);`,
+          node.id,
+        );
+        break;
+      }
+      case "tft_print": {
+        const dev = resolveDeviceOrFallback(
+          ctx.tfts,
+          node.deviceId,
+          {
+            id: node.deviceId,
+            controller: "gc9a01",
+            width: 240,
+            height: 240,
+            round: true,
+            spiChannel: 2,
+            sck: "GPIO6",
+            mosi: "GPIO7",
+            dc: "GPIO2",
+            cs: "GPIO10",
+          },
+          "TFT 彩屏",
+          cb.warnings,
+        );
+        emitEspTftHelper(cb, dev);
+        const x = Math.max(0, Math.trunc(node.x));
+        const y = Math.max(0, Math.trunc(node.y));
+        const fg = Math.trunc(node.color) & 0xffff;
+        const bg = Math.trunc(node.bg) & 0xffff;
+        const sc = node.scale === 2 ? 2 : 1;
+        cb.emit(
+          indent,
+          `pulse_tft_puts(${x}U, ${y}U, "${escapeCString(node.text)}", 0x${fg.toString(16).toUpperCase().padStart(4, "0")}U, 0x${bg.toString(16).toUpperCase().padStart(4, "0")}U, ${sc}U);`,
+          node.id,
+        );
+        break;
+      }
+      case "tft_print_expr": {
+        const dev = resolveDeviceOrFallback(
+          ctx.tfts,
+          node.deviceId,
+          {
+            id: node.deviceId,
+            controller: "gc9a01",
+            width: 240,
+            height: 240,
+            round: true,
+            spiChannel: 2,
+            sck: "GPIO6",
+            mosi: "GPIO7",
+            dc: "GPIO2",
+            cs: "GPIO10",
+          },
+          "TFT 彩屏",
+          cb.warnings,
+        );
+        emitEspTftHelper(cb, dev);
+        const x = Math.max(0, Math.trunc(node.x));
+        const y = Math.max(0, Math.trunc(node.y));
+        const fg = Math.trunc(node.color) & 0xffff;
+        const bg = Math.trunc(node.bg) & 0xffff;
+        const sc = node.scale === 2 ? 2 : 1;
+        cb.emit(
+          indent,
+          `pulse_tft_print_u32(${x}U, ${y}U, "${escapeCString(node.label)}", (uint32_t)(${renderExpr(node.value, ctx, cb)}), 0x${fg.toString(16).toUpperCase().padStart(4, "0")}U, 0x${bg.toString(16).toUpperCase().padStart(4, "0")}U, ${sc}U);`,
           node.id,
         );
         break;

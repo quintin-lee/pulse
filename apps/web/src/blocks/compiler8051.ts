@@ -872,6 +872,10 @@ function emitStatements(st: CompileState, nodes: readonly BlockNode[]): void {
       case "oled_print":
       case "oled_print_expr":
       case "ws2812_set_all":
+      case "tft_clear":
+      case "tft_fill_rect":
+      case "tft_print":
+      case "tft_print_expr":
         st.warnings.push(`8051 直编器暂不支持 ${node.type}（面向 STM32/ESP32），已跳过`);
         asm.emit(0x00); // NOP
         break;
@@ -1820,6 +1824,19 @@ function prescanNodes(
         if (exprUsesUart(node.r) || exprUsesUart(node.g) || exprUsesUart(node.b)) {
           flags.usesUart = true;
         }
+        break;
+      case "tft_fill_rect":
+        if (
+          exprUsesUart(node.x) ||
+          exprUsesUart(node.y) ||
+          exprUsesUart(node.w) ||
+          exprUsesUart(node.h)
+        ) {
+          flags.usesUart = true;
+        }
+        break;
+      case "tft_print_expr":
+        if (exprUsesUart(node.value)) flags.usesUart = true;
         break;
       case "repeat":
       case "for_range":

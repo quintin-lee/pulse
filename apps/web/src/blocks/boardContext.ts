@@ -135,6 +135,21 @@ export interface Ws2812StripDescriptor {
   channel: number;
 }
 
+export interface TftLcdDescriptor {
+  id: string;
+  controller: "st7789" | "ili9341" | "st7735" | "gc9a01";
+  width: number;
+  height: number;
+  round: boolean;
+  spiChannel: number;
+  sck: string;
+  mosi: string;
+  dc: string;
+  cs?: string;
+  rst?: string;
+  bl?: string;
+}
+
 export interface BoardBlockContext {
   arch: BlockTargetArch;
   mcuModel: string;
@@ -164,6 +179,7 @@ export interface BoardBlockContext {
   adcPots: AdcPotDescriptor[];
   oleds: OledSsd1306Descriptor[];
   ws2812Strips: Ws2812StripDescriptor[];
+  tfts: TftLcdDescriptor[];
 }
 
 export function resolveBlockArch(
@@ -220,6 +236,7 @@ export function extractBoardBlockContext(
   const adcPots: AdcPotDescriptor[] = [];
   const oleds: OledSsd1306Descriptor[] = [];
   const ws2812Strips: Ws2812StripDescriptor[] = [];
+  const tfts: TftLcdDescriptor[] = [];
 
   for (const dev of boardConfig?.devices ?? []) {
     switch (dev.type) {
@@ -381,6 +398,32 @@ export function extractBoardBlockContext(
           channel: dev.props?.channel ?? 0,
         });
         break;
+      case "tft-lcd": {
+        const controller = dev.props?.controller ?? "st7789";
+        const defaultDims =
+          controller === "ili9341"
+            ? { width: 240, height: 320, round: false }
+            : controller === "st7735"
+              ? { width: 128, height: 160, round: false }
+              : controller === "gc9a01"
+                ? { width: 240, height: 240, round: true }
+                : { width: 240, height: 240, round: false };
+        tfts.push({
+          id: dev.id,
+          controller,
+          width: Math.max(16, dev.props?.width ?? defaultDims.width),
+          height: Math.max(16, dev.props?.height ?? defaultDims.height),
+          round: dev.props?.round ?? defaultDims.round,
+          spiChannel: dev.props?.spiChannel ?? (arch === "riscv32" ? 2 : 1),
+          sck: dev.pins.sck,
+          mosi: dev.pins.mosi,
+          dc: dev.pins.dc,
+          cs: dev.pins.cs,
+          rst: dev.pins.rst,
+          bl: dev.pins.bl,
+        });
+        break;
+      }
       default:
         break;
     }
@@ -428,6 +471,7 @@ export function extractBoardBlockContext(
     adcPots,
     oleds,
     ws2812Strips,
+    tfts,
   };
 }
 

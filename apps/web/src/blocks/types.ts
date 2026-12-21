@@ -46,6 +46,24 @@ export const DS1302_FIELD_LABELS: Record<Ds1302Field, string> = {
   weekday: "星期",
 };
 
+export const TFT_COLOR_PRESETS: ReadonlyArray<{
+  label: string;
+  value: number;
+  hex: string;
+}> = [
+  { label: "黑", value: 0x0000, hex: "#000000" },
+  { label: "深蓝", value: 0x0843, hex: "#080818" },
+  { label: "白", value: 0xffff, hex: "#ffffff" },
+  { label: "红", value: 0xf800, hex: "#ff0000" },
+  { label: "橙", value: 0xfd20, hex: "#ffa400" },
+  { label: "黄", value: 0xffe0, hex: "#ffff00" },
+  { label: "绿", value: 0x07e0, hex: "#00ff00" },
+  { label: "青", value: 0x07ff, hex: "#00ffff" },
+  { label: "海蓝", value: 0x03bf, hex: "#0074ff" },
+  { label: "蓝", value: 0x001f, hex: "#0000ff" },
+  { label: "紫", value: 0xf81f, hex: "#ff00ff" },
+];
+
 export type ExprNode =
   | { kind: "number"; value: number; hex?: boolean }
   | { kind: "var"; name: string }
@@ -199,6 +217,45 @@ export type BlockNode =
       r: ExprNode;
       g: ExprNode;
       b: ExprNode;
+    }
+  | {
+      id: string;
+      type: "tft_clear";
+      deviceId: string;
+      color: number;
+    }
+  | {
+      id: string;
+      type: "tft_fill_rect";
+      deviceId: string;
+      x: ExprNode;
+      y: ExprNode;
+      w: ExprNode;
+      h: ExprNode;
+      color: number;
+    }
+  | {
+      id: string;
+      type: "tft_print";
+      deviceId: string;
+      x: number;
+      y: number;
+      text: string;
+      color: number;
+      bg: number;
+      scale: 1 | 2;
+    }
+  | {
+      id: string;
+      type: "tft_print_expr";
+      deviceId: string;
+      x: number;
+      y: number;
+      label: string;
+      value: ExprNode;
+      color: number;
+      bg: number;
+      scale: 1 | 2;
     }
   | { id: string; type: "uart_init"; baud: 9600 | 115200 }
   | { id: string; type: "uart_print"; text: string; newline: boolean }
@@ -672,6 +729,73 @@ export const BLOCK_CATALOG: ReadonlyArray<BlockMeta> = [
       r: { kind: "number", value: 0 },
       g: { kind: "number", value: 128 },
       b: { kind: "number", value: 255 },
+    }),
+  },
+  {
+    type: "tft_clear",
+    category: "devices",
+    label: "TFT 彩屏清屏",
+    color: "#22c55e",
+    isContainer: false,
+    defaultNode: (ctx, id) => ({
+      id,
+      type: "tft_clear",
+      deviceId: ctx.tfts[0]?.id ?? "tft",
+      color: 0x0843,
+    }),
+  },
+  {
+    type: "tft_fill_rect",
+    category: "devices",
+    label: "TFT 彩屏画矩形",
+    color: "#22c55e",
+    isContainer: false,
+    defaultNode: (ctx, id) => ({
+      id,
+      type: "tft_fill_rect",
+      deviceId: ctx.tfts[0]?.id ?? "tft",
+      x: { kind: "number", value: 16 },
+      y: { kind: "number", value: 48 },
+      w: { kind: "number", value: 96 },
+      h: { kind: "number", value: 48 },
+      color: 0x07ff,
+    }),
+  },
+  {
+    type: "tft_print",
+    category: "devices",
+    label: "TFT 彩屏显示文本",
+    color: "#22c55e",
+    isContainer: false,
+    defaultNode: (ctx, id) => ({
+      id,
+      type: "tft_print",
+      deviceId: ctx.tfts[0]?.id ?? "tft",
+      x: 12,
+      y: 12,
+      text: "HELLO PULSE",
+      color: 0xffff,
+      bg: 0x0843,
+      scale: 2,
+    }),
+  },
+  {
+    type: "tft_print_expr",
+    category: "devices",
+    label: "TFT 彩屏显示数值",
+    color: "#22c55e",
+    isContainer: false,
+    defaultNode: (ctx, id) => ({
+      id,
+      type: "tft_print_expr",
+      deviceId: ctx.tfts[0]?.id ?? "tft",
+      x: 12,
+      y: 40,
+      label: "VAL=",
+      value: { kind: "adc_read", deviceId: ctx.adcPots[0]?.id ?? "pot" },
+      color: 0xffe0,
+      bg: 0x0843,
+      scale: 2,
     }),
   },
   {

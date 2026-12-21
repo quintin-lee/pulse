@@ -1,8 +1,40 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { BoardBlockContext } from "../../blocks/boardContext";
 import type { BlockSlotPath } from "../../blocks/treeOps";
-import { BLOCK_META_MAP, type BlockNode } from "../../blocks/types";
+import { BLOCK_META_MAP, TFT_COLOR_PRESETS, type BlockNode } from "../../blocks/types";
 import ExprEditor from "./ExprEditor";
+
+function TftColorSelect({
+  value,
+  title,
+  onChange,
+}: {
+  value: number;
+  title: string;
+  onChange: (next: number) => void;
+}) {
+  const norm = Math.trunc(value) & 0xffff;
+  const known = TFT_COLOR_PRESETS.some((p) => p.value === norm);
+  return (
+    <select
+      className="block-pill-select"
+      title={title}
+      value={String(norm)}
+      onChange={(e) => onChange(Number((e.currentTarget as HTMLSelectElement).value) & 0xffff)}
+    >
+      {TFT_COLOR_PRESETS.map((p) => (
+        <option key={p.value} value={String(p.value)}>
+          {p.label}
+        </option>
+      ))}
+      {!known && (
+        <option value={String(norm)}>
+          0x{norm.toString(16).toUpperCase().padStart(4, "0")}
+        </option>
+      )}
+    </select>
+  );
+}
 
 export interface DragPayload {
   kind: "palette" | "existing";
@@ -1354,6 +1386,318 @@ function BlockCard({
                   set((n) => (n.type === "ws2812_set_all" ? { ...n, b } : n))
                 }
               />
+            </>
+          )}
+
+          {node.type === "tft_clear" && (
+            <>
+              <span className="block-kw">TFT 清屏</span>
+              <select
+                className="block-pill-select"
+                value={node.deviceId}
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "tft_clear"
+                      ? { ...n, deviceId: (e.currentTarget as HTMLSelectElement).value }
+                      : n,
+                  )
+                }
+              >
+                {ctx.tfts.length > 0 ? (
+                  ctx.tfts.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.id} ({d.controller.toUpperCase()})
+                    </option>
+                  ))
+                ) : (
+                  <option value={node.deviceId}>{node.deviceId}</option>
+                )}
+              </select>
+              <span className="block-kw">颜色</span>
+              <TftColorSelect
+                value={node.color}
+                title="背景色 (RGB565)"
+                onChange={(color) => set((n) => (n.type === "tft_clear" ? { ...n, color } : n))}
+              />
+            </>
+          )}
+
+          {node.type === "tft_fill_rect" && (
+            <>
+              <span className="block-kw">TFT 矩形</span>
+              <select
+                className="block-pill-select"
+                value={node.deviceId}
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "tft_fill_rect"
+                      ? { ...n, deviceId: (e.currentTarget as HTMLSelectElement).value }
+                      : n,
+                  )
+                }
+              >
+                {ctx.tfts.length > 0 ? (
+                  ctx.tfts.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.id}
+                    </option>
+                  ))
+                ) : (
+                  <option value={node.deviceId}>{node.deviceId}</option>
+                )}
+              </select>
+              <span className="block-kw">X</span>
+              <ExprEditor
+                value={node.x}
+                ctx={ctx}
+                varNames={varNames}
+                compact
+                onChange={(x) => set((n) => (n.type === "tft_fill_rect" ? { ...n, x } : n))}
+              />
+              <span className="block-kw">Y</span>
+              <ExprEditor
+                value={node.y}
+                ctx={ctx}
+                varNames={varNames}
+                compact
+                onChange={(y) => set((n) => (n.type === "tft_fill_rect" ? { ...n, y } : n))}
+              />
+              <span className="block-kw">W</span>
+              <ExprEditor
+                value={node.w}
+                ctx={ctx}
+                varNames={varNames}
+                compact
+                onChange={(w) => set((n) => (n.type === "tft_fill_rect" ? { ...n, w } : n))}
+              />
+              <span className="block-kw">H</span>
+              <ExprEditor
+                value={node.h}
+                ctx={ctx}
+                varNames={varNames}
+                compact
+                onChange={(h) => set((n) => (n.type === "tft_fill_rect" ? { ...n, h } : n))}
+              />
+              <TftColorSelect
+                value={node.color}
+                title="填充色 (RGB565)"
+                onChange={(color) =>
+                  set((n) => (n.type === "tft_fill_rect" ? { ...n, color } : n))
+                }
+              />
+            </>
+          )}
+
+          {node.type === "tft_print" && (
+            <>
+              <span className="block-kw">TFT 文本</span>
+              <select
+                className="block-pill-select"
+                value={node.deviceId}
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "tft_print"
+                      ? { ...n, deviceId: (e.currentTarget as HTMLSelectElement).value }
+                      : n,
+                  )
+                }
+              >
+                {ctx.tfts.length > 0 ? (
+                  ctx.tfts.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.id}
+                    </option>
+                  ))
+                ) : (
+                  <option value={node.deviceId}>{node.deviceId}</option>
+                )}
+              </select>
+              <span className="block-kw">X</span>
+              <input
+                type="number"
+                className="block-pill-input num"
+                min={0}
+                max={320}
+                value={node.x}
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "tft_print"
+                      ? {
+                          ...n,
+                          x: Math.max(0, Math.min(320, Number((e.currentTarget as HTMLInputElement).value) || 0)),
+                        }
+                      : n,
+                  )
+                }
+              />
+              <span className="block-kw">Y</span>
+              <input
+                type="number"
+                className="block-pill-input num"
+                min={0}
+                max={320}
+                value={node.y}
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "tft_print"
+                      ? {
+                          ...n,
+                          y: Math.max(0, Math.min(320, Number((e.currentTarget as HTMLInputElement).value) || 0)),
+                        }
+                      : n,
+                  )
+                }
+              />
+              <input
+                type="text"
+                className="block-pill-input text"
+                value={node.text}
+                placeholder="ASCII 文本"
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "tft_print"
+                      ? { ...n, text: (e.currentTarget as HTMLInputElement).value }
+                      : n,
+                  )
+                }
+              />
+              <TftColorSelect
+                value={node.color}
+                title="前景色"
+                onChange={(color) => set((n) => (n.type === "tft_print" ? { ...n, color } : n))}
+              />
+              <TftColorSelect
+                value={node.bg}
+                title="背景色"
+                onChange={(bg) => set((n) => (n.type === "tft_print" ? { ...n, bg } : n))}
+              />
+              <select
+                className="block-pill-select"
+                title="字号倍率"
+                value={String(node.scale)}
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "tft_print"
+                      ? { ...n, scale: (e.currentTarget as HTMLSelectElement).value === "2" ? 2 : 1 }
+                      : n,
+                  )
+                }
+              >
+                <option value="1">1×</option>
+                <option value="2">2×</option>
+              </select>
+            </>
+          )}
+
+          {node.type === "tft_print_expr" && (
+            <>
+              <span className="block-kw">TFT 数值</span>
+              <select
+                className="block-pill-select"
+                value={node.deviceId}
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "tft_print_expr"
+                      ? { ...n, deviceId: (e.currentTarget as HTMLSelectElement).value }
+                      : n,
+                  )
+                }
+              >
+                {ctx.tfts.length > 0 ? (
+                  ctx.tfts.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.id}
+                    </option>
+                  ))
+                ) : (
+                  <option value={node.deviceId}>{node.deviceId}</option>
+                )}
+              </select>
+              <span className="block-kw">X</span>
+              <input
+                type="number"
+                className="block-pill-input num"
+                min={0}
+                max={320}
+                value={node.x}
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "tft_print_expr"
+                      ? {
+                          ...n,
+                          x: Math.max(0, Math.min(320, Number((e.currentTarget as HTMLInputElement).value) || 0)),
+                        }
+                      : n,
+                  )
+                }
+              />
+              <span className="block-kw">Y</span>
+              <input
+                type="number"
+                className="block-pill-input num"
+                min={0}
+                max={320}
+                value={node.y}
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "tft_print_expr"
+                      ? {
+                          ...n,
+                          y: Math.max(0, Math.min(320, Number((e.currentTarget as HTMLInputElement).value) || 0)),
+                        }
+                      : n,
+                  )
+                }
+              />
+              <input
+                type="text"
+                className="block-pill-input text"
+                value={node.label}
+                placeholder="前缀"
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "tft_print_expr"
+                      ? { ...n, label: (e.currentTarget as HTMLInputElement).value }
+                      : n,
+                  )
+                }
+              />
+              <ExprEditor
+                value={node.value}
+                ctx={ctx}
+                varNames={varNames}
+                compact
+                onChange={(value) =>
+                  set((n) => (n.type === "tft_print_expr" ? { ...n, value } : n))
+                }
+              />
+              <TftColorSelect
+                value={node.color}
+                title="前景色"
+                onChange={(color) =>
+                  set((n) => (n.type === "tft_print_expr" ? { ...n, color } : n))
+                }
+              />
+              <TftColorSelect
+                value={node.bg}
+                title="背景色"
+                onChange={(bg) => set((n) => (n.type === "tft_print_expr" ? { ...n, bg } : n))}
+              />
+              <select
+                className="block-pill-select"
+                title="字号倍率"
+                value={String(node.scale)}
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "tft_print_expr"
+                      ? { ...n, scale: (e.currentTarget as HTMLSelectElement).value === "2" ? 2 : 1 }
+                      : n,
+                  )
+                }
+              >
+                <option value="1">1×</option>
+                <option value="2">2×</option>
+              </select>
             </>
           )}
 
