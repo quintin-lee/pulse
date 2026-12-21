@@ -42,6 +42,7 @@ pub struct ArmCmMcu {
     pub bkpt_hit_pending: bool,
     pub exclusive_active: bool,
     pub(crate) bypass_mpu: bool,
+    pub(crate) in_streaming_dma: bool,
     pub(crate) pending_mem_fault: Option<(u32, u8)>,
 }
 
@@ -93,6 +94,7 @@ impl ArmCmMcu {
             bkpt_hit_pending: false,
             exclusive_active: false,
             bypass_mpu: false,
+            in_streaming_dma: false,
             pending_mem_fault: None,
         };
         mcu.reset();
@@ -851,7 +853,24 @@ impl ArmCmMcu {
         if self.periph.eth.take_rx_poll_pending() {
             self.process_eth_rx_ring();
         }
+        self.service_streaming_dma();
         self.refresh_scheduler();
+    }
+
+    fn service_streaming_dma(&mut self) {
+        if self.in_streaming_dma {
+            return;
+        }
+        self.in_streaming_dma = true;
+        for _ in 0..2048 {
+            if !self.periph.sdio.has_dma_demand() {
+                break;
+            }
+            if !self.trigger_dma_request(crate::periph::DmaRequest::Sdio) {
+                break;
+            }
+        }
+        self.in_streaming_dma = false;
     }
 
     fn process_eth_tx_ring(&mut self) {

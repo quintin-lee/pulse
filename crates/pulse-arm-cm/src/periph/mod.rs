@@ -1590,7 +1590,7 @@ impl Stm32Peripherals {
     }
 
     pub fn push_dma_request(&mut self, req: DmaRequest) {
-        if self.pending_dma_requests.len() < 256 {
+        if self.pending_dma_requests.len() < 2048 {
             self.pending_dma_requests.push(req);
         }
     }

@@ -16,7 +16,7 @@ const STA_FIFO_DYNAMIC: u32 =
     STA_TXFIFOHE | STA_RXFIFOHF | STA_TXFIFOE | STA_RXFIFOE | STA_TXDAVL | STA_RXDAVL;
 
 const DEFAULT_CARD_BYTES: usize = 64 * 1024;
-const MAX_CARD_BYTES: usize = 4 * 1024 * 1024;
+const MAX_CARD_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SdioXfer {
@@ -108,6 +108,42 @@ impl Sdio {
 
     pub fn card_bytes(&self) -> &[u8] {
         &self.card
+    }
+
+    pub fn capacity_bytes(&self) -> usize {
+        self.card.len()
+    }
+
+    pub fn sector_count(&self) -> u32 {
+        (self.card.len() / 512) as u32
+    }
+
+    /// 导入 SD 卡镜像：向上按 512B 扇区补齐并钳位至 [64KB, 16MB]
+    pub fn load_image(&mut self, mut data: Vec<u8>) {
+        if data.len() > MAX_CARD_BYTES {
+            data.truncate(MAX_CARD_BYTES);
+        }
+        let padded = (data.len() + 511) & !511;
+        let target = padded.clamp(DEFAULT_CARD_BYTES, MAX_CARD_BYTES);
+        data.resize(target, 0);
+        self.card = data;
+    }
+
+    /// 导出当前虚拟 SD 卡完整镜像字节
+    pub fn export_image(&self) -> Vec<u8> {
+        self.card.clone()
+    }
+
+    /// 当前是否需要 DMA2 搬运 SDIO FIFO（DTEN=1 && DMAEN=1）
+    pub fn has_dma_demand(&self) -> bool {
+        if (self.dctrl & 1) == 0 || (self.dctrl & (1 << 3)) == 0 {
+            return false;
+        }
+        if (self.dctrl & (1 << 1)) != 0 {
+            !self.rx_fifo.is_empty()
+        } else {
+            matches!(self.pending_xfer, Some(SdioXfer::Write { .. })) && self.dcount > 0
+        }
     }
 
     fn compute_sta(&self) -> u32 {

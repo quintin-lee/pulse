@@ -2014,3 +2014,70 @@ fn eth_checksum_offload_mac_filtering_and_ptp() {
     assert_eq!(f4.bus_read8(RX_BUF), 0xAA);
     assert_eq!(f4.bus_read8(RX_BUF + 5), 0x55);
 }
+
+#[test]
+fn sdio_dma2_multiblock_transfer_and_image_import_export() {
+    let mut f4 = stm32f4();
+    const SDIO: u32 = 0x4001_2C00;
+    const SDIO_FIFO: u32 = SDIO + 0x80;
+    const DMA2_S3: u32 = 0x4002_6400 + 0x10 + 3 * 0x18;
+    const DMA2_S6: u32 = 0x4002_6400 + 0x10 + 6 * 0x18;
+    const TX_BUF: u32 = 0x2000_3000;
+    const RX_BUF: u32 = 0x2000_3800;
+
+    // 1. Image import pads to 512B and clamps to [64KB, 16MB]
+    f4.periph.sdio.load_image(vec![0xAB; 100]);
+    assert_eq!(f4.periph.sdio.capacity_bytes(), 64 * 1024);
+    assert_eq!(f4.periph.sdio.sector_count(), 128);
+    let mut img = vec![0u8; 70 * 1024 + 17];
+    img[0] = 0x5A;
+    f4.periph.sdio.load_image(img);
+    assert_eq!(f4.periph.sdio.capacity_bytes(), 70 * 1024 + 512);
+    assert_eq!(f4.periph.sdio.export_image()[0], 0x5A);
+
+    // 2. Multi-block (2 sectors = 1024B = 256 words) write via DMA2 Stream 6 (ch 4)
+    for w in 0u32..256 {
+        f4.bus_write32(TX_BUF + w * 4, 0x1000_0000 + w);
+    }
+    f4.bus_write32(SDIO + 0x08, 4); // LBA 4
+    f4.bus_write32(SDIO + 0x28, 1024); // DLEN = 1024
+    f4.bus_write32(SDIO + 0x0C, 25 | (1 << 10)); // CMD25 WRITE_MULTIPLE_BLOCK | CPSMEN
+    f4.bus_write32(SDIO + 0x2C, (1 << 0) | (1 << 3)); // DTEN | DMAEN (host -> card)
+                                                      // Configure DMA2 Stream 6: CH=4, M2P (DIR=1), MINC, PSIZE=32, MSIZE=32, EN
+    f4.bus_write32(DMA2_S6 + 0x04, 256); // NDTR
+    f4.bus_write32(DMA2_S6 + 0x08, SDIO_FIFO); // PAR
+    f4.bus_write32(DMA2_S6 + 0x0C, TX_BUF); // M0AR
+    f4.bus_write32(
+        DMA2_S6,
+        (4 << 25) | (2 << 13) | (2 << 11) | (1 << 10) | (1 << 6) | 1,
+    );
+    assert_eq!(f4.bus_read32(DMA2_S6 + 0x04), 0); // DMA completed
+    assert_ne!(f4.bus_read32(SDIO + 0x34) & (1 << 8), 0); // STA_DATAEND
+    let exported = f4.periph.sdio.export_image();
+    let off = 4 * 512;
+    assert_eq!(
+        u32::from_le_bytes(exported[off..off + 4].try_into().unwrap()),
+        0x1000_0000
+    );
+    assert_eq!(
+        u32::from_le_bytes(exported[off + 1020..off + 1024].try_into().unwrap()),
+        0x1000_00FF
+    );
+
+    // 3. Multi-block read back via DMA2 Stream 3 (ch 4)
+    f4.bus_write32(SDIO + 0x38, 0xFFFF_FFFF); // ICR
+    f4.bus_write32(SDIO + 0x08, 4); // LBA 4
+    f4.bus_write32(SDIO + 0x28, 1024); // DLEN = 1024
+    f4.bus_write32(SDIO + 0x0C, 18 | (1 << 10)); // CMD18 READ_MULTIPLE_BLOCK | CPSMEN
+                                                 // Configure DMA2 Stream 3: CH=4, P2M (DIR=0), MINC, PSIZE=32, MSIZE=32, EN
+    f4.bus_write32(DMA2_S3 + 0x04, 256); // NDTR
+    f4.bus_write32(DMA2_S3 + 0x08, SDIO_FIFO); // PAR
+    f4.bus_write32(DMA2_S3 + 0x0C, RX_BUF); // M0AR
+    f4.bus_write32(DMA2_S3, (4 << 25) | (2 << 13) | (2 << 11) | (1 << 10) | 1);
+    // Start SDIO read AFTER arming DMA2 Stream 3
+    f4.bus_write32(SDIO + 0x2C, (1 << 0) | (1 << 1) | (1 << 3)); // DTEN | DTDIR | DMAEN
+    assert_eq!(f4.bus_read32(DMA2_S3 + 0x04), 0); // DMA completed
+    assert_ne!(f4.bus_read32(SDIO + 0x34) & (1 << 8), 0); // STA_DATAEND
+    assert_eq!(f4.bus_read32(RX_BUF), 0x1000_0000);
+    assert_eq!(f4.bus_read32(RX_BUF + 1020), 0x1000_00FF);
+}
