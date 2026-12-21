@@ -4,6 +4,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import type { McuProfileInfo, SimulatorBackend } from "../backend/index";
 import type { BoardBlockContext } from "../blocks/boardContext";
 import { compileBlocksTo8051 } from "../blocks/compiler8051";
+import { validateBlockProgram } from "../blocks/treeOps";
 import type { BlockProgram, GeneratedCResult } from "../blocks/types";
 import type { LoadedBoard } from "../board/loader";
 import { BOARD_PRESETS } from "../board/presets";
@@ -12,6 +13,7 @@ import { parseSdccDiagnostics, type SdccDiagnostic } from "../components/cSyntax
 import { activeToolchainLabel } from "../components/TopToolbar";
 import type { LogicCaptureBuffer } from "../devices/logicCapture";
 import { EXAMPLE_FIRMWARE, loadExamplePayload } from "../examples/firmware";
+import { sortImportFiles } from "./interactionUtils";
 import type { CompileLogState, SourceFileItem } from "./useDebuggerState";
 import type { ToastKind } from "./useToast";
 import type { RightTab } from "./useWorkbenchLayout";
@@ -48,6 +50,8 @@ interface UseFirmwareActionsParams {
   setCompiling: (v: boolean) => void;
   setCompileLog: (log: CompileLogState | null) => void;
   onCompiledVarAddrs?: (addrs: ReadonlyMap<string, number>) => void;
+  onImportProjectText?: (text: string) => Promise<void>;
+  onImportBlocksProgram?: (program: BlockProgram) => void;
 }
 
 /** 管理固件加载、板卡导入、示例切换、SDCC 编译与浏览器/桌面端拖拽 */
@@ -83,11 +87,20 @@ export function useFirmwareActions({
   setCompiling,
   setCompileLog,
   onCompiledVarAddrs,
+  onImportProjectText,
+  onImportBlocksProgram,
 }: UseFirmwareActionsParams) {
   const [exampleId, setExampleId] = useState<string>("");
   const [dragActive, setDragActive] = useState(false);
+  const dragDepthRef = useRef(0);
   const pickingFileRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const hasDraggedFiles = (e: DragEvent): boolean => {
+    const types = e.dataTransfer?.types;
+    if (!types) return false;
+    return Array.from(types).includes("Files");
+  };
 
   /** 解析并应用自定义 board.json（浏览器与桌面拖拽共用） */
   const applyImportedBoardJson = useCallback(
@@ -135,26 +148,71 @@ export function useFirmwareActions({
     ],
   );
 
+  /** 统一路由 JSON 文本：支持 .pulseproj 工程、.pulseblocks.json 积木与 board.json 板卡 */
+  const routeImportedJsonText = useCallback(
+    async (text: string, lowerName: string) => {
+      if (lowerName.endsWith(".pulseproj")) {
+        if (onImportProjectText) {
+          await onImportProjectText(text);
+          return;
+        }
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(text);
+      } catch (err) {
+        const msg = `JSON 解析失败: ${err instanceof Error ? err.message : String(err)}`;
+        setStatus(msg);
+        pushToast("error", msg);
+        return;
+      }
+      const schema =
+        parsed && typeof parsed === "object"
+          ? (parsed as { schema?: unknown }).schema
+          : undefined;
+      if (schema === "pulse-project/v1") {
+        if (onImportProjectText) {
+          await onImportProjectText(text);
+          return;
+        }
+      }
+      if (lowerName.endsWith(".pulseblocks.json") || schema === "pulseblocks/v1") {
+        const res = validateBlockProgram(parsed);
+        if (!res.ok) {
+          const msg = `积木导入失败: ${res.error}`;
+          setStatus(msg);
+          pushToast("error", msg);
+          return;
+        }
+        onImportBlocksProgram?.(res.program);
+        return;
+      }
+      await applyImportedBoardJson(text);
+    },
+    [onImportProjectText, onImportBlocksProgram, applyImportedBoardJson, setStatus, pushToast],
+  );
+
   /** 拖拽导入自定义 board.json */
   const importBoardFromFile = useCallback(
     async (file: File) => {
       const sim = simRef.current;
       if (!sim || !canvasRef.current) return;
-      if (!file.name.toLowerCase().endsWith(".json")) {
-        const msg = "仅支持 .json 板卡配置文件";
+      const lower = file.name.toLowerCase();
+      if (!lower.endsWith(".json") && !lower.endsWith(".pulseproj")) {
+        const msg = "仅支持 .json / .pulseproj 配置文件";
         setStatus(msg);
         pushToast("warning", msg);
         return;
       }
       try {
-        await applyImportedBoardJson(await file.text());
+        await routeImportedJsonText(await file.text(), lower);
       } catch (err) {
         const msg = `导入失败: ${err instanceof Error ? err.message : String(err)}`;
         setStatus(msg);
         pushToast("error", msg);
       }
     },
-    [simRef, canvasRef, applyImportedBoardJson, setStatus, pushToast],
+    [simRef, canvasRef, routeImportedJsonText, setStatus, pushToast],
   );
 
   /** 桌面端：按扩展名统一加载本地 .hex/.ihx/.elf/.bin 固件 */
@@ -374,7 +432,7 @@ export function useFirmwareActions({
     async (file: File) => {
       const sim = simRef.current;
       const name = file.name.toLowerCase();
-      if (name.endsWith(".json")) {
+      if (name.endsWith(".pulseproj") || name.endsWith(".pulseblocks.json") || name.endsWith(".json")) {
         await importBoardFromFile(file);
         return;
       }
@@ -455,7 +513,7 @@ export function useFirmwareActions({
         }
         return;
       }
-      const msg = "不支持的文件类型：仅支持 .json / .hex / .ihx / .elf / .bin / .cdb / .c";
+      const msg = "不支持的文件类型：仅支持 .pulseproj / .pulseblocks.json / .json / .hex / .ihx / .elf / .bin / .cdb / .c";
       setStatus(msg);
       pushToast("warning", msg);
     },
@@ -478,12 +536,15 @@ export function useFirmwareActions({
 
   const handleDrop = useCallback(
     async (e: DragEvent) => {
-      e.preventDefault();
+      dragDepthRef.current = 0;
       setDragActive(false);
+      if (!hasDraggedFiles(e)) return;
+      e.preventDefault();
       const files = e.dataTransfer?.files;
       if (!files || files.length === 0) return;
-      for (let i = 0; i < files.length; i++) {
-        await importBrowserFile(files[i]);
+      const ordered = sortImportFiles(Array.from(files));
+      for (const file of ordered) {
+        await importBrowserFile(file);
       }
     },
     [importBrowserFile],
@@ -564,10 +625,11 @@ export function useFirmwareActions({
     (e: Event) => {
       const input = e.currentTarget as HTMLInputElement;
       const files = input.files;
-      if (files) {
+      if (files && files.length > 0) {
+        const ordered = sortImportFiles(Array.from(files));
         void (async () => {
-          for (let i = 0; i < files.length; i++) {
-            await importBrowserFile(files[i]);
+          for (const file of ordered) {
+            await importBrowserFile(file);
           }
         })();
       }
@@ -576,13 +638,26 @@ export function useFirmwareActions({
     [importBrowserFile],
   );
 
-  const handleDragOver = useCallback((e: DragEvent) => {
+  const handleDragEnter = useCallback((e: DragEvent) => {
+    if (!hasDraggedFiles(e)) return;
     e.preventDefault();
+    dragDepthRef.current++;
     setDragActive(true);
   }, []);
 
-  const handleDragLeave = useCallback(() => {
-    setDragActive(false);
+  const handleDragOver = useCallback((e: DragEvent) => {
+    if (!hasDraggedFiles(e)) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+    setDragActive(true);
+  }, []);
+
+  const handleDragLeave = useCallback((e: DragEvent) => {
+    if (!hasDraggedFiles(e)) return;
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setDragActive(false);
+    }
   }, []);
 
   /** 桌面端原生文件拖拽支持 */
@@ -594,11 +669,16 @@ export function useFirmwareActions({
         if (event.payload.type === "over" || event.payload.type === "enter") {
           setDragActive(true);
         } else if (event.payload.type === "leave") {
+          dragDepthRef.current = 0;
           setDragActive(false);
         } else if (event.payload.type === "drop") {
+          dragDepthRef.current = 0;
           setDragActive(false);
           const sim = simRef.current;
-          for (const path of event.payload.paths) {
+          const orderedPaths = sortImportFiles(
+            event.payload.paths.map((p) => ({ name: p })),
+          ).map((entry) => entry.name);
+          for (const path of orderedPaths) {
             const lower = path.toLowerCase();
             if (lower.endsWith(".c")) {
               await compileDesktopCPath(path);
@@ -609,11 +689,16 @@ export function useFirmwareActions({
               lower.endsWith(".bin")
             ) {
               await loadDesktopFirmwarePath(path);
-            } else if (lower.endsWith(".json") && sim?.readBoardJson) {
+            } else if (
+              (lower.endsWith(".pulseproj") ||
+                lower.endsWith(".pulseblocks.json") ||
+                lower.endsWith(".json")) &&
+              sim?.readBoardJson
+            ) {
               try {
-                await applyImportedBoardJson(await sim.readBoardJson(path));
+                await routeImportedJsonText(await sim.readBoardJson(path), lower);
               } catch (err) {
-                const msg = `板卡导入失败: ${err instanceof Error ? err.message : String(err)}`;
+                const msg = `导入失败: ${err instanceof Error ? err.message : String(err)}`;
                 setStatus(msg);
                 pushToast("error", msg);
               }
@@ -633,7 +718,7 @@ export function useFirmwareActions({
     simRef,
     compileDesktopCPath,
     loadDesktopFirmwarePath,
-    applyImportedBoardJson,
+    routeImportedJsonText,
     setStatus,
     pushToast,
   ]);
@@ -750,6 +835,7 @@ export function useFirmwareActions({
     handleCompileCClick,
     handleDrop,
     handleFileInput,
+    handleDragEnter,
     handleDragOver,
     handleDragLeave,
     loadExample,

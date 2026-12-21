@@ -1,6 +1,7 @@
 import type { RefObject } from "preact";
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import type { LoadedBoard } from "../board/loader";
+import { clampZoom, stepZoom } from "./interactionUtils";
 import {
   BOTTOM_RATIO,
   FIT_SCALE,
@@ -8,16 +9,29 @@ import {
   RIGHT_RATIO,
   STORAGE_KEYS,
   readStoredBool,
+  readStoredEnum,
   readStoredNumber,
   writeStored,
 } from "./storage";
 
 export type RightTab = "regs" | "pinout" | "blocks" | "source" | "uart" | "wifi" | "help";
 export type BottomTab = "disasm" | "logic" | "build";
-/** 板卡画布缩放模式：fit 自适应舞台，actual 固定 1:1 */
-export type ZoomMode = "fit" | "actual";
+/** 板卡画布缩放模式：fit 自适应舞台，actual 固定 1:1，custom 用户自定义缩放比例 */
+export type ZoomMode = "fit" | "actual" | "custom";
 /** 板卡舞台视图模式：2D 画布 / 3D 立体开发板 */
 export type BoardViewMode = "2d" | "3d";
+
+const RIGHT_TABS: readonly RightTab[] = [
+  "regs",
+  "pinout",
+  "blocks",
+  "source",
+  "uart",
+  "wifi",
+  "help",
+];
+const BOTTOM_TABS: readonly BottomTab[] = ["disasm", "logic", "build"];
+const ZOOM_MODES: readonly ZoomMode[] = ["fit", "actual", "custom"];
 
 interface UseWorkbenchLayoutParams {
   stageRef: RefObject<HTMLDivElement>;
@@ -33,7 +47,9 @@ export function useWorkbenchLayout({
   boardRef,
   boardRev,
 }: UseWorkbenchLayoutParams) {
-  const [rightTab, setRightTab] = useState<RightTab>("regs");
+  const [rightTab, setRightTabState] = useState<RightTab>(() =>
+    readStoredEnum(STORAGE_KEYS.rightTab, RIGHT_TABS, "regs"),
+  );
   const [unreadUart, setUnreadUart] = useState(0);
   const prevRightRatioRef = useRef<number | null>(null);
   const [blocksWideMode, setBlocksWideMode] = useState(false);
@@ -47,16 +63,17 @@ export function useWorkbenchLayout({
   const [bottomCollapsed, setBottomCollapsed] = useState(() =>
     readStoredBool(STORAGE_KEYS.bottomCollapsed, false),
   );
-  const [bottomTab, setBottomTab] = useState<BottomTab>("disasm");
+  const [bottomTab, setBottomTabState] = useState<BottomTab>(() =>
+    readStoredEnum(STORAGE_KEYS.bottomTab, BOTTOM_TABS, "disasm"),
+  );
   const [draggingSplit, setDraggingSplit] = useState<"v" | "h" | null>(null);
 
-  const [zoomMode, setZoomMode] = useState<ZoomMode>(() => {
-    try {
-      return window.localStorage.getItem(STORAGE_KEYS.boardZoom) === "actual" ? "actual" : "fit";
-    } catch {
-      return "fit";
-    }
-  });
+  const [zoomMode, setZoomMode] = useState<ZoomMode>(() =>
+    readStoredEnum(STORAGE_KEYS.boardZoom, ZOOM_MODES, "fit"),
+  );
+  const [customScale, setCustomScale] = useState<number>(() =>
+    readStoredNumber(STORAGE_KEYS.boardScale, 1, 0.5, 2.5),
+  );
   const [viewMode, setViewMode] = useState<BoardViewMode>(() => {
     try {
       return window.localStorage.getItem(STORAGE_KEYS.viewMode) === "3d" ? "3d" : "2d";
@@ -109,7 +126,7 @@ export function useWorkbenchLayout({
     };
   }, [draggingSplit, paneLeftRef]);
 
-  /** 板卡画布缩放：fit 模式随舞台尺寸（分栏拖拽 / 窗口缩放 / 切换板卡）自动适配 */
+  /** 板卡画布缩放：fit 模式随舞台尺寸自动适配，actual 固定 1:1，custom 使用自定义倍率 */
   useEffect(() => {
     const stage = stageRef.current;
     if (!stage || boardRev === 0 || viewMode !== "2d") return;
@@ -126,6 +143,8 @@ export function useWorkbenchLayout({
         const availH = stage.clientHeight - padY - FRAME_EXTRA;
         const raw = Math.min(availW / width, availH / height);
         scale = Math.min(FIT_SCALE.max, Math.max(FIT_SCALE.min, Math.floor(raw * 100) / 100));
+      } else if (zoomMode === "custom") {
+        scale = customScale;
       }
       renderer.setDisplayScale(scale);
       setBoardScale(scale);
@@ -134,7 +153,7 @@ export function useWorkbenchLayout({
     const ro = new ResizeObserver(() => apply());
     ro.observe(stage);
     return () => ro.disconnect();
-  }, [zoomMode, boardRev, viewMode, stageRef, boardRef]);
+  }, [zoomMode, customScale, boardRev, viewMode, stageRef, boardRef]);
 
   /** 2D/3D 模式切换：3D 下跳过 2D 主画布绘制以节省性能，切回 2D 时立即补绘一帧 */
   useEffect(() => {
@@ -151,15 +170,47 @@ export function useWorkbenchLayout({
     writeStored(STORAGE_KEYS.boardZoom, mode);
   }, []);
 
+  const applyCustomScale = useCallback((nextScale: number) => {
+    const clamped = clampZoom(nextScale);
+    setCustomScale(clamped);
+    setZoomMode("custom");
+    writeStored(STORAGE_KEYS.boardScale, clamped.toFixed(2));
+    writeStored(STORAGE_KEYS.boardZoom, "custom");
+  }, []);
+
+  const zoomIn = useCallback(() => {
+    applyCustomScale(stepZoom(boardScale, 1));
+  }, [applyCustomScale, boardScale]);
+
+  const zoomOut = useCallback(() => {
+    applyCustomScale(stepZoom(boardScale, -1));
+  }, [applyCustomScale, boardScale]);
+
+  const zoomByWheel = useCallback(
+    (deltaY: number) => {
+      if (deltaY === 0) return;
+      applyCustomScale(boardScale + (deltaY < 0 ? 0.1 : -0.1));
+    },
+    [applyCustomScale, boardScale],
+  );
+
   const changeViewMode = useCallback((mode: BoardViewMode) => {
     setViewMode(mode);
     writeStored(STORAGE_KEYS.viewMode, mode);
   }, []);
 
-  const selectRightTab = useCallback((tab: RightTab) => {
-    setRightTab(tab);
-    if (tab === "uart") setUnreadUart(0);
+  const setRightTab = useCallback((tab: RightTab) => {
+    setRightTabState(tab);
+    writeStored(STORAGE_KEYS.rightTab, tab);
   }, []);
+
+  const selectRightTab = useCallback(
+    (tab: RightTab) => {
+      setRightTab(tab);
+      if (tab === "uart") setUnreadUart(0);
+    },
+    [setRightTab],
+  );
 
   const handleUartTxBytes = useCallback(
     (count: number) => {
@@ -170,13 +221,21 @@ export function useWorkbenchLayout({
     [rightTab],
   );
 
-  const openBottomTab = useCallback((tab: BottomTab) => {
-    setBottomTab(tab);
-    setBottomCollapsed((cur) => {
-      if (cur) writeStored(STORAGE_KEYS.bottomCollapsed, "false");
-      return false;
-    });
+  const setBottomTab = useCallback((tab: BottomTab) => {
+    setBottomTabState(tab);
+    writeStored(STORAGE_KEYS.bottomTab, tab);
   }, []);
+
+  const openBottomTab = useCallback(
+    (tab: BottomTab) => {
+      setBottomTab(tab);
+      setBottomCollapsed((cur) => {
+        if (cur) writeStored(STORAGE_KEYS.bottomCollapsed, "false");
+        return false;
+      });
+    },
+    [setBottomTab],
+  );
 
   const toggleBottomCollapsed = useCallback(() => {
     setBottomCollapsed((cur) => {
@@ -205,6 +264,27 @@ export function useWorkbenchLayout({
     });
   }, [rightRatio]);
 
+  const resetRightRatio = useCallback(() => {
+    setBlocksWideMode(false);
+    prevRightRatioRef.current = null;
+    setRightRatio(RIGHT_RATIO.def);
+    writeStored(STORAGE_KEYS.rightRatio, RIGHT_RATIO.def.toFixed(4));
+  }, []);
+
+  const resetBottomRatio = useCallback(() => {
+    setBottomRatio(BOTTOM_RATIO.def);
+    writeStored(STORAGE_KEYS.bottomRatio, BOTTOM_RATIO.def.toFixed(4));
+  }, []);
+
+  const resetLayout = useCallback(() => {
+    resetRightRatio();
+    resetBottomRatio();
+    setBottomCollapsed(false);
+    writeStored(STORAGE_KEYS.bottomCollapsed, "false");
+    setZoomMode("fit");
+    writeStored(STORAGE_KEYS.boardZoom, "fit");
+  }, [resetRightRatio, resetBottomRatio]);
+
   return {
     rightTab,
     setRightTab,
@@ -212,9 +292,11 @@ export function useWorkbenchLayout({
     unreadUart,
     handleUartTxBytes,
     rightRatio,
+    resetRightRatio,
     blocksWideMode,
     toggleBlocksWideMode,
     bottomRatio,
+    resetBottomRatio,
     bottomCollapsed,
     bottomTab,
     setBottomTab,
@@ -226,10 +308,14 @@ export function useWorkbenchLayout({
     setDraggingSplit,
     zoomMode,
     changeZoomMode,
+    zoomIn,
+    zoomOut,
+    zoomByWheel,
     viewMode,
     changeViewMode,
     cameraReq,
     setCameraReq,
     boardScale,
+    resetLayout,
   };
 }

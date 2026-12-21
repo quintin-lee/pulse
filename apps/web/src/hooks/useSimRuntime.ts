@@ -38,6 +38,7 @@ interface UseSimRuntimeParams {
   setBoardRev: (fn: (r: number) => number) => void;
   mcuModalOpen: boolean;
   boardBuilderOpen: boolean;
+  commandPaletteOpen?: boolean;
   setMcuModalOpen: (open: boolean) => void;
   cdbLoaded: boolean;
   onBreakpointHitRef: { current: (pc: number) => void };
@@ -64,6 +65,7 @@ export function useSimRuntime({
   setBoardRev,
   mcuModalOpen,
   boardBuilderOpen,
+  commandPaletteOpen = false,
   setMcuModalOpen,
   cdbLoaded,
   onBreakpointHitRef,
@@ -397,8 +399,15 @@ export function useSimRuntime({
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (mcuModalOpen || boardBuilderOpen) return;
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (mcuModalOpen || boardBuilderOpen || commandPaletteOpen) return;
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        e.target instanceof HTMLSelectElement ||
+        (e.target instanceof HTMLElement && e.target.isContentEditable)
+      ) {
+        return;
+      }
       if (!simRef.current) return;
       if (e.key === "F5" && !e.shiftKey) {
         e.preventDefault();
@@ -423,6 +432,7 @@ export function useSimRuntime({
     cdbLoaded,
     mcuModalOpen,
     boardBuilderOpen,
+    commandPaletteOpen,
     handlePlay,
     handlePause,
     handleReset,

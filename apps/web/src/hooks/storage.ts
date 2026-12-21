@@ -1,8 +1,11 @@
 export const STORAGE_KEYS = {
   rightRatio: "pulse.layout.rightRatio",
+  rightTab: "pulse.layout.rightTab",
   bottomRatio: "pulse.layout.bottomRatio",
+  bottomTab: "pulse.layout.bottomTab",
   bottomCollapsed: "pulse.layout.bottomCollapsed",
   boardZoom: "pulse.layout.boardZoom",
+  boardScale: "pulse.layout.boardScale",
   viewMode: "pulse.layout.viewMode",
   speed: "pulse.sim.speed",
   blockProgram: "pulse.blocks.program",
@@ -35,6 +38,22 @@ export function readStoredBool(key: string, fallback: boolean): boolean {
     const raw = window.localStorage.getItem(key);
     if (raw === null) return fallback;
     return raw === "true";
+  } catch {
+    return fallback;
+  }
+}
+
+export function readStoredEnum<T extends string>(
+  key: string,
+  allowed: readonly T[],
+  fallback: T,
+): T {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (raw !== null && (allowed as readonly string[]).includes(raw)) {
+      return raw as T;
+    }
+    return fallback;
   } catch {
     return fallback;
   }
