@@ -241,6 +241,11 @@ pub struct Scb {
     pub shpr1: u32,
     pub shpr2: u32,
     pub shpr3: u32,
+    pub shcsr: u32,
+    pub cfsr: u32,
+    pub hfsr: u32,
+    pub mmfar: u32,
+    pub bfar: u32,
     pub cpacr: u32,
     pub fpccr: u32,
     pub fpcar: u32,
@@ -271,6 +276,11 @@ impl Scb {
             shpr1: 0,
             shpr2: 0,
             shpr3: 0,
+            shcsr: 0,
+            cfsr: 0,
+            hfsr: 0,
+            mmfar: 0,
+            bfar: 0,
             cpacr: 0,
             fpccr,
             fpcar: 0,
@@ -337,6 +347,11 @@ impl Scb {
             0x18 => self.shpr1,
             0x1C => self.shpr2,
             0x20 => self.shpr3,
+            0x24 => self.shcsr,
+            0x28 => self.cfsr,
+            0x2C => self.hfsr,
+            0x34 => self.mmfar,
+            0x38 => self.bfar,
             0x88 => self.cpacr,
             _ => 0,
         }
@@ -371,6 +386,11 @@ impl Scb {
             0x18 => self.shpr1 = val,
             0x1C => self.shpr2 = val & 0xF000_0000,
             0x20 => self.shpr3 = val & 0xF0F0_0000,
+            0x24 => self.shcsr = val & 0x0007_FFFF,
+            0x28 => self.cfsr &= !val,
+            0x2C => self.hfsr &= !val,
+            0x34 => self.mmfar = val,
+            0x38 => self.bfar = val,
             0x88 => self.cpacr = val & 0x00F0_0000,
             _ => {}
         }
@@ -642,6 +662,166 @@ impl Itm {
             }
             0xFB0 => self.lar_locked = val != 0xC5AC_CE55,
             _ => {}
+        }
+    }
+}
+
+/// Cortex-M4 Memory Protection Unit (0xE000_ED90..=0xE000_EDB8, 8 regions)
+#[derive(Debug, Clone)]
+pub struct Mpu {
+    pub variant: Stm32Variant,
+    pub ctrl: u32,
+    pub rnr: u32,
+    pub rbar: [u32; 8],
+    pub rasr: [u32; 8],
+}
+
+impl Mpu {
+    pub fn new(variant: Stm32Variant) -> Self {
+        Self {
+            variant,
+            ctrl: 0,
+            rnr: 0,
+            rbar: [0; 8],
+            rasr: [0; 8],
+        }
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::new(self.variant);
+    }
+
+    #[inline(always)]
+    pub fn is_enabled(&self) -> bool {
+        self.variant == Stm32Variant::F4 && (self.ctrl & 1) != 0
+    }
+
+    pub fn read32(&self, off: u32) -> u32 {
+        if self.variant != Stm32Variant::F4 {
+            return 0;
+        }
+        match off {
+            0x00 => 0x0000_0800, // DREGION = 8
+            0x04 => self.ctrl & 0x07,
+            0x08 => self.rnr & 0x07,
+            0x0C | 0x14 | 0x1C | 0x24 => {
+                let r = (self.rnr as usize) & 7;
+                (self.rbar[r] & !0x1F) | (r as u32)
+            }
+            0x10 | 0x18 | 0x20 | 0x28 => self.rasr[(self.rnr as usize) & 7],
+            _ => 0,
+        }
+    }
+
+    pub fn write32(&mut self, off: u32, val: u32) {
+        if self.variant != Stm32Variant::F4 {
+            return;
+        }
+        match off {
+            0x04 => self.ctrl = val & 0x07,
+            0x08 => self.rnr = val & 0x07,
+            0x0C | 0x14 | 0x1C | 0x24 => {
+                if (val & (1 << 4)) != 0 {
+                    self.rnr = val & 0x07;
+                }
+                self.rbar[(self.rnr as usize) & 7] = val & !0x1F;
+            }
+            0x10 | 0x18 | 0x20 | 0x28 => {
+                // XN(28), AP(26:24), TEX/S/C/B(21:16), SRD(15:8), SIZE(5:1), ENABLE(0)
+                self.rasr[(self.rnr as usize) & 7] = val & 0x173F_FF3F;
+            }
+            _ => {}
+        }
+    }
+
+    /// 检查访问权限，违例时返回 `MMFSR` 标志位（bit0=IACCVIOL, bit1=DACCVIOL, bit7=MMARVALID）。
+    pub fn check_access(
+        &self,
+        addr: u32,
+        is_write: bool,
+        is_fetch: bool,
+        privileged: bool,
+        in_hf_nmi: bool,
+    ) -> Result<(), u8> {
+        const MMFSR_IACCVIOL: u8 = 1 << 0;
+        const MMFSR_DACCVIOL: u8 = 1 << 1;
+        const MMFSR_MMARVALID: u8 = 1 << 7;
+
+        if !self.is_enabled() || (in_hf_nmi && (self.ctrl & 2) == 0) {
+            return Ok(());
+        }
+        if (0xE000_0000..=0xE00F_FFFF).contains(&addr) {
+            if is_fetch {
+                return Err(MMFSR_IACCVIOL | MMFSR_MMARVALID);
+            }
+            if !privileged {
+                return Err(MMFSR_DACCVIOL | MMFSR_MMARVALID);
+            }
+            return Ok(());
+        }
+        for idx in (0..8usize).rev() {
+            let rasr = self.rasr[idx];
+            if (rasr & 1) == 0 {
+                continue;
+            }
+            let size_field = (rasr >> 1) & 0x1F;
+            if size_field < 4 {
+                continue;
+            }
+            let (base, size_bytes) = if size_field == 31 {
+                (0u32, 1u64 << 32)
+            } else {
+                let sz = 1u64 << (size_field + 1);
+                let align_mask = !((sz - 1) as u32);
+                let b = self.rbar[idx] & align_mask;
+                if addr < b || (addr as u64) >= (b as u64) + sz {
+                    continue;
+                }
+                (b, sz)
+            };
+            if size_field >= 7 {
+                let srd = (rasr >> 8) & 0xFF;
+                let sub = (((addr - base) as u64 * 8) / size_bytes) as u32;
+                if (srd & (1 << sub)) != 0 {
+                    continue;
+                }
+            }
+            let ap = (rasr >> 24) & 0x07;
+            let xn = (rasr & (1 << 28)) != 0;
+            let (can_read, can_write) = match ap {
+                0 => (false, false),
+                1 => (privileged, privileged),
+                2 => (true, privileged),
+                3 => (true, true),
+                5 => (privileged, false),
+                6 | 7 => (true, false),
+                _ => (false, false),
+            };
+            if is_fetch {
+                return if xn || !can_read {
+                    Err(MMFSR_IACCVIOL | MMFSR_MMARVALID)
+                } else {
+                    Ok(())
+                };
+            }
+            return if (is_write && !can_write) || (!is_write && !can_read) {
+                Err(MMFSR_DACCVIOL | MMFSR_MMARVALID)
+            } else {
+                Ok(())
+            };
+        }
+        if privileged && (self.ctrl & 4) != 0 {
+            if is_fetch && addr >= 0xE000_0000 {
+                Err(MMFSR_IACCVIOL | MMFSR_MMARVALID)
+            } else {
+                Ok(())
+            }
+        } else {
+            Err((if is_fetch {
+                MMFSR_IACCVIOL
+            } else {
+                MMFSR_DACCVIOL
+            }) | MMFSR_MMARVALID)
         }
     }
 }

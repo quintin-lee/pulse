@@ -38,6 +38,8 @@ pub struct ArmCmMcu {
     pub faulted: Option<u32>,
     pub bkpt_hit_pending: bool,
     pub exclusive_active: bool,
+    pub(crate) bypass_mpu: bool,
+    pub(crate) pending_mem_fault: Option<(u32, u8)>,
 }
 
 impl ArmCmMcu {
@@ -75,6 +77,8 @@ impl ArmCmMcu {
             faulted: None,
             bkpt_hit_pending: false,
             exclusive_active: false,
+            bypass_mpu: false,
+            pending_mem_fault: None,
         };
         mcu.reset();
         mcu
@@ -97,10 +101,15 @@ impl ArmCmMcu {
         self.faulted = None;
         self.bkpt_hit_pending = false;
         self.exclusive_active = false;
+        self.bypass_mpu = false;
+        self.pending_mem_fault = None;
 
         let base = self.profile.flash_base;
+        let prev_bypass = self.bypass_mpu;
+        self.bypass_mpu = true;
         let msp = self.bus_read32(base) & !0x03;
         let reset_pc = self.bus_read32(base.wrapping_add(4)) & !1;
+        self.bypass_mpu = prev_bypass;
         self.regs = ArmRegs::new();
         self.regs.msp = msp;
         self.regs.r[13] = msp;
@@ -203,8 +212,37 @@ impl ArmCmMcu {
         true
     }
 
+    #[inline(always)]
+    pub(crate) fn check_mpu(&mut self, addr: u32, is_write: bool, is_fetch: bool) -> bool {
+        if self.bypass_mpu || !self.periph.mpu.is_enabled() {
+            return true;
+        }
+        let cur_exc = self.regs.current_exception();
+        let in_hf_nmi = cur_exc == 2 || cur_exc == 3;
+        match self.periph.mpu.check_access(
+            addr,
+            is_write,
+            is_fetch,
+            self.regs.is_privileged(),
+            in_hf_nmi,
+        ) {
+            Ok(()) => true,
+            Err(mmfsr) => {
+                self.periph.scb.cfsr |= mmfsr as u32;
+                self.periph.scb.mmfar = addr;
+                if self.pending_mem_fault.is_none() {
+                    self.pending_mem_fault = Some((addr, mmfsr));
+                }
+                false
+            }
+        }
+    }
+
     pub fn bus_read8(&mut self, addr: u32) -> u8 {
         self.watchpoints.check(addr, 1, false);
+        if !self.check_mpu(addr, false, false) {
+            return 0;
+        }
         if let Some(v) = self.bitband_read(addr, 1) {
             return v as u8;
         }
@@ -242,6 +280,9 @@ impl ArmCmMcu {
     }
 
     pub fn bus_read16(&mut self, addr: u32) -> u16 {
+        if !self.check_mpu(addr, false, false) {
+            return 0;
+        }
         if let Some(v) = self.bitband_read(addr, 2) {
             return v as u16;
         }
@@ -258,6 +299,9 @@ impl ArmCmMcu {
 
     pub fn bus_read32(&mut self, addr: u32) -> u32 {
         self.watchpoints.check(addr, 4, false);
+        if !self.check_mpu(addr, false, false) {
+            return 0;
+        }
         if let Some(v) = self.bitband_read(addr, 4) {
             return v;
         }
@@ -406,6 +450,9 @@ impl ArmCmMcu {
 
     pub fn bus_write8(&mut self, addr: u32, val: u8) {
         self.watchpoints.check(addr, 1, true);
+        if !self.check_mpu(addr, true, false) {
+            return;
+        }
         if self.bitband_write(addr, val as u32, 1) {
             return;
         }
@@ -440,6 +487,9 @@ impl ArmCmMcu {
 
     pub fn bus_write16(&mut self, addr: u32, val: u16) {
         self.watchpoints.check(addr, 2, true);
+        if !self.check_mpu(addr, true, false) {
+            return;
+        }
         if self.bitband_write(addr, val as u32, 2) {
             return;
         }
@@ -492,6 +542,9 @@ impl ArmCmMcu {
 
     pub fn bus_write32(&mut self, addr: u32, val: u32) {
         self.watchpoints.check(addr, 4, true);
+        if !self.check_mpu(addr, true, false) {
+            return;
+        }
         if self.bitband_write(addr, val, 4) {
             return;
         }
@@ -563,6 +616,8 @@ impl ArmCmMcu {
         if (self.periph.eth.dmaomr & (1 << 13)) == 0 || (self.periph.eth.maccr & (1 << 3)) == 0 {
             return;
         }
+        let prev_bypass = self.bypass_mpu;
+        self.bypass_mpu = true;
         let base = self.periph.eth.dmatdlar;
         let mut cur = if self.periph.eth.dmachtdr != 0 {
             self.periph.eth.dmachtdr
@@ -608,12 +663,15 @@ impl ArmCmMcu {
             self.periph.eth.dmasr |= (1 << 0) | (1 << 16); // TS | NIS
             self.periph.eth.update_irq(&mut self.periph.nvic);
         }
+        self.bypass_mpu = prev_bypass;
     }
 
     fn process_eth_rx_ring(&mut self) {
         if (self.periph.eth.dmaomr & (1 << 1)) == 0 || (self.periph.eth.maccr & (1 << 2)) == 0 {
             return;
         }
+        let prev_bypass = self.bypass_mpu;
+        self.bypass_mpu = true;
         let base = self.periph.eth.dmardlar;
         let mut cur = if self.periph.eth.dmachrdr != 0 {
             self.periph.eth.dmachrdr
@@ -660,9 +718,12 @@ impl ArmCmMcu {
             self.periph.eth.dmasr |= (1 << 6) | (1 << 16); // RS | NIS
             self.periph.eth.update_irq(&mut self.periph.nvic);
         }
+        self.bypass_mpu = prev_bypass;
     }
 
     fn execute_dma1_channel(&mut self, ch: usize) {
+        let prev_bypass = self.bypass_mpu;
+        self.bypass_mpu = true;
         let chan = self.periph.dma1.channels[ch];
         let ccr = chan.ccr;
         let count = chan.cndtr.min(65535);
@@ -717,9 +778,12 @@ impl ArmCmMcu {
             self.periph.dma1.channels[ch].cndtr = 0;
         }
         self.periph.dma1.complete_channel(ch, &mut self.periph.nvic);
+        self.bypass_mpu = prev_bypass;
     }
 
     fn execute_dma_stream(&mut self, st: usize, is_dma1: bool) {
+        let prev_bypass = self.bypass_mpu;
+        self.bypass_mpu = true;
         let stream = if is_dma1 {
             self.periph.dma1_f4.streams[st]
         } else {
@@ -786,6 +850,7 @@ impl ArmCmMcu {
             dma.streams[st].ndtr = 0;
         }
         dma.complete_stream(st, &mut self.periph.nvic);
+        self.bypass_mpu = prev_bypass;
     }
 
     #[inline(always)]
@@ -861,8 +926,11 @@ impl McuCore for ArmCmMcu {
                 }
                 // 重新从 Flash Vector Table 读取 MSP / PC，保留已装载的 RAM 数据后重设核心寄存器
                 let base = self.profile.flash_base;
+                let prev_bypass = self.bypass_mpu;
+                self.bypass_mpu = true;
                 let msp = self.bus_read32(base) & !0x03;
                 let pc = self.bus_read32(base.wrapping_add(4)) & !1;
+                self.bypass_mpu = prev_bypass;
                 self.regs = ArmRegs::new();
                 self.regs.msp = msp;
                 self.regs.r[13] = msp;
@@ -892,8 +960,11 @@ impl McuCore for ArmCmMcu {
                 self.write_loaded_region(base, data)?;
                 if base == self.profile.flash_base {
                     let fbase = self.profile.flash_base;
+                    let prev_bypass = self.bypass_mpu;
+                    self.bypass_mpu = true;
                     let msp = self.bus_read32(fbase) & !0x03;
                     let reset_pc = self.bus_read32(fbase.wrapping_add(4)) & !1;
+                    self.bypass_mpu = prev_bypass;
                     self.regs = ArmRegs::new();
                     self.regs.msp = msp;
                     self.regs.r[13] = msp;

@@ -22,7 +22,7 @@ mod wwdg;
 pub use adc::{Adc1, AdcCommon};
 pub use can::{CanController, CanFrame};
 pub use comm::{I2c, I2c1, Spi};
-pub use core_periph::{CoreDebug, Dwt, Itm, Nvic, Scb, SysTick};
+pub use core_periph::{CoreDebug, Dwt, Itm, Mpu, Nvic, Scb, SysTick};
 pub use crc_rng::{CrcUnit, RngUnit};
 pub use dac::Dac;
 pub use dbg_sys::{read_sys_rom8, DbgMcu};
@@ -57,6 +57,7 @@ pub struct Stm32Peripherals {
     pub systick: SysTick,
     pub nvic: Nvic,
     pub scb: Scb,
+    pub mpu: Mpu,
     pub core_debug: CoreDebug,
     pub dwt: Dwt,
     pub itm: Itm,
@@ -120,6 +121,7 @@ enum PeriphTarget {
     SysTick,
     Nvic,
     Scb,
+    Mpu,
     CoreDebug,
     Dwt,
     Itm,
@@ -189,6 +191,7 @@ impl Stm32Peripherals {
             systick: SysTick::new(clock_hz),
             nvic: Nvic::new(),
             scb: Scb::new(flash_base, variant),
+            mpu: Mpu::new(variant),
             core_debug: CoreDebug::new(),
             dwt: Dwt::new(),
             itm: Itm::new(),
@@ -263,6 +266,7 @@ impl Stm32Peripherals {
         self.systick.reset(clock_hz);
         self.nvic.reset();
         self.scb.reset(flash_base);
+        self.mpu.reset();
         self.core_debug.reset();
         self.dwt.reset();
         self.itm.reset();
@@ -457,6 +461,7 @@ impl Stm32Peripherals {
 
         if variant == Stm32Variant::F4 {
             return match addr {
+                0xE000_ED90..=0xE000_EDB8 => Some((PeriphTarget::Mpu, addr - 0xE000_ED90)),
                 0xE000_EF30..=0xE000_EF4F => Some((PeriphTarget::FpuSysReg, addr - 0xE000_EF30)),
                 0xE004_2000..=0xE004_200F => Some((PeriphTarget::DbgMcu, addr - 0xE004_2000)),
                 0x4000_0C00..=0x4000_0CFF => Some((PeriphTarget::Tim5, addr - 0x4000_0C00)),
@@ -660,6 +665,7 @@ impl Stm32Peripherals {
             PeriphTarget::SysTick => self.systick.peek32(off),
             PeriphTarget::Nvic => self.nvic.read32(off),
             PeriphTarget::Scb => self.scb.read32(off),
+            PeriphTarget::Mpu => self.mpu.read32(off),
             PeriphTarget::CoreDebug => self.core_debug.peek32(off),
             PeriphTarget::Dwt => self.dwt.peek32(off),
             PeriphTarget::Itm => self.itm.peek32(off, self.core_debug.trcena()),
@@ -717,6 +723,7 @@ impl Stm32Peripherals {
             PeriphTarget::SysTick => self.systick.read32(off, now, &mut self.scb),
             PeriphTarget::Nvic => self.nvic.read32(off),
             PeriphTarget::Scb => self.scb.read32(off),
+            PeriphTarget::Mpu => self.mpu.read32(off),
             PeriphTarget::CoreDebug => self.core_debug.read32(off),
             PeriphTarget::Dwt => self.dwt.read32(off, now, self.core_debug.trcena()),
             PeriphTarget::Itm => self.itm.read32(off, self.core_debug.trcena()),
@@ -788,6 +795,7 @@ impl Stm32Peripherals {
             PeriphTarget::SysTick => self.systick.write32(off, val, now, &mut self.scb),
             PeriphTarget::Nvic => self.nvic.write32(off, val),
             PeriphTarget::Scb => self.scb.write32(off, val),
+            PeriphTarget::Mpu => self.mpu.write32(off, val),
             PeriphTarget::CoreDebug => {
                 if off == 0x0C {
                     let old = self.core_debug.trcena();

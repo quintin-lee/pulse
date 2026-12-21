@@ -108,6 +108,9 @@ pub fn check_and_enter_exception(mcu: &mut ArmCmMcu) -> bool {
 fn exception_priority(mcu: &ArmCmMcu, exc: u16) -> u8 {
     match exc {
         1..=3 => 0,
+        4 => (mcu.periph.scb.shpr1 & 0xF0) as u8,
+        5 => ((mcu.periph.scb.shpr1 >> 8) & 0xF0) as u8,
+        6 => ((mcu.periph.scb.shpr1 >> 16) & 0xF0) as u8,
         11 => ((mcu.periph.scb.shpr2 >> 24) & 0xF0) as u8,
         14 => ((mcu.periph.scb.shpr3 >> 16) & 0xF0) as u8,
         15 => ((mcu.periph.scb.shpr3 >> 24) & 0xF0) as u8,
@@ -116,7 +119,36 @@ fn exception_priority(mcu: &ArmCmMcu, exc: u16) -> u8 {
     }
 }
 
+fn trigger_mem_manage_fault(mcu: &mut ArmCmMcu, fault_pc: u32) {
+    mcu.regs.set_pc(fault_pc);
+    let cur_exc = mcu.regs.current_exception();
+    let mem_en = (mcu.periph.scb.shcsr & (1 << 16)) != 0;
+    let target_exc = if mem_en && cur_exc != 2 && cur_exc != 3 && cur_exc != 4 {
+        4u16
+    } else if cur_exc != 3 {
+        mcu.periph.scb.hfsr |= 1 << 30; // FORCED
+        3u16
+    } else {
+        mcu.faulted = Some(fault_pc);
+        return;
+    };
+    let vec_addr = mcu.periph.scb.vtor.wrapping_add((target_exc as u32) * 4);
+    let handler = u32::from_le_bytes([
+        mcu.peek8(vec_addr),
+        mcu.peek8(vec_addr.wrapping_add(1)),
+        mcu.peek8(vec_addr.wrapping_add(2)),
+        mcu.peek8(vec_addr.wrapping_add(3)),
+    ]);
+    if handler == 0 || handler == 0xFFFF_FFFF || handler == 0xFFFF_FFFE {
+        mcu.faulted = Some(fault_pc);
+        return;
+    }
+    enter_exception(mcu, target_exc);
+}
+
 pub fn enter_exception(mcu: &mut ArmCmMcu, exc: u16) {
+    let prev_bypass = mcu.bypass_mpu;
+    mcu.bypass_mpu = true;
     // 清除对应挂起位
     match exc {
         14 => mcu.periph.scb.icsr &= !(1 << 28),
@@ -197,9 +229,12 @@ pub fn enter_exception(mcu: &mut ArmCmMcu, exc: u16) {
     let vec_addr = mcu.periph.scb.vtor.wrapping_add((exc as u32) * 4);
     let target = mcu.bus_read32(vec_addr);
     mcu.regs.set_pc(target);
+    mcu.bypass_mpu = prev_bypass;
 }
 
 pub(super) fn return_from_exception(mcu: &mut ArmCmMcu, exc_return: u32) {
+    let prev_bypass = mcu.bypass_mpu;
+    mcu.bypass_mpu = true;
     let cur_exc = mcu.regs.current_exception();
     if (16..=111).contains(&cur_exc) {
         mcu.periph.nvic.set_active((cur_exc - 16) as u8, false);
@@ -257,13 +292,24 @@ pub(super) fn return_from_exception(mcu: &mut ArmCmMcu, exc_return: u32) {
     } else {
         0
     });
+    mcu.bypass_mpu = prev_bypass;
 }
 
 /// 执行单条 Thumb / Thumb-2 指令，返回消耗周期数
 pub fn step_thumb(mcu: &mut ArmCmMcu) -> u8 {
     let pc = mcu.regs.pc();
+    if !mcu.check_mpu(pc, false, true) {
+        mcu.pending_mem_fault = None;
+        trigger_mem_manage_fault(mcu, pc);
+        return 1;
+    }
     let hw1 = mcu.fetch_u16(pc);
     let is_32 = (hw1 >> 11) >= 0x1D;
+    if is_32 && !mcu.check_mpu(pc.wrapping_add(2), false, true) {
+        mcu.pending_mem_fault = None;
+        trigger_mem_manage_fault(mcu, pc);
+        return 1;
+    }
     let ins_len = if is_32 { 4 } else { 2 };
 
     let is_it_insn = !is_32 && (hw1 & 0xFF00) == 0xBF00 && (hw1 & 0x0F) != 0;
@@ -315,6 +361,9 @@ pub fn step_thumb(mcu: &mut ArmCmMcu) -> u8 {
     }
     if in_it {
         mcu.regs.advance_it();
+    }
+    if mcu.pending_mem_fault.take().is_some() {
+        trigger_mem_manage_fault(mcu, pc);
     }
     cycles
 }

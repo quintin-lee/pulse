@@ -804,3 +804,122 @@ fn core_debug_dwt_cyccnt_and_itm_swo() {
     assert_eq!(f0.bus_read32(DWT_CYCCNT), 0);
     assert_eq!(f0.bus_read32(ITM_STIM0), 0);
 }
+
+#[test]
+fn f4_mpu_permissions_xn_subregion_and_memmanage_escalation() {
+    use pulse_core::machine::McuCore;
+
+    const MPU_TYPE: u32 = 0xE000_ED90;
+    const MPU_CTRL: u32 = 0xE000_ED94;
+    const MPU_RNR: u32 = 0xE000_ED98;
+    const MPU_RBAR: u32 = 0xE000_ED9C;
+    const MPU_RASR: u32 = 0xE000_EDA0;
+    const SCB_SHCSR: u32 = 0xE000_ED24;
+    const SCB_CFSR: u32 = 0xE000_ED28;
+    const SCB_HFSR: u32 = 0xE000_ED2C;
+    const SCB_MMFAR: u32 = 0xE000_ED34;
+
+    // F0/F1 do not implement MPU
+    assert_eq!(stm32f0().bus_read32(MPU_TYPE), 0);
+    assert_eq!(stm32f1().bus_read32(MPU_TYPE), 0);
+
+    let mut f4 = stm32f4();
+    assert_eq!(f4.bus_read32(MPU_TYPE), 0x0000_0800);
+
+    // Region 0: 4KB @ 0x2000_2000, AP=110 (RO), SRD=bit 1 (disable 0x2000_2200..0x2000_23FF), ENABLE=1
+    // SIZE=11 -> 2^(11+1) = 4096 bytes
+    f4.bus_write32(MPU_RNR, 0);
+    f4.bus_write32(MPU_RBAR, 0x2000_2000);
+    f4.bus_write32(MPU_RASR, (0b110 << 24) | (1 << 9) | (11 << 1) | 1);
+    f4.bus_write32(MPU_CTRL, (1 << 2) | 1); // PRIVDEFENA | ENABLE
+
+    // Direct write to RO region fails, records DACCVIOL | MMARVALID and MMFAR
+    f4.bus_write32(0x2000_2000, 0xDEAD_BEEF);
+    assert_eq!(f4.bus_read32(0x2000_2000), 0);
+    assert_eq!(f4.bus_read32(SCB_CFSR) & 0xFF, 0x82); // DACCVIOL | MMARVALID
+    assert_eq!(f4.bus_read32(SCB_MMFAR), 0x2000_2000);
+    f4.pending_mem_fault = None;
+    f4.bus_write32(SCB_CFSR, 0xFF); // W1C
+    assert_eq!(f4.bus_read32(SCB_CFSR), 0);
+
+    // Disabled subregion 1 (0x2000_2200) falls through to PRIVDEFENA -> write succeeds
+    f4.bus_write32(0x2000_2200, 0x1234_5678);
+    assert_eq!(f4.bus_read32(0x2000_2200), 0x1234_5678);
+
+    // Helper: set vector table entry directly in flash
+    let set_vec = |mcu: &mut ArmCmMcu, exc: usize, handler: u32| {
+        let off = exc * 4;
+        mcu.flash[off..off + 4].copy_from_slice(&handler.to_le_bytes());
+    };
+    let set_insn16 = |mcu: &mut ArmCmMcu, addr: u32, insn: u16| {
+        let off = (addr - mcu.profile.flash_base) as usize;
+        mcu.flash[off..off + 2].copy_from_slice(&insn.to_le_bytes());
+    };
+
+    // Setup vector table: HardFault (3) -> 0x0800_0201, MemManage (4) -> 0x0800_0101
+    set_vec(&mut f4, 0, 0x2001_0000);
+    set_vec(&mut f4, 1, 0x0800_0041);
+    set_vec(&mut f4, 3, 0x0800_0201);
+    set_vec(&mut f4, 4, 0x0800_0101);
+    // STR r1, [r0, #0] -> 0x6001
+    set_insn16(&mut f4, 0x0800_0040, 0x6001);
+    f4.regs.set_sp(0x2001_0000);
+    f4.regs.set_pc(0x0800_0040);
+    f4.regs.r[0] = 0x2000_2000;
+    f4.regs.r[1] = 0xCAFE_BABE;
+
+    // 1. With MEMFAULTENA=1 -> enters MemManage (exc = 4)
+    f4.bus_write32(SCB_SHCSR, 1 << 16);
+    f4.step();
+    assert_eq!(f4.regs.current_exception(), 4);
+    assert_eq!(f4.regs.pc(), 0x0800_0100);
+    assert_eq!(f4.bus_read32(SCB_CFSR) & 0xFF, 0x82);
+    assert_eq!(f4.bus_read32(SCB_MMFAR), 0x2000_2000);
+    // Stacked PC is the faulting store instruction
+    assert_eq!(f4.bus_read32(f4.regs.sp() + 24), 0x0800_0040);
+
+    // 2. With MEMFAULTENA=0 -> escalates to HardFault (exc = 3) with HFSR.FORCED (bit 30)
+    f4.reset();
+    set_vec(&mut f4, 3, 0x0800_0201);
+    set_vec(&mut f4, 4, 0x0800_0101);
+    f4.bus_write32(MPU_RNR, 0);
+    f4.bus_write32(MPU_RBAR, 0x2000_2000);
+    f4.bus_write32(MPU_RASR, (0b110 << 24) | (11 << 1) | 1);
+    f4.bus_write32(MPU_CTRL, (1 << 2) | 1);
+    f4.regs.r[0] = 0x2000_2000;
+    f4.regs.r[1] = 0x1122_3344;
+    f4.step();
+    assert_eq!(f4.regs.current_exception(), 3);
+    assert_eq!(f4.regs.pc(), 0x0800_0200);
+    assert_ne!(f4.bus_read32(SCB_HFSR) & (1 << 30), 0);
+
+    // 3. XN region triggers IACCVIOL on fetch and enters MemManage
+    f4.reset();
+    set_vec(&mut f4, 4, 0x0800_0101);
+    set_insn16(&mut f4, 0x0800_0040, 0xBF00); // NOP
+    f4.bus_write32(MPU_RNR, 1);
+    f4.bus_write32(MPU_RBAR, 0x0800_0000);
+    // 4KB @ 0x0800_0000, AP=011 (RW), XN=1, ENABLE=1
+    f4.bus_write32(MPU_RASR, (1 << 28) | (0b011 << 24) | (11 << 1) | 1);
+    f4.bus_write32(MPU_CTRL, (1 << 2) | 1);
+    f4.bus_write32(SCB_SHCSR, 1 << 16);
+    f4.step();
+    assert_eq!(f4.regs.current_exception(), 4);
+    assert_eq!(f4.regs.pc(), 0x0800_0100);
+    assert_eq!(f4.bus_read32(SCB_CFSR) & 0xFF, 0x81); // IACCVIOL | MMARVALID
+    assert_eq!(f4.bus_read32(SCB_MMFAR), 0x0800_0040);
+
+    // 4. Unprivileged access to AP=001 (Priv RW, Unpriv No) fails while privileged succeeds
+    f4.reset();
+    f4.bus_write32(MPU_RNR, 2);
+    f4.bus_write32(MPU_RBAR, 0x2000_4000);
+    f4.bus_write32(MPU_RASR, (0b001 << 24) | (11 << 1) | 1);
+    f4.bus_write32(MPU_CTRL, (1 << 2) | 1);
+    f4.bus_write32(0x2000_4000, 0xABCD_1234); // privileged OK
+    assert_eq!(f4.bus_read32(0x2000_4000), 0xABCD_1234);
+    f4.regs.control |= 1; // unprivileged
+    assert_eq!(f4.bus_read32(0x2000_4000), 0); // blocked
+    f4.regs.control &= !1; // switch back to privileged to inspect SCB fault regs
+    assert_eq!(f4.bus_read32(SCB_CFSR) & 0xFF, 0x82);
+    assert_eq!(f4.bus_read32(SCB_MMFAR), 0x2000_4000);
+}

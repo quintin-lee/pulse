@@ -75,6 +75,11 @@ impl ArmRegs {
     }
 
     #[inline(always)]
+    pub fn is_privileged(&self) -> bool {
+        self.in_handler || (self.control & 1) == 0
+    }
+
+    #[inline(always)]
     pub fn sp(&self) -> u32 {
         if self.using_psp() {
             self.psp
