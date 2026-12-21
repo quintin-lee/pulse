@@ -2348,3 +2348,26 @@ fn rcc_lse_and_css_fallback() {
     f0.bus_write32(0x4002_1020, 1 << 8); // F0 BDCR@RCC+0x20
     assert_eq!(f0.bus_read32(0x4002_1020) & (1 << 4), 0);
 }
+
+#[test]
+fn eth_phy_full_registers() {
+    let mut f4 = stm32f4();
+    const ETH: u32 = 0x4002_8000;
+    // MDIO 读：MACMIIAR = (reg << 6) | MB(1)，随后读 MACMIIDR@0x14
+    let mdio_read = |mcu: &mut ArmCmMcu, reg: u32| -> u32 {
+        mcu.bus_write32(ETH + 0x10, (reg << 6) | 1);
+        mcu.bus_read32(ETH + 0x14)
+    };
+    assert_eq!(mdio_read(&mut f4, 0), 0x3140); // PHY_BSCR
+    assert_eq!(mdio_read(&mut f4, 1), 0x782D); // BMSR（不变）
+    assert_eq!(mdio_read(&mut f4, 2), 0x88E1); // PHYID1（Marvell 88E1112）
+    assert_eq!(mdio_read(&mut f4, 3), 0x5112); // PHYID2
+    assert_eq!(mdio_read(&mut f4, 4), 0x01E1); // ANAR
+    assert_eq!(mdio_read(&mut f4, 5), 0x0330); // ANLPAR
+    assert_eq!(mdio_read(&mut f4, 6), 0x0001); // ANER
+    assert_eq!(mdio_read(&mut f4, 7), 0x0000); // MISC 保留 0
+    // MDIO 写回读：MB=1 即触发执行——写数据到 MACMIIDR 后单次 write+MB
+    f4.bus_write32(ETH + 0x14, 0xBEEF);
+    f4.bus_write32(ETH + 0x10, (7 << 6) | (1 << 1) | 1); // reg7|write|MB
+    assert_eq!(mdio_read(&mut f4, 7), 0xBEEF);
+}

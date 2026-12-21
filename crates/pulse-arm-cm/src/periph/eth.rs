@@ -58,13 +58,14 @@ impl Default for EthMac {
 impl EthMac {
     fn default_phy() -> [u16; 32] {
         let mut regs = [0u16; 32];
-        regs[0] = 0x3100; // BMCR: Auto-Neg enabled, 100Mbps, Full-duplex
-        regs[1] = 0x782D; // BMSR: Link up, Auto-Neg complete
-        regs[2] = 0x0007; // PHYIDR1
-        regs[3] = 0xC0F1; // PHYIDR2
-        regs[4] = 0x01E1; // ANAR
-        regs[5] = 0x45E1; // ANLPAR
-        regs[31] = 0x1018; // PHY Special Control/Status: 100Mbps FD
+        regs[0] = 0x3140; // PHY_BSCR (PHY Control)：全双工+自协商+100M（ST HAL 约定值）
+        regs[1] = 0x782D; // PHY_BMR (BMSR)：链路 up、100FD 能力
+        regs[2] = 0x88E1; // PHYID1：Marvell 88E1112（ST HAL ReadPHYID 读 reg2/3）
+        regs[3] = 0x5112; // PHYID2
+        regs[4] = 0x01E1; // PHY_ANAR：100FD/100HD/10FD/10HD + 自协商选择
+        regs[5] = 0x0330; // PHY_ANLPAR：虚拟远端能力（同型 88E1112）
+        regs[6] = 0x0001; // PHY_ANER：自协商完成
+        // reg 7..=31 保留 0
         regs
     }
 
