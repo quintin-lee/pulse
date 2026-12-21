@@ -20,6 +20,17 @@ pub struct EthMac {
     pub macimr: u32,
     pub maca_hr: [u32; 4],
     pub maca_lr: [u32; 4],
+    // IEEE 1588 PTP registers (0x0700..=0x0728)
+    pub ptptscr: u32,
+    pub ptpssir: u32,
+    pub ptptshr: u32,
+    pub ptptslr: u32,
+    pub ptptshur: u32,
+    pub ptptslur: u32,
+    pub ptptsar: u32,
+    pub ptptthr: u32,
+    pub ptpttlr: u32,
+    pub ptptssr: u32,
     pub phy_regs: [u16; 32],
     // DMA registers
     pub dmabmr: u32,
@@ -72,6 +83,16 @@ impl EthMac {
             macimr: 0,
             maca_hr: [0x0000_FFFF; 4],
             maca_lr: [0xFFFF_FFFF; 4],
+            ptptscr: 0x0000_2000,
+            ptpssir: 0,
+            ptptshr: 0,
+            ptptslr: 0,
+            ptptshur: 0,
+            ptptslur: 0,
+            ptptsar: 0,
+            ptptthr: 0,
+            ptpttlr: 0,
+            ptptssr: 0,
             phy_regs: Self::default_phy(),
             dmabmr: 0x0002_0101,
             dmardlar: 0,
@@ -133,6 +154,198 @@ impl EthMac {
         }
     }
 
+    fn eth_crc32(bytes: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+        for &b in bytes {
+            crc ^= b as u32;
+            for _ in 0..8 {
+                if (crc & 1) != 0 {
+                    crc = (crc >> 1) ^ 0xEDB8_8320;
+                } else {
+                    crc >>= 1;
+                }
+            }
+        }
+        !crc
+    }
+
+    /// 计算 Synopsys/STM32 MAC 组播哈希表索引 (0..63)
+    pub fn multicast_hash_index(mac: &[u8]) -> u8 {
+        let crc = Self::eth_crc32(mac);
+        ((crc & 0x3F) as u8).reverse_bits() >> 2
+    }
+
+    fn matches_mac_slot(lr: u32, hr: u32, dst: &[u8], use_mbc: bool) -> bool {
+        let mac = [
+            lr as u8,
+            (lr >> 8) as u8,
+            (lr >> 16) as u8,
+            (lr >> 24) as u8,
+            hr as u8,
+            (hr >> 8) as u8,
+        ];
+        if use_mbc {
+            let mbc = (hr >> 24) & 0x3F;
+            (0..6).all(|b| (mbc & (1 << b)) != 0 || dst[b] == mac[b])
+        } else {
+            dst == mac
+        }
+    }
+
+    /// 根据 MACFFR / MACCR.LM / MACA0..3 判断接收以太网帧是否通过硬件过滤
+    pub fn frame_passes_filter(&self, frame: &[u8]) -> bool {
+        if frame.len() < 6 {
+            return false;
+        }
+        // Bypass: Receive All (RA), Promiscuous Mode (PM), Loopback (LM)
+        if (self.macffr & ((1 << 31) | (1 << 0))) != 0 || (self.maccr & (1 << 12)) != 0 {
+            return true;
+        }
+        // Bypass when MACA0 is left at unconfigured reset default (FF:FF:FF:FF:FF:FF)
+        if (self.maca_hr[0] & 0xFFFF) == 0xFFFF && self.maca_lr[0] == 0xFFFF_FFFF {
+            return true;
+        }
+        let dst = &frame[0..6];
+        // Broadcast
+        if dst == [0xFF; 6] {
+            return (self.macffr & (1 << 5)) == 0; // BFD = 0 allows broadcast
+        }
+        // Multicast
+        if (dst[0] & 1) != 0 {
+            if (self.macffr & (1 << 4)) != 0 {
+                return true; // PAM: Pass All Multicast
+            }
+            if (self.macffr & (1 << 2)) != 0 {
+                // HM: Hash Multicast
+                let idx = Self::multicast_hash_index(dst);
+                let bit = 1u32 << (idx & 0x1F);
+                return if idx >= 32 {
+                    (self.machthr & bit) != 0
+                } else {
+                    (self.machtlr & bit) != 0
+                };
+            }
+            return false;
+        }
+        // Unicast: MACA0 (always active) + MACA1..3 (AE bit 31)
+        if Self::matches_mac_slot(self.maca_lr[0], self.maca_hr[0], dst, false) {
+            return true;
+        }
+        for i in 1..4 {
+            if (self.maca_hr[i] & (1 << 31)) != 0
+                && Self::matches_mac_slot(self.maca_lr[i], self.maca_hr[i], dst, true)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn internet_checksum_sum(data: &[u8]) -> u32 {
+        let mut sum = 0u32;
+        let (chunks, rem) = data.as_chunks::<2>();
+        for &c in chunks {
+            sum += u16::from_be_bytes(c) as u32;
+        }
+        if let Some(&last) = rem.first() {
+            sum += (last as u32) << 8;
+        }
+        sum
+    }
+
+    fn finish_checksum(mut sum: u32) -> u16 {
+        while (sum >> 16) != 0 {
+            sum = (sum & 0xFFFF) + (sum >> 16);
+        }
+        !(sum as u16)
+    }
+
+    /// TX 硬件校验和卸载（cic 来自 TDES0[23:22]：1=仅 IPv4 头，2/3=IPv4 + ICMP/TCP/UDP）
+    pub fn apply_tx_checksum_offload(frame: &mut [u8], cic: u32) {
+        if cic == 0 || frame.len() < 34 {
+            return;
+        }
+        let mut l3 = 14usize;
+        if frame[12] == 0x81 && frame[13] == 0x00 {
+            if frame.len() < 38 {
+                return;
+            }
+            l3 = 18;
+        }
+        if frame[l3 - 2] != 0x08 || frame[l3 - 1] != 0x00 {
+            return;
+        }
+        if (frame[l3] >> 4) != 4 {
+            return;
+        }
+        let ihl = ((frame[l3] & 0x0F) as usize) * 4;
+        if ihl < 20 || frame.len() < l3 + ihl {
+            return;
+        }
+        let total_len = u16::from_be_bytes([frame[l3 + 2], frame[l3 + 3]]) as usize;
+        let ip_end = if total_len >= ihl {
+            (l3 + total_len).min(frame.len())
+        } else {
+            frame.len()
+        };
+
+        // IPv4 header checksum
+        frame[l3 + 10] = 0;
+        frame[l3 + 11] = 0;
+        let ip_ck = Self::finish_checksum(Self::internet_checksum_sum(&frame[l3..l3 + ihl]));
+        let ip_bytes = ip_ck.to_be_bytes();
+        frame[l3 + 10] = ip_bytes[0];
+        frame[l3 + 11] = ip_bytes[1];
+
+        if cic < 2 {
+            return;
+        }
+        let proto = frame[l3 + 9];
+        let l4 = l3 + ihl;
+        let l4_len = ip_end.saturating_sub(l4);
+        match proto {
+            1 if l4_len >= 4 => {
+                // ICMP
+                frame[l4 + 2] = 0;
+                frame[l4 + 3] = 0;
+                let ck = Self::finish_checksum(Self::internet_checksum_sum(&frame[l4..ip_end]));
+                let b = ck.to_be_bytes();
+                frame[l4 + 2] = b[0];
+                frame[l4 + 3] = b[1];
+            }
+            6 if l4_len >= 20 => {
+                // TCP with IPv4 pseudo-header
+                frame[l4 + 16] = 0;
+                frame[l4 + 17] = 0;
+                let mut sum = Self::internet_checksum_sum(&frame[l3 + 12..l3 + 20]); // src + dst
+                sum += proto as u32;
+                sum += l4_len as u32;
+                sum += Self::internet_checksum_sum(&frame[l4..ip_end]);
+                let ck = Self::finish_checksum(sum);
+                let b = ck.to_be_bytes();
+                frame[l4 + 16] = b[0];
+                frame[l4 + 17] = b[1];
+            }
+            17 if l4_len >= 8 => {
+                // UDP with IPv4 pseudo-header
+                frame[l4 + 6] = 0;
+                frame[l4 + 7] = 0;
+                let mut sum = Self::internet_checksum_sum(&frame[l3 + 12..l3 + 20]); // src + dst
+                sum += proto as u32;
+                sum += l4_len as u32;
+                sum += Self::internet_checksum_sum(&frame[l4..ip_end]);
+                let mut ck = Self::finish_checksum(sum);
+                if ck == 0 {
+                    ck = 0xFFFF; // RFC 768
+                }
+                let b = ck.to_be_bytes();
+                frame[l4 + 6] = b[0];
+                frame[l4 + 7] = b[1];
+            }
+            _ => {}
+        }
+    }
+
     pub fn peek32(&self, off: u32) -> u32 {
         match off {
             0x0000 => self.maccr,
@@ -147,6 +360,16 @@ impl EthMac {
             0x003C => self.macimr,
             0x0040 | 0x0048 | 0x0050 | 0x0058 => self.maca_hr[((off - 0x0040) >> 3) as usize],
             0x0044 | 0x004C | 0x0054 | 0x005C => self.maca_lr[((off - 0x0044) >> 3) as usize],
+            0x0700 => self.ptptscr,
+            0x0704 => self.ptpssir,
+            0x0708 => self.ptptshr,
+            0x070C => self.ptptslr,
+            0x0710 => self.ptptshur,
+            0x0714 => self.ptptslur,
+            0x0718 => self.ptptsar,
+            0x071C => self.ptptthr,
+            0x0720 => self.ptpttlr,
+            0x0728 => self.ptptssr,
             0x1000 => self.dmabmr,
             0x100C => self.dmardlar,
             0x1010 => self.dmatdlar,
@@ -193,6 +416,51 @@ impl EthMac {
             0x003C => self.macimr = val,
             0x0040 | 0x0048 | 0x0050 | 0x0058 => self.maca_hr[((off - 0x0040) >> 3) as usize] = val,
             0x0044 | 0x004C | 0x0054 | 0x005C => self.maca_lr[((off - 0x0044) >> 3) as usize] = val,
+            0x0700 => {
+                if (val & (1 << 2)) != 0 {
+                    // TSSTI: initialize system time from update registers
+                    self.ptptshr = self.ptptshur;
+                    self.ptptslr = self.ptptslur & 0x7FFF_FFFF;
+                }
+                if (val & (1 << 3)) != 0 {
+                    // TSSTU: add/subtract update registers
+                    let max_ss: u64 = if (val & (1 << 9)) != 0 {
+                        1_000_000_000
+                    } else {
+                        0x8000_0000
+                    };
+                    let add_sub = (self.ptptslur & (1 << 31)) != 0;
+                    let d_sec = self.ptptshur;
+                    let d_ss = (self.ptptslur & 0x7FFF_FFFF) as u64;
+                    if add_sub {
+                        let mut sec = self.ptptshr.wrapping_sub(d_sec);
+                        let mut ss = self.ptptslr as i64 - d_ss as i64;
+                        if ss < 0 {
+                            sec = sec.wrapping_sub(1);
+                            ss += max_ss as i64;
+                        }
+                        self.ptptshr = sec;
+                        self.ptptslr = ss as u32;
+                    } else {
+                        let mut sec = self.ptptshr.wrapping_add(d_sec);
+                        let mut ss = self.ptptslr as u64 + d_ss;
+                        if ss >= max_ss {
+                            sec = sec.wrapping_add(1);
+                            ss -= max_ss;
+                        }
+                        self.ptptshr = sec;
+                        self.ptptslr = ss as u32;
+                    }
+                }
+                self.ptptscr = val & !((1 << 2) | (1 << 3)); // auto-clear TSSTI & TSSTU
+            }
+            0x0704 => self.ptpssir = val & 0xFF,
+            0x0710 => self.ptptshur = val,
+            0x0714 => self.ptptslur = val,
+            0x0718 => self.ptptsar = val,
+            0x071C => self.ptptthr = val,
+            0x0720 => self.ptpttlr = val,
+            0x0728 => self.ptptssr &= !val,
             0x1000 => {
                 if (val & 1) != 0 {
                     self.reset_dma();

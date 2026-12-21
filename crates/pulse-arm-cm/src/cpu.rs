@@ -883,6 +883,10 @@ impl ArmCmMcu {
             for i in 0..len {
                 frame.push(self.bus_read8(tdes2.wrapping_add(i as u32)));
             }
+            let cic = (tdes0 >> 22) & 0x03;
+            if cic != 0 {
+                crate::periph::EthMac::apply_tx_checksum_offload(&mut frame, cic);
+            }
             self.bus_write32(cur, tdes0 & !(1 << 31)); // clear OWN
             self.periph.eth.dmachtbar = tdes2;
             let loopback = (self.periph.eth.maccr & (1 << 12)) != 0;
@@ -925,6 +929,9 @@ impl ArmCmMcu {
             let Some(frame) = self.periph.eth.rx_queue.pop_front() else {
                 break;
             };
+            if !self.periph.eth.frame_passes_filter(&frame) {
+                continue;
+            }
             if cur == 0 {
                 self.periph.eth.rx_queue.push_front(frame);
                 break;

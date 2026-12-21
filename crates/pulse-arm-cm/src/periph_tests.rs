@@ -1895,3 +1895,122 @@ fn usb_otg_6ep_dma_host_channels_and_virtual_enumerator() {
     assert_eq!(f4.bus_read32(OTG_FS + 0x1000), 0x0001_0900);
     assert_eq!(f4.bus_read32(OTG_FS + 0x1000), 0);
 }
+
+#[test]
+fn eth_checksum_offload_mac_filtering_and_ptp() {
+    let mut f4 = stm32f4();
+    const ETH: u32 = 0x4002_8000;
+    const TX_DESC: u32 = 0x2000_2000;
+    const TX_BUF: u32 = 0x2000_2100;
+    const RX_DESC: u32 = 0x2000_2200;
+    const RX_BUF: u32 = 0x2000_2300;
+
+    // 1. IEEE 1588 PTP init & update (digital rollover TSCTRLSSR=1)
+    f4.bus_write32(ETH + 0x0710, 100); // PTPTSHUR
+    f4.bus_write32(ETH + 0x0714, 900_000_000); // PTPTSLUR
+    f4.bus_write32(ETH + 0x0700, (1 << 9) | (1 << 2) | 1); // TSCTRLSSR | TSSTI | TSE
+    assert_eq!(f4.bus_read32(ETH + 0x0700) & (1 << 2), 0); // TSSTI auto-cleared
+    assert_eq!(f4.bus_read32(ETH + 0x0708), 100);
+    assert_eq!(f4.bus_read32(ETH + 0x070C), 900_000_000);
+
+    // Add 1s + 200ms -> 102s + 100ms
+    f4.bus_write32(ETH + 0x0710, 1);
+    f4.bus_write32(ETH + 0x0714, 200_000_000);
+    f4.bus_write32(ETH + 0x0700, (1 << 9) | (1 << 3) | 1); // TSSTU
+    assert_eq!(f4.bus_read32(ETH + 0x0700) & (1 << 3), 0); // TSSTU auto-cleared
+    assert_eq!(f4.bus_read32(ETH + 0x0708), 102);
+    assert_eq!(f4.bus_read32(ETH + 0x070C), 100_000_000);
+
+    // 2. TX checksum offload (IPv4 + UDP) via TDES0.CIC = 3
+    let mut pkt = vec![0u8; 14 + 20 + 8 + 4];
+    // Ethernet header
+    pkt[0..6].copy_from_slice(&[0xFF; 6]);
+    pkt[6..12].copy_from_slice(&[0x00, 0x80, 0xE1, 0x01, 0x02, 0x03]);
+    pkt[12..14].copy_from_slice(&[0x08, 0x00]); // IPv4
+                                                // IPv4 header (total len = 32, proto = 17 UDP)
+    pkt[14] = 0x45;
+    pkt[16..18].copy_from_slice(&32u16.to_be_bytes());
+    pkt[22] = 64;
+    pkt[23] = 17;
+    pkt[26..30].copy_from_slice(&[192, 168, 1, 10]);
+    pkt[30..34].copy_from_slice(&[192, 168, 1, 20]);
+    // UDP header (len = 12) + 4B payload
+    pkt[34..36].copy_from_slice(&1234u16.to_be_bytes());
+    pkt[36..38].copy_from_slice(&5678u16.to_be_bytes());
+    pkt[38..40].copy_from_slice(&12u16.to_be_bytes());
+    pkt[42..46].copy_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF]);
+
+    for (i, &b) in pkt.iter().enumerate() {
+        f4.bus_write8(TX_BUF + i as u32, b);
+    }
+    // TDES0: OWN (31) | CIC=3 (23:22) | TER (21)
+    f4.bus_write32(TX_DESC, (1 << 31) | (3 << 22) | (1 << 21));
+    f4.bus_write32(TX_DESC + 4, pkt.len() as u32);
+    f4.bus_write32(TX_DESC + 8, TX_BUF);
+    f4.bus_write32(ETH + 0x1010, TX_DESC); // DMATDLAR
+    f4.bus_write32(ETH + 0x0000, 1 << 3); // MACCR.TE
+    f4.bus_write32(ETH + 0x1018, 1 << 13); // DMAOMR.ST
+    f4.bus_write32(ETH + 0x1004, 1); // DMATPDR
+    let sent = f4.periph.eth.tx_frames.pop_front().unwrap();
+    let ip_ck = u16::from_be_bytes([sent[24], sent[25]]);
+    let udp_ck = u16::from_be_bytes([sent[40], sent[41]]);
+    assert_ne!(ip_ck, 0);
+    assert_ne!(udp_ck, 0);
+    // Verify IPv4 header checksum sums to 0xFFFF
+    let mut sum = 0u32;
+    let (chunks, _) = sent[14..34].as_chunks::<2>();
+    for &chunk in chunks {
+        sum += u16::from_be_bytes(chunk) as u32;
+    }
+    while (sum >> 16) != 0 {
+        sum = (sum & 0xFFFF) + (sum >> 16);
+    }
+    assert_eq!(sum as u16, 0xFFFF);
+
+    // 3. MAC address filtering: unicast MACA0, MACA1, broadcast BFD, multicast hash HM
+    f4.bus_write32(ETH + 0x0044, 0x01E1_8000); // MACA0LR -> 00:80:E1:01
+    f4.bus_write32(ETH + 0x0040, 0x0000_0302); // MACA0HR -> 02:03
+    f4.bus_write32(ETH + 0x004C, 0x3322_11AA); // MACA1LR -> AA:11:22:33
+    f4.bus_write32(ETH + 0x0048, (1 << 31) | 0x0000_5544); // MACA1HR AE=1 -> 44:55
+    let mcast = [0x01u8, 0x00, 0x5E, 0x01, 0x02, 0x03];
+    let idx = crate::periph::EthMac::multicast_hash_index(&mcast);
+    if idx >= 32 {
+        f4.bus_write32(ETH + 0x0008, 1 << (idx - 32));
+    } else {
+        f4.bus_write32(ETH + 0x000C, 1 << idx);
+    }
+    // BFD=1 (drop broadcast), HM=1 (multicast hash filter)
+    f4.bus_write32(ETH + 0x0004, (1 << 5) | (1 << 2));
+
+    let wrong_ucast = vec![
+        0x02, 0x00, 0x00, 0x00, 0x00, 0x99, 0, 0, 0, 0, 0, 0, 0x08, 0x00,
+    ];
+    let bcast = vec![
+        0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0, 0, 0, 0x08, 0x00,
+    ];
+    let maca1 = vec![
+        0xAA, 0x11, 0x22, 0x33, 0x44, 0x55, 0, 0, 0, 0, 0, 0, 0x08, 0x00,
+    ];
+    let good_mcast = vec![
+        0x01, 0x00, 0x5E, 0x01, 0x02, 0x03, 0, 0, 0, 0, 0, 0, 0x08, 0x00,
+    ];
+    assert!(!f4.periph.eth.frame_passes_filter(&wrong_ucast));
+    assert!(!f4.periph.eth.frame_passes_filter(&bcast));
+    assert!(f4.periph.eth.frame_passes_filter(&maca1));
+    assert!(f4.periph.eth.frame_passes_filter(&good_mcast));
+
+    // Push wrong_ucast ahead of maca1; RX ring must skip wrong_ucast and deliver maca1
+    f4.periph.eth.inject_rx_frame(wrong_ucast);
+    f4.periph.eth.inject_rx_frame(bcast);
+    f4.periph.eth.inject_rx_frame(maca1);
+    f4.bus_write32(RX_DESC, 1 << 31); // OWN
+    f4.bus_write32(RX_DESC + 4, (1 << 15) | 128); // RER | cap=128
+    f4.bus_write32(RX_DESC + 8, RX_BUF);
+    f4.bus_write32(ETH + 0x100C, RX_DESC); // DMARDLAR
+    f4.bus_write32(ETH + 0x0000, 1 << 2); // MACCR.RE
+    f4.bus_write32(ETH + 0x1018, 1 << 1); // DMAOMR.SR
+    f4.bus_write32(ETH + 0x1008, 1); // DMARPDR
+    assert_eq!(f4.bus_read32(RX_DESC) & (1 << 31), 0); // descriptor consumed by maca1
+    assert_eq!(f4.bus_read8(RX_BUF), 0xAA);
+    assert_eq!(f4.bus_read8(RX_BUF + 5), 0x55);
+}
