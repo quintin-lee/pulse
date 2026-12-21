@@ -72,6 +72,146 @@ export const TFT_TOUCH_FIELD_LABELS: Record<TftTouchField, string> = {
   y: "Y 坐标",
 };
 
+export type BuzzerNoteId =
+  | "REST"
+  | "C4"
+  | "D4"
+  | "E4"
+  | "F4"
+  | "G4"
+  | "A4"
+  | "B4"
+  | "C5"
+  | "D5"
+  | "E5"
+  | "F5"
+  | "G5"
+  | "A5"
+  | "B5"
+  | "C6";
+
+export const BUZZER_NOTES: ReadonlyArray<{
+  id: BuzzerNoteId;
+  label: string;
+  freqHz: number;
+}> = [
+  { id: "REST", label: "休止 (静音)", freqHz: 0 },
+  { id: "C4", label: "C4 (低Do)", freqHz: 262 },
+  { id: "D4", label: "D4 (低Re)", freqHz: 294 },
+  { id: "E4", label: "E4 (低Mi)", freqHz: 330 },
+  { id: "F4", label: "F4 (低Fa)", freqHz: 349 },
+  { id: "G4", label: "G4 (低Sol)", freqHz: 392 },
+  { id: "A4", label: "A4 (低La)", freqHz: 440 },
+  { id: "B4", label: "B4 (低Si)", freqHz: 494 },
+  { id: "C5", label: "C5 (高Do)", freqHz: 523 },
+  { id: "D5", label: "D5 (高Re)", freqHz: 587 },
+  { id: "E5", label: "E5 (高Mi)", freqHz: 659 },
+  { id: "F5", label: "F5 (高Fa)", freqHz: 698 },
+  { id: "G5", label: "G5 (高Sol)", freqHz: 784 },
+  { id: "A5", label: "A5 (高La)", freqHz: 880 },
+  { id: "B5", label: "B5 (高Si)", freqHz: 988 },
+  { id: "C6", label: "C6 (倍高Do)", freqHz: 1047 },
+];
+
+export const BUZZER_NOTE_FREQ: Record<BuzzerNoteId, number> = {
+  REST: 0,
+  C4: 262,
+  D4: 294,
+  E4: 330,
+  F4: 349,
+  G4: 392,
+  A4: 440,
+  B4: 494,
+  C5: 523,
+  D5: 587,
+  E5: 659,
+  F5: 698,
+  G5: 784,
+  A5: 880,
+  B5: 988,
+  C6: 1047,
+};
+
+export const BUZZER_BEAT_PRESETS: ReadonlyArray<{ label: string; ms: number }> = [
+  { label: "1/4 拍", ms: 125 },
+  { label: "半拍", ms: 250 },
+  { label: "1 拍", ms: 500 },
+  { label: "2 拍", ms: 1000 },
+];
+
+export const MATRIX_ICON_PRESETS: ReadonlyArray<{
+  id: string;
+  label: string;
+  rows: readonly number[];
+}> = [
+  {
+    id: "heart",
+    label: "爱心",
+    rows: [0x00, 0x66, 0xff, 0xff, 0xff, 0x7e, 0x3c, 0x18],
+  },
+  {
+    id: "smile",
+    label: "笑脸",
+    rows: [0x3c, 0x42, 0xa5, 0x81, 0xa5, 0x99, 0x42, 0x3c],
+  },
+  {
+    id: "arrow_up",
+    label: "上箭头",
+    rows: [0x18, 0x3c, 0x7e, 0xdb, 0x18, 0x18, 0x18, 0x18],
+  },
+  {
+    id: "star",
+    label: "星星",
+    rows: [0x18, 0x18, 0x7e, 0x3c, 0x3c, 0x66, 0x42, 0x00],
+  },
+  {
+    id: "check",
+    label: "对勾",
+    rows: [0x00, 0x01, 0x03, 0x06, 0x8c, 0xd8, 0x70, 0x20],
+  },
+  {
+    id: "clear",
+    label: "清空",
+    rows: [0, 0, 0, 0, 0, 0, 0, 0],
+  },
+];
+
+export const RGB_COLOR_PRESETS: ReadonlyArray<{
+  label: string;
+  r: boolean;
+  g: boolean;
+  b: boolean;
+  hex: string;
+}> = [
+  { label: "红", r: true, g: false, b: false, hex: "#ef4444" },
+  { label: "绿", r: false, g: true, b: false, hex: "#22c55e" },
+  { label: "蓝", r: false, g: false, b: true, hex: "#3b82f6" },
+  { label: "黄", r: true, g: true, b: false, hex: "#eab308" },
+  { label: "青", r: false, g: true, b: true, hex: "#06b6d4" },
+  { label: "紫", r: true, g: false, b: true, hex: "#a855f7" },
+  { label: "白", r: true, g: true, b: true, hex: "#f8fafc" },
+  { label: "关灯", r: false, g: false, b: false, hex: "#334155" },
+];
+
+export const WS2812_COLOR_PRESETS: ReadonlyArray<{
+  label: string;
+  r: number;
+  g: number;
+  b: number;
+  hex: string;
+}> = [
+  { label: "红", r: 255, g: 0, b: 0, hex: "#ef4444" },
+  { label: "橙", r: 255, g: 120, b: 0, hex: "#f97316" },
+  { label: "黄", r: 255, g: 220, b: 0, hex: "#eab308" },
+  { label: "绿", r: 0, g: 220, b: 60, hex: "#22c55e" },
+  { label: "青", r: 0, g: 220, b: 255, hex: "#06b6d4" },
+  { label: "蓝", r: 0, g: 80, b: 255, hex: "#3b82f6" },
+  { label: "紫", r: 160, g: 0, b: 255, hex: "#a855f7" },
+  { label: "粉", r: 255, g: 60, b: 180, hex: "#ec4899" },
+  { label: "白", r: 200, g: 200, b: 200, hex: "#f8fafc" },
+  { label: "关灯", r: 0, g: 0, b: 0, hex: "#334155" },
+];
+
 export type ExprNode =
   | { kind: "number"; value: number; hex?: boolean }
   | { kind: "var"; name: string }
@@ -122,6 +262,7 @@ export type BlockNode = (
   | { id: string; type: "pin_toggle"; pin: string }
   | { id: string; type: "port_write"; port: string; value: ExprNode }
   | { id: string; type: "led_array_write"; deviceId: string; mask: ExprNode }
+  | { id: string; type: "led_array_pattern"; deviceId: string; mask: number }
   | {
       id: string;
       type: "led_array_bit";
@@ -163,6 +304,13 @@ export type BlockNode = (
       freqHz: number;
       durationMs: number;
     }
+  | {
+      id: string;
+      type: "buzzer_note";
+      deviceId: string;
+      note: BuzzerNoteId;
+      beatMs: number;
+    }
   | { id: string; type: "shift595_write"; deviceId: string; value: ExprNode }
   | {
       id: string;
@@ -185,6 +333,13 @@ export type BlockNode = (
       deviceId: string;
       row: ExprNode;
       pattern: ExprNode;
+    }
+  | {
+      id: string;
+      type: "led_matrix_bitmap";
+      deviceId: string;
+      rows: number[];
+      holdMs: number;
     }
   | {
       id: string;
@@ -649,6 +804,21 @@ export const BLOCK_CATALOG: ReadonlyArray<BlockMeta> = [
     }),
   },
   {
+    type: "buzzer_note",
+    category: "devices",
+    label: "演奏音符",
+    color: "#22c55e",
+    isContainer: false,
+    deviceKey: "buzzers",
+    defaultNode: (ctx, id) => ({
+      id,
+      type: "buzzer_note",
+      deviceId: ctx.buzzers[0]?.id ?? "buzzer",
+      note: "C5",
+      beatMs: 250,
+    }),
+  },
+  {
     type: "buzzer_beep",
     category: "devices",
     label: "蜂鸣器发声",
@@ -706,6 +876,35 @@ export const BLOCK_CATALOG: ReadonlyArray<BlockMeta> = [
       deviceId: ctx.dcMotors[0]?.id ?? "motor",
       on: true,
       forward: true,
+    }),
+  },
+  {
+    type: "led_array_pattern",
+    category: "devices",
+    label: "LED 点亮图案",
+    color: "#22c55e",
+    isContainer: false,
+    deviceKey: "ledArrays",
+    defaultNode: (ctx, id) => ({
+      id,
+      type: "led_array_pattern",
+      deviceId: ctx.ledArrays[0]?.id ?? "led",
+      mask: 0b01010101,
+    }),
+  },
+  {
+    type: "led_matrix_bitmap",
+    category: "devices",
+    label: "8×8 点阵画板",
+    color: "#22c55e",
+    isContainer: false,
+    deviceKey: "ledMatrices",
+    defaultNode: (ctx, id) => ({
+      id,
+      type: "led_matrix_bitmap",
+      deviceId: ctx.ledMatrices[0]?.id ?? "matrix",
+      rows: [...MATRIX_ICON_PRESETS[0].rows],
+      holdMs: 250,
     }),
   },
   {

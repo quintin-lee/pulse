@@ -1,6 +1,7 @@
 import {
   BLOCK_PROGRAM_SCHEMA,
   BINARY_OPS,
+  BUZZER_NOTE_FREQ,
   DS1302_FIELD_LABELS,
   TFT_TOUCH_FIELD_LABELS,
   type BlockFunctionDef,
@@ -89,6 +90,8 @@ export function cloneBlockNode(node: BlockNode, reassignIds = false): BlockNode 
       return { ...node, id, value: cloneExpr(node.value) };
     case "led_array_write":
       return { ...node, id, mask: cloneExpr(node.mask) };
+    case "led_matrix_bitmap":
+      return { ...node, id, rows: [...node.rows] };
     case "seven_seg_show":
       return { ...node, id, value: cloneExpr(node.value) };
     case "lcd1602_print_expr":
@@ -638,6 +641,7 @@ const VALID_BLOCK_TYPES = new Set<string>([
   "pin_toggle",
   "port_write",
   "led_array_write",
+  "led_array_pattern",
   "led_array_bit",
   "seven_seg_show",
   "lcd1602_print",
@@ -645,10 +649,12 @@ const VALID_BLOCK_TYPES = new Set<string>([
   "lcd1602_clear",
   "rgb_led_set",
   "buzzer_beep",
+  "buzzer_note",
   "shift595_write",
   "stepper_step",
   "dc_motor_set",
   "led_matrix_row",
+  "led_matrix_bitmap",
   "at24c02_write",
   "ds1302_set_time",
   "oled_clear",
@@ -842,6 +848,35 @@ function isValidBlockList(raw: unknown, depth: number): raw is BlockNode[] {
         typeof obj.bg !== "number" ||
         !Number.isFinite(obj.bg) ||
         !isValidExpr(obj.value, 0))
+    ) {
+      return false;
+    }
+    if (
+      obj.type === "led_array_pattern" &&
+      (typeof obj.deviceId !== "string" ||
+        typeof obj.mask !== "number" ||
+        !Number.isFinite(obj.mask))
+    ) {
+      return false;
+    }
+    if (
+      obj.type === "buzzer_note" &&
+      (typeof obj.deviceId !== "string" ||
+        typeof obj.note !== "string" ||
+        !(obj.note in BUZZER_NOTE_FREQ) ||
+        typeof obj.beatMs !== "number" ||
+        !Number.isFinite(obj.beatMs))
+    ) {
+      return false;
+    }
+    if (
+      obj.type === "led_matrix_bitmap" &&
+      (typeof obj.deviceId !== "string" ||
+        !Array.isArray(obj.rows) ||
+        obj.rows.length !== 8 ||
+        !obj.rows.every((r) => typeof r === "number" && Number.isFinite(r)) ||
+        typeof obj.holdMs !== "number" ||
+        !Number.isFinite(obj.holdMs))
     ) {
       return false;
     }

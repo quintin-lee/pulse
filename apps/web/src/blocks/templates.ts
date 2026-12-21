@@ -1,6 +1,6 @@
 import type { BoardBlockContext } from "./boardContext";
 import { createBlockId } from "./treeOps";
-import { BLOCK_PROGRAM_SCHEMA, type BlockProgram } from "./types";
+import { BLOCK_PROGRAM_SCHEMA, MATRIX_ICON_PRESETS, type BlockProgram } from "./types";
 
 export interface BlockTemplate {
   id: string;
@@ -1097,6 +1097,72 @@ export const BLOCK_TEMPLATES: ReadonlyArray<BlockTemplate> = [
             elseBody: [],
           },
           { id: createBlockId("t"), type: "delay_ms", ms: 20 },
+        ],
+      };
+    },
+  },
+  {
+    id: "kids-twinkle-piano",
+    label: "小星星电子琴（音符积木）",
+    description: "用音符积木演奏《小星星》旋律并同步 LED 节奏闪灯",
+    recommended: (ctx) => ctx.buzzers.length > 0,
+    build: (ctx) => {
+      const bzId = ctx.buzzers[0]?.id ?? "buzzer";
+      const ledId = ctx.ledArrays[0]?.id;
+      const melody: Array<{ note: "C5" | "D5" | "E5" | "F5" | "G5" | "A5"; ms: number; mask: number }> = [
+        { note: "C5", ms: 250, mask: 0b00000001 },
+        { note: "C5", ms: 250, mask: 0b00000010 },
+        { note: "G5", ms: 250, mask: 0b00010000 },
+        { note: "G5", ms: 250, mask: 0b00100000 },
+        { note: "A5", ms: 250, mask: 0b01000000 },
+        { note: "A5", ms: 250, mask: 0b10000000 },
+        { note: "G5", ms: 500, mask: 0b11111111 },
+      ];
+      return {
+        schema: BLOCK_PROGRAM_SCHEMA,
+        name: "小星星电子琴",
+        setup: [],
+        loop: [
+          ...melody.flatMap((step) => [
+            ...(ledId
+              ? [
+                  {
+                    id: createBlockId("t"),
+                    type: "led_array_pattern" as const,
+                    deviceId: ledId,
+                    mask: step.mask,
+                  },
+                ]
+              : []),
+            {
+              id: createBlockId("t"),
+              type: "buzzer_note" as const,
+              deviceId: bzId,
+              note: step.note,
+              beatMs: step.ms,
+            },
+          ]),
+          { id: createBlockId("t"), type: "buzzer_note", deviceId: bzId, note: "REST", beatMs: 250 },
+        ],
+      };
+    },
+  },
+  {
+    id: "kids-matrix-face",
+    label: "点阵表情动画（8×8画板）",
+    description: "用可视化 8×8 点阵画板交替显示爱心和笑脸",
+    recommended: (ctx) => ctx.ledMatrices.length > 0,
+    build: (ctx) => {
+      const mId = ctx.ledMatrices[0]?.id ?? "matrix";
+      const heart = MATRIX_ICON_PRESETS.find((p) => p.id === "heart")?.rows ?? [0, 0, 0, 0, 0, 0, 0, 0];
+      const smile = MATRIX_ICON_PRESETS.find((p) => p.id === "smile")?.rows ?? [0, 0, 0, 0, 0, 0, 0, 0];
+      return {
+        schema: BLOCK_PROGRAM_SCHEMA,
+        name: "点阵表情动画",
+        setup: [],
+        loop: [
+          { id: createBlockId("t"), type: "led_matrix_bitmap", deviceId: mId, rows: [...heart], holdMs: 320 },
+          { id: createBlockId("t"), type: "led_matrix_bitmap", deviceId: mId, rows: [...smile], holdMs: 320 },
         ],
       };
     },

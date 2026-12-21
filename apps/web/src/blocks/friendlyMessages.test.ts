@@ -89,6 +89,20 @@ describe("friendlyMessages", () => {
       ],
     });
     expect(programUsesBuzzer(nestedActive)).toBe(true);
+
+    const restOnly = makeProgram({
+      loop: [
+        { id: "n1", type: "buzzer_note", deviceId: "buzzer", note: "REST", beatMs: 250 },
+      ],
+    });
+    expect(programUsesBuzzer(restOnly)).toBe(false);
+
+    const activeNote = makeProgram({
+      loop: [
+        { id: "n2", type: "buzzer_note", deviceId: "buzzer", note: "C5", beatMs: 250 },
+      ],
+    });
+    expect(programUsesBuzzer(activeNote)).toBe(true);
   });
 
   it("detects non-ASCII characters in LCD/UART print blocks", () => {

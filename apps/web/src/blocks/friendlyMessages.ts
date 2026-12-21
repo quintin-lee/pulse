@@ -31,7 +31,9 @@ function walkProgramActiveNodes(
 export function programUsesBuzzer(program: BlockProgram): boolean {
   let found = false;
   walkProgramActiveNodes(program, (node) => {
-    if (node.type === "buzzer_beep") found = true;
+    if (node.type === "buzzer_beep" || (node.type === "buzzer_note" && node.note !== "REST")) {
+      found = true;
+    }
   });
   return found;
 }

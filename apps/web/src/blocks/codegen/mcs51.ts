@@ -3,7 +3,13 @@ import {
   type BoardBlockContext,
 } from "../boardContext";
 import { collectVarNames, sanitizeVarName } from "../treeOps";
-import type { BlockNode, BlockProgram, ExprNode, GeneratedCResult } from "../types";
+import {
+  BUZZER_NOTE_FREQ,
+  type BlockNode,
+  type BlockProgram,
+  type ExprNode,
+  type GeneratedCResult,
+} from "../types";
 import {
   CodeBuilder,
   DS1302_FIELD_REGS,
@@ -995,6 +1001,24 @@ function emitNodes(
         );
         break;
       }
+      case "led_array_pattern": {
+        const dev = resolveDeviceOrFallback(
+          ctx.ledArrays,
+          node.deviceId,
+          { id: node.deviceId, port: "P1", activeLow: true },
+          "LED 阵列",
+          cb.warnings,
+        );
+        const port = parseMcs51Port(dev.port)?.sfrName ?? "P1";
+        const raw = Math.trunc(node.mask) & 0xff;
+        const val = dev.activeLow ? (~raw) & 0xff : raw;
+        cb.emit(
+          indent,
+          `${port} = 0x${val.toString(16).toUpperCase().padStart(2, "0")};`,
+          node.id,
+        );
+        break;
+      }
       case "led_array_bit": {
         const dev = resolveDeviceOrFallback(
           ctx.ledArrays,
@@ -1124,6 +1148,25 @@ function emitNodes(
         cb.emit(indent, `pulse_buzzer_beep(${freq}u, ${dur}u);`, node.id);
         break;
       }
+      case "buzzer_note": {
+        const freq = BUZZER_NOTE_FREQ[node.note] ?? 0;
+        const dur = Math.max(20, Math.min(5000, Math.trunc(node.beatMs)));
+        if (freq <= 0) {
+          emitDelayHelper(cb, ctx);
+          cb.emit(indent, `pulse_delay_ms(${dur}u); /* REST */`, node.id);
+        } else {
+          const dev = resolveDeviceOrFallback(
+            ctx.buzzers,
+            node.deviceId,
+            { id: node.deviceId, pin: "P1.5", passive: true },
+            "蜂鸣器",
+            cb.warnings,
+          );
+          emitBuzzerHelper(cb, dev.pin, dev.passive);
+          cb.emit(indent, `pulse_buzzer_beep(${freq}u, ${dur}u); /* ${node.note} */`, node.id);
+        }
+        break;
+      }
       case "shift595_write": {
         const dev = resolveDeviceOrFallback(
           ctx.shift595s,
@@ -1198,6 +1241,38 @@ function emitNodes(
         const rExpr = renderExpr(node.row, ctx, cb);
         const pExpr = renderExpr(node.pattern, ctx, cb);
         cb.emit(indent, `pulse_matrix_row((uint8_t)(${rExpr}), (uint8_t)(${pExpr}));`, node.id);
+        break;
+      }
+      case "led_matrix_bitmap": {
+        const dev = resolveDeviceOrFallback(
+          ctx.ledMatrices,
+          node.deviceId,
+          { id: node.deviceId, rows: "P2", cols: "P0", rowActiveHigh: true, colActiveLow: true },
+          "8×8 点阵",
+          cb.warnings,
+        );
+        const rowP = parseMcs51Port(dev.rows) ?? { port: 2, sfrName: "P2" as const, sfrAddr: 0xa0 };
+        const colP = parseMcs51Port(dev.cols) ?? { port: 0, sfrName: "P0" as const, sfrAddr: 0x80 };
+        emitDelayHelper(cb, ctx);
+        cb.addHelper(
+          "matrix_row",
+          `static void pulse_matrix_row(uint8_t r, uint8_t pat) {
+  uint8_t row_mask = (uint8_t)(1u << (r & 7u));
+  ${rowP.sfrName} = ${dev.rowActiveHigh ? "row_mask" : "(uint8_t)(~row_mask)"};
+  ${colP.sfrName} = ${dev.colActiveLow ? "(uint8_t)(~pat)" : "pat"};
+}`,
+        );
+        const bmpName = `bmp_${node.id.replace(/[^a-zA-Z0-9_]/g, "_")}`;
+        const bytes = Array.from({ length: 8 }, (_, i) =>
+          `0x${((node.rows[i] ?? 0) & 0xff).toString(16).toUpperCase().padStart(2, "0")}`,
+        ).join(", ");
+        const rounds = Math.max(1, Math.min(200, Math.round((node.holdMs || 200) / 8)));
+        cb.addGlobal(`static const uint8_t ${bmpName}[8] = { ${bytes} };`);
+        cb.emit(
+          indent,
+          `for (uint8_t _t = 0; _t < ${rounds}u; _t++) { for (uint8_t _r = 0; _r < 8u; _r++) { pulse_matrix_row(_r, ${bmpName}[_r]); pulse_delay_ms(1u); } }`,
+          node.id,
+        );
         break;
       }
       case "at24c02_write": {

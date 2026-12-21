@@ -4,7 +4,13 @@ import {
   type TftLcdDescriptor,
 } from "../boardContext";
 import { collectVarNames, sanitizeVarName } from "../treeOps";
-import type { BlockNode, BlockProgram, ExprNode, GeneratedCResult } from "../types";
+import {
+  BUZZER_NOTE_FREQ,
+  type BlockNode,
+  type BlockProgram,
+  type ExprNode,
+  type GeneratedCResult,
+} from "../types";
 import {
   CodeBuilder,
   DS1302_FIELD_REGS,
@@ -1042,6 +1048,16 @@ function emitNodes(
           node.id,
         );
         break;
+      case "led_array_pattern": {
+        const raw = Math.trunc(node.mask) & 0xff;
+        cb.warn("ESP32-C3 示例已将 LED 阵列映射至 GPIO0..7");
+        cb.emit(
+          indent,
+          `ESP_GPIO_OUT = (ESP_GPIO_OUT & ~0xFFUL) | 0x${raw.toString(16).toUpperCase().padStart(2, "0")}UL;`,
+          node.id,
+        );
+        break;
+      }
       case "led_array_bit": {
         const bit = Math.max(0, Math.min(7, Math.trunc(node.index)));
         cb.warn("ESP32-C3 示例已将 LED 阵列单灯映射至 GPIO0..7");
@@ -1085,6 +1101,25 @@ function emitNodes(
           `pulse_buzzer_beep(${Math.max(100, Math.min(8000, Math.trunc(node.freqHz)))}U, ${Math.max(10, Math.min(5000, Math.trunc(node.durationMs)))}U);`,
           node.id,
         );
+        break;
+      }
+      case "buzzer_note": {
+        const freq = BUZZER_NOTE_FREQ[node.note] ?? 0;
+        const dur = Math.max(20, Math.min(5000, Math.trunc(node.beatMs)));
+        if (freq <= 0) {
+          cb.emit(indent, `pulse_delay_ms(${dur}U); /* REST */`, node.id);
+        } else {
+          const dev = resolveDeviceOrFallback(
+            ctx.buzzers,
+            node.deviceId,
+            { id: node.deviceId, pin: "GPIO6", passive: true },
+            "蜂鸣器",
+            cb.warnings,
+          );
+          const n = parseEsp32Pin(dev.pin) ?? 6;
+          emitBuzzerHelper(cb, n, dev.passive);
+          cb.emit(indent, `pulse_buzzer_beep(${freq}U, ${dur}U); /* ${node.note} */`, node.id);
+        }
         break;
       }
       case "shift595_write": {
@@ -1178,6 +1213,14 @@ static void pulse_stepper_step(uint8_t steps, uint8_t ccw, uint16_t delay_ms) {
         cb.emit(
           indent,
           `/* led_matrix_row(${renderExpr(node.row, ctx, cb)}, ${renderExpr(node.pattern, ctx, cb)}) */`,
+          node.id,
+        );
+        break;
+      case "led_matrix_bitmap":
+        cb.warn("ESP32-C3 暂未映射 8 位端口 8×8 点阵画板驱动");
+        cb.emit(
+          indent,
+          `/* led_matrix_bitmap([${node.rows.slice(0, 8).map((r) => `0x${(r & 0xff).toString(16).toUpperCase().padStart(2, "0")}`).join(",")}], ${Math.trunc(node.holdMs)}ms) */`,
           node.id,
         );
         break;

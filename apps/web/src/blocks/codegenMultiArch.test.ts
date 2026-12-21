@@ -76,7 +76,7 @@ describe("multi-arch block C codegen and templates", () => {
 
   it("builds all 15 starter templates cleanly for classic 8051 board", () => {
     const ctx = extractBoardBlockContext(BOARD_PRESETS["stc12-1t-lab"], null);
-    expect(BLOCK_TEMPLATES.length).toBe(17);
+    expect(BLOCK_TEMPLATES.length).toBe(19);
     for (const tpl of BLOCK_TEMPLATES) {
       const prog = tpl.build(ctx);
       const res = generateBlockC(prog, ctx);
@@ -597,5 +597,35 @@ describe("multi-arch block C codegen and templates", () => {
     expect(mcsChase.warnings.some((w) => w.includes("ws2812_show"))).toBe(true);
     const mcsTouch = generateBlockC(touchTpl.build(mcsCtx), mcsCtx);
     expect(mcsTouch.warnings.some((w) => w.includes("CST816S"))).toBe(true);
+  });
+
+  it("generates C code for buzzer_note, led_array_pattern, and led_matrix_bitmap across arches", () => {
+    const pianoTpl = BLOCK_TEMPLATES.find((t) => t.id === "kids-twinkle-piano");
+    const faceTpl = BLOCK_TEMPLATES.find((t) => t.id === "kids-matrix-face");
+    expect(pianoTpl).toBeDefined();
+    expect(faceTpl).toBeDefined();
+    if (!pianoTpl || !faceTpl) return;
+
+    const kidsCtx = extractBoardBlockContext(BOARD_PRESETS["kids-starter-board"], null);
+    const mcsPiano = generateBlockC(pianoTpl.build(kidsCtx), kidsCtx);
+    expect(mcsPiano.code).toContain("pulse_buzzer_beep(523u, 250u)");
+    expect(mcsPiano.code).toContain("/* REST */");
+    expect(mcsPiano.code).toContain("P1 = 0x");
+
+    const dispCtx = extractBoardBlockContext(BOARD_PRESETS["display-lab"], null);
+    const mcsFace = generateBlockC(faceTpl.build(dispCtx), dispCtx);
+    expect(mcsFace.code).toContain("static const uint8_t bmp_");
+    expect(mcsFace.code).toContain("pulse_matrix_row(_r");
+
+    const armCtx = extractBoardBlockContext(BOARD_PRESETS["stm32f103-bluepill"], null);
+    const armPiano = generateBlockC(pianoTpl.build(armCtx), armCtx);
+    expect(armPiano.code).toContain("pulse_buzzer_beep(523U, 250U)");
+    expect(armPiano.code).toContain("/* REST */");
+
+    const rvCtx = extractBoardBlockContext(BOARD_PRESETS["esp32-c3-supermini"], null);
+    const rvPiano = generateBlockC(pianoTpl.build(rvCtx), rvCtx);
+    expect(rvPiano.code).toContain("pulse_buzzer_beep(523U, 250U)");
+    const rvFace = generateBlockC(faceTpl.build(rvCtx), rvCtx);
+    expect(rvFace.warnings.some((w) => w.includes("点阵画板"))).toBe(true);
   });
 });

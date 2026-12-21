@@ -641,4 +641,41 @@ describe("boardContext and 8051 C codegen", () => {
       }).ok,
     ).toBe(false);
   });
+
+  it("validates and clones buzzer_note, led_array_pattern, and led_matrix_bitmap", () => {
+    const prog: BlockProgram = {
+      schema: BLOCK_PROGRAM_SCHEMA,
+      name: "KidsVisual",
+      setup: [],
+      loop: [
+        { id: "a1", type: "led_array_pattern", deviceId: "led", mask: 0b10101010 },
+        { id: "b1", type: "buzzer_note", deviceId: "buzzer", note: "C5", beatMs: 250 },
+        { id: "m1", type: "led_matrix_bitmap", deviceId: "matrix", rows: [1, 2, 3, 4, 5, 6, 7, 8], holdMs: 200 },
+      ],
+    };
+    const res = validateBlockProgram(JSON.parse(JSON.stringify(prog)));
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      const m = res.program.loop[2];
+      if (m.type === "led_matrix_bitmap") {
+        expect(m.rows).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+      }
+    }
+    expect(
+      validateBlockProgram({
+        schema: BLOCK_PROGRAM_SCHEMA,
+        name: "BadNote",
+        setup: [],
+        loop: [{ id: "b1", type: "buzzer_note", deviceId: "buzzer", note: "Z9", beatMs: 250 }],
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateBlockProgram({
+        schema: BLOCK_PROGRAM_SCHEMA,
+        name: "BadRows",
+        setup: [],
+        loop: [{ id: "m1", type: "led_matrix_bitmap", deviceId: "matrix", rows: [1, 2], holdMs: 200 }],
+      }).ok,
+    ).toBe(false);
+  });
 });

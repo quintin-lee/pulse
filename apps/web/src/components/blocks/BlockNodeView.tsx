@@ -1,8 +1,44 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { BoardBlockContext } from "../../blocks/boardContext";
 import type { BlockSlotPath } from "../../blocks/treeOps";
-import { BLOCK_META_MAP, TFT_COLOR_PRESETS, type BlockNode } from "../../blocks/types";
+import {
+  BLOCK_META_MAP,
+  BUZZER_BEAT_PRESETS,
+  BUZZER_NOTES,
+  BUZZER_NOTE_FREQ,
+  MATRIX_ICON_PRESETS,
+  RGB_COLOR_PRESETS,
+  TFT_COLOR_PRESETS,
+  WS2812_COLOR_PRESETS,
+  type BlockNode,
+  type BuzzerNoteId,
+} from "../../blocks/types";
 import ExprEditor from "./ExprEditor";
+
+let previewAudioCtx: AudioContext | null = null;
+function previewPianoNote(freqHz: number): void {
+  if (freqHz <= 0) return;
+  try {
+    if (!previewAudioCtx) {
+      previewAudioCtx = new AudioContext();
+    }
+    if (previewAudioCtx.state === "suspended") {
+      void previewAudioCtx.resume();
+    }
+    const osc = previewAudioCtx.createOscillator();
+    const gain = previewAudioCtx.createGain();
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(freqHz, previewAudioCtx.currentTime);
+    gain.gain.setValueAtTime(0.14, previewAudioCtx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, previewAudioCtx.currentTime + 0.16);
+    osc.connect(gain);
+    gain.connect(previewAudioCtx.destination);
+    osc.start();
+    osc.stop(previewAudioCtx.currentTime + 0.18);
+  } catch {
+    // 浏览器不支持或未允许自动播放时静默忽略
+  }
+}
 
 function TftColorSelect({
   value,
@@ -462,6 +498,83 @@ function BlockCard({
             </>
           )}
 
+          {node.type === "led_matrix_bitmap" && (
+            <div className="block-matrix-editor">
+              <div className="block-matrix-controls">
+                <span className="block-kw">8×8 画板</span>
+                <select
+                  className="block-pill-select"
+                  title="选择预设表情图案"
+                  value=""
+                  onChange={(e) => {
+                    const presetId = (e.currentTarget as HTMLSelectElement).value;
+                    const preset = MATRIX_ICON_PRESETS.find((p) => p.id === presetId);
+                    if (preset) {
+                      set((n) =>
+                        n.type === "led_matrix_bitmap" ? { ...n, rows: [...preset.rows] } : n,
+                      );
+                    }
+                  }}
+                >
+                  <option value="">预设图案…</option>
+                  {MATRIX_ICON_PRESETS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </select>
+                <span className="block-kw">停留</span>
+                <input
+                  type="number"
+                  className="block-pill-input num"
+                  min={20}
+                  max={5000}
+                  value={node.holdMs}
+                  onChange={(e) =>
+                    set((n) =>
+                      n.type === "led_matrix_bitmap"
+                        ? {
+                            ...n,
+                            holdMs: Math.max(
+                              20,
+                              Math.min(5000, Number((e.currentTarget as HTMLInputElement).value) || 200),
+                            ),
+                          }
+                        : n,
+                    )
+                  }
+                />
+                <span className="block-kw">ms</span>
+              </div>
+              <div className="block-matrix-grid" role="group" aria-label="8x8 点阵画板">
+                {Array.from({ length: 8 }, (_, r) => {
+                  const rowVal = node.rows[r] ?? 0;
+                  return Array.from({ length: 8 }, (_, c) => {
+                    const bitMask = 1 << (7 - c);
+                    const on = (rowVal & bitMask) !== 0;
+                    return (
+                      <button
+                        key={`${r}-${c}`}
+                        type="button"
+                        className={`block-matrix-cell${on ? " on" : ""}`}
+                        title={`第 ${r + 1} 行 第 ${c + 1} 列（点击切换）`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          set((n) => {
+                            if (n.type !== "led_matrix_bitmap") return n;
+                            const nextRows = Array.from({ length: 8 }, (_, idx) => (n.rows[idx] ?? 0) & 0xff);
+                            nextRows[r] ^= bitMask;
+                            return { ...n, rows: nextRows };
+                          });
+                        }}
+                      />
+                    );
+                  });
+                })}
+              </div>
+            </div>
+          )}
+
           {node.type === "led_matrix_row" && (
             <>
               <span className="block-kw">8×8点阵</span>
@@ -687,6 +800,68 @@ function BlockCard({
                 varNames={varNames}
                 onChange={(mask) => set((n) => (n.type === "led_array_write" ? { ...n, mask } : n))}
               />
+            </>
+          )}
+
+          {node.type === "led_array_pattern" && (
+            <>
+              <span className="block-kw">LED 图案</span>
+              <div className="block-led-dots" role="group" aria-label="8 颗 LED 勾选器">
+                {Array.from({ length: 8 }, (_, i) => {
+                  const bit = 7 - i;
+                  const on = ((node.mask >> bit) & 1) === 1;
+                  return (
+                    <button
+                      key={bit}
+                      type="button"
+                      className={`block-led-dot${on ? " on" : ""}`}
+                      title={`LED ${bit} (${on ? "亮" : "灭"})，点击切换`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        set((n) =>
+                          n.type === "led_array_pattern"
+                            ? { ...n, mask: (n.mask ^ (1 << bit)) & 0xff }
+                            : n,
+                        );
+                      }}
+                    >
+                      {bit}
+                    </button>
+                  );
+                })}
+              </div>
+              <button
+                type="button"
+                className="blocks-mini-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  set((n) => (n.type === "led_array_pattern" ? { ...n, mask: 0xff } : n));
+                }}
+              >
+                全亮
+              </button>
+              <button
+                type="button"
+                className="blocks-mini-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  set((n) => (n.type === "led_array_pattern" ? { ...n, mask: 0 } : n));
+                }}
+              >
+                全灭
+              </button>
+              <button
+                type="button"
+                className="blocks-mini-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  set((n) =>
+                    n.type === "led_array_pattern" ? { ...n, mask: (~n.mask) & 0xff } : n,
+                  );
+                }}
+              >
+                反选
+              </button>
             </>
           )}
 
@@ -918,6 +1093,100 @@ function BlockCard({
                   {ch.toUpperCase()}
                 </button>
               ))}
+              <div className="block-color-swatches" role="group" aria-label="RGB 预设颜色">
+                {RGB_COLOR_PRESETS.map((preset) => {
+                  const active =
+                    node.r === preset.r && node.g === preset.g && node.b === preset.b;
+                  return (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      className={`block-color-swatch${active ? " active" : ""}`}
+                      style={{ background: preset.hex }}
+                      title={preset.label}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        set((n) =>
+                          n.type === "rgb_led_set"
+                            ? { ...n, r: preset.r, g: preset.g, b: preset.b }
+                            : n,
+                        );
+                      }}
+                    />
+                  );
+                })}
+              </div>
+            </>
+          )}
+
+          {node.type === "buzzer_note" && (
+            <>
+              <span className="block-kw">演奏</span>
+              {ctx.buzzers.length > 1 && (
+                <select
+                  className="block-pill-select"
+                  value={node.deviceId}
+                  onChange={(e) =>
+                    set((n) =>
+                      n.type === "buzzer_note"
+                        ? { ...n, deviceId: (e.currentTarget as HTMLSelectElement).value }
+                        : n,
+                    )
+                  }
+                >
+                  {ctx.buzzers.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.id}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <select
+                className="block-pill-select"
+                value={node.note}
+                onChange={(e) => {
+                  const note = (e.currentTarget as HTMLSelectElement).value as BuzzerNoteId;
+                  previewPianoNote(BUZZER_NOTE_FREQ[note] ?? 0);
+                  set((n) => (n.type === "buzzer_note" ? { ...n, note } : n));
+                }}
+              >
+                {BUZZER_NOTES.map((nItem) => (
+                  <option key={nItem.id} value={nItem.id}>
+                    {nItem.label}
+                  </option>
+                ))}
+              </select>
+              <select
+                className="block-pill-select"
+                value={String(node.beatMs)}
+                onChange={(e) =>
+                  set((n) =>
+                    n.type === "buzzer_note"
+                      ? { ...n, beatMs: Number((e.currentTarget as HTMLSelectElement).value) || 250 }
+                      : n,
+                  )
+                }
+              >
+                {BUZZER_BEAT_PRESETS.map((b) => (
+                  <option key={b.ms} value={String(b.ms)}>
+                    {b.label}
+                  </option>
+                ))}
+                {!BUZZER_BEAT_PRESETS.some((b) => b.ms === node.beatMs) && (
+                  <option value={String(node.beatMs)}>{node.beatMs} ms</option>
+                )}
+              </select>
+              <button
+                type="button"
+                className="blocks-mini-btn"
+                title="在浏览器试听该音符"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  previewPianoNote(BUZZER_NOTE_FREQ[node.note] ?? 0);
+                }}
+              >
+                ♪ 试听
+              </button>
             </>
           )}
 
@@ -1397,6 +1666,30 @@ function BlockCard({
                   set((n) => (n.type === "ws2812_set_all" ? { ...n, b } : n))
                 }
               />
+              <div className="block-color-swatches" role="group" aria-label="WS2812 预设颜色">
+                {WS2812_COLOR_PRESETS.map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    className="block-color-swatch"
+                    style={{ background: preset.hex }}
+                    title={`${preset.label} (${preset.r}, ${preset.g}, ${preset.b})`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      set((n) =>
+                        n.type === "ws2812_set_all"
+                          ? {
+                              ...n,
+                              r: { kind: "number", value: preset.r },
+                              g: { kind: "number", value: preset.g },
+                              b: { kind: "number", value: preset.b },
+                            }
+                          : n,
+                      );
+                    }}
+                  />
+                ))}
+              </div>
             </>
           )}
 
@@ -1464,6 +1757,30 @@ function BlockCard({
                   set((n) => (n.type === "ws2812_set_pixel" ? { ...n, b } : n))
                 }
               />
+              <div className="block-color-swatches" role="group" aria-label="灯珠预设颜色">
+                {WS2812_COLOR_PRESETS.map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    className="block-color-swatch"
+                    style={{ background: preset.hex }}
+                    title={`${preset.label} (${preset.r}, ${preset.g}, ${preset.b})`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      set((n) =>
+                        n.type === "ws2812_set_pixel"
+                          ? {
+                              ...n,
+                              r: { kind: "number", value: preset.r },
+                              g: { kind: "number", value: preset.g },
+                              b: { kind: "number", value: preset.b },
+                            }
+                          : n,
+                      );
+                    }}
+                  />
+                ))}
+              </div>
             </>
           )}
 

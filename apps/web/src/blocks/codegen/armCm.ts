@@ -4,7 +4,13 @@ import {
   type TftLcdDescriptor,
 } from "../boardContext";
 import { collectVarNames, sanitizeVarName } from "../treeOps";
-import type { BlockNode, BlockProgram, ExprNode, GeneratedCResult } from "../types";
+import {
+  BUZZER_NOTE_FREQ,
+  type BlockNode,
+  type BlockProgram,
+  type ExprNode,
+  type GeneratedCResult,
+} from "../types";
 import {
   CodeBuilder,
   DS1302_FIELD_REGS,
@@ -1559,6 +1565,24 @@ function emitNodes(
         );
         break;
       }
+      case "led_array_pattern": {
+        const dev = resolveDeviceOrFallback(
+          ctx.ledArrays,
+          node.deviceId,
+          { id: node.deviceId, port: ctx.defaultPort, activeLow: false },
+          "LED 阵列",
+          cb.warnings,
+        );
+        const p = parseStm32Port(dev.port) ?? { portLetter: "A", portIdx: 0 };
+        const raw = Math.trunc(node.mask) & 0xff;
+        const val = dev.activeLow ? (~raw) & 0xff : raw;
+        cb.emit(
+          indent,
+          `PULSE_GPIO_ODR(${p.portIdx}) = (PULSE_GPIO_ODR(${p.portIdx}) & ~0xFFUL) | 0x${val.toString(16).toUpperCase().padStart(2, "0")}UL;`,
+          node.id,
+        );
+        break;
+      }
       case "led_array_bit": {
         const dev = resolveDeviceOrFallback(
           ctx.ledArrays,
@@ -1678,6 +1702,25 @@ function emitNodes(
         );
         break;
       }
+      case "buzzer_note": {
+        const freq = BUZZER_NOTE_FREQ[node.note] ?? 0;
+        const dur = Math.max(20, Math.min(5000, Math.trunc(node.beatMs)));
+        if (freq <= 0) {
+          cb.emit(indent, `pulse_delay_ms(${dur}U); /* REST */`, node.id);
+        } else {
+          const dev = resolveDeviceOrFallback(
+            ctx.buzzers,
+            node.deviceId,
+            { id: node.deviceId, pin: "PA3", passive: true },
+            "蜂鸣器",
+            cb.warnings,
+          );
+          const bp = parseStm32Pin(dev.pin) ?? { portLetter: "A", portIdx: 0, bit: 3 };
+          emitBuzzerHelper(cb, bp, dev.passive);
+          cb.emit(indent, `pulse_buzzer_beep(${freq}U, ${dur}U); /* ${node.note} */`, node.id);
+        }
+        break;
+      }
       case "shift595_write": {
         const dev = resolveDeviceOrFallback(
           ctx.shift595s,
@@ -1786,6 +1829,39 @@ static void pulse_stepper_step(uint8_t steps, uint8_t ccw, uint16_t delay_ms) {
         cb.emit(
           indent,
           `pulse_matrix_row((uint8_t)(${renderExpr(node.row, regs, ctx, cb)}), (uint8_t)(${renderExpr(node.pattern, regs, ctx, cb)}));`,
+          node.id,
+        );
+        break;
+      }
+      case "led_matrix_bitmap": {
+        const dev = resolveDeviceOrFallback(
+          ctx.ledMatrices,
+          node.deviceId,
+          { id: node.deviceId, rows: "PA", cols: "PB", rowActiveHigh: true, colActiveLow: true },
+          "8×8 点阵",
+          cb.warnings,
+        );
+        const rowP = parseStm32Port(dev.rows) ?? { portLetter: "A", portIdx: 0 };
+        const colP = parseStm32Port(dev.cols) ?? { portLetter: "B", portIdx: 1 };
+        cb.addHelper(
+          "matrix_row",
+          `static void pulse_matrix_row(uint8_t r, uint8_t pat) {
+  uint8_t row_mask = (uint8_t)(1U << (r & 7U));
+  uint32_t rv = ${dev.rowActiveHigh ? "row_mask" : "(uint8_t)(~row_mask)"};
+  uint32_t cv = ${dev.colActiveLow ? "(uint8_t)(~pat)" : "pat"};
+  PULSE_GPIO_ODR(${rowP.portIdx}) = (PULSE_GPIO_ODR(${rowP.portIdx}) & ~0xFFUL) | rv;
+  PULSE_GPIO_ODR(${colP.portIdx}) = (PULSE_GPIO_ODR(${colP.portIdx}) & ~0xFFUL) | cv;
+}`,
+        );
+        const bmpName = `bmp_${node.id.replace(/[^a-zA-Z0-9_]/g, "_")}`;
+        const bytes = Array.from({ length: 8 }, (_, i) =>
+          `0x${((node.rows[i] ?? 0) & 0xff).toString(16).toUpperCase().padStart(2, "0")}`,
+        ).join(", ");
+        const rounds = Math.max(1, Math.min(200, Math.round((node.holdMs || 200) / 8)));
+        cb.addGlobal(`static const uint8_t ${bmpName}[8] = { ${bytes} };`);
+        cb.emit(
+          indent,
+          `for (uint32_t _t = 0; _t < ${rounds}U; _t++) { for (uint8_t _r = 0; _r < 8U; _r++) { pulse_matrix_row(_r, ${bmpName}[_r]); pulse_delay_ms(1U); } }`,
           node.id,
         );
         break;

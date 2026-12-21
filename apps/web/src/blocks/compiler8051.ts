@@ -4,7 +4,7 @@ import {
 } from "./boardContext";
 import { DS1302_FIELD_REGS, parseMcs51Pin, parseMcs51Port } from "./codegen/common";
 import { collectVarNames, sanitizeVarName } from "./treeOps";
-import type { BlockNode, BlockProgram, ExprNode } from "./types";
+import { BUZZER_NOTE_FREQ, type BlockNode, type BlockProgram, type ExprNode } from "./types";
 
 export type DirectCompileResult =
   | {
@@ -189,6 +189,7 @@ interface CompileState {
   vars: Map<string, number>;
   strings: Array<{ label: string; text: string }>;
   stringMap: Map<string, string>;
+  byteTables: Array<{ label: string; bytes: number[] }>;
   uartInited: boolean;
   needDelay: boolean;
   needUartPuts: boolean;
@@ -238,6 +239,48 @@ function internString(st: CompileState, text: string): string {
   st.stringMap.set(text, label);
   st.strings.push({ label, text });
   return label;
+}
+
+function internBytes(st: CompileState, bytes: readonly number[]): string {
+  const label = st.asm.newLabel("TBL");
+  st.byteTables.push({ label, bytes: bytes.map((b) => Math.trunc(b) & 0xff) });
+  return label;
+}
+
+function emitBuzzerTone(
+  st: CompileState,
+  deviceId: string,
+  freqHz: number,
+  durationMs: number,
+): void {
+  const { asm } = st;
+  const dev = resolveDeviceOrFallback(
+    st.ctx.buzzers,
+    deviceId,
+    { id: deviceId, pin: "P1.5", passive: true },
+    "蜂鸣器",
+    st.warnings,
+  );
+  const p = parseMcs51Pin(dev.pin);
+  if (!p) return;
+  st.needBuzzer = { bitAddr: p.bitAddr, passive: dev.passive };
+  const dur = Math.max(10, Math.min(5000, Math.trunc(durationMs)));
+  if (dev.passive) {
+    const freq = Math.max(100, Math.min(8000, Math.trunc(freqHz)));
+    const halfLoop = Math.max(
+      4,
+      Math.min(250, Math.round(st.ctx.clockHz / (st.ctx.cyclesPerMachine * 4 * freq))),
+    );
+    const toggles = Math.max(4, Math.min(2000, Math.round((freq * dur) / 500)));
+    asm.emit(0x7d, halfLoop); // MOV R5, #halfLoop
+    asm.emit(0x7e, (toggles >> 8) & 0xff); // MOV R6, #hi
+    asm.emit(0x7f, toggles & 0xff); // MOV R7, #lo
+  } else {
+    st.needDelay = true;
+    asm.emit(0x7e, (dur >> 8) & 0xff);
+    asm.emit(0x7f, dur & 0xff);
+  }
+  asm.lcall("_buzzer_beep");
 }
 
 function recordCdb(st: CompileState, blockId: string): void {
@@ -674,6 +717,20 @@ function emitStatements(st: CompileState, nodes: readonly BlockNode[]): void {
         asm.emit(0xf5, port.sfrAddr);
         break;
       }
+      case "led_array_pattern": {
+        const dev = resolveDeviceOrFallback(
+          st.ctx.ledArrays,
+          node.deviceId,
+          { id: node.deviceId, port: "P1", activeLow: true },
+          "LED 阵列",
+          st.warnings,
+        );
+        const port = parseMcs51Port(dev.port) ?? { port: 1, sfrName: "P1" as const, sfrAddr: 0x90 };
+        const raw = Math.trunc(node.mask) & 0xff;
+        const val = dev.activeLow ? (~raw) & 0xff : raw;
+        asm.emit(0x75, port.sfrAddr, val); // MOV portSfr, #val
+        break;
+      }
       case "led_array_bit": {
         const dev = resolveDeviceOrFallback(
           st.ctx.ledArrays,
@@ -717,34 +774,20 @@ function emitStatements(st: CompileState, nodes: readonly BlockNode[]): void {
         asm.lcall("_delay_ms");
         break;
       }
-      case "buzzer_beep": {
-        const dev = resolveDeviceOrFallback(
-          st.ctx.buzzers,
-          node.deviceId,
-          { id: node.deviceId, pin: "P1.5", passive: true },
-          "蜂鸣器",
-          st.warnings,
-        );
-        const p = parseMcs51Pin(dev.pin);
-        if (!p) break;
-        st.needBuzzer = { bitAddr: p.bitAddr, passive: dev.passive };
-        const dur = Math.max(10, Math.min(5000, Math.trunc(node.durationMs)));
-        if (dev.passive) {
-          const freq = Math.max(100, Math.min(8000, Math.trunc(node.freqHz)));
-          const halfLoop = Math.max(
-            4,
-            Math.min(250, Math.round(st.ctx.clockHz / (st.ctx.cyclesPerMachine * 4 * freq))),
-          );
-          const toggles = Math.max(4, Math.min(2000, Math.round((freq * dur) / 500)));
-          asm.emit(0x7d, halfLoop); // MOV R5, #halfLoop
-          asm.emit(0x7e, (toggles >> 8) & 0xff); // MOV R6, #hi
-          asm.emit(0x7f, toggles & 0xff); // MOV R7, #lo
-        } else {
+      case "buzzer_beep":
+        emitBuzzerTone(st, node.deviceId, node.freqHz, node.durationMs);
+        break;
+      case "buzzer_note": {
+        const freq = BUZZER_NOTE_FREQ[node.note] ?? 0;
+        const dur = Math.max(20, Math.min(5000, Math.trunc(node.beatMs)));
+        if (freq <= 0) {
           st.needDelay = true;
           asm.emit(0x7e, (dur >> 8) & 0xff);
           asm.emit(0x7f, dur & 0xff);
+          asm.lcall("_delay_ms");
+        } else {
+          emitBuzzerTone(st, node.deviceId, freq, dur);
         }
-        asm.lcall("_buzzer_beep");
         break;
       }
       case "shift595_write": {
@@ -829,6 +872,61 @@ function emitStatements(st: CompileState, nodes: readonly BlockNode[]): void {
         asm.emit(0xf5, SFR_B); // MOV B, A (pattern)
         asm.emit(0xd0, SFR_ACC); // POP ACC (row)
         asm.lcall("_matrix_row");
+        break;
+      }
+      case "led_matrix_bitmap": {
+        const dev = resolveDeviceOrFallback(
+          st.ctx.ledMatrices,
+          node.deviceId,
+          { id: node.deviceId, rows: "P2", cols: "P0", rowActiveHigh: true, colActiveLow: true },
+          "8×8 点阵",
+          st.warnings,
+        );
+        const rowSfr = parseMcs51Port(dev.rows)?.sfrAddr ?? 0xa0;
+        const colSfr = parseMcs51Port(dev.cols)?.sfrAddr ?? 0x80;
+        st.needMatrix = {
+          rowSfr,
+          colSfr,
+          rowActiveHigh: dev.rowActiveHigh,
+          colActiveLow: dev.colActiveLow,
+        };
+        st.needDelay = true;
+        const paddedRows = Array.from({ length: 8 }, (_, i) => (node.rows[i] ?? 0) & 0xff);
+        const tblLbl = internBytes(st, paddedRows);
+        const rounds = Math.max(1, Math.min(200, Math.round((node.holdMs || 200) / 8)));
+        const outerLbl = asm.newLabel("MBMP_O");
+        const rowLbl = asm.newLabel("MBMP_R");
+        const nextOuterLbl = asm.newLabel("MBMP_NO");
+        const doneLbl = asm.newLabel("MBMP_END");
+        // Stack holds [rounds, row] so _matrix_row (R2) and _delay_ms (R4,R6,R7) cannot clobber them
+        asm.emit(0x74, rounds, 0xc0, SFR_ACC); // MOV A, #rounds ; PUSH ACC
+        asm.label(outerLbl);
+        asm.emit(0xe4, 0xc0, SFR_ACC); // CLR A ; PUSH ACC (row = 0)
+        asm.label(rowLbl);
+        asm.emit(0xd0, SFR_ACC); // POP ACC (row)
+        asm.emit(0xc0, SFR_ACC); // PUSH ACC (keep row)
+        asm.movDptrLabel(tblLbl);
+        asm.emit(0x93); // MOVC A, @A+DPTR (pattern)
+        asm.emit(0xf5, SFR_B); // MOV B, A
+        asm.emit(0xd0, SFR_ACC); // POP ACC (row)
+        asm.emit(0xc0, SFR_ACC); // PUSH ACC (keep row)
+        asm.lcall("_matrix_row");
+        asm.emit(0x7e, 0x00, 0x7f, 0x01); // 1ms per row
+        asm.lcall("_delay_ms");
+        asm.emit(0xd0, SFR_ACC); // POP ACC (row)
+        asm.emit(0x04); // INC A
+        asm.emit(0xc0, SFR_ACC); // PUSH ACC (next row)
+        asm.emit(0xb4, 0x08, 0x03); // CJNE A, #8, +3 (skip LJMP doneRow)
+        asm.sjmp(nextOuterLbl);
+        asm.ljmp(rowLbl);
+        asm.label(nextOuterLbl);
+        asm.emit(0xd0, SFR_ACC); // POP ACC (discard row=8)
+        asm.emit(0xd0, SFR_ACC); // POP ACC (rounds)
+        asm.emit(0x14); // DEC A
+        asm.jzLong(doneLbl);
+        asm.emit(0xc0, SFR_ACC); // PUSH ACC (rounds)
+        asm.ljmp(outerLbl);
+        asm.label(doneLbl);
         break;
       }
       case "at24c02_write": {
@@ -1745,6 +1843,10 @@ function emitRuntimeHelpers(st: CompileState): void {
     asm.label(s.label);
     asm.emitCString(s.text);
   }
+  for (const t of st.byteTables) {
+    asm.label(t.label);
+    asm.emitBytes(t.bytes);
+  }
 }
 
 function exprUsesUart(expr: ExprNode): boolean {
@@ -1892,6 +1994,7 @@ export function compileBlocksTo8051(
       vars: new Map(),
       strings: [],
       stringMap: new Map(),
+      byteTables: [],
       uartInited: false,
       needDelay: false,
       needUartPuts: false,

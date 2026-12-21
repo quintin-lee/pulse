@@ -539,4 +539,30 @@ describe("offline 8051 direct-to-IHX block compiler", () => {
     expect(res.warnings.some((w) => w.includes("ws2812_set_pixel"))).toBe(true);
     expect(res.warnings.some((w) => w.includes("ws2812_show"))).toBe(true);
   });
+
+  it("compiles buzzer_note, led_array_pattern, and led_matrix_bitmap to valid Intel HEX", () => {
+    const kidsCtx = extractBoardBlockContext(BOARD_PRESETS["kids-starter-board"], null);
+    const pianoTpl = BLOCK_TEMPLATES.find((t) => t.id === "kids-twinkle-piano");
+    expect(pianoTpl).toBeDefined();
+    if (pianoTpl) {
+      const res = compileBlocksTo8051(pianoTpl.build(kidsCtx), kidsCtx);
+      expect(res.ok).toBe(true);
+      if (res.ok) {
+        verifyIntelHexChecksums(res.hex);
+        expect(res.warnings).toHaveLength(0);
+      }
+    }
+
+    const dispCtx = extractBoardBlockContext(BOARD_PRESETS["display-lab"], null);
+    const faceTpl = BLOCK_TEMPLATES.find((t) => t.id === "kids-matrix-face");
+    expect(faceTpl).toBeDefined();
+    if (faceTpl) {
+      const res = compileBlocksTo8051(faceTpl.build(dispCtx), dispCtx);
+      expect(res.ok).toBe(true);
+      if (res.ok) {
+        verifyIntelHexChecksums(res.hex);
+        expect(res.warnings).toHaveLength(0);
+      }
+    }
+  });
 });
