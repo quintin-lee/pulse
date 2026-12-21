@@ -2,7 +2,7 @@
 
 ## 1. 总览
 
-Pulse 是一个用 Rust 编写的 **核心零外部依赖**、**WASM/`no_std` 友好** 的多架构微控制器循环准确仿真平台，采用 **双引擎分层架构**：
+Pulse 是一个用 Rust 编写的 **核心零外部依赖**、**WASM 友好**（核心 crate 无第三方依赖）的多架构微控制器循环准确仿真平台，采用 **双引擎分层架构**：
 
 ```
 ┌────────────────────────────────────────────────────────────────────┐
@@ -229,7 +229,7 @@ pulse-core (零第三方依赖: McuCore / SimSession / Wire v2 / EventScheduler 
 
 ## 6. 测试策略
 
-- **单元测试（Rust 252 个 + Web 23 个）**：
+- **单元测试（Rust 311+ 个 + Web 14 个测试套件）**：
   - 8051（255 指令、定时器/Timer2、UART、4 级中断、外部总线器件、反汇编、`.cdb` 源码单步与局部变量）
   - ARM Cortex-M0/M3/M4F（Thumb-1/2、NVIC/`BASEPRI`/`WFI`、FPv4-SP 单精度 FPU + `FPCCR.LSPACT` 惰性压栈与 `FPDSCR`、SysTick、GPIOA–I/USART/TIM/I2C1/SPI1/ADC1/DMA1/IWDG）
   - RISC-V RV32IMC（ESP32-C3 ALU/M/C/CSR/SYSTIMER/TIMG0/GPIO/UART0/USB-JTAG/I2C0/SPI2/LEDC/ADC/WFI）

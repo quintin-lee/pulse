@@ -1,6 +1,6 @@
 # Pulse AGENTS.md
 
-Pulse 是 Rust 编写的**核心零外部依赖**、**WASM/`no_std` 友好**的多架构微控制器仿真平台（8051/STC、STM32 Cortex-M0/M3/M4F、ESP32-C3 RV32IMC 及桌面端 QEMU ESP32/S3）。
+Pulse 是 Rust 编写的**核心零外部依赖**、**WASM 友好**的多架构微控制器仿真平台（8051/STC、STM32 Cortex-M0/M3/M4F、ESP32-C3 RV32IMC 及桌面端 QEMU ESP32/S3）。
 
 ## 工作区结构
 
@@ -22,7 +22,7 @@ cargo run -p pulse-cli -- diff tests/firmware/alu_stress.c 5000 # 差分测试�
 
 ## 开发约定
 
-- **零依赖原则**：`crates/pulse-sim` 保持零外部依赖（`no_std`/WASM 友好）；新增依赖须谨慎并同步更新 `Cargo.toml` 注释。
+- **零依赖原则**：`crates/pulse-sim` 保持零外部依赖（WASM 友好，使用 Rust `std`）；新增依赖须谨慎并同步更新 `Cargo.toml` 注释。
 - **新增指令族**：遵循 `crates/pulse-mcs51/src/opcodes.rs` 的 `const generics` + `macro_rules!` 单态化模式（`bind_rn!`、`bind_ri!`、`bind_alu_family!`、`bind_page_ops!`），并在 `crates/pulse-mcs51/src/lib.rs` 的 `mod tests` 补充单元测试。
 - **测试固件**：`tests/firmware/` 下的 SDCC C 用例编译为 `.ihx`，须包含 `while(1)`（机器码 `80 FE`）作为自动停机信号。
 

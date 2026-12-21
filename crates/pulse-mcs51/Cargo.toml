@@ -6,4 +6,4 @@ license.workspace = true
 
 [dependencies]
 pulse-core = { path = "../pulse-core" }
-# 保持仅依赖 zero-dep 的 pulse-core，确保编译极快、WASM/no_std 友好
+# 保持仅依赖 zero-dep 的 pulse-core，确保编译极快、WASM 友好

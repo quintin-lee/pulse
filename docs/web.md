@@ -452,7 +452,7 @@ export interface VirtualDevice {
 - 编译出错或产生警告时，使用 `parseSdccDiagnostics()` 解析行号并在源码行标红/标黄，点击错误提示栏可直接跳转到出错行。
 
 **数据来源与入口**：
-- **C 源码文本**：23 个内置示例固件均自带 C 源码全文（8051 示例附带 `.cdb` 映射）；Web 端支持拖入 `.c` + `.cdb` + `.ihx` 或 `.elf`；Tauri 端通过工具栏 **⚙ 编译 .c** 按钮或直接拖入 `.c` 文件触发 `sim_compile_and_load_c`（支持 `sdcc` / `arm-none-eabi-gcc` / `riscv32-gcc`）并自动读取关联的源码文件。
+- **C 源码文本**：28 个内置示例固件均自带 C 源码全文（8051 示例附带 `.cdb` 映射）；Web 端支持拖入 `.c` + `.cdb` + `.ihx` 或 `.elf`；Tauri 端通过工具栏 **⚙ 编译 .c** 按钮或直接拖入 `.c` 文件触发 `sim_compile_and_load_c`（支持 `sdcc` / `arm-none-eabi-gcc` / `riscv32-gcc`）并自动读取关联的源码文件。
 - **Watch 全局变量与 Call Stack / 局部变量**：拉取 `name\tspace\tADDR\tsize`（支持 1–4 字节小端拼值；暂停/单步时即时更新 IRAM/XRAM/ROM/SRAM/MMIO 全局变量）；暂停态下同步显示多架构 **调用栈**（点击栈帧跳转源码/反汇编）与当前选中帧的 **局部变量/参数** 实时值。
 - **`.cdb` 映射**：`backend.loadCdb()` 已加载（内置示例自动加载、Web 端拖入 `.cdb`、Tauri 端 `sim_compile_and_load_c` 自动完成）；`cdbLoaded` 标记驱动行号高亮与可设断点行提示（`validLines`）。
 - **当前 C 行**：`backend.lookupPc(pc)` 返回 `file\tline`，属于当前 `.c` 文件时高亮并自动 `scrollIntoView`。
@@ -506,7 +506,7 @@ pnpm --filter @pulse/web build    # 生产构建 → apps/web/dist
 
 ## 9. 内置示例固件
 
-`apps/web/src/examples/firmware.ts` 按需懒加载 23 个内置经典示例（19 个 SDCC 编译的 8051 `.ihx`/`.cdb` 与 4 个 32 位 STM32/ESP32-C3 `.bin.hex`），选择示例后自动加载推荐板卡并同步重置外设状态：
+`apps/web/src/examples/firmware.ts` 按需懒加载 28 个内置经典示例（19 个 SDCC 编译的 8051 `.ihx`/`.cdb` 与 9 个 32 位 STM32/ESP32-C3 `.bin`，含 5 个彩屏/触控演示），选择示例后自动加载推荐板卡并同步重置外设状态：
 
 | 分类 | 示例 | 说明 | 推荐板卡 |
 |------|------|------|----------|
@@ -538,6 +538,11 @@ pnpm --filter @pulse/web build    # 生产构建 → apps/web/dist
 | STM32 (ARM) | STM32F103 Blue Pill OLED + PWM (`stm32f103_bluepill_oled_pwm.c`) | USART1 + I2C1 SSD1306 + TIM2 PWM 调节 RGB 灯带 | stm32f103-oled-lab |
 | STM32 (ARM) | STM32F407ZET6 Explorer 自检 + OLED + ADC (`stm32f407_explorer_demo.c`) | CPUID/CCM RAM 自检 + USART1 + SSD1306 `F407 M4` + ADC1→TIM2 PWM + GPIOF | stm32f407zet6-oled-lab |
 | ESP32 (RISC-V) | ESP32-C3 RV32IMC OLED + ADC 调光 (`esp32c3_oled_rgb_adc.c`) | UART0/USB-JTAG 日志 + I2C0 SSD1306 + ADC0→LEDC RGB 灯带 | esp32-c3-supermini |
+| STM32 (ARM) | STM32F030 + ST7735 彩屏渐变 (`stm32f0_st7735_gradient.c`) | SPI1 驱动 128×160 ST7735 RGB565 渐变 | stm32f0-st7735-tft |
+| STM32 (ARM) | STM32F103 + ST7789 八色彩条 (`stm32_st7789_bars.c`) | SPI1 驱动 240×240 ST7789 八色彩条 | stm32f1-st7789-tft |
+| STM32 (ARM) | STM32F103 + ST7789 + CST816S 触控画板 (`stm32f1_st7789_touch_paint.c`) | SPI1 彩屏 + I2C1 CST816S 电容触控绘图 | stm32f1-st7789-tft |
+| STM32 (ARM) | STM32F407 + ILI9341 FSMC 并口彩屏 (`stm32f407_ili9341_fsmc.c`) | FSMC Bank1 NE4 16-bit 8080 驱动 240×320 ILI9341 | stm32f407-ili9341-fsmc |
+| ESP32 (RISC-V) | ESP32-C3 + GC9A01 圆形表盘 (`esp32c3_gc9a01_dial.c`) | GPSPI2 驱动 240×240 GC9A01 同心圆环表盘 | esp32c3-gc9a01-dial |
 
 重新生成 `.ihx` 与 `.cdb`（详见 [docs/debug.md](./debug.md) 与 `examples/firmware/gen_multi_arch_examples.py`）：
 

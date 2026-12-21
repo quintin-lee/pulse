@@ -19,7 +19,7 @@ python3 examples/firmware/gen_marquee_uart.py
 
 ## Web / 桌面端内置示例固件 (`apps/web/src/examples/`)
 
-Web 与桌面应用工具栏的“选择示例固件 (23)”分组下拉菜单内置了 **23 个**可直接体验的示例：
+Web 与桌面应用工具栏的“选择示例固件 (28)”分组下拉菜单内置了 **28 个**可直接体验的示例：
 
 ### 8051 C 语言示例（19 个，含 `.ihx` 与 `.cdb` 源码调试映射）
 
@@ -31,9 +31,9 @@ Web 与桌面应用工具栏的“选择示例固件 (23)”分组下拉菜单�
 - **显示与电机**：`led_matrix_scroll.c`（8×8 点阵动态扫描滚动字幕 + 心跳动画，推荐板卡 `display-lab`）、`hc595_marquee.c`（74HC595 三线扩展 8 路流水灯，推荐板卡 `display-lab`）、`stepper_control.c`（28BYJ-48 + ULN2003 步进电机 8 拍正反转与调速，推荐板卡 `motor-lab`）、`rgb_motor_pwm.c`（软件 32 级 PWM 驱动 RGB 色环渐变 + 直流电机调速，推荐板卡 `motor-lab`）、`encoder_counter.c`（EC11 旋转编码器 INT0 正交计数与按压清零，推荐板卡 `motor-lab`）
 - **总线传感器**：`ds18b20_thermometer.c`（DS18B20 1-Wire 单总线温度计与 ROM/Scratchpad CRC8 校验，推荐板卡 `sensor-lab`）、`at24c02_boot_counter.c`（AT24C02 I2C EEPROM 开机计数持久化与页写校验，推荐板卡 `sensor-lab`）、`ds1302_clock.c`（DS1302 三线实时时钟突发读、RAM 计数与 12/24 小时制切换，推荐板卡 `sensor-lab`）
 
-### STM32 / ESP32-C3 32 位可执行示例（4 个，纯 Rust 浏览器直跑）
+### STM32 / ESP32-C3 32 位可执行示例（9 个，纯 Rust 浏览器直跑）
 
-由 `python3 examples/firmware/gen_multi_arch_examples.py` 生成单一真源 `.bin`（Web/桌面端通过 Vite `?uint8array` 插件直接导入 `examples/firmware/*.bin`，配套 C 参考源码位于 `apps/web/src/examples/src/`），不依赖外部交叉编译器即可直接运行，并有集成测试 `crates/pulse-sim/tests/example_firmwares.rs` 端到端校验：
+由 `python3 examples/firmware/gen_multi_arch_examples.py` 生成单一真源 `.bin`（Web/桌面端通过 Vite `?uint8array` 插件直接导入 `examples/firmware/*.bin`，5 个彩屏/触控 `.c` 源码直接复用 `examples/firmware/*.c`，其余配套 C 参考源码位于 `apps/web/src/examples/src/`），不依赖外部交叉编译器即可直接运行，并有集成测试 `crates/pulse-sim/tests/example_firmwares.rs` 与 `crates/pulse-sim/src/machine.rs` 端到端校验：
 
 | 示例 | 目标架构 | 推荐板卡 | 展示能力 |
 |------|---------|---------|---------|
@@ -42,6 +42,7 @@ Web 与桌面应用工具栏的“选择示例固件 (23)”分组下拉菜单�
 | `stm32f407-explorer-demo` | ARMv7E-M (Cortex-M4F) | `stm32f407zet6-oled-lab` | `CPUID`/FPv4-SP FPU/64KB CCM RAM 自检 + `USART1` + `I2C1` SSD1306 显示 `F407 M4` + `ADC1_IN0` (`SWSTART` bit 30) 调节 `TIM2` PWM + `GPIOF` 低电平流水灯 |
 | `stm32f0-st7735-gradient` | ARMv6-M (Cortex-M0) | `stm32f0-st7735-tft` | `SPI1` 驱动 128×160 `ST7735` 彩色 TFT LCD 绘制 2D RGB565 渐变 |
 | `stm32f1-st7789-bars` | ARMv7-M (Cortex-M3) | `stm32f1-st7789-tft` | `SPI1` 驱动 240×240 `ST7789` 彩色 TFT LCD 绘制红/橙/黄/绿/青/蓝/紫/白八色彩条 |
+| `stm32f1-st7789-touch-paint` | ARMv7-M (Cortex-M3) | `stm32f1-st7789-tft` | `SPI1` 驱动 240×240 `ST7789` 彩屏 + `I2C1` `CST816S` 电容触控画板 |
 | `stm32f407-ili9341-fsmc` | ARMv7E-M (Cortex-M4F) | `stm32f407-ili9341-fsmc` | `FSMC` Bank1 NE4 16-bit 8080 并口（`0x6C000000`/`0x6C000080`）驱动 240×320 `ILI9341` 彩屏 |
 | `esp32c3-oled-rgb-adc` | RISC-V RV32IMC | `esp32-c3-supermini` | `UART0` & `USB-JTAG` 输出 + `I2C0` SSD1306 + `ADC0` 滑块实时调节 `LEDC` RGB 亮度 |
 | `esp32c3-gc9a01-dial` | RISC-V RV32IMC | `esp32c3-gc9a01-dial` | `GPSPI2` 驱动 240×240 `GC9A01` 圆形彩屏绘制同心圆环表盘（2D/3D 圆形裁切） |

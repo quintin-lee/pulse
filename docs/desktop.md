@@ -22,7 +22,7 @@ apps/desktop/
         ├── state.rs      # ActiveSession / SimInner / SimState 会话调度与热重载
         ├── commands/     # 按领域拆分的 Tauri 命令（sim / debug / toolchain / qemu / gdb）
         ├── toolchain.rs  # 多架构 C 源码编译（sdcc / arm-none-eabi-gcc / riscv32-gcc）
-        └── gdb_server.rs # 本地 GDB RSP Server（127.0.0.1:3333，断点/Z2-Z4 观察点）
+        └── gdb_server.rs # 本地 GDB RSP Server（127.0.0.1:3333，target.xml / RLE / NAK / FPU / vCont / Z2-Z4 观察点）
 ```
 
 前端源码只在 `apps/web/src` 维护一份，详见 [docs/web.md](./web.md)。
@@ -61,6 +61,10 @@ apps/desktop/
 | `sim_pick_file` | `{ title, filterName, extensions }` → `Option<String>` | 选中文件路径 | 弹出系统原生文件选择对话框 |
 | `sim_load_firmware_bytes` | `{ format, data, baseAddr }` → `Response(ArrayBuffer)` | 二进制帧 | 从内存字节加载 `.ihx`/`.hex`/`.elf`/`.bin`/`.esp-flash` 多架构固件（停止旧的热重载监听） |
 | `sim_load_firmware` | `{ modelId, format, path, baseAddr, autoReload, qemuOptions }` → `Response(ArrayBuffer)` | 二进制帧 | 统一本地固件加载入口：按型号切换 Native/QEMU 会话，`.hex`/`.ihx` 自动载入伴随 `.cdb`/`.c` 并可选热重载，发送 `pulse://session-meta` |
+| `sim_pause` | `{}` → 空 | — | 通知仿真会话（含 QEMU）暂停执行 |
+| `sim_attach_tft` | `{ controller, width, height, xOffset, yOffset, round, spiChannel, dcPin, csPin, rstPin, blPin }` → 空 | — | 挂载虚拟彩色 TFT LCD 控制器并绑定 SPI/FSMC |
+| `sim_detach_tft` | `{}` → 空 | — | 卸载当前虚拟彩色 TFT LCD 控制器 |
+| `sim_take_tft_dirty_frame` | `{}` → `Response(Vec<u8>)` | 脏矩形头 + RGBA 像素 | 拉取并清除最近一次 TFT 脏区帧缓冲（无变化返回空） |
 | `sim_fetch_snapshot` | `{}` → `Response(ArrayBuffer)` | 二进制帧 | 无副作用读取最新完整快照，不清除事件状态 |
 | `sim_list_mcu_profiles` | `{}` → `String` | JSON 数组 | 获取内置 20 款 MCU 型号档案 |
 | `sim_get_mcu_profile` | `{}` → `String` | JSON 对象 | 获取当前激活 MCU 型号档案 |
@@ -92,7 +96,7 @@ apps/desktop/
 | `sim_compile_and_load_c` | `{ cPath }` → `CompileResult` | 编译结果（含输出路径、`cdbLoaded`、`toolchain`、编译器 `log`） | 按当前激活 MCU 架构调用 `sdcc`（8051）/ `arm-none-eabi-gcc`（STM32）/ `riscv32-gcc`（ESP32-C3）编译 `.c` 并自动加载 `.ihx+.cdb` 或 `.elf`（含 DWARF 调试映射） |
 | `sim_save_and_compile_c` | `{ fileName, content, filePath }` → `CompileResult` | 编译结果（含编译器 `log` 与 `toolchain`） | 将内置编辑器中的 C 源码写盘（未传 `filePath` 时安全写入临时 `pulse-scratch` 目录）并立即调用当前架构编译器编译加载 |
 | `sim_detect_toolchains` | `{}` → `Vec<ToolchainInfoDto>` | 各架构编译器可用性与版本 | 探测宿主机 `sdcc`、`arm-none-eabi-gcc` 与 `riscv32-esp-elf-gcc` / `riscv32-unknown-elf-gcc` 安装状态 |
-| `sim_gdb_server_start` | `{ port?: u16 }` → `GdbServerStatusDto` | 服务地址、端口与架构 | 在 `127.0.0.1` 启动本地 GDB RSP Server（默认 `3333`，支持 8051 / STM32 / ESP32-C3） |
+| `sim_gdb_server_start` | `{ port?: u16 }` → `GdbServerStatusDto` | 服务地址、端口与架构 | 在 `127.0.0.1` 启动本地 GDB RSP Server（默认 `3333`，支持 8051 / STM32 / ESP32-C3，含 `target.xml` `qXfer:features:read+`、RLE/NAK、Cortex-M4F FPU 寄存器与 `vCont` watchpoint 上报） |
 | `sim_gdb_server_stop` | `{}` → `GdbServerStatusDto` | 停服后的状态 | 停止本地 GDB RSP Server |
 | `sim_gdb_server_status` | `{}` → `GdbServerStatusDto` | 当前运行与连接状态 | 查询本地 GDB RSP Server 状态 |
 | `sim_get_call_stack` | `{}` → `String` | TSV 文本 | 返回调用栈 `pc_hex\tsp_hex\tfunc\toffset\tfile\tline` |
@@ -107,7 +111,7 @@ apps/desktop/
 `sim_load_firmware` 在加载 `.hex`/`.ihx` 时可开启 `auto_reload = true`，使用 `notify` crate 监听固件所在目录（非递归）：
 
 - 编译器（SDCC）重新生成 `.hex` 时，通过原子重命名写入文件，`notify` 捕获 `Modify` / `Create` 事件（同时匹配规范化完整路径与文件名兜底，兼容符号链接差异）。
-- 加入 **150ms 防抖**，避免编译器连续写盘触发多次重载。
+- 加入 **150ms 尾沿防抖**，避免编译器连续写盘触发多次重载；加载新固件失败时保留既有文件监听不被销毁。
 - 文件落盘后轻微等待 30ms，再通过统一的 `load_firmware_by_format` 重新加载固件，并向前端发送 Tauri 事件 `pulse://hex-reloaded`，携带 `{ path, bytes }`。
 - 前端收到事件后，若处于暂停状态则立即拉取一帧复位快照刷新 UI。
 
