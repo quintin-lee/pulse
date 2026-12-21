@@ -1,0 +1,393 @@
+import {
+  resolveDeviceOrFallback,
+  type BoardBlockContext,
+} from "../boardContext";
+import { collectVarNames } from "../treeOps";
+import type { BlockNode, BlockProgram, ExprNode, GeneratedCResult } from "../types";
+import {
+  CodeBuilder,
+  clampByte,
+  escapeCString,
+  formatNumberLiteral,
+  parseEsp32Pin,
+  varCIdent,
+} from "./common";
+
+const GPIO_OUT_REG = "0x60004004UL";
+const GPIO_OUT_W1TS_REG = "0x60004008UL";
+const GPIO_OUT_W1TC_REG = "0x6000400CUL";
+const GPIO_ENABLE_W1TS_REG = "0x60004024UL";
+const GPIO_IN_REG = "0x6000403CUL";
+const UART0_FIFO_REG = "0x60000000UL";
+
+function collectOutputPinMask(
+  nodes: readonly BlockNode[],
+  ctx: BoardBlockContext,
+): number {
+  let mask = 0;
+  const add = (pinStr: string) => {
+    const n = parseEsp32Pin(pinStr);
+    if (n !== null && n < 32) mask |= 1 << n;
+  };
+  for (const node of nodes) {
+    switch (node.type) {
+      case "pin_write":
+      case "pin_toggle":
+        add(node.pin);
+        break;
+      case "rgb_led_set": {
+        const dev = ctx.rgbLeds.find((d) => d.id === node.deviceId) ?? ctx.rgbLeds[0];
+        add(dev?.r ?? "GPIO2");
+        add(dev?.g ?? "GPIO4");
+        add(dev?.b ?? "GPIO5");
+        break;
+      }
+      case "buzzer_beep": {
+        const dev = ctx.buzzers.find((d) => d.id === node.deviceId) ?? ctx.buzzers[0];
+        add(dev?.pin ?? "GPIO6");
+        break;
+      }
+      case "repeat":
+        mask |= collectOutputPinMask(node.body, ctx);
+        break;
+      case "while_cond":
+        mask |= collectOutputPinMask(node.body, ctx);
+        break;
+      case "if_else":
+        mask |= collectOutputPinMask(node.thenBody, ctx);
+        mask |= collectOutputPinMask(node.elseBody, ctx);
+        break;
+      default:
+        break;
+    }
+  }
+  return mask >>> 0;
+}
+
+function emitBaseHelpers(cb: CodeBuilder, ctx: BoardBlockContext): void {
+  const iterPerMs = Math.max(100, Math.round(ctx.clockHz / 10000));
+  cb.addHelper(
+    "mmio",
+    `#define REG32(addr) (*(volatile uint32_t *)(addr))
+#define ESP_GPIO_OUT         REG32(${GPIO_OUT_REG})
+#define ESP_GPIO_OUT_W1TS    REG32(${GPIO_OUT_W1TS_REG})
+#define ESP_GPIO_OUT_W1TC    REG32(${GPIO_OUT_W1TC_REG})
+#define ESP_GPIO_ENABLE_W1TS REG32(${GPIO_ENABLE_W1TS_REG})
+#define ESP_GPIO_IN          REG32(${GPIO_IN_REG})
+#define ESP_UART0_FIFO       REG32(${UART0_FIFO_REG})`,
+  );
+  cb.addHelper(
+    "delay_ms",
+    `static void pulse_delay_ms(uint32_t ms) {
+  volatile uint32_t i;
+  volatile uint32_t j;
+  for (i = 0; i < ms; i++) {
+    for (j = 0; j < ${iterPerMs}UL; j++) {
+    }
+  }
+}`,
+  );
+}
+
+function emitUartHelpers(cb: CodeBuilder): void {
+  cb.addHelper(
+    "uart_puts",
+    `static void pulse_uart_putc(uint8_t c) {
+  ESP_UART0_FIFO = c;
+}
+static void pulse_uart_puts(const char *s) {
+  while (*s) {
+    pulse_uart_putc((uint8_t)*s++);
+  }
+}`,
+  );
+}
+
+function emitUartPrintU32(cb: CodeBuilder): void {
+  emitUartHelpers(cb);
+  cb.addHelper(
+    "uart_print_u32",
+    `static void pulse_uart_print_u32(uint32_t v) {
+  char buf[12];
+  uint8_t n = 0;
+  if (v == 0UL) {
+    pulse_uart_putc('0');
+    return;
+  }
+  while (v > 0UL) {
+    buf[n++] = (char)('0' + (v % 10UL));
+    v /= 10UL;
+  }
+  while (n > 0) {
+    pulse_uart_putc((uint8_t)buf[--n]);
+  }
+}`,
+  );
+}
+
+function emitBuzzerHelper(cb: CodeBuilder, pinNum: number, passive: boolean): void {
+  cb.addHelper(
+    "buzzer",
+    `static void pulse_buzzer_beep(uint16_t freq, uint16_t ms) {
+  volatile uint32_t i;
+  volatile uint32_t j;
+  ${
+    passive
+      ? `uint32_t cycles = (uint32_t)((freq > 0 ? freq : 1000) / 10);
+  for (i = 0; i < ms; i++) {
+    for (j = 0; j < (cycles > 0 ? cycles : 1); j++) {
+      ESP_GPIO_OUT ^= (1UL << ${pinNum}U);
+    }
+  }
+  ESP_GPIO_OUT_W1TC = (1UL << ${pinNum}U);`
+      : `(void)freq;
+  ESP_GPIO_OUT_W1TS = (1UL << ${pinNum}U);
+  pulse_delay_ms(ms);
+  ESP_GPIO_OUT_W1TC = (1UL << ${pinNum}U);`
+  }
+}`,
+  );
+}
+
+function renderExpr(expr: ExprNode, ctx: BoardBlockContext, warnings: string[]): string {
+  switch (expr.kind) {
+    case "number":
+      return formatNumberLiteral(expr.value, expr.hex);
+    case "var":
+      return varCIdent(expr.name);
+    case "pin_read": {
+      const n = parseEsp32Pin(expr.pin);
+      if (n === null) {
+        warnings.push(`无效的 ESP32 GPIO 引脚: ${expr.pin}`);
+        return "0";
+      }
+      return `((ESP_GPIO_IN >> ${n}U) & 1UL)`;
+    }
+    case "port_read":
+      warnings.push(`ESP32-C3 不支持 8 位整端口读取 "${expr.port}"，已按低 8 位 GPIO 代替`);
+      return `(ESP_GPIO_IN & 0xFFUL)`;
+    case "button_pressed": {
+      const dev = resolveDeviceOrFallback(
+        ctx.pushButtons,
+        expr.deviceId,
+        { id: expr.deviceId, buttons: ["GPIO9"], labels: ["BOOT"], activeLow: true },
+        "按键组",
+        warnings,
+      );
+      const n = parseEsp32Pin(dev.buttons[expr.index] ?? dev.buttons[0] ?? "GPIO9") ?? 9;
+      const bitExpr = `((ESP_GPIO_IN >> ${n}U) & 1UL)`;
+      return dev.activeLow ? `(!${bitExpr})` : bitExpr;
+    }
+    case "unary":
+      return `(${expr.op}${renderExpr(expr.operand, ctx, warnings)})`;
+    case "binary":
+      return `(${renderExpr(expr.left, ctx, warnings)} ${expr.op} ${renderExpr(expr.right, ctx, warnings)})`;
+  }
+}
+
+function emitNodes(
+  cb: CodeBuilder,
+  nodes: readonly BlockNode[],
+  indent: number,
+  ctx: BoardBlockContext,
+  state: { repeatIdx: number },
+): void {
+  for (const node of nodes) {
+    switch (node.type) {
+      case "comment":
+        cb.emit(indent, `/* ${node.text.replace(/\*\//g, "* /")} */`, node.id);
+        break;
+      case "delay_ms":
+        cb.emit(indent, `pulse_delay_ms(${Math.max(1, Math.min(60000, Math.trunc(node.ms)))}UL);`, node.id);
+        break;
+      case "repeat": {
+        const idx = state.repeatIdx++;
+        const times = Math.max(1, Math.min(255, Math.trunc(node.times)));
+        const lv = `r_${idx}`;
+        cb.emit(indent, `for (uint32_t ${lv} = 0; ${lv} < ${times}UL; ${lv}++) {`, node.id);
+        emitNodes(cb, node.body, indent + 1, ctx, state);
+        cb.emit(indent, `}`);
+        break;
+      }
+      case "while_cond":
+        cb.emit(indent, `while (${renderExpr(node.cond, ctx, cb.warnings)}) {`, node.id);
+        emitNodes(cb, node.body, indent + 1, ctx, state);
+        cb.emit(indent, `}`);
+        break;
+      case "if_else":
+        cb.emit(indent, `if (${renderExpr(node.cond, ctx, cb.warnings)}) {`, node.id);
+        emitNodes(cb, node.thenBody, indent + 1, ctx, state);
+        if (node.elseBody.length > 0) {
+          cb.emit(indent, `} else {`);
+          emitNodes(cb, node.elseBody, indent + 1, ctx, state);
+        }
+        cb.emit(indent, `}`);
+        break;
+      case "var_set":
+        cb.emit(
+          indent,
+          `${varCIdent(node.name)} = (uint32_t)(${renderExpr(node.value, ctx, cb.warnings)});`,
+          node.id,
+        );
+        break;
+      case "var_change": {
+        const d = Math.trunc(node.delta);
+        const ident = varCIdent(node.name);
+        cb.emit(
+          indent,
+          d >= 0 ? `${ident} += ${clampByte(d)}UL;` : `${ident} -= ${clampByte(-d)}UL;`,
+          node.id,
+        );
+        break;
+      }
+      case "pin_write": {
+        const n = parseEsp32Pin(node.pin);
+        if (n === null) {
+          cb.warn(`无效的 ESP32 GPIO 引脚: ${node.pin}`);
+          break;
+        }
+        cb.emit(
+          indent,
+          node.level
+            ? `ESP_GPIO_OUT_W1TS = (1UL << ${n}U);`
+            : `ESP_GPIO_OUT_W1TC = (1UL << ${n}U);`,
+          node.id,
+        );
+        break;
+      }
+      case "pin_toggle": {
+        const n = parseEsp32Pin(node.pin);
+        if (n === null) {
+          cb.warn(`无效的 ESP32 GPIO 引脚: ${node.pin}`);
+          break;
+        }
+        cb.emit(indent, `ESP_GPIO_OUT ^= (1UL << ${n}U);`, node.id);
+        break;
+      }
+      case "port_write":
+        cb.warn(`ESP32-C3 不支持整端口写入 "${node.port}"，已改为写入 GPIO0..7`);
+        cb.emit(
+          indent,
+          `ESP_GPIO_OUT = (ESP_GPIO_OUT & ~0xFFUL) | ((uint32_t)(${renderExpr(node.value, ctx, cb.warnings)}) & 0xFFUL);`,
+          node.id,
+        );
+        break;
+      case "led_array_write":
+        cb.warn("ESP32-C3 示例已将 LED 阵列映射至 GPIO0..7");
+        cb.emit(
+          indent,
+          `ESP_GPIO_OUT = (ESP_GPIO_OUT & ~0xFFUL) | ((uint32_t)(${renderExpr(node.mask, ctx, cb.warnings)}) & 0xFFUL);`,
+          node.id,
+        );
+        break;
+      case "led_array_bit": {
+        const bit = Math.max(0, Math.min(7, Math.trunc(node.index)));
+        cb.warn("ESP32-C3 示例已将 LED 阵列单灯映射至 GPIO0..7");
+        cb.emit(
+          indent,
+          node.on
+            ? `ESP_GPIO_OUT_W1TS = (1UL << ${bit}U);`
+            : `ESP_GPIO_OUT_W1TC = (1UL << ${bit}U);`,
+          node.id,
+        );
+        break;
+      }
+      case "rgb_led_set": {
+        const dev = resolveDeviceOrFallback(
+          ctx.rgbLeds,
+          node.deviceId,
+          { id: node.deviceId, r: "GPIO2", g: "GPIO4", b: "GPIO5", commonAnode: false },
+          "RGB LED",
+          cb.warnings,
+        );
+        const set = (pinStr: string, on: boolean) => {
+          const n = parseEsp32Pin(pinStr) ?? 2;
+          const high = on !== dev.commonAnode;
+          return `${high ? "ESP_GPIO_OUT_W1TS" : "ESP_GPIO_OUT_W1TC"} = (1UL << ${n}U);`;
+        };
+        cb.emit(indent, `${set(dev.r, node.r)} ${set(dev.g, node.g)} ${set(dev.b, node.b)}`, node.id);
+        break;
+      }
+      case "buzzer_beep": {
+        const dev = resolveDeviceOrFallback(
+          ctx.buzzers,
+          node.deviceId,
+          { id: node.deviceId, pin: "GPIO6", passive: true },
+          "蜂鸣器",
+          cb.warnings,
+        );
+        const n = parseEsp32Pin(dev.pin) ?? 6;
+        emitBuzzerHelper(cb, n, dev.passive);
+        cb.emit(
+          indent,
+          `pulse_buzzer_beep(${Math.max(100, Math.min(8000, Math.trunc(node.freqHz)))}U, ${Math.max(10, Math.min(5000, Math.trunc(node.durationMs)))}U);`,
+          node.id,
+        );
+        break;
+      }
+      case "seven_seg_show":
+      case "lcd1602_print":
+      case "lcd1602_clear":
+        cb.warn(`ESP32-C3 裸机生成器暂未内置 ${node.type} 驱动，已输出占位注释`);
+        cb.emit(indent, `/* TODO: ${node.type} on ESP32-C3 */`, node.id);
+        break;
+      case "uart_init":
+        emitUartHelpers(cb);
+        cb.emit(indent, `/* ESP32-C3 UART0 默认就绪 (${node.baud} bps) */`, node.id);
+        break;
+      case "uart_print":
+        emitUartHelpers(cb);
+        cb.emit(
+          indent,
+          `pulse_uart_puts("${escapeCString(node.text)}${node.newline ? "\\r\\n" : ""}");`,
+          node.id,
+        );
+        break;
+      case "uart_print_expr":
+        emitUartPrintU32(cb);
+        if (node.label) {
+          cb.emit(indent, `pulse_uart_puts("${escapeCString(node.label)}");`, node.id);
+        }
+        cb.emit(
+          indent,
+          `pulse_uart_print_u32((uint32_t)(${renderExpr(node.value, ctx, cb.warnings)}));`,
+          node.id,
+        );
+        if (node.newline) {
+          cb.emit(indent, `pulse_uart_puts("\\r\\n");`);
+        }
+        break;
+    }
+  }
+}
+
+/** 将图形化积木程序生成为适用于 ESP32-C3 RV32IMC 裸机 GCC 的 C 源码 */
+export function generateRiscv32C(
+  program: BlockProgram,
+  ctx: BoardBlockContext,
+): GeneratedCResult {
+  const cb = new CodeBuilder();
+  cb.addHeader("<stdint.h>");
+
+  for (const name of collectVarNames(program)) {
+    cb.addGlobal(`static uint32_t g_${name} = 0;`);
+  }
+
+  emitBaseHelpers(cb, ctx);
+  const outMask =
+    (collectOutputPinMask(program.setup, ctx) | collectOutputPinMask(program.loop, ctx)) >>> 0;
+
+  const state = { repeatIdx: 0 };
+
+  cb.emit(0, `int main(void) {`);
+  if (outMask !== 0) {
+    cb.emit(1, `ESP_GPIO_ENABLE_W1TS = 0x${outMask.toString(16).toUpperCase().padStart(8, "0")}UL;`);
+  }
+  emitNodes(cb, program.setup, 1, ctx, state);
+  cb.emit(1, `while (1) {`);
+  emitNodes(cb, program.loop, 2, ctx, state);
+  cb.emit(1, `}`);
+  cb.emit(0, `}`);
+
+  return cb.build("riscv32", "blocks_main.c");
+}

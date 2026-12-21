@@ -1,0 +1,757 @@
+import {
+  resolveDeviceOrFallback,
+  type BoardBlockContext,
+} from "../boardContext";
+import { collectVarNames } from "../treeOps";
+import type { BlockNode, BlockProgram, ExprNode, GeneratedCResult } from "../types";
+import {
+  CodeBuilder,
+  clampByte,
+  escapeCString,
+  formatNumberLiteral,
+  parseStm32Pin,
+  parseStm32Port,
+  varCIdent,
+} from "./common";
+
+interface FamilyRegs {
+  family: "F0" | "F1" | "F4";
+  gpioBase: number;
+  rccGpioReg: number;
+  rccGpioShift: number;
+  rccUsart1Reg: number;
+  rccUsart1Bit: number;
+  usart1Base: number;
+  idrOff: number;
+  odrOff: number;
+  bsrrOff: number;
+  usartSrOff: number;
+  usartDrOff: number;
+  usartBrrOff: number;
+  usartCr1Off: number;
+  usartTxeMask: number;
+}
+
+const FAMILY_REGS: Record<"F0" | "F1" | "F4", FamilyRegs> = {
+  F0: {
+    family: "F0",
+    gpioBase: 0x4800_0000,
+    rccGpioReg: 0x4002_1014, // RCC_AHBENR
+    rccGpioShift: 17, // GPIOA bit 17
+    rccUsart1Reg: 0x4002_1018, // RCC_APB2ENR
+    rccUsart1Bit: 14,
+    usart1Base: 0x4001_3800,
+    idrOff: 0x10,
+    odrOff: 0x14,
+    bsrrOff: 0x18,
+    usartSrOff: 0x1c, // ISR
+    usartDrOff: 0x28, // TDR
+    usartBrrOff: 0x0c,
+    usartCr1Off: 0x00,
+    usartTxeMask: 1 << 7,
+  },
+  F1: {
+    family: "F1",
+    gpioBase: 0x4001_0800,
+    rccGpioReg: 0x4002_1018, // RCC_APB2ENR
+    rccGpioShift: 2, // IOPAEN bit 2
+    rccUsart1Reg: 0x4002_1018,
+    rccUsart1Bit: 14,
+    usart1Base: 0x4001_3800,
+    idrOff: 0x08,
+    odrOff: 0x0c,
+    bsrrOff: 0x10,
+    usartSrOff: 0x00,
+    usartDrOff: 0x04,
+    usartBrrOff: 0x08,
+    usartCr1Off: 0x0c,
+    usartTxeMask: 1 << 7,
+  },
+  F4: {
+    family: "F4",
+    gpioBase: 0x4002_0000,
+    rccGpioReg: 0x4002_3830, // RCC_AHB1ENR
+    rccGpioShift: 0, // GPIOAEN bit 0
+    rccUsart1Reg: 0x4002_3844, // RCC_APB2ENR
+    rccUsart1Bit: 4,
+    usart1Base: 0x4001_1000,
+    idrOff: 0x10,
+    odrOff: 0x14,
+    bsrrOff: 0x18,
+    usartSrOff: 0x00,
+    usartDrOff: 0x04,
+    usartBrrOff: 0x08,
+    usartCr1Off: 0x0c,
+    usartTxeMask: 1 << 7,
+  },
+};
+
+function hex32(v: number): string {
+  return `0x${(v >>> 0).toString(16).toUpperCase().padStart(8, "0")}UL`;
+}
+
+function recordPinUsage(
+  pinStr: string,
+  dir: "out" | "in",
+  usedPorts: Set<number>,
+  outPins: Set<string>,
+  inPins: Set<string>,
+): void {
+  const p = parseStm32Pin(pinStr);
+  if (!p) return;
+  usedPorts.add(p.portIdx);
+  const key = `P${p.portLetter}${p.bit}`;
+  if (dir === "out") outPins.add(key);
+  else inPins.add(key);
+}
+
+function recordPortUsage(portStr: string, usedPorts: Set<number>, outPorts: Set<number>): void {
+  const p = parseStm32Port(portStr);
+  if (!p) return;
+  usedPorts.add(p.portIdx);
+  outPorts.add(p.portIdx);
+}
+
+function scanExprPins(
+  expr: ExprNode,
+  ctx: BoardBlockContext,
+  usedPorts: Set<number>,
+  outPins: Set<string>,
+  inPins: Set<string>,
+): void {
+  switch (expr.kind) {
+    case "pin_read":
+      recordPinUsage(expr.pin, "in", usedPorts, outPins, inPins);
+      break;
+    case "port_read": {
+      const p = parseStm32Port(expr.port);
+      if (p) usedPorts.add(p.portIdx);
+      break;
+    }
+    case "button_pressed": {
+      const dev = ctx.pushButtons.find((d) => d.id === expr.deviceId) ?? ctx.pushButtons[0];
+      const pin = dev?.buttons[expr.index] ?? dev?.buttons[0] ?? "PA0";
+      recordPinUsage(pin, "in", usedPorts, outPins, inPins);
+      break;
+    }
+    case "binary":
+      scanExprPins(expr.left, ctx, usedPorts, outPins, inPins);
+      scanExprPins(expr.right, ctx, usedPorts, outPins, inPins);
+      break;
+    case "unary":
+      scanExprPins(expr.operand, ctx, usedPorts, outPins, inPins);
+      break;
+    default:
+      break;
+  }
+}
+
+function scanBlockPins(
+  nodes: readonly BlockNode[],
+  ctx: BoardBlockContext,
+  usedPorts: Set<number>,
+  outPins: Set<string>,
+  inPins: Set<string>,
+  outPorts: Set<number>,
+): void {
+  for (const node of nodes) {
+    switch (node.type) {
+      case "pin_write":
+      case "pin_toggle":
+        recordPinUsage(node.pin, "out", usedPorts, outPins, inPins);
+        break;
+      case "port_write":
+        recordPortUsage(node.port, usedPorts, outPorts);
+        scanExprPins(node.value, ctx, usedPorts, outPins, inPins);
+        break;
+      case "led_array_write": {
+        const dev = ctx.ledArrays.find((d) => d.id === node.deviceId) ?? ctx.ledArrays[0];
+        recordPortUsage(dev?.port ?? ctx.defaultPort, usedPorts, outPorts);
+        scanExprPins(node.mask, ctx, usedPorts, outPins, inPins);
+        break;
+      }
+      case "led_array_bit": {
+        const dev = ctx.ledArrays.find((d) => d.id === node.deviceId) ?? ctx.ledArrays[0];
+        const port = dev?.port ?? ctx.defaultPort;
+        recordPinUsage(`${port}${Math.max(0, Math.min(7, node.index))}`, "out", usedPorts, outPins, inPins);
+        break;
+      }
+      case "rgb_led_set": {
+        const dev = ctx.rgbLeds.find((d) => d.id === node.deviceId) ?? ctx.rgbLeds[0];
+        recordPinUsage(dev?.r ?? "PA0", "out", usedPorts, outPins, inPins);
+        recordPinUsage(dev?.g ?? "PA1", "out", usedPorts, outPins, inPins);
+        recordPinUsage(dev?.b ?? "PA2", "out", usedPorts, outPins, inPins);
+        break;
+      }
+      case "buzzer_beep": {
+        const dev = ctx.buzzers.find((d) => d.id === node.deviceId) ?? ctx.buzzers[0];
+        recordPinUsage(dev?.pin ?? "PA3", "out", usedPorts, outPins, inPins);
+        break;
+      }
+      case "lcd1602_print":
+      case "lcd1602_clear": {
+        const dev = ctx.lcd1602s.find((d) => d.id === node.deviceId) ?? ctx.lcd1602s[0];
+        recordPortUsage(dev?.data ?? "PA", usedPorts, outPorts);
+        recordPinUsage(dev?.rs ?? "PB0", "out", usedPorts, outPins, inPins);
+        recordPinUsage(dev?.rw ?? "PB1", "out", usedPorts, outPins, inPins);
+        recordPinUsage(dev?.e ?? "PB2", "out", usedPorts, outPins, inPins);
+        break;
+      }
+      case "seven_seg_show": {
+        const dev = ctx.sevenSegs.find((d) => d.id === node.deviceId) ?? ctx.sevenSegs[0];
+        recordPortUsage(dev?.segments ?? "PA", usedPorts, outPorts);
+        const dm = /^P([A-I])/i.exec(dev?.digits ?? "PB");
+        if (dm) recordPortUsage(`P${dm[1].toUpperCase()}`, usedPorts, outPorts);
+        scanExprPins(node.value, ctx, usedPorts, outPins, inPins);
+        break;
+      }
+      case "var_set":
+        scanExprPins(node.value, ctx, usedPorts, outPins, inPins);
+        break;
+      case "uart_print_expr":
+        scanExprPins(node.value, ctx, usedPorts, outPins, inPins);
+        break;
+      case "repeat":
+        scanBlockPins(node.body, ctx, usedPorts, outPins, inPins, outPorts);
+        break;
+      case "while_cond":
+        scanExprPins(node.cond, ctx, usedPorts, outPins, inPins);
+        scanBlockPins(node.body, ctx, usedPorts, outPins, inPins, outPorts);
+        break;
+      case "if_else":
+        scanExprPins(node.cond, ctx, usedPorts, outPins, inPins);
+        scanBlockPins(node.thenBody, ctx, usedPorts, outPins, inPins, outPorts);
+        scanBlockPins(node.elseBody, ctx, usedPorts, outPins, inPins, outPorts);
+        break;
+      default:
+        break;
+    }
+  }
+}
+
+function emitBaseHelpers(cb: CodeBuilder, regs: FamilyRegs, ctx: BoardBlockContext): void {
+  const iterPerMs = Math.max(100, Math.round(ctx.clockHz / 8000));
+  cb.addHelper(
+    "mmio",
+    `#define REG32(addr) (*(volatile uint32_t *)(addr))
+#define PULSE_GPIO_BASE(idx) (${hex32(regs.gpioBase)} + ((uint32_t)(idx) * 0x400UL))
+#define PULSE_GPIO_IDR(idx)  REG32(PULSE_GPIO_BASE(idx) + ${regs.idrOff}UL)
+#define PULSE_GPIO_ODR(idx)  REG32(PULSE_GPIO_BASE(idx) + ${regs.odrOff}UL)
+#define PULSE_GPIO_BSRR(idx) REG32(PULSE_GPIO_BASE(idx) + ${regs.bsrrOff}UL)
+#define PULSE_RCC_GPIO_ENR   REG32(${hex32(regs.rccGpioReg)})`,
+  );
+
+  if (regs.family === "F1") {
+    cb.addHelper(
+      "gpio_cfg",
+      `static void pulse_gpio_mode(uint8_t port, uint8_t pin, uint8_t is_out) {
+  volatile uint32_t *cr = (volatile uint32_t *)(PULSE_GPIO_BASE(port) + (pin >= 8 ? 4UL : 0UL));
+  uint32_t shift = (uint32_t)((pin & 7U) * 4U);
+  *cr = (*cr & ~(0xFUL << shift)) | ((is_out ? 0x2UL : 0x8UL) << shift);
+}`,
+    );
+  } else {
+    cb.addHelper(
+      "gpio_cfg",
+      `static void pulse_gpio_mode(uint8_t port, uint8_t pin, uint8_t is_out) {
+  volatile uint32_t *moder = (volatile uint32_t *)PULSE_GPIO_BASE(port);
+  uint32_t shift = (uint32_t)(pin * 2U);
+  *moder = (*moder & ~(0x3UL << shift)) | ((is_out ? 0x1UL : 0x0UL) << shift);
+}`,
+    );
+  }
+
+  cb.addHelper(
+    "delay_ms",
+    `static void pulse_delay_ms(uint32_t ms) {
+  volatile uint32_t i;
+  volatile uint32_t j;
+  for (i = 0; i < ms; i++) {
+    for (j = 0; j < ${iterPerMs}UL; j++) {
+    }
+  }
+}`,
+  );
+}
+
+function emitUartHelpers(cb: CodeBuilder, regs: FamilyRegs, baud: 9600 | 115200, ctx: BoardBlockContext): void {
+  const brr = Math.max(1, Math.round(ctx.clockHz / baud));
+  cb.addHelper(
+    `uart_init_${baud}`,
+    `static void pulse_uart_init_${baud}(void) {
+  REG32(${hex32(regs.rccUsart1Reg)}) |= (1UL << ${regs.rccUsart1Bit}U);
+  REG32(${hex32(regs.usart1Base + regs.usartBrrOff)}) = ${brr}UL;
+  REG32(${hex32(regs.usart1Base + regs.usartCr1Off)}) = ${regs.family === "F0" ? "0x000CUL | 0x0001UL" : "0x200CUL"};
+}`,
+  );
+  cb.addHelper(
+    "uart_putc",
+    `static void pulse_uart_putc(uint8_t c) {
+  while ((REG32(${hex32(regs.usart1Base + regs.usartSrOff)}) & ${hex32(regs.usartTxeMask)}) == 0UL) {
+  }
+  REG32(${hex32(regs.usart1Base + regs.usartDrOff)}) = c;
+}`,
+  );
+  cb.addHelper(
+    "uart_puts",
+    `static void pulse_uart_puts(const char *s) {
+  while (*s) {
+    pulse_uart_putc((uint8_t)*s++);
+  }
+}`,
+  );
+}
+
+function emitUartPrintU32(cb: CodeBuilder, regs: FamilyRegs, ctx: BoardBlockContext): void {
+  emitUartHelpers(cb, regs, 9600, ctx);
+  cb.addHelper(
+    "uart_print_u32",
+    `static void pulse_uart_print_u32(uint32_t v) {
+  char buf[12];
+  uint8_t n = 0;
+  if (v == 0UL) {
+    pulse_uart_putc('0');
+    return;
+  }
+  while (v > 0UL) {
+    buf[n++] = (char)('0' + (v % 10UL));
+    v /= 10UL;
+  }
+  while (n > 0) {
+    pulse_uart_putc((uint8_t)buf[--n]);
+  }
+}`,
+  );
+}
+
+function emitSeg4Helper(
+  cb: CodeBuilder,
+  segPortIdx: number,
+  digPortIdx: number,
+  segActiveHigh: boolean,
+  digActiveLow: boolean,
+): void {
+  cb.addHelper(
+    "seg4",
+    `static const uint8_t PULSE_SEG_LUT[10] = {
+  0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F
+};
+static void pulse_seg4_show(uint16_t val) {
+  uint8_t pat = PULSE_SEG_LUT[val % 10U];
+  PULSE_GPIO_ODR(${segPortIdx}) = (PULSE_GPIO_ODR(${segPortIdx}) & ~0xFFUL) | (${segActiveHigh ? "pat" : "(uint8_t)(~pat)"});
+  PULSE_GPIO_ODR(${digPortIdx}) = (PULSE_GPIO_ODR(${digPortIdx}) & ~0xFUL) | ${digActiveLow ? "0x0EUL" : "0x01UL"};
+}`,
+  );
+}
+
+function emitLcdHelper(
+  cb: CodeBuilder,
+  dataPortIdx: number,
+  rs: { portIdx: number; bit: number },
+  rw: { portIdx: number; bit: number },
+  en: { portIdx: number; bit: number },
+): void {
+  cb.addHelper(
+    "lcd1602",
+    `static void pulse_lcd_pulse(void) {
+  PULSE_GPIO_BSRR(${en.portIdx}) = (1UL << ${en.bit}U);
+  pulse_delay_ms(1);
+  PULSE_GPIO_BSRR(${en.portIdx}) = (1UL << (${en.bit}U + 16U));
+}
+static void pulse_lcd_write(uint8_t rs_val, uint8_t byte) {
+  PULSE_GPIO_BSRR(${rs.portIdx}) = rs_val ? (1UL << ${rs.bit}U) : (1UL << (${rs.bit}U + 16U));
+  PULSE_GPIO_BSRR(${rw.portIdx}) = (1UL << (${rw.bit}U + 16U));
+  PULSE_GPIO_ODR(${dataPortIdx}) = (PULSE_GPIO_ODR(${dataPortIdx}) & ~0xFFUL) | byte;
+  pulse_lcd_pulse();
+}
+static void pulse_lcd_init(void) {
+  pulse_lcd_write(0, 0x38);
+  pulse_lcd_write(0, 0x0C);
+  pulse_lcd_write(0, 0x06);
+  pulse_lcd_write(0, 0x01);
+}
+static void pulse_lcd_print(uint8_t row, uint8_t col, const char *s) {
+  pulse_lcd_write(0, (uint8_t)((row ? 0xC0 : 0x80) + (col & 0x0F)));
+  while (*s) {
+    pulse_lcd_write(1, (uint8_t)*s++);
+  }
+}`,
+  );
+}
+
+function emitBuzzerHelper(cb: CodeBuilder, pin: { portIdx: number; bit: number }, passive: boolean): void {
+  cb.addHelper(
+    "buzzer",
+    `static void pulse_buzzer_beep(uint16_t freq, uint16_t ms) {
+  volatile uint32_t i;
+  volatile uint32_t j;
+  ${
+    passive
+      ? `uint32_t cycles = (uint32_t)((freq > 0 ? freq : 1000) / 10);
+  for (i = 0; i < ms; i++) {
+    for (j = 0; j < (cycles > 0 ? cycles : 1); j++) {
+      PULSE_GPIO_ODR(${pin.portIdx}) ^= (1UL << ${pin.bit}U);
+    }
+  }
+  PULSE_GPIO_BSRR(${pin.portIdx}) = (1UL << (${pin.bit}U + 16U));`
+      : `(void)freq;
+  PULSE_GPIO_BSRR(${pin.portIdx}) = (1UL << ${pin.bit}U);
+  pulse_delay_ms(ms);
+  PULSE_GPIO_BSRR(${pin.portIdx}) = (1UL << (${pin.bit}U + 16U));`
+  }
+}`,
+  );
+}
+
+function renderExpr(expr: ExprNode, ctx: BoardBlockContext, warnings: string[]): string {
+  switch (expr.kind) {
+    case "number":
+      return formatNumberLiteral(expr.value, expr.hex);
+    case "var":
+      return varCIdent(expr.name);
+    case "pin_read": {
+      const p = parseStm32Pin(expr.pin);
+      if (!p) {
+        warnings.push(`无效的 STM32 引脚: ${expr.pin}`);
+        return "0";
+      }
+      return `((PULSE_GPIO_IDR(${p.portIdx}) >> ${p.bit}U) & 1UL)`;
+    }
+    case "port_read": {
+      const p = parseStm32Port(expr.port);
+      if (!p) {
+        warnings.push(`无效的 STM32 端口: ${expr.port}`);
+        return "0";
+      }
+      return `(PULSE_GPIO_IDR(${p.portIdx}) & 0xFFUL)`;
+    }
+    case "button_pressed": {
+      const dev = resolveDeviceOrFallback(
+        ctx.pushButtons,
+        expr.deviceId,
+        { id: expr.deviceId, buttons: ["PA0"], labels: ["K1"], activeLow: true },
+        "按键组",
+        warnings,
+      );
+      const p = parseStm32Pin(dev.buttons[expr.index] ?? dev.buttons[0] ?? "PA0");
+      if (!p) return "0";
+      const bitExpr = `((PULSE_GPIO_IDR(${p.portIdx}) >> ${p.bit}U) & 1UL)`;
+      return dev.activeLow ? `(!${bitExpr})` : bitExpr;
+    }
+    case "unary":
+      return `(${expr.op}${renderExpr(expr.operand, ctx, warnings)})`;
+    case "binary":
+      return `(${renderExpr(expr.left, ctx, warnings)} ${expr.op} ${renderExpr(expr.right, ctx, warnings)})`;
+  }
+}
+
+function emitNodes(
+  cb: CodeBuilder,
+  regs: FamilyRegs,
+  nodes: readonly BlockNode[],
+  indent: number,
+  ctx: BoardBlockContext,
+  state: { lcdInited: boolean; uartInited: boolean; repeatIdx: number },
+): void {
+  for (const node of nodes) {
+    switch (node.type) {
+      case "comment":
+        cb.emit(indent, `/* ${node.text.replace(/\*\//g, "* /")} */`, node.id);
+        break;
+      case "delay_ms":
+        cb.emit(indent, `pulse_delay_ms(${Math.max(1, Math.min(60000, Math.trunc(node.ms)))}UL);`, node.id);
+        break;
+      case "repeat": {
+        const idx = state.repeatIdx++;
+        const times = Math.max(1, Math.min(255, Math.trunc(node.times)));
+        const lv = `r_${idx}`;
+        cb.emit(indent, `for (uint32_t ${lv} = 0; ${lv} < ${times}UL; ${lv}++) {`, node.id);
+        emitNodes(cb, regs, node.body, indent + 1, ctx, state);
+        cb.emit(indent, `}`);
+        break;
+      }
+      case "while_cond":
+        cb.emit(indent, `while (${renderExpr(node.cond, ctx, cb.warnings)}) {`, node.id);
+        emitNodes(cb, regs, node.body, indent + 1, ctx, state);
+        cb.emit(indent, `}`);
+        break;
+      case "if_else":
+        cb.emit(indent, `if (${renderExpr(node.cond, ctx, cb.warnings)}) {`, node.id);
+        emitNodes(cb, regs, node.thenBody, indent + 1, ctx, state);
+        if (node.elseBody.length > 0) {
+          cb.emit(indent, `} else {`);
+          emitNodes(cb, regs, node.elseBody, indent + 1, ctx, state);
+        }
+        cb.emit(indent, `}`);
+        break;
+      case "var_set":
+        cb.emit(
+          indent,
+          `${varCIdent(node.name)} = (uint32_t)(${renderExpr(node.value, ctx, cb.warnings)});`,
+          node.id,
+        );
+        break;
+      case "var_change": {
+        const d = Math.trunc(node.delta);
+        const ident = varCIdent(node.name);
+        cb.emit(
+          indent,
+          d >= 0 ? `${ident} += ${clampByte(d)}UL;` : `${ident} -= ${clampByte(-d)}UL;`,
+          node.id,
+        );
+        break;
+      }
+      case "pin_write": {
+        const p = parseStm32Pin(node.pin);
+        if (!p) {
+          cb.warn(`无效的 STM32 引脚: ${node.pin}`);
+          break;
+        }
+        cb.emit(
+          indent,
+          node.level
+            ? `PULSE_GPIO_BSRR(${p.portIdx}) = (1UL << ${p.bit}U);`
+            : `PULSE_GPIO_BSRR(${p.portIdx}) = (1UL << (${p.bit}U + 16U));`,
+          node.id,
+        );
+        break;
+      }
+      case "pin_toggle": {
+        const p = parseStm32Pin(node.pin);
+        if (!p) {
+          cb.warn(`无效的 STM32 引脚: ${node.pin}`);
+          break;
+        }
+        cb.emit(indent, `PULSE_GPIO_ODR(${p.portIdx}) ^= (1UL << ${p.bit}U);`, node.id);
+        break;
+      }
+      case "port_write": {
+        const p = parseStm32Port(node.port);
+        if (!p) {
+          cb.warn(`无效的 STM32 端口: ${node.port}`);
+          break;
+        }
+        cb.emit(
+          indent,
+          `PULSE_GPIO_ODR(${p.portIdx}) = (PULSE_GPIO_ODR(${p.portIdx}) & ~0xFFUL) | ((uint32_t)(${renderExpr(node.value, ctx, cb.warnings)}) & 0xFFUL);`,
+          node.id,
+        );
+        break;
+      }
+      case "led_array_write": {
+        const dev = resolveDeviceOrFallback(
+          ctx.ledArrays,
+          node.deviceId,
+          { id: node.deviceId, port: ctx.defaultPort, activeLow: false },
+          "LED 阵列",
+          cb.warnings,
+        );
+        const p = parseStm32Port(dev.port) ?? { portLetter: "A", portIdx: 0 };
+        const exprStr = renderExpr(node.mask, ctx, cb.warnings);
+        const val = dev.activeLow ? `((uint32_t)(~(${exprStr})) & 0xFFUL)` : `((uint32_t)(${exprStr}) & 0xFFUL)`;
+        cb.emit(
+          indent,
+          `PULSE_GPIO_ODR(${p.portIdx}) = (PULSE_GPIO_ODR(${p.portIdx}) & ~0xFFUL) | ${val};`,
+          node.id,
+        );
+        break;
+      }
+      case "led_array_bit": {
+        const dev = resolveDeviceOrFallback(
+          ctx.ledArrays,
+          node.deviceId,
+          { id: node.deviceId, port: ctx.defaultPort, activeLow: false },
+          "LED 阵列",
+          cb.warnings,
+        );
+        const p = parseStm32Port(dev.port) ?? { portLetter: "A", portIdx: 0 };
+        const bit = Math.max(0, Math.min(7, Math.trunc(node.index)));
+        const high = node.on !== dev.activeLow;
+        cb.emit(
+          indent,
+          high
+            ? `PULSE_GPIO_BSRR(${p.portIdx}) = (1UL << ${bit}U);`
+            : `PULSE_GPIO_BSRR(${p.portIdx}) = (1UL << (${bit}U + 16U));`,
+          node.id,
+        );
+        break;
+      }
+      case "seven_seg_show": {
+        const dev = resolveDeviceOrFallback(
+          ctx.sevenSegs,
+          node.deviceId,
+          { id: node.deviceId, segments: "PA", digits: "PB0..3", segActiveHigh: true, digActiveLow: true },
+          "数码管",
+          cb.warnings,
+        );
+        const seg = parseStm32Port(dev.segments)?.portIdx ?? 0;
+        const dm = /^P([A-I])/i.exec(dev.digits);
+        const dig = dm ? dm[1].toUpperCase().charCodeAt(0) - 65 : 1;
+        emitSeg4Helper(cb, seg, dig, dev.segActiveHigh, dev.digActiveLow);
+        cb.emit(
+          indent,
+          `pulse_seg4_show((uint16_t)(${renderExpr(node.value, ctx, cb.warnings)}));`,
+          node.id,
+        );
+        break;
+      }
+      case "lcd1602_clear":
+      case "lcd1602_print": {
+        const dev = resolveDeviceOrFallback(
+          ctx.lcd1602s,
+          node.deviceId,
+          { id: node.deviceId, data: "PA", rs: "PB0", rw: "PB1", e: "PB2" },
+          "LCD1602",
+          cb.warnings,
+        );
+        const dp = parseStm32Port(dev.data)?.portIdx ?? 0;
+        const rs = parseStm32Pin(dev.rs) ?? { portLetter: "B", portIdx: 1, bit: 0 };
+        const rw = parseStm32Pin(dev.rw) ?? { portLetter: "B", portIdx: 1, bit: 1 };
+        const en = parseStm32Pin(dev.e) ?? { portLetter: "B", portIdx: 1, bit: 2 };
+        emitLcdHelper(cb, dp, rs, rw, en);
+        if (!state.lcdInited) {
+          cb.emit(indent, `pulse_lcd_init();`, node.id);
+          state.lcdInited = true;
+        }
+        if (node.type === "lcd1602_clear") {
+          cb.emit(indent, `pulse_lcd_write(0, 0x01);`, node.id);
+        } else {
+          cb.emit(
+            indent,
+            `pulse_lcd_print(${node.row ? 1 : 0}, ${Math.max(0, Math.min(15, Math.trunc(node.col)))}, "${escapeCString(node.text)}");`,
+            node.id,
+          );
+        }
+        break;
+      }
+      case "rgb_led_set": {
+        const dev = resolveDeviceOrFallback(
+          ctx.rgbLeds,
+          node.deviceId,
+          { id: node.deviceId, r: "PA0", g: "PA1", b: "PA2", commonAnode: false },
+          "RGB LED",
+          cb.warnings,
+        );
+        const rp = parseStm32Pin(dev.r) ?? { portLetter: "A", portIdx: 0, bit: 0 };
+        const gp = parseStm32Pin(dev.g) ?? { portLetter: "A", portIdx: 0, bit: 1 };
+        const bp = parseStm32Pin(dev.b) ?? { portLetter: "A", portIdx: 0, bit: 2 };
+        const setPin = (p: { portIdx: number; bit: number }, on: boolean) => {
+          const high = on !== dev.commonAnode;
+          return `PULSE_GPIO_BSRR(${p.portIdx}) = (1UL << ${high ? `${p.bit}U` : `(${p.bit}U + 16U)`});`;
+        };
+        cb.emit(indent, `${setPin(rp, node.r)} ${setPin(gp, node.g)} ${setPin(bp, node.b)}`, node.id);
+        break;
+      }
+      case "buzzer_beep": {
+        const dev = resolveDeviceOrFallback(
+          ctx.buzzers,
+          node.deviceId,
+          { id: node.deviceId, pin: "PA3", passive: true },
+          "蜂鸣器",
+          cb.warnings,
+        );
+        const bp = parseStm32Pin(dev.pin) ?? { portLetter: "A", portIdx: 0, bit: 3 };
+        emitBuzzerHelper(cb, bp, dev.passive);
+        cb.emit(
+          indent,
+          `pulse_buzzer_beep(${Math.max(100, Math.min(8000, Math.trunc(node.freqHz)))}U, ${Math.max(10, Math.min(5000, Math.trunc(node.durationMs)))}U);`,
+          node.id,
+        );
+        break;
+      }
+      case "uart_init":
+        emitUartHelpers(cb, regs, node.baud, ctx);
+        cb.emit(indent, `pulse_uart_init_${node.baud}();`, node.id);
+        state.uartInited = true;
+        break;
+      case "uart_print":
+        if (!state.uartInited) {
+          emitUartHelpers(cb, regs, 9600, ctx);
+          cb.emit(indent, `pulse_uart_init_9600();`);
+          state.uartInited = true;
+        }
+        cb.emit(
+          indent,
+          `pulse_uart_puts("${escapeCString(node.text)}${node.newline ? "\\r\\n" : ""}");`,
+          node.id,
+        );
+        break;
+      case "uart_print_expr":
+        if (!state.uartInited) {
+          emitUartHelpers(cb, regs, 9600, ctx);
+          cb.emit(indent, `pulse_uart_init_9600();`);
+          state.uartInited = true;
+        }
+        emitUartPrintU32(cb, regs, ctx);
+        if (node.label) {
+          cb.emit(indent, `pulse_uart_puts("${escapeCString(node.label)}");`, node.id);
+        }
+        cb.emit(
+          indent,
+          `pulse_uart_print_u32((uint32_t)(${renderExpr(node.value, ctx, cb.warnings)}));`,
+          node.id,
+        );
+        if (node.newline) {
+          cb.emit(indent, `pulse_uart_puts("\\r\\n");`);
+        }
+        break;
+    }
+  }
+}
+
+/** 将图形化积木程序生成为适用于 STM32F0/F1/F4 裸机 ARM GCC 的 C 源码 */
+export function generateArmCmC(
+  program: BlockProgram,
+  ctx: BoardBlockContext,
+): GeneratedCResult {
+  const regs = FAMILY_REGS[ctx.stm32Family];
+  const cb = new CodeBuilder();
+  cb.addHeader("<stdint.h>");
+
+  for (const name of collectVarNames(program)) {
+    cb.addGlobal(`static uint32_t g_${name} = 0;`);
+  }
+
+  emitBaseHelpers(cb, regs, ctx);
+
+  const usedPorts = new Set<number>();
+  const outPins = new Set<string>();
+  const inPins = new Set<string>();
+  const outPorts = new Set<number>();
+  scanBlockPins(program.setup, ctx, usedPorts, outPins, inPins, outPorts);
+  scanBlockPins(program.loop, ctx, usedPorts, outPins, inPins, outPorts);
+
+  const state = { lcdInited: false, uartInited: false, repeatIdx: 0 };
+
+  cb.emit(0, `int main(void) {`);
+  if (usedPorts.size > 0) {
+    let enrMask = 0;
+    for (const pIdx of usedPorts) {
+      enrMask |= 1 << (regs.rccGpioShift + pIdx);
+    }
+    cb.emit(1, `PULSE_RCC_GPIO_ENR |= ${hex32(enrMask)};`);
+  }
+  for (const pIdx of outPorts) {
+    cb.emit(1, `for (uint8_t b = 0; b < 8; b++) { pulse_gpio_mode(${pIdx}, b, 1); }`);
+  }
+  for (const pinKey of outPins) {
+    const p = parseStm32Pin(pinKey);
+    if (p && !outPorts.has(p.portIdx)) {
+      cb.emit(1, `pulse_gpio_mode(${p.portIdx}, ${p.bit}, 1);`);
+    }
+  }
+  for (const pinKey of inPins) {
+    const p = parseStm32Pin(pinKey);
+    if (p) {
+      cb.emit(1, `pulse_gpio_mode(${p.portIdx}, ${p.bit}, 0);`);
+    }
+  }
+
+  emitNodes(cb, regs, program.setup, 1, ctx, state);
+  cb.emit(1, `while (1) {`);
+  emitNodes(cb, regs, program.loop, 2, ctx, state);
+  cb.emit(1, `}`);
+  cb.emit(0, `}`);
+
+  return cb.build("arm-cm", "blocks_main.c");
+}
