@@ -70,6 +70,13 @@ export class WasmSimulator {
   get_bus_device_state(_index: number): string {
     return "";
   }
+  load_declarative_plugin(_manifest_json: string): string {
+    return "{}";
+  }
+  list_loaded_plugins(): string {
+    return "[]";
+  }
+  clear_plugins(): void {}
   attach_tft(
     _controller: string,
     _width: number,

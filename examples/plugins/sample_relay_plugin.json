@@ -1,0 +1,35 @@
+{
+  "apiVersion": 1,
+  "id": "relay-module",
+  "name": "继电器模块",
+  "builderLabel": "单路继电器 (插件)",
+  "shortTag": "RLY",
+  "category": "actuator",
+  "color": "#f97316",
+  "size": { "w": 184, "h": 64 },
+  "description": "低电平吸合的 GPIO 单路继电器指示模块（纯声明式 JSON 插件示例）",
+  "pins": [
+    {
+      "key": "in",
+      "label": "控制引脚 IN",
+      "kind": "pin",
+      "default51": "P1.0",
+      "defaultArm": "PA1",
+      "defaultEsp": "GPIO2"
+    }
+  ],
+  "defaultProps": { "activeLow": true },
+  "form": {
+    "pins": [{ "key": "in", "label": "控制引脚 IN", "kind": "pin" }],
+    "flags": [{ "key": "activeLow", "label": "低电平吸合", "def": true }],
+    "colors": [{ "key": "color", "label": "指示灯颜色", "def": "#f97316" }]
+  },
+  "widget": {
+    "kind": "indicator",
+    "pinKey": "in",
+    "activeLow": true,
+    "onLabel": "吸合",
+    "offLabel": "断开",
+    "color": "#f97316"
+  }
+}

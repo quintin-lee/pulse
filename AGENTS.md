@@ -39,6 +39,7 @@ cargo run -p pulse-cli -- diff tests/firmware/alu_stress.c 5000 # 差分测试�
 - Tauri 桌面应用 → `docs/desktop.md`
 - 示例代码 → `docs/examples.md`
 - 多架构扩展（STM32 / ESP32 / QEMU 桥接） → `docs/multi-arch-design.md`
+- 插件式外设系统（C-ABI v1 / 声明式 JSON / Web ESM） → `docs/plugins.md`
 
 ## Git 与提交规范
 
@@ -58,6 +59,7 @@ cargo run -p pulse-cli -- diff tests/firmware/alu_stress.c 5000 # 差分测试�
 | `./scripts/check.sh [--rust\|--web\|--fast] [cargo args...]` | `cargo check` + `clippy`（`--fast` 跳过）+ `fmt --check` + `tsc --noEmit`（传 `-p <crate>` 自动聚焦单 crate） |
 | `./scripts/lint.sh [--rust\|--web] [cargo args...]` | `cargo clippy -- -D warnings` + `tsc --noEmit` |
 | `./scripts/test.sh [rust\|web\|all] [args...]` | 运行 Rust（支持 `-p <crate>`，不再强加 `--workspace`）或 Web Vitest 单元测试 |
+| `./scripts/coverage.sh [--no-gate] [tarpaulin args...]` | 运行 `cargo-tarpaulin` 生成覆盖率报告并校验 `tarpaulin.toml` 门禁 |
 | `./scripts/build.sh [--debug\|--release] [cargo args...]` | 构建工作空间或指定 crate（默认 `--release`） |
 | `./scripts/format.sh [--check]` | `cargo fmt --all`（传 `--check` 仅检查不修改） |
 | `./scripts/wasm.sh [args...]` | 构建 `pulse-wasm` 至 `apps/web/src/wasm/` |

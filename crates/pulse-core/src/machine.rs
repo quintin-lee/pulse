@@ -1,8 +1,10 @@
 use crate::arch::{McuProfile, PinLevel};
-use crate::bus::BusSystem;
+use crate::bus::{BusPeripheral, BusSystem};
 use crate::debug_map::{DebugMap, SourceLoc, SourceStepMode};
 use crate::display::{SpiTftBinding, TftDirtyRect};
 use crate::firmware::{FirmwareError, FirmwareImage, HexError};
+use crate::i2c_bus::I2cSlave;
+use crate::plugin::PluginSlotSummary;
 
 /// 运行结果状态
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -198,6 +200,30 @@ pub trait McuCore: Send {
     }
     fn install_bus(&mut self, _bus: Option<Box<BusSystem>>) {}
 
+    /// 运行时挂载引脚级开漏总线外设插件（默认仅 MCS-51 内核支持）
+    fn attach_bus_peripheral(&mut self, _dev: Box<dyn BusPeripheral>) -> Result<usize, String> {
+        Err(format!(
+            "当前架构 {} 不支持引脚级总线外设插件",
+            self.profile().arch.as_str()
+        ))
+    }
+
+    /// 运行时挂载硬件 I2C 从机插件（默认 ARM Cortex-M / RISC-V 内核支持）
+    fn attach_i2c_slave(&mut self, _slave: Box<dyn I2cSlave>) -> Result<usize, String> {
+        Err(format!(
+            "当前架构 {} 不支持硬件 I2C 从机插件",
+            self.profile().arch.as_str()
+        ))
+    }
+
+    /// 清空所有通过插件机制动态挂载的外设
+    fn clear_plugins(&mut self) {}
+
+    /// 返回当前已挂载插件摘要列表
+    fn loaded_plugins(&self) -> Vec<PluginSlotSummary> {
+        Vec::new()
+    }
+
     fn attach_tft(&mut self, _binding: SpiTftBinding) {}
     fn detach_tft(&mut self) {}
     fn tft_info(&self) -> Option<(u16, u16, bool)> {
@@ -276,6 +302,17 @@ pub trait SimSession: Send {
     fn set_bus_devices(&mut self, spec: &str);
     fn set_bus_device_param(&mut self, index: usize, key: &str, value: f64);
     fn bus_device_state(&mut self, index: usize) -> String;
+
+    fn load_declarative_plugin(&mut self, _manifest_json: &str) -> Result<String, String> {
+        Err("当前会话不支持声明式外设插件".into())
+    }
+    fn load_native_plugin(&mut self, _path: &str, _spec: &str) -> Result<String, String> {
+        Err("当前会话不支持原生动态库外设插件".into())
+    }
+    fn list_loaded_plugins_json(&self) -> String {
+        "[]".into()
+    }
+    fn clear_plugins(&mut self) {}
 
     fn is_async_session(&self) -> bool {
         false

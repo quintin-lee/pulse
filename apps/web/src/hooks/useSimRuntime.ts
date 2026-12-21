@@ -150,6 +150,11 @@ export function useSimRuntime({
         setBusDevices: (spec) => sim.setBusDevices(spec),
         setBusDeviceParam: (index, key, value) => sim.setBusDeviceParam(index, key, value),
         getBusDeviceState: (index) => sim.getBusDeviceState(index),
+        loadDeclarativePlugin: (manifestJson) =>
+          sim.loadDeclarativePlugin
+            ? sim.loadDeclarativePlugin(manifestJson)
+            : Promise.resolve("{}"),
+        clearPlugins: () => sim.clearPlugins?.(),
         attachTft: (params) => sim.attachTft?.(params),
         detachTft: () => sim.detachTft?.(),
         takeTftDirtyFrame: () => (sim.takeTftDirtyFrame ? sim.takeTftDirtyFrame() : Promise.resolve(null)),

@@ -1013,12 +1013,42 @@ impl McuCore for ArmCmMcu {
         }
     }
 
+    fn set_bus_devices(&mut self, spec: &str) {
+        self.periph.i2c1.bus.replace_plugins_from_spec(spec);
+    }
+
     fn set_bus_device_param(&mut self, _index: usize, key: &str, value: f64) {
         self.periph.i2c1.bus.set_device_param(key, value);
     }
 
     fn bus_device_state(&mut self, _index: usize) -> String {
         self.periph.i2c1.bus.state_summary()
+    }
+
+    fn attach_i2c_slave(
+        &mut self,
+        slave: Box<dyn pulse_core::i2c_bus::I2cSlave>,
+    ) -> Result<usize, String> {
+        Ok(self.periph.i2c1.bus.attach_slave(slave))
+    }
+
+    fn clear_plugins(&mut self) {
+        self.periph.i2c1.bus.clear_plugins();
+    }
+
+    fn loaded_plugins(&self) -> Vec<pulse_core::plugin::PluginSlotSummary> {
+        self.periph
+            .i2c1
+            .bus
+            .plugin_summaries()
+            .into_iter()
+            .map(|(name, addr)| pulse_core::plugin::PluginSlotSummary {
+                id: name,
+                kind: "i2c".into(),
+                transport: "runtime".into(),
+                detail: format!("addr=0x{addr:02X}"),
+            })
+            .collect()
     }
 
     fn attach_tft(&mut self, binding: pulse_core::display::SpiTftBinding) {

@@ -70,7 +70,7 @@ PASS: 1847 条指令寄存器与周期完全一致 (tests/firmware/alu_stress.ih
 ## 4. run — 无头运行
 
 ```bash
-cargo run -p pulse-cli -- run <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--max-cycles N] [--uart-rx "..."] [--base-addr HEX] [--tft TYPE] [--tft-pins SPEC] [--screenshot OUT.ppm]
+cargo run -p pulse-cli -- run <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--max-cycles N] [--uart-rx "..."] [--base-addr HEX] [--tft TYPE] [--tft-pins SPEC] [--screenshot OUT.ppm] [--plugin PATH[:SPEC]]
 ```
 
 | 参数 | 说明 | 默认值 |
@@ -83,6 +83,7 @@ cargo run -p pulse-cli -- run <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--max-cycl
 | `--tft TYPE` | 挂载虚拟彩色 TFT LCD 控制器（`st7789` / `ili9341` / `st7735` / `gc9a01`） | 无 |
 | `--tft-pins SPEC` | 覆盖 SPI TFT 控制引脚映射（`dc=..[,cs=..][,rst=..][,bl=..]`） | 按架构/控制器默认 |
 | `--screenshot OUT.ppm` | 结束运行后将 TFT 帧缓冲导出为 PPM 图像 | 无 |
+| `--plugin PATH[:SPEC]` | 运行时加载外设插件（可重复传入；`.json` 为声明式清单，其余为原生 C-ABI v1 `.so`/`.dylib`/`.dll` 动态库；`debug` REPL 内亦支持 `plugin list\|load\|clear`） | 无 |
 
 ### 行为
 

@@ -8,6 +8,7 @@ pub mod firmware;
 pub mod gdb_rsp;
 pub mod i2c_bus;
 pub mod machine;
+pub mod plugin;
 pub mod scheduler;
 pub mod wire;
 
@@ -16,13 +17,18 @@ pub use arch::{
     Riscv32Features, RuntimeEngine, SfrDesc, XtensaFeatures, BASE_8051_SFRS,
 };
 pub use at24c02::At24c02Core;
+pub use bus::{BusDevice, BusPeripheral, BusSystem, PinRef};
 pub use debug_map::{DebugMap, FuncSymbol, GlobalVar, MemSpace, SourceLoc, SourceStepMode};
 pub use display::{MipiDcsDisplay, SpiTftBinding, TftConfig, TftController, TftDirtyRect};
 pub use events::{EventKind, EventV2, EventV2Buffer};
 pub use firmware::{
     load_intel_hex, load_intel_hex_into_region, FirmwareError, FirmwareImage, HexError,
 };
-pub use i2c_bus::{At24c02Slave, Cst816sSlave, I2cSlaveBus, Lm75Slave};
+pub use i2c_bus::{At24c02Slave, Cst816sSlave, I2cSlave, I2cSlaveBus, Lm75Slave};
 pub use machine::{McuCore, RunStatus, SimSession, WatchpointHit, WatchpointKind, WatchpointTable};
+pub use plugin::{
+    parse_declarative_plugin_json, DeclarativeI2cSlave, DeclarativePinDevice, DeclarativePlugin,
+    PluginSlotSummary,
+};
 pub use scheduler::EventScheduler;
 pub use wire::{decode_wire_v2, is_wire_v2, TlvType, WireV2Builder, WireV2Decoded, WireV2Header};

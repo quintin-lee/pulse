@@ -134,6 +134,9 @@ export type WorkerCommand =
   | { type: "setBusDevices"; spec: string }
   | { type: "setBusDeviceParam"; index: number; key: string; value: number }
   | { type: "getBusDeviceState"; index: number; reqId: number }
+  | { type: "loadDeclarativePlugin"; manifestJson: string; reqId: number }
+  | { type: "listLoadedPlugins"; reqId: number }
+  | { type: "clearPlugins" }
   | {
       type: "attachTft";
       controller: string;
@@ -172,6 +175,9 @@ export type WorkerMessage =
   | { type: "mcuModelSet"; reqId: number; json: string }
   | { type: "mcuModelError"; reqId: number; message: string }
   | { type: "busDeviceState"; reqId: number; state: string }
+  | { type: "pluginLoaded"; reqId: number; summary: string }
+  | { type: "pluginError"; reqId: number; message: string }
+  | { type: "pluginsListed"; reqId: number; json: string }
   | { type: "tftDirtyFrame"; reqId: number; bytes: Uint8Array };
 
 const EMPTY_BYTES = new Uint8Array(0);

@@ -72,8 +72,8 @@ fn main() {
         None | Some("--help") | Some("-h") => {
             outln!("Usage:");
             outln!("  pulse-cli diff <firmware.c|firmware.ihx> [max_steps]");
-            outln!("  pulse-cli run <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--max-cycles N] [--uart-rx \"...\"] [--base-addr HEX] [--tft CTRL] [--tft-pins SPI:DC[:CS[:RST[:BL]]]] [--screenshot OUT.ppm]");
-            outln!("  pulse-cli debug <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--cdb FILE] [--base-addr HEX] [--uart-rx \"...\"] [--cmd \"c1; c2\"]");
+            outln!("  pulse-cli run <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--max-cycles N] [--uart-rx \"...\"] [--base-addr HEX] [--tft CTRL] [--tft-pins SPI:DC[:CS[:RST[:BL]]]] [--screenshot OUT.ppm] [--plugin PATH[:SPEC]]");
+            outln!("  pulse-cli debug <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--cdb FILE] [--base-addr HEX] [--uart-rx \"...\"] [--plugin PATH[:SPEC]] [--cmd \"c1; c2\"]");
             outln!("  pulse-cli disasm <fw.ihx|fw.elf|fw.bin> [start_hex] [count] [--mcu ID] [--base-addr HEX]");
             outln!("  pulse-cli mcus [ID] [--arch ARCH] [--engine ENGINE] [--json]");
         }
@@ -82,6 +82,36 @@ fn main() {
             eprintln!("Run `pulse-cli --help` for usage.");
             process::exit(1);
         }
+    }
+}
+
+pub(crate) fn split_plugin_arg(raw: &str) -> (&str, &str) {
+    // Windows 盘符（如 C:\foo.dll）的第一个 ':' 在索引 1，须跳过盘符冒号
+    let search_from = if raw.len() >= 2 && raw.as_bytes()[1] == b':' {
+        2
+    } else {
+        0
+    };
+    match raw[search_from..].find(':') {
+        Some(rel) => {
+            let idx = search_from + rel;
+            (&raw[..idx], &raw[idx + 1..])
+        }
+        None => (raw, ""),
+    }
+}
+
+pub(crate) fn load_cli_plugin_arg(sim: &mut Simulator, raw: &str) -> Result<String, String> {
+    let (path_str, spec) = split_plugin_arg(raw.trim());
+    if path_str.is_empty() {
+        return Err("Plugin path cannot be empty".into());
+    }
+    if path_str.to_ascii_lowercase().ends_with(".json") {
+        let content = fs::read_to_string(path_str)
+            .map_err(|e| format!("Failed reading plugin manifest {path_str}: {e}"))?;
+        sim.load_declarative_plugin(&content)
+    } else {
+        sim.load_native_plugin(path_str, spec)
     }
 }
 

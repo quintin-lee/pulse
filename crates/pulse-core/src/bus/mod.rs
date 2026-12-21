@@ -141,12 +141,30 @@ pub(super) const OW_PRESENCE_WAIT: u64 = 30 * US; // 15..60µs
 pub(super) const OW_PRESENCE_LEN: u64 = 120 * US; // 60..240µs
 pub(super) const OW_READ0_HOLD: u64 = 45 * US; // 读 0 时器件保持拉低的时长（自下降沿起）
 
+/// 开放总线外设 Trait：供内置外设、声明式引脚插件及原生 C-ABI 动态库插件实现。
+pub trait BusPeripheral: Send {
+    fn kind(&self) -> &str;
+    fn pins(&self) -> [Option<PinRef>; 3];
+    fn reset_protocol(&mut self);
+    fn step(&mut self, now_ns: u64, levels: u8);
+    fn pull_mask(&self, now_ns: u64) -> u8;
+    fn next_deadline(&self, _now_ns: u64) -> u64 {
+        u64::MAX
+    }
+    fn set_param(&mut self, _key: &str, _value: f64) {}
+    fn state(&mut self, _now_ns: u64) -> String {
+        String::new()
+    }
+}
+
 pub enum BusDevice {
     /// 无法解析的行占位（保持行号与器件索引一致）
     Invalid,
     Ds18b20(Box<Ds18b20>),
     At24c02(Box<At24c02>),
     Ds1302(Box<Ds1302>),
+    /// 运行时动态挂载的自定义外设（声明式或原生 C-ABI 插件）
+    Custom(Box<dyn BusPeripheral>),
 }
 
 impl BusDevice {
@@ -195,6 +213,11 @@ impl BusDevice {
                 }
                 _ => Self::Invalid,
             }
+        } else if kind.eq_ignore_ascii_case("pin-plugin") {
+            match crate::plugin::DeclarativePinDevice::from_spec_line(line) {
+                Ok(dev) => Self::Custom(Box::new(dev)),
+                Err(_) => Self::Invalid,
+            }
         } else {
             Self::Invalid
         }
@@ -206,6 +229,7 @@ impl BusDevice {
             Self::Ds18b20(d) => [Some(d.pin), None, None],
             Self::At24c02(d) => [Some(d.scl), Some(d.sda), None],
             Self::Ds1302(d) => [Some(d.rst), Some(d.sclk), Some(d.io)],
+            Self::Custom(d) => d.pins(),
         }
     }
 
@@ -215,6 +239,7 @@ impl BusDevice {
             Self::Ds18b20(d) => d.reset_protocol(),
             Self::At24c02(d) => d.reset_protocol(),
             Self::Ds1302(d) => d.reset_protocol(),
+            Self::Custom(d) => d.reset_protocol(),
         }
     }
 
@@ -224,6 +249,7 @@ impl BusDevice {
             Self::Ds18b20(d) => d.step(now, levels),
             Self::At24c02(d) => d.step(levels),
             Self::Ds1302(d) => d.step(now, levels),
+            Self::Custom(d) => d.step(now, levels),
         }
     }
 
@@ -233,12 +259,14 @@ impl BusDevice {
             Self::Ds18b20(d) => d.pull_mask(now),
             Self::At24c02(d) => (d.sda_low as u8) << 1,
             Self::Ds1302(d) => d.pull_mask(),
+            Self::Custom(d) => d.pull_mask(now),
         }
     }
 
     fn next_deadline(&self, now: u64) -> u64 {
         match self {
             Self::Ds18b20(d) => d.next_deadline(now),
+            Self::Custom(d) => d.next_deadline(now),
             _ => u64::MAX,
         }
     }
@@ -249,6 +277,7 @@ impl BusDevice {
             Self::Ds18b20(d) => d.set_param(key, value),
             Self::At24c02(d) => d.set_param(key, value),
             Self::Ds1302(d) => d.set_param(key, value),
+            Self::Custom(d) => d.set_param(key, value),
         }
     }
 
@@ -264,6 +293,7 @@ impl BusDevice {
                 d.advance(now);
                 d.state_str()
             }
+            Self::Custom(d) => d.state(now),
         }
     }
 }
@@ -282,6 +312,50 @@ pub struct BusSystem {
 }
 
 impl BusSystem {
+    /// 创建空总线系统（用于动态挂载插件外设）
+    pub fn new_empty() -> Self {
+        Self {
+            devices: Vec::new(),
+            now_ns: 0,
+            last_cycle: 0,
+            ns_frac: 0,
+            port_mask: 0,
+        }
+    }
+
+    /// 根据当前全部器件引脚重新计算占用端口掩码
+    pub fn recompute_port_mask(&mut self) {
+        let mut port_mask = 0u8;
+        for d in &self.devices {
+            for p in d.pins().into_iter().flatten() {
+                port_mask |= 1 << p.port;
+            }
+        }
+        self.port_mask = port_mask;
+    }
+
+    /// 动态追加总线器件并更新 `port_mask`，返回器件索引
+    pub fn push_device(&mut self, dev: BusDevice) -> usize {
+        for p in dev.pins().into_iter().flatten() {
+            self.port_mask |= 1 << p.port;
+        }
+        let idx = self.devices.len();
+        self.devices.push(dev);
+        idx
+    }
+
+    /// 列出所有已挂载的自定义插件外设摘要 `(index, kind)`
+    pub fn custom_plugin_summaries(&self) -> Vec<(usize, String)> {
+        self.devices
+            .iter()
+            .enumerate()
+            .filter_map(|(i, d)| match d {
+                BusDevice::Custom(p) => Some((i, p.kind().to_string())),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// 解析多行器件描述，空串返回 None
     pub fn from_spec(spec: &str) -> Option<Self> {
         let mut devices = Vec::new();

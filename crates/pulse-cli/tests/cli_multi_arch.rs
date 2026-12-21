@@ -299,6 +299,58 @@ fn debug_mcs51_auto_cdb_source_stepping_and_inspect() {
 }
 
 #[test]
+fn run_and_debug_accept_declarative_json_plugin() {
+    let plugin_path =
+        std::env::temp_dir().join(format!("pulse_cli_plugin_test_{}.json", std::process::id()));
+    std::fs::write(
+        &plugin_path,
+        r#"{"kind":"i2c","name":"cli_sensor","addr":"0x76","regs":{"0xD0":"0x60"}}"#,
+    )
+    .unwrap();
+
+    let fw = repo_root().join("examples/firmware/stm32f030_blink_uart.bin");
+    let run_out = Command::new(cli_bin())
+        .args([
+            "run",
+            fw.to_str().unwrap(),
+            "--mcu",
+            "stm32f030",
+            "--plugin",
+            plugin_path.to_str().unwrap(),
+            "--max-cycles",
+            "1000",
+        ])
+        .output()
+        .unwrap();
+    let run_stderr = String::from_utf8_lossy(&run_out.stderr);
+    assert!(run_out.status.success(), "stderr: {run_stderr}");
+    assert!(run_stderr.contains("cli_sensor"), "stderr: {run_stderr}");
+
+    let dbg_out = Command::new(cli_bin())
+        .args([
+            "debug",
+            fw.to_str().unwrap(),
+            "--mcu",
+            "stm32f030",
+            "--plugin",
+            plugin_path.to_str().unwrap(),
+            "--cmd",
+            "plugin list; plugin clear; plugin list; q",
+        ])
+        .output()
+        .unwrap();
+    let dbg_stdout = String::from_utf8_lossy(&dbg_out.stdout);
+    let _ = std::fs::remove_file(&plugin_path);
+    assert!(
+        dbg_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&dbg_out.stderr)
+    );
+    assert!(dbg_stdout.contains("cli_sensor"), "stdout:\n{dbg_stdout}");
+    assert!(dbg_stdout.contains("Plugins: []"), "stdout:\n{dbg_stdout}");
+}
+
+#[test]
 fn debug_stm32f030_breakpoint_and_continue() {
     use std::io::Write;
     use std::process::Stdio;

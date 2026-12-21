@@ -28,6 +28,14 @@ import { EnvSensorDevice } from "../devices/envSensor";
 import { ServoSg90Device } from "../devices/servoSg90";
 import { TrafficLightDevice } from "../devices/trafficLight";
 import {
+  getPeripheralPlugin,
+  isPluginDeviceType,
+  makePlaceholderPluginDevice,
+  readPinFromSnapshot,
+  type PluginHostContext,
+  type PluginVirtualDevice,
+} from "./pluginSystem";
+import {
   busDeviceSpecLine,
   isBusDevice,
   parsePin,
@@ -51,6 +59,9 @@ export interface BoardBackendHooks {
   setBusDevices?(spec: string): void;
   setBusDeviceParam?(index: number, key: string, value: number): void;
   getBusDeviceState?(index: number): Promise<string>;
+  /** 运行时加载声明式核心外设插件（供板卡中携带 corePlugin 的外设自动注入） */
+  loadDeclarativePlugin?(manifestJson: string): Promise<string>;
+  clearPlugins?(): void;
   attachTft?(params: TftAttachParams): void;
   detachTft?(): void;
   takeTftDirtyFrame?(): Promise<TftDirtyFrame | null>;
@@ -131,6 +142,8 @@ export function loadBoardFromConfig(
   const encoders: RotaryEncoderDevice[] = [];
   const adcPots: AdcPotDevice[] = [];
   const envSensors: EnvSensorDevice[] = [];
+  const pluginDevices: PluginVirtualDevice[] = [];
+  const loadedCorePluginIds = new Set<string>();
   const busDevices: Array<{ index: number; dev: BusDeviceBase }> = [];
   const register = (cfg: DeviceConfig, device: VirtualDevice) => {
     devices.push({ config: cfg, device });
@@ -509,6 +522,34 @@ export function loadBoardFromConfig(
         register(dev, sensor);
         break;
       }
+
+      default: {
+        if (isPluginDeviceType(dev.type)) {
+          const entry = getPeripheralPlugin(dev.type);
+          if (!entry) {
+            warnings.push(`外设插件 ${dev.type} 尚未加载（画布将以占位方式显示）`);
+            register(dev, makePlaceholderPluginDevice(dev, { w: 180, h: 64 }));
+          } else {
+            if (entry.corePlugin && backend.loadDeclarativePlugin && !loadedCorePluginIds.has(entry.corePlugin.name)) {
+              loadedCorePluginIds.add(entry.corePlugin.name);
+              void backend.loadDeclarativePlugin(JSON.stringify(entry.corePlugin)).catch(() => {});
+            }
+            const host: PluginHostContext = {
+              parsePin,
+              parsePort,
+              readPinLevel: readPinFromSnapshot,
+              setPinInput: (pinId, level, analogMv) => backend.setPinInput?.(pinId, level, analogMv),
+              setBusDeviceParam: (index, key, value) => backend.setBusDeviceParam?.(index, key, value),
+              requestSync,
+              requestRender: () => renderer.renderOnly(),
+            };
+            const pDev = entry.createDevice(dev, host);
+            pluginDevices.push(pDev);
+            register(dev, pDev);
+          }
+        }
+        break;
+      }
     }
   }
 
@@ -567,13 +608,19 @@ export function loadBoardFromConfig(
         break;
       }
     }
+    for (const pDev of pluginDevices) {
+      if (pDev.onPointerDown?.(px, py)) {
+        dirty = true;
+        break;
+      }
+    }
     if (attachedTft?.onPointerDown(px, py)) {
       dirty = true;
     }
     if (dirty) renderer.renderOnly();
   };
   const onPointerMove = (e: PointerEvent) => {
-    if (adcPots.length === 0 && envSensors.length === 0 && !attachedTft) return;
+    if (adcPots.length === 0 && envSensors.length === 0 && pluginDevices.length === 0 && !attachedTft) return;
     const { px, py } = toCanvasCoords(e);
     let dirty = false;
     for (const pot of adcPots) {
@@ -581,6 +628,9 @@ export function loadBoardFromConfig(
     }
     for (const sen of envSensors) {
       if (sen.onPointerMove(px)) dirty = true;
+    }
+    for (const pDev of pluginDevices) {
+      if (pDev.onPointerMove?.(px, py)) dirty = true;
     }
     if (attachedTft?.onPointerMove(px, py)) dirty = true;
     if (dirty) renderer.renderOnly();
@@ -605,6 +655,9 @@ export function loadBoardFromConfig(
     for (const sen of envSensors) {
       if (sen.onPointerUp()) dirty = true;
     }
+    for (const pDev of pluginDevices) {
+      if (pDev.onPointerUp?.()) dirty = true;
+    }
     if (attachedTft?.onPointerUp()) dirty = true;
     if (dirty) renderer.renderOnly();
   };
@@ -627,6 +680,13 @@ export function loadBoardFromConfig(
         return;
       }
     }
+    for (const pDev of pluginDevices) {
+      if (pDev.onWheel?.(px, py, e.deltaY)) {
+        e.preventDefault();
+        renderer.renderOnly();
+        return;
+      }
+    }
   };
 
   /** 轮询核心内总线器件状态（暂停态也刷新，便于查看 EEPROM / RTC 内容） */
@@ -642,6 +702,13 @@ export function loadBoardFromConfig(
         if (disposed) return;
         if (dev.applyState(text)) changed = true;
       }
+      if (loadedCorePluginIds.size > 0 && backend.getBusDeviceState) {
+        const pText = await backend.getBusDeviceState(0);
+        if (disposed) return;
+        for (const pDev of pluginDevices) {
+          if (pDev.applyCoreState?.(pText)) changed = true;
+        }
+      }
       if (changed) renderer.renderOnly();
     } catch {
       // 后端切换或未实现时忽略
@@ -649,9 +716,12 @@ export function loadBoardFromConfig(
       polling = false;
     }
   }
+  const hasCorePlugins = loadedCorePluginIds.size > 0;
   const busTimer =
-    busDevices.length > 0 ? window.setInterval(() => void pollBusDevices(), BUS_POLL_MS) : null;
-  if (busDevices.length > 0) void pollBusDevices();
+    busDevices.length > 0 || hasCorePlugins
+      ? window.setInterval(() => void pollBusDevices(), BUS_POLL_MS)
+      : null;
+  if (busDevices.length > 0 || hasCorePlugins) void pollBusDevices();
 
   /**
    * 按键组 / 拨码开关对所拥有端口的 external_in 按位合并（AND），
@@ -689,6 +759,14 @@ export function loadBoardFromConfig(
       for (const sen of envSensors) {
         if (sen.ownedPorts().length === 0) {
           backend.setPinInput(sen.pinId, 3, sen.getMillivolts());
+        }
+      }
+      for (const pDev of pluginDevices) {
+        const analogs = pDev.getAnalogInputs?.();
+        if (analogs) {
+          for (const a of analogs) {
+            backend.setPinInput(a.pinId, 3, a.mv);
+          }
         }
       }
     }
@@ -762,6 +840,7 @@ export function loadBoardFromConfig(
       for (const port of ownedPorts) backend.setPortIn(port, 0xFF);
       for (const pinId of ownedPinIds) backend.setPinInput?.(pinId, 2, 0);
       if (busDevices.length > 0) backend.setBusDevices?.("");
+      if (hasCorePlugins) backend.clearPlugins?.();
     },
   };
 }

@@ -148,6 +148,14 @@ export interface SimEngineBackend {
   setBusDeviceParam(index: number, key: string, value: number): void;
   /** 查询总线器件当前状态串 */
   getBusDeviceState(index: number): Promise<string>;
+  /** 运行时加载声明式 JSON 外设插件（WASM / 桌面全端通用） */
+  loadDeclarativePlugin?(manifestJson: string): Promise<string>;
+  /** 运行时加载原生 C-ABI v1 动态库外设插件（仅桌面端 Tauri） */
+  loadNativePlugin?(path: string, spec: string): Promise<string>;
+  /** 查询当前已挂载的核心外设插件 JSON 列表 */
+  listLoadedPlugins?(): Promise<string>;
+  /** 清空全部核心外设插件 */
+  clearPlugins?(): void;
   /** 绑定 SPI 彩色 TFT 显示屏 */
   attachTft(params: TftAttachParams): void;
   /** 解绑当前 TFT 显示屏 */

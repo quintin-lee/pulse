@@ -338,6 +338,7 @@ pub(crate) fn cmd_run(args: &[String]) {
     let mut tft_spec: Option<String> = None;
     let mut tft_pins: Option<String> = None;
     let mut screenshot_path: Option<PathBuf> = None;
+    let mut plugins: Vec<String> = Vec::new();
 
     let mut i = 0;
     while i < args.len() {
@@ -410,6 +411,14 @@ pub(crate) fn cmd_run(args: &[String]) {
                 };
                 screenshot_path = Some(PathBuf::from(raw));
             }
+            "--plugin" => {
+                i += 1;
+                let Some(raw) = args.get(i) else {
+                    eprintln!("Missing value for --plugin");
+                    process::exit(1);
+                };
+                plugins.push(raw.clone());
+            }
             s if s.starts_with('-') => {
                 eprintln!("Unknown flag: {s}");
                 process::exit(1);
@@ -456,6 +465,15 @@ pub(crate) fn cmd_run(args: &[String]) {
     };
 
     let mut sim = Simulator::with_profile(profile);
+    for raw_plugin in &plugins {
+        match crate::load_cli_plugin_arg(&mut sim, raw_plugin) {
+            Ok(summary) => eprintln!("Loaded plugin: {summary}"),
+            Err(e) => {
+                eprintln!("Error loading plugin '{raw_plugin}': {e}");
+                process::exit(1);
+            }
+        }
+    }
     let mut tft_dims: Option<(u16, u16)> = None;
     if let Some(spec) = tft_spec.as_deref() {
         match build_cli_tft_binding(spec, profile.arch, tft_pins.as_deref()) {

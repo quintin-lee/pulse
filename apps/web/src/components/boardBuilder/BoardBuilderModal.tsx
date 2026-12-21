@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
-  DEVICE_PALETTE_LIST,
   createDefaultDevice,
+  getAllPaletteDescriptors,
   type PaletteCategory,
 } from "../../board/deviceRegistry";
 import { computeConflictIndices } from "../../board/editorUtils";
 import { getArchPinChoices } from "../../board/pinCatalog";
+import { subscribePeripheralPlugins } from "../../board/pluginSystem";
 import { BOARD_PRESETS } from "../../board/presets";
 import { validateBoardConfig, type BoardConfig, type DeviceConfig } from "../../board/schema";
 import DarkSelect from "../DarkSelect";
@@ -32,6 +33,7 @@ export interface BoardBuilderModalProps {
   initialConfig: BoardConfig | null;
   onClose: () => void;
   onApply: (config: BoardConfig) => void;
+  onOpenPlugins?: () => void;
 }
 
 export default function BoardBuilderModal({
@@ -39,6 +41,7 @@ export default function BoardBuilderModal({
   initialConfig,
   onClose,
   onApply,
+  onOpenPlugins,
 }: BoardBuilderModalProps) {
   const [draft, setDraft] = useState<BoardConfig>(() =>
     structuredClone(initialConfig ?? FALLBACK_BOARD),
@@ -51,6 +54,8 @@ export default function BoardBuilderModal({
   const [rightTab, setRightTab] = useState<"device" | "system">("device");
   const [paletteQuery, setPaletteQuery] = useState("");
   const [paletteCategory, setPaletteCategory] = useState<PaletteCategory>("all");
+  const [pluginRev, setPluginRev] = useState(0);
+  useEffect(() => subscribePeripheralPlugins(() => setPluginRev((v) => v + 1)), []);
   const [snapGrid, setSnapGrid] = useState(true);
   const [zoomOverride, setZoomOverride] = useState<number | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
@@ -222,12 +227,12 @@ export default function BoardBuilderModal({
 
   const filteredPalette = useMemo(() => {
     const q = paletteQuery.trim().toLowerCase();
-    return DEVICE_PALETTE_LIST.filter((item) => {
+    return getAllPaletteDescriptors().filter((item) => {
       if (paletteCategory !== "all" && item.category !== paletteCategory) return false;
       if (!q) return true;
       return item.builderLabel.toLowerCase().includes(q) || item.type.toLowerCase().includes(q);
     });
-  }, [paletteQuery, paletteCategory]);
+  }, [paletteQuery, paletteCategory, pluginRev]);
 
   const duplicateSelected = useCallback(() => {
     commitDraft((prev) => {
@@ -464,6 +469,11 @@ export default function BoardBuilderModal({
             <button type="button" className="btn btn-ghost btn-sm" onClick={() => switchMode(viewMode === "visual" ? "json" : "visual")}>
               {viewMode === "visual" ? "JSON 源码" : "返回可视化"}
             </button>
+            {onOpenPlugins && (
+              <button type="button" className="btn btn-ghost btn-sm" onClick={onOpenPlugins}>
+                外设插件
+              </button>
+            )}
             <button type="button" className="btn btn-ghost btn-sm" onClick={() => importRef.current?.click()}>
               导入 JSON
             </button>

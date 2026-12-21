@@ -20,6 +20,7 @@ import {
 } from "./blocks/draftStore";
 import type { BlockProgram, GeneratedCResult } from "./blocks/types";
 import { getDeviceDescriptor, getDeviceSize } from "./board/deviceRegistry";
+import { restorePersistedPlugins } from "./board/pluginSystem";
 import type { LoadedBoard } from "./board/loader";
 import { BOARD_PRESETS } from "./board/presets";
 import { parseProjectBundle, serializeProjectBundle } from "./board/projectBundle";
@@ -41,6 +42,7 @@ import CommandPaletteModal from "./components/CommandPaletteModal";
 import { IconClose } from "./components/Icons";
 import McuPickerModal from "./components/McuPickerModal";
 import LessonsModal from "./components/LessonsModal";
+import PeripheralPluginsModal from "./components/PeripheralPluginsModal";
 import ShareModal from "./components/ShareModal";
 import StatusBar from "./components/StatusBar";
 import TopToolbar, { formatClockMHz } from "./components/TopToolbar";
@@ -65,8 +67,12 @@ export default function App() {
 
   const [mcuModalOpen, setMcuModalOpen] = useState(false);
   const [boardBuilderOpen, setBoardBuilderOpen] = useState(false);
+  const [pluginsModalOpen, setPluginsModalOpen] = useState(false);
   const [shareModalOpen, setShareModalOpen] = useState(false);
   const [lessonsModalOpen, setLessonsModalOpen] = useState(false);
+  useEffect(() => {
+    restorePersistedPlugins();
+  }, []);
   const [completedLessons, setCompletedLessons] = useState<ReadonlySet<string>>(() =>
     loadCompletedLessons(),
   );
@@ -351,7 +357,8 @@ export default function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
-      const modalBlocking = mcuModalOpen || boardBuilderOpen || shareModalOpen || lessonsModalOpen;
+      const modalBlocking =
+        mcuModalOpen || boardBuilderOpen || pluginsModalOpen || shareModalOpen || lessonsModalOpen;
       if (mod && e.key.toLowerCase() === "k") {
         if (modalBlocking) return;
         e.preventDefault();
@@ -732,6 +739,13 @@ export default function App() {
         label: layout.uiMode === "kids" ? "切回专家模式" : "切换到教学模式（精简少儿工作台）",
         keywords: "kids classroom pro mode teaching 教学 专家",
         run: layout.toggleUiMode,
+      },
+      {
+        id: "peripheral-plugins",
+        group: "教学与积木",
+        label: "管理外设插件（运行时加载）",
+        keywords: "plugin peripheral extension 动态 插件 外设",
+        run: () => setPluginsModalOpen(true),
       },
       {
         id: "ui-theme-toggle",
@@ -1402,11 +1416,19 @@ export default function App() {
         onClose={() => setLessonsModalOpen(false)}
       />
 
+      <PeripheralPluginsModal
+        open={pluginsModalOpen}
+        onClose={() => setPluginsModalOpen(false)}
+        backend={backend}
+        onNotify={pushToast}
+      />
+
       {boardBuilderOpen && BoardBuilderComp && (
         <BoardBuilderComp
           open={boardBuilderOpen}
           initialConfig={activeBoardConfig}
           onClose={() => setBoardBuilderOpen(false)}
+          onOpenPlugins={() => setPluginsModalOpen(true)}
           onApply={(cfg) => {
             setBoardBuilderOpen(false);
             void applyBoardConfig(cfg, null);

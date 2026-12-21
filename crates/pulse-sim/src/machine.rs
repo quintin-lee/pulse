@@ -345,6 +345,91 @@ impl Simulator {
         self.core.bus_device_state(index)
     }
 
+    /// 运行时挂载引脚级总线外设插件
+    pub fn attach_bus_peripheral(
+        &mut self,
+        dev: Box<dyn pulse_core::bus::BusPeripheral>,
+    ) -> Result<usize, String> {
+        self.core.attach_bus_peripheral(dev)
+    }
+
+    /// 运行时挂载硬件 I2C 从机外设插件
+    pub fn attach_i2c_slave(
+        &mut self,
+        slave: Box<dyn pulse_core::i2c_bus::I2cSlave>,
+    ) -> Result<usize, String> {
+        self.core.attach_i2c_slave(slave)
+    }
+
+    /// 从 JSON 清单动态加载声明式外设插件（全端可用，含 Web WASM）
+    pub fn load_declarative_plugin(&mut self, manifest_json: &str) -> Result<String, String> {
+        let parsed = pulse_core::plugin::parse_declarative_plugin_json(manifest_json)?;
+        match parsed {
+            pulse_core::plugin::DeclarativePlugin::I2c(dev) => {
+                let id = dev.name.clone();
+                let addr = dev.addr7;
+                let idx = self.core.attach_i2c_slave(dev)?;
+                Ok(pulse_core::plugin::PluginSlotSummary {
+                    id,
+                    kind: "i2c".into(),
+                    transport: "declarative".into(),
+                    detail: format!("slot={idx},addr=0x{addr:02X}"),
+                }
+                .to_json())
+            }
+            pulse_core::plugin::DeclarativePlugin::Pin(dev) => {
+                let id = dev.name.clone();
+                let idx = self.core.attach_bus_peripheral(Box::new(dev))?;
+                Ok(pulse_core::plugin::PluginSlotSummary {
+                    id,
+                    kind: "bus".into(),
+                    transport: "declarative".into(),
+                    detail: format!("slot={idx}"),
+                }
+                .to_json())
+            }
+        }
+    }
+
+    /// 从原生动态库（`.so` / `.dylib` / `.dll`）运行时加载 C-ABI v1 外设插件
+    pub fn load_native_plugin(&mut self, path: &str, spec: &str) -> Result<String, String> {
+        let loaded =
+            crate::plugin_loader::load_native_plugin_from_path(std::path::Path::new(path), spec)?;
+        match loaded {
+            crate::plugin_loader::LoadedNativePlugin::Bus { name, device } => {
+                let idx = self.core.attach_bus_peripheral(device)?;
+                Ok(pulse_core::plugin::PluginSlotSummary {
+                    id: name,
+                    kind: "bus".into(),
+                    transport: "native".into(),
+                    detail: format!("slot={idx}"),
+                }
+                .to_json())
+            }
+            crate::plugin_loader::LoadedNativePlugin::I2c { name, slave } => {
+                let addr = slave.addr7();
+                let idx = self.core.attach_i2c_slave(slave)?;
+                Ok(pulse_core::plugin::PluginSlotSummary {
+                    id: name,
+                    kind: "i2c".into(),
+                    transport: "native".into(),
+                    detail: format!("slot={idx},addr=0x{addr:02X}"),
+                }
+                .to_json())
+            }
+        }
+    }
+
+    /// 列出当前已挂载的外设插件 JSON 数组
+    pub fn list_loaded_plugins_json(&self) -> String {
+        pulse_core::plugin::plugin_summaries_to_json(&self.core.loaded_plugins())
+    }
+
+    /// 清空全部动态挂载的外设插件
+    pub fn clear_plugins(&mut self) {
+        self.core.clear_plugins();
+    }
+
     /// 绑定 SPI 彩色 TFT 显示屏（ST7789 / ILI9341 / ST7735 / GC9A01）
     pub fn attach_tft(&mut self, binding: pulse_core::display::SpiTftBinding) {
         self.core.attach_tft(binding);
@@ -518,6 +603,22 @@ impl SimSession for Simulator {
 
     fn bus_device_state(&mut self, index: usize) -> String {
         Simulator::bus_device_state(self, index)
+    }
+
+    fn load_declarative_plugin(&mut self, manifest_json: &str) -> Result<String, String> {
+        Simulator::load_declarative_plugin(self, manifest_json)
+    }
+
+    fn load_native_plugin(&mut self, path: &str, spec: &str) -> Result<String, String> {
+        Simulator::load_native_plugin(self, path, spec)
+    }
+
+    fn list_loaded_plugins_json(&self) -> String {
+        Simulator::list_loaded_plugins_json(self)
+    }
+
+    fn clear_plugins(&mut self) {
+        Simulator::clear_plugins(self);
     }
 
     fn attach_tft(&mut self, binding: pulse_core::display::SpiTftBinding) {

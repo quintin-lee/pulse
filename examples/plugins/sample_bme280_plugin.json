@@ -1,0 +1,50 @@
+{
+  "apiVersion": 1,
+  "id": "bme280-i2c",
+  "name": "BME280",
+  "builderLabel": "BME280 温压传感器 (I2C 插件)",
+  "shortTag": "BME",
+  "category": "bus",
+  "color": "#10b981",
+  "size": { "w": 224, "h": 86 },
+  "description": "0x76 寄存器表模式 BME280 插件：自动向 Rust/WASM 核心注入声明式 I2C 从机（CHIP_ID 0xD0=0x60）",
+  "pins": [
+    {
+      "key": "scl",
+      "label": "SCL 时钟",
+      "kind": "pin",
+      "default51": "P2.1",
+      "defaultArm": "PB6",
+      "defaultEsp": "GPIO6"
+    },
+    {
+      "key": "sda",
+      "label": "SDA 数据",
+      "kind": "pin",
+      "default51": "P2.0",
+      "defaultArm": "PB7",
+      "defaultEsp": "GPIO5"
+    }
+  ],
+  "corePlugin": {
+    "kind": "i2c",
+    "name": "bme280",
+    "addr": "0x76",
+    "mode": "regmap",
+    "regs": { "0xD0": "0x60", "0xFA": "0x80" },
+    "ro": ["0xD0"]
+  },
+  "widget": {
+    "kind": "i2c-monitor",
+    "label": "BME280",
+    "addrLabel": "0x76",
+    "slider": {
+      "label": "reg 0xFA 原始值",
+      "min": 0,
+      "max": 255,
+      "step": 1,
+      "initial": 128,
+      "coreParamKey": "bme280.reg:FA"
+    }
+  }
+}

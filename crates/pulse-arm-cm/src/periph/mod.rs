@@ -31,7 +31,7 @@ pub enum Stm32Variant {
 }
 
 /// STM32F0 / STM32F1 / STM32F4 统一外设总成
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct Stm32Peripherals {
     pub variant: Stm32Variant,
     pub systick: SysTick,

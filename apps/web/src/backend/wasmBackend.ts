@@ -33,6 +33,8 @@ type PendingReq =
   | { kind: "getMcuProfile"; resolve: (v: string) => void; reject?: (err: Error) => void }
   | { kind: "setMcuModel"; resolve: (v: string) => void; reject: (err: Error) => void }
   | { kind: "getBusDeviceState"; resolve: (v: string) => void; reject?: (err: Error) => void }
+  | { kind: "loadDeclarativePlugin"; resolve: (v: string) => void; reject: (err: Error) => void }
+  | { kind: "listLoadedPlugins"; resolve: (v: string) => void; reject?: (err: Error) => void }
   | { kind: "takeTftDirtyFrame"; resolve: (v: TftDirtyFrame | null) => void; reject?: (err: Error) => void };
 
 export class WasmSimulatorBackend extends BaseSimulatorBackend implements SimulatorBackend {
@@ -180,6 +182,15 @@ export class WasmSimulatorBackend extends BaseSimulatorBackend implements Simula
         break;
       case "busDeviceState":
         this.settleReq(msg.reqId, "getBusDeviceState", msg.state);
+        break;
+      case "pluginLoaded":
+        this.settleReq(msg.reqId, "loadDeclarativePlugin", msg.summary);
+        break;
+      case "pluginError":
+        this.rejectReq(msg.reqId, "loadDeclarativePlugin", msg.message);
+        break;
+      case "pluginsListed":
+        this.settleReq(msg.reqId, "listLoadedPlugins", msg.json);
         break;
       case "tftDirtyFrame":
         this.settleReq(msg.reqId, "takeTftDirtyFrame", decodeTftDirtyFrame(msg.bytes));
@@ -394,6 +405,26 @@ export class WasmSimulatorBackend extends BaseSimulatorBackend implements Simula
       (reqId) => ({ type: "getBusDeviceState", index, reqId }),
       (state: string) => state,
     );
+  }
+
+  public loadDeclarativePlugin(manifestJson: string): Promise<string> {
+    return this.withReq(
+      "loadDeclarativePlugin",
+      (reqId) => ({ type: "loadDeclarativePlugin", manifestJson, reqId }),
+      (summary: string) => summary,
+    );
+  }
+
+  public listLoadedPlugins(): Promise<string> {
+    return this.withReq(
+      "listLoadedPlugins",
+      (reqId) => ({ type: "listLoadedPlugins", reqId }),
+      (json: string) => json,
+    );
+  }
+
+  public clearPlugins(): void {
+    this.send({ type: "clearPlugins" });
   }
 
   public attachTft(params: TftAttachParams): void {

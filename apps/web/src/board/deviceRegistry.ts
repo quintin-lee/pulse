@@ -1,3 +1,5 @@
+import type { GenericForm } from "../components/boardBuilder/shared";
+import { getPeripheralPlugin, isPluginDeviceType, listPeripheralPlugins } from "./pluginSystem";
 import type { DeviceConfig, PinName, PortName } from "./schema";
 
 export type PaletteCategory = "all" | "display" | "input" | "bus" | "actuator";
@@ -46,7 +48,10 @@ function defaultSummarizePins(dev: DeviceConfig): string {
 }
 
 /** 活跃板载虚拟外设类型（不含已退役的板载 logic-analyzer，其功能由底部 LogicAnalyzerDrawer 承担） */
-export type ActiveDeviceType = Exclude<DeviceConfig["type"], "logic-analyzer">;
+export type ActiveDeviceType = Exclude<
+  DeviceConfig["type"],
+  "logic-analyzer" | `plugin:${string}`
+>;
 
 /** 23 类虚拟外设的单一事实来源注册表（驱动 Builder、PinMap、2D/3D 兜底渲染） */
 export const DEVICE_REGISTRY: { [K in ActiveDeviceType]: DeviceDescriptor<Extract<DeviceConfig, { type: K }>> } = {
@@ -562,8 +567,47 @@ const LEGACY_LA_DESCRIPTOR: DeviceDescriptor = {
 
 export const DEVICE_PALETTE_LIST = Object.values(DEVICE_REGISTRY) as readonly DeviceDescriptor[];
 
+/** 获取组件库全部外设描述器（23 类内置外设 + 已注册运行时插件） */
+export function getAllPaletteDescriptors(): DeviceDescriptor[] {
+  const pluginDescs = listPeripheralPlugins().map((p) => p.descriptor as unknown as DeviceDescriptor);
+  return [...DEVICE_PALETTE_LIST, ...pluginDescs];
+}
+
+function makeUnloadedPluginDescriptor(type: `plugin:${string}`): DeviceDescriptor {
+  return {
+    type,
+    label: `${type} (未加载)`,
+    builderLabel: `${type} (插件未加载)`,
+    shortTag: "PLG",
+    category: "legacy",
+    color: "#f59e0b",
+    defaultSize: { w: 180, h: 64 },
+    summarizePins: (dev) =>
+      Object.entries(dev.pins ?? {})
+        .map(([k, v]) => `${k.toUpperCase()}:${String(v)}`)
+        .join(" ") || type,
+    createDefault: (id, x, y) => ({ id, type, x, y, pins: {}, props: {} }),
+  };
+}
+
+/** 获取指定设备类型的 Inspector 属性表单定义（内置外设优先，其次运行时插件） */
+export function getDeviceInspectorForm(
+  type: DeviceConfig["type"],
+  builtinForms: Partial<Record<DeviceConfig["type"], GenericForm>>,
+): GenericForm | undefined {
+  if (builtinForms[type]) return builtinForms[type];
+  if (isPluginDeviceType(type)) return getPeripheralPlugin(type)?.form;
+  return undefined;
+}
+
 export function getDeviceDescriptor(type: DeviceConfig["type"]): DeviceDescriptor {
   if (type === "logic-analyzer") return LEGACY_LA_DESCRIPTOR;
+  if (isPluginDeviceType(type)) {
+    const plugin = getPeripheralPlugin(type);
+    return plugin
+      ? (plugin.descriptor as unknown as DeviceDescriptor)
+      : makeUnloadedPluginDescriptor(type);
+  }
   return DEVICE_REGISTRY[type] as unknown as DeviceDescriptor;
 }
 

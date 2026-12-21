@@ -149,6 +149,8 @@ bind_page_ops!  (8× AJMP/ACALL 页码跳转)
 
 前端工作在 ~16ms 帧粒度，无法在单指令窗口内应答 1-Wire / I2C / 3-Wire 双向总线时序；因此这类器件运行在核心 `BusSystem`（8051 GPIO 位模拟）与共享 32 位 `I2cSlaveBus`（STM32/ESP32-C3 硬件 I2C 外设）内：
 
+- 核心通过 `BusPeripheral` 与 `I2cSlave` 开放 Trait、`DeclarativeI2cSlave`/`DeclarativePinDevice` 声明式外设及 `pulse_core::plugin::abi` C-ABI v1 契约支持运行时挂载自定义外设模块，原生端由 `pulse-sim/src/plugin_loader.rs`（纯 `std` FFI `dlopen`/`LoadLibraryW`）加载，详见 [docs/plugins.md](./plugins.md)。
+
 - **零开销门控**：`Mcu::bus_port_mask` 标记挂载器件的端口；未挂载时（`0`）端口读写路径完全不进入 `bus_sync()`。
 - **周期精确惰性同步 + Deadline**：当端口锁存器写入、外部输入变化或 CPU 读取挂有器件的端口时触发 `bus_sync()`，根据 `clock_hz` 与 `cycles_per_machine` 把 `total_cycles` 推进为纳秒时间并求值；器件自发引脚事件（如 DS18B20 存在脉冲起止时刻）通过 `bus_deadline` 合并进 `next_event_cycle`，到点自动触发并推送 `PinChange` 事件供逻辑分析仪捕获。
 - **内置三类总线器件**：

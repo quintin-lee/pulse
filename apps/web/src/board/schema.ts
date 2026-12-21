@@ -268,7 +268,18 @@ export type DeviceConfig =
         threshold?: number;
         activeLow?: boolean;
       };
-    };
+    }
+  | PluginDeviceConfig;
+
+/** 运行时加载的外设插件设备配置（type 统一以 `plugin:` 为前缀） */
+export interface PluginDeviceConfig {
+  id: string;
+  type: `plugin:${string}`;
+  x: number;
+  y: number;
+  pins: Record<string, string>;
+  props?: Record<string, unknown>;
+}
 
 export type DeviceType = DeviceConfig["type"];
 
@@ -312,6 +323,17 @@ export function namedDevicePins(dev: DeviceConfig): Array<[string, PinName]> {
     case "env-sensor":
       return Object.entries(dev.pins).filter((e): e is [string, PinName] => typeof e[1] === "string");
     default:
+      if (dev.type.startsWith("plugin:")) {
+        return Object.entries(dev.pins).filter((e): e is [string, PinName] => {
+          if (typeof e[1] !== "string") return false;
+          try {
+            parsePin(e[1]);
+            return true;
+          } catch {
+            return false;
+          }
+        });
+      }
       return [];
   }
 }
@@ -498,7 +520,18 @@ export function validateBoardConfig(cfg: BoardConfig): ValidationResult {
         for (const [, pin] of namedDevicePins(dev)) parsePin(pin);
         break;
       default:
-        warnings.push(`未知外设类型已忽略: ${(dev as { type?: string }).type}`);
+        if (dev.type.startsWith("plugin:")) {
+          for (const [k, raw] of Object.entries(dev.pins ?? {})) {
+            if (typeof raw !== "string" || !raw.trim()) continue;
+            if (/^P([0-3]|[A-I])$/.test(raw)) {
+              trackPortName(raw, `${dev.id}(${k})`);
+            } else {
+              parsePin(raw);
+            }
+          }
+        } else {
+          warnings.push(`未知外设类型已忽略: ${(dev as { type?: string }).type}`);
+        }
     }
   }
 

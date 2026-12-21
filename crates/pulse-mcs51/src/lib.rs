@@ -266,6 +266,18 @@ impl McuCore for Mcu {
     fn install_bus(&mut self, bus: Option<Box<bus::BusSystem>>) {
         Mcu::install_bus(self, bus);
     }
+
+    fn attach_bus_peripheral(&mut self, dev: Box<dyn bus::BusPeripheral>) -> Result<usize, String> {
+        Ok(Mcu::attach_bus_peripheral(self, dev))
+    }
+
+    fn clear_plugins(&mut self) {
+        Mcu::clear_plugins(self);
+    }
+
+    fn loaded_plugins(&self) -> Vec<pulse_core::plugin::PluginSlotSummary> {
+        Mcu::loaded_plugins(self)
+    }
 }
 
 #[cfg(test)]

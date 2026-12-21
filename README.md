@@ -6,7 +6,7 @@
 
 Pulse 是用 Rust 编写的 **核心零外部依赖**、**WASM/`no_std` 友好** 的多架构微控制器仿真平台，支持 **8051/STC**（14 款型号循环准确内核）、**STM32 ARM Cortex-M0/M3/M4F**（含 FPv4-SP 单精度 FPU 与 `FPCCR.LSPACT` 惰性压栈）、**ESP32-C3**（RV32IMC），以及桌面端通过 **Espressif QEMU 桥接** 运行的 **经典 ESP32 / ESP32-S3**（含 OpenETH + 虚拟 Wi-Fi）。提供 2D/3D 虚拟开发板、**图形化积木编程与少儿互动课堂**（零依赖 8051 离线直译 + 32 位浏览器直跑 + 8 关自动批改闯关课）、ELF32/DWARF 与 SDCC `.cdb` 源码级调试、调用栈与局部变量查看、本地 GDB RSP Server、32 位 SVD 外设寄存器视图及 `s51` 差分测试。
 
-CI 工作流（`.github/workflows/ci.yml`）自动执行 Rust 测试/Clippy、Web TypeScript 构建与 SDCC + ucsim 差分测试。
+CI 工作流（`.github/workflows/ci.yml`）自动执行 Rust 测试/Clippy、`cargo-tarpaulin` 覆盖率门禁、Web TypeScript 构建与 SDCC + ucsim 差分测试。
 
 ## 项目结构
 
@@ -48,6 +48,7 @@ Pulse/
 | **GDB RSP 与 SVD 视图** | 桌面端内置本地 GDB RSP Server（支持 Z2–Z4 硬件观察点）与 32 位 SVD 外设位域无副作用面板 |
 | **2D/3D 虚拟开发板** | 20 套预设板卡、23 种可交互 2D/3D 外设（含按需懒加载 Three.js 场景与可视化板卡编辑器）、28 个内置示例固件与 8 通道逻辑分析仪 |
 | **图形化积木与少儿课堂** | 零依赖 8051 离线直译（16 位有符号整数/慢动作追踪）与 32 位浏览器直跑、多架构 C 生成（21 套模板）、少儿课堂模式（亮色/大字号）、8 关自动批改闯关课、离线二维码分享与多作品草稿本 |
+| **插件式外设系统** | 运行时加载自定义外设无需重编核心：原生 C-ABI v1 动态库（`.so`/`.dylib`/`.dll`）+ 全端声明式 JSON（I2C/引脚）+ Web ESM JS 2D 外设模块（详见 [docs/plugins.md](docs/plugins.md)） |
 
 ## 环境前置条件
 
@@ -80,6 +81,7 @@ rustup target add wasm32-unknown-unknown
 ./scripts/test.sh all    # 全部 Rust 工作空间 (323) 与 Web Vitest (138) 测试
 ./scripts/verify.sh      # 按 Git 改动范围智能执行格式化、检查与对应测试
 cargo test --workspace   # 原生 Cargo 全量 Rust 测试
+./scripts/coverage.sh    # cargo-tarpaulin 覆盖率报告与门禁（配置见 tarpaulin.toml）
 pnpm test:web            # Web 前端 Vitest 单元测试
 ```
 
@@ -154,6 +156,7 @@ cargo build --release -p pulse-desktop --features custom-protocol
 | [docs/examples.md](docs/examples.md) | 示例程序、内置固件库与多架构示例工程 |
 | [docs/roadmap.md](docs/roadmap.md) | M1–M5 阶段规划与验收归档 |
 | [docs/multi-arch-design.md](docs/multi-arch-design.md) | 多架构扩展方案（STM32 / ESP32 / QEMU Wi-Fi） |
+| [docs/plugins.md](docs/plugins.md) | 插件式外设系统（C-ABI v1 动态库、声明式 JSON、Web ESM SDK） |
 
 ## 贡献
 

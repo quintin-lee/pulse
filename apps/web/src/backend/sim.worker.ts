@@ -149,6 +149,26 @@ function dispatchCommand(cmd: WorkerCommand) {
       case "getBusDeviceState":
         post({ type: "busDeviceState", reqId: cmd.reqId, state: sim.get_bus_device_state(cmd.index) });
         break;
+      case "loadDeclarativePlugin":
+        try {
+          const summary = sim.load_declarative_plugin
+            ? sim.load_declarative_plugin(cmd.manifestJson)
+            : "{}";
+          post({ type: "pluginLoaded", reqId: cmd.reqId, summary });
+        } catch (err) {
+          post({ type: "pluginError", reqId: cmd.reqId, message: String(err) });
+        }
+        break;
+      case "listLoadedPlugins":
+        post({
+          type: "pluginsListed",
+          reqId: cmd.reqId,
+          json: sim.list_loaded_plugins ? sim.list_loaded_plugins() : "[]",
+        });
+        break;
+      case "clearPlugins":
+        sim.clear_plugins?.();
+        break;
       case "attachTft":
         sim.attach_tft?.(
           cmd.controller,

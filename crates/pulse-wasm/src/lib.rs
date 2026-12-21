@@ -179,6 +179,23 @@ impl WasmSimulator {
         self.sim.bus_device_state(index)
     }
 
+    /// 运行时加载声明式 JSON 外设插件（`kind`: `"i2c"` 或 `"pin"`）
+    pub fn load_declarative_plugin(&mut self, manifest_json: &str) -> Result<String, JsValue> {
+        self.sim
+            .load_declarative_plugin(manifest_json)
+            .map_err(|e| JsValue::from_str(&e))
+    }
+
+    /// 查询当前已挂载的外设插件 JSON 数组
+    pub fn list_loaded_plugins(&self) -> String {
+        self.sim.list_loaded_plugins_json()
+    }
+
+    /// 清空所有动态挂载的外设插件
+    pub fn clear_plugins(&mut self) {
+        self.sim.clear_plugins();
+    }
+
     /// 绑定 SPI 彩色 TFT 显示屏（cs_pin/rst_pin/bl_pin < 0 表示未连接）
     #[allow(clippy::too_many_arguments)]
     pub fn attach_tft(

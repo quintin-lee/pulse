@@ -165,6 +165,41 @@ pub fn sim_get_bus_device_state(index: usize, state: State<'_, SimState>) -> Str
     lock_unpoisoned(&state.inner).sim.bus_device_state(index)
 }
 
+/// 运行时加载声明式 JSON 外设插件
+#[tauri::command]
+pub fn sim_load_declarative_plugin(
+    manifest_json: String,
+    state: State<'_, SimState>,
+) -> Result<String, String> {
+    lock_unpoisoned(&state.inner)
+        .sim
+        .load_declarative_plugin(&manifest_json)
+}
+
+/// 运行时加载原生 C-ABI v1 动态库外设插件（.so / .dylib / .dll）
+#[tauri::command]
+pub fn sim_load_native_plugin(
+    path: String,
+    spec: String,
+    state: State<'_, SimState>,
+) -> Result<String, String> {
+    lock_unpoisoned(&state.inner)
+        .sim
+        .load_native_plugin(&path, &spec)
+}
+
+/// 查询当前已挂载的外设插件 JSON 列表
+#[tauri::command]
+pub fn sim_list_plugins(state: State<'_, SimState>) -> String {
+    lock_unpoisoned(&state.inner).sim.list_loaded_plugins_json()
+}
+
+/// 清空全部动态挂载的外设插件
+#[tauri::command]
+pub fn sim_clear_plugins(state: State<'_, SimState>) {
+    lock_unpoisoned(&state.inner).sim.clear_plugins();
+}
+
 /// 绑定 SPI 彩色 TFT 显示屏（cs_pin/rst_pin/bl_pin < 0 表示未连接）
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]

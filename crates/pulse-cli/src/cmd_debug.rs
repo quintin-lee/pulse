@@ -849,6 +849,38 @@ impl DebugSession {
         writeln!(out, "Usage: uart | uart rx <text> | uart clear")
     }
 
+    fn cmd_plugin(&mut self, rest: &str, out: &mut impl Write) -> io::Result<()> {
+        let trimmed = rest.trim();
+        let mut it = trimmed.split_whitespace();
+        match it.next() {
+            None | Some("list") | Some("ls") => {
+                let json = self.sim.list_loaded_plugins_json();
+                writeln!(out, "Plugins: {json}")
+            }
+            Some("clear") => {
+                self.sim.clear_plugins();
+                writeln!(out, "Cleared all loaded peripheral plugins.")
+            }
+            Some("load") => {
+                let Some(arg) = trimmed
+                    .strip_prefix("load")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    return writeln!(out, "Usage: plugin load <path.json|lib.so[:spec]>");
+                };
+                match crate::load_cli_plugin_arg(&mut self.sim, arg) {
+                    Ok(summary) => writeln!(out, "Loaded plugin: {summary}"),
+                    Err(e) => writeln!(out, "Error loading plugin: {e}"),
+                }
+            }
+            _ => writeln!(
+                out,
+                "Usage: plugin list | plugin load <path[:spec]> | plugin clear"
+            ),
+        }
+    }
+
     fn print_help(out: &mut impl Write) -> io::Result<()> {
         writeln!(out, "Pulse CLI Debugger Commands:")?;
         writeln!(
@@ -901,6 +933,10 @@ impl DebugSession {
         writeln!(
             out,
             "  uart [rx <text>|clear]  Inspect UART TX, inject RX, or clear buffer"
+        )?;
+        writeln!(
+            out,
+            "  plugin [list|load <p>|clear] Manage runtime peripheral plugins"
         )?;
         writeln!(
             out,
@@ -990,6 +1026,13 @@ impl DebugSession {
                     .unwrap_or("");
                 self.cmd_uart(rest, out)?;
             }
+            "plugin" | "plugins" => {
+                let rest = effective
+                    .split_once(char::is_whitespace)
+                    .map(|(_, r)| r)
+                    .unwrap_or("");
+                self.cmd_plugin(rest, out)?;
+            }
             "reset" | "rst" => {
                 self.sim.reset();
                 self.tx_bytes.clear();
@@ -1031,7 +1074,7 @@ fn collect_source_dirs(input_path: &Path, resolved_path: &Path) -> Vec<PathBuf> 
 fn print_debug_usage() {
     crate::outln!("Usage:");
     crate::outln!(
-        "  pulse-cli debug <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--cdb FILE] [--base-addr HEX] [--uart-rx \"...\"] [--cmd \"c1; c2\"]"
+        "  pulse-cli debug <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--cdb FILE] [--base-addr HEX] [--uart-rx \"...\"] [--plugin PATH[:SPEC]] [--cmd \"c1; c2\"]"
     );
     crate::outln!();
     crate::outln!("Options:");
@@ -1041,6 +1084,9 @@ fn print_debug_usage() {
     );
     crate::outln!("  --base-addr HEX  Load base address for raw .bin firmware");
     crate::outln!("  --uart-rx TEXT   Pre-inject bytes into UART RX buffer before debugging");
+    crate::outln!(
+        "  --plugin P[:S]   Load peripheral plugin (.json manifest or native .so/.dylib/.dll)"
+    );
     crate::outln!("  --cmd \"...\"      Execute semicolon-separated debugger commands and exit");
 }
 
@@ -1050,6 +1096,7 @@ pub(crate) fn cmd_debug(args: &[String]) {
     let mut cdb_path: Option<PathBuf> = None;
     let mut base_addr: Option<u32> = None;
     let mut uart_rx: Option<String> = None;
+    let mut plugins: Vec<String> = Vec::new();
     let mut script_cmds: Vec<String> = Vec::new();
 
     let mut i = 0;
@@ -1117,6 +1164,16 @@ pub(crate) fn cmd_debug(args: &[String]) {
                     }
                 }
             }
+            "--plugin" => {
+                i += 1;
+                match args.get(i) {
+                    Some(v) => plugins.push(v.clone()),
+                    None => {
+                        eprintln!("Missing value for --plugin");
+                        process::exit(1);
+                    }
+                }
+            }
             other if other.starts_with('-') => {
                 eprintln!("Unknown option: {other}");
                 print_debug_usage();
@@ -1157,6 +1214,15 @@ pub(crate) fn cmd_debug(args: &[String]) {
     };
 
     let mut sim = Simulator::with_profile(profile);
+    for raw_plugin in &plugins {
+        match crate::load_cli_plugin_arg(&mut sim, raw_plugin) {
+            Ok(summary) => eprintln!("Loaded plugin: {summary}"),
+            Err(e) => {
+                eprintln!("Error loading plugin '{raw_plugin}': {e}");
+                process::exit(1);
+            }
+        }
+    }
     let loaded = match load_firmware_into_sim(&mut sim, &resolved_path, profile, base_addr) {
         Ok(n) => n,
         Err(e) => {

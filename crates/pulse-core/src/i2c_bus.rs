@@ -223,23 +223,116 @@ impl Cst816sSlave {
     }
 }
 
+/// 开放 I2C 从机外设 Trait：供声明式寄存器表外设及原生 C-ABI 动态库插件实现。
+pub trait I2cSlave: Send {
+    fn name(&self) -> &str;
+    fn addr7(&self) -> u8;
+    fn reset_protocol(&mut self);
+    fn begin_write(&mut self) {}
+    fn write_byte(&mut self, byte: u8);
+    fn begin_read(&mut self) {}
+    fn read_byte(&mut self) -> u8;
+    fn set_param(&mut self, _key: &str, _value: f64) -> bool {
+        false
+    }
+    fn state_summary(&self) -> String {
+        String::new()
+    }
+}
+
 /// 32 位外设共享 I2C 从机总线
-#[derive(Debug, Clone, Default)]
+#[derive(Default)]
 pub struct I2cSlaveBus {
     pub eeprom: At24c02Slave,
     pub temp_sensor: Lm75Slave,
     pub touch: Cst816sSlave,
+    /// 运行时动态挂载的 I2C 从机插件（优先按 `addr7` 匹配，可覆盖内置地址）
+    pub plugins: Vec<Box<dyn I2cSlave>>,
+}
+
+impl std::fmt::Debug for I2cSlaveBus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let plugin_list: Vec<String> = self
+            .plugins
+            .iter()
+            .map(|p| format!("{}@0x{:02X}", p.name(), p.addr7()))
+            .collect();
+        f.debug_struct("I2cSlaveBus")
+            .field("eeprom", &self.eeprom)
+            .field("temp_sensor", &self.temp_sensor)
+            .field("touch", &self.touch)
+            .field("plugins", &plugin_list)
+            .finish()
+    }
 }
 
 impl I2cSlaveBus {
+    /// 挂载一个 I2C 从机插件（若已存在相同 7-bit 地址插件则替换并返回原索引）
+    pub fn attach_slave(&mut self, slave: Box<dyn I2cSlave>) -> usize {
+        let target = slave.addr7() & 0x7F;
+        if let Some(idx) = self
+            .plugins
+            .iter()
+            .position(|p| (p.addr7() & 0x7F) == target)
+        {
+            self.plugins[idx] = slave;
+            return idx;
+        }
+        let idx = self.plugins.len();
+        self.plugins.push(slave);
+        idx
+    }
+
+    pub fn clear_plugins(&mut self) {
+        self.plugins.clear();
+    }
+
+    pub fn plugin_count(&self) -> usize {
+        self.plugins.len()
+    }
+
+    pub fn plugin_summaries(&self) -> Vec<(String, u8)> {
+        self.plugins
+            .iter()
+            .map(|p| (p.name().to_string(), p.addr7()))
+            .collect()
+    }
+
+    /// 解析 `spec` 中的 `i2c-plugin ...` 行替换当前声明式插件集合
+    pub fn replace_plugins_from_spec(&mut self, spec: &str) {
+        self.plugins.clear();
+        for line in spec.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            if trimmed
+                .split_whitespace()
+                .next()
+                .is_some_and(|k| k.eq_ignore_ascii_case("i2c-plugin"))
+            {
+                if let Ok(dev) = crate::plugin::DeclarativeI2cSlave::from_spec_line(trimmed) {
+                    self.attach_slave(Box::new(dev));
+                }
+            }
+        }
+    }
+
     pub fn reset_protocol(&mut self) {
         self.eeprom.reset_protocol();
         self.temp_sensor.reset_protocol();
         self.touch.reset_protocol();
+        for p in &mut self.plugins {
+            p.reset_protocol();
+        }
     }
 
     pub fn begin_write(&mut self, addr7: u16) {
-        let a = addr7 as u8;
+        let a = (addr7 as u8) & 0x7F;
+        if let Some(p) = self.plugins.iter_mut().find(|p| (p.addr7() & 0x7F) == a) {
+            p.begin_write();
+            return;
+        }
         if a == self.eeprom.addr7 {
             self.eeprom.begin_write();
         } else if a == self.temp_sensor.addr7 {
@@ -250,7 +343,11 @@ impl I2cSlaveBus {
     }
 
     pub fn write_byte(&mut self, addr7: u16, byte: u8) {
-        let a = addr7 as u8;
+        let a = (addr7 as u8) & 0x7F;
+        if let Some(p) = self.plugins.iter_mut().find(|p| (p.addr7() & 0x7F) == a) {
+            p.write_byte(byte);
+            return;
+        }
         if a == self.eeprom.addr7 {
             self.eeprom.write_byte(byte);
         } else if a == self.temp_sensor.addr7 {
@@ -261,7 +358,11 @@ impl I2cSlaveBus {
     }
 
     pub fn begin_read(&mut self, addr7: u16) {
-        let a = addr7 as u8;
+        let a = (addr7 as u8) & 0x7F;
+        if let Some(p) = self.plugins.iter_mut().find(|p| (p.addr7() & 0x7F) == a) {
+            p.begin_read();
+            return;
+        }
         if a == self.eeprom.addr7 {
             self.eeprom.reset_protocol();
         } else if a == self.temp_sensor.addr7 {
@@ -270,7 +371,10 @@ impl I2cSlaveBus {
     }
 
     pub fn read_byte(&mut self, addr7: u16) -> u8 {
-        let a = addr7 as u8;
+        let a = (addr7 as u8) & 0x7F;
+        if let Some(p) = self.plugins.iter_mut().find(|p| (p.addr7() & 0x7F) == a) {
+            return p.read_byte();
+        }
         if a == self.eeprom.addr7 {
             self.eeprom.read_byte()
         } else if a == self.temp_sensor.addr7 {
@@ -283,6 +387,15 @@ impl I2cSlaveBus {
     }
 
     pub fn set_device_param(&mut self, key: &str, value: f64) {
+        let mut handled = false;
+        for p in &mut self.plugins {
+            if p.set_param(key, value) {
+                handled = true;
+            }
+        }
+        if handled {
+            return;
+        }
         match key {
             "temp_mc" => self.temp_sensor.temp_mc = value.round() as i32,
             "clear" if value > 0.0 => self.eeprom.core.clear(),
@@ -299,7 +412,7 @@ impl I2cSlaveBus {
 
     pub fn state_summary(&self) -> String {
         let non_ff = self.eeprom.core.mem.iter().filter(|&&b| b != 0xFF).count();
-        format!(
+        let mut summary = format!(
             "temp_mc={};eeprom_non_ff={non_ff};at24_addr=0x{:02X};lm75_addr=0x{:02X};touch={},({},{})",
             self.temp_sensor.temp_mc,
             self.eeprom.addr7,
@@ -307,7 +420,23 @@ impl I2cSlaveBus {
             u8::from(self.touch.pressed),
             self.touch.x,
             self.touch.y
-        )
+        );
+        if !self.plugins.is_empty() {
+            summary.push_str(";plugins=[");
+            for (i, p) in self.plugins.iter().enumerate() {
+                if i > 0 {
+                    summary.push(',');
+                }
+                summary.push_str(&format!(
+                    "{}@0x{:02X}:{}",
+                    p.name(),
+                    p.addr7(),
+                    p.state_summary()
+                ));
+            }
+            summary.push(']');
+        }
+        summary
     }
 }
 

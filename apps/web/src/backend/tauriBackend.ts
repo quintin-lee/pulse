@@ -314,6 +314,22 @@ export class TauriSimulatorBackend extends BaseSimulatorBackend implements Simul
     return invoke<string>("sim_get_bus_device_state", { index });
   }
 
+  public loadDeclarativePlugin(manifestJson: string): Promise<string> {
+    return invoke<string>("sim_load_declarative_plugin", { manifestJson });
+  }
+
+  public loadNativePlugin(path: string, spec: string): Promise<string> {
+    return invoke<string>("sim_load_native_plugin", { path, spec });
+  }
+
+  public listLoadedPlugins(): Promise<string> {
+    return invoke<string>("sim_list_plugins");
+  }
+
+  public clearPlugins(): void {
+    void invoke("sim_clear_plugins");
+  }
+
   public attachTft(params: TftAttachParams): void {
     void invoke("sim_attach_tft", {
       controller: params.controller,

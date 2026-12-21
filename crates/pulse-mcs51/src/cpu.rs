@@ -564,6 +564,55 @@ impl Mcu {
         }
     }
 
+    /// 运行时动态挂载引脚级总线外设插件，返回器件索引
+    pub fn attach_bus_peripheral(&mut self, dev: Box<dyn pulse_core::bus::BusPeripheral>) -> usize {
+        self.bus_sync();
+        let mut bus = self
+            .bus
+            .take()
+            .unwrap_or_else(|| Box::new(BusSystem::new_empty()));
+        bus.align_cycle(self.total_cycles);
+        let idx = bus.push_device(pulse_core::bus::BusDevice::Custom(dev));
+        self.bus_port_mask = bus.port_mask;
+        self.bus = Some(bus);
+        self.bus_sync();
+        self.recalc_next_event_cycle();
+        idx
+    }
+
+    /// 清除所有动态挂载的 `BusDevice::Custom` 外设插件（保留内置 DS18B20/AT24C02/DS1302）
+    pub fn clear_plugins(&mut self) {
+        self.bus_sync();
+        if let Some(bus) = self.bus.as_mut() {
+            bus.devices
+                .retain(|d| !matches!(d, pulse_core::bus::BusDevice::Custom(_)));
+            if bus.devices.is_empty() {
+                self.install_bus(None);
+                return;
+            }
+            bus.recompute_port_mask();
+            self.bus_port_mask = bus.port_mask;
+        }
+        self.bus_sync();
+        self.recalc_next_event_cycle();
+    }
+
+    /// 列出当前 8051 总线上的自定义外设插件
+    pub fn loaded_plugins(&self) -> Vec<pulse_core::plugin::PluginSlotSummary> {
+        let Some(bus) = self.bus.as_ref() else {
+            return Vec::new();
+        };
+        bus.custom_plugin_summaries()
+            .into_iter()
+            .map(|(idx, kind)| pulse_core::plugin::PluginSlotSummary {
+                id: kind,
+                kind: "bus".into(),
+                transport: "runtime".into(),
+                detail: format!("slot={idx}"),
+            })
+            .collect()
+    }
+
     /// 8052 Timer 2 外部引脚检测：P1.0 (T2) 下降沿计数与 P1.1 (T2EX) 下降沿捕获/重载。
     pub fn update_timer2_ext_pins(&mut self) {
         if !self.profile.features.mcs51_or_default().has_timer2 {

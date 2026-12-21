@@ -1,4 +1,4 @@
-import { getDeviceSize } from "../../board/deviceRegistry";
+import { getDeviceInspectorForm, getDeviceSize } from "../../board/deviceRegistry";
 import { parsePinList } from "../../board/editorUtils";
 import type { DeviceConfig, PinName, PortName } from "../../board/schema";
 import DarkSelect from "../DarkSelect";
@@ -512,15 +512,18 @@ export default function DeviceInspector({
                     </>
                   )}
 
-                  {GENERIC_FORMS[selectedDev.type] && (
-                    <GenericDeviceFields
-                      dev={selectedDev}
-                      form={GENERIC_FORMS[selectedDev.type]!}
-                      ports={availablePorts}
-                      pinsList={availablePins}
-                      onChange={(next) => updateDevice(selectedIdx, () => next)}
-                    />
-                  )}
+                  {(() => {
+                    const form = getDeviceInspectorForm(selectedDev.type, GENERIC_FORMS);
+                    return form ? (
+                      <GenericDeviceFields
+                        dev={selectedDev}
+                        form={form}
+                        ports={availablePorts}
+                        pinsList={availablePins}
+                        onChange={(next) => updateDevice(selectedIdx, () => next)}
+                      />
+                    ) : null;
+                  })()}
 
                   <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6, marginTop: 4 }}>
                     <button

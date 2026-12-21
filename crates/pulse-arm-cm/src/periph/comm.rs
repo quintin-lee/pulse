@@ -7,7 +7,7 @@ use super::{Nvic, Stm32Variant};
 
 /// 双向 I2C1（支持 STM32F0 CR2/ISR/RXDR/TXDR 与 STM32F1 CR1/DR/SR1/SR2，
 /// 同步推送 EventKind::I2cTx 并直连虚拟 I2C 从机总线 AT24C02 / LM75）
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct I2c1 {
     pub variant: Stm32Variant,
     pub cr1: u32,
