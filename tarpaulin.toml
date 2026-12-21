@@ -1,0 +1,12 @@
+[default]
+engine = "Llvm"
+workspace = true
+exclude = ["pulse-desktop", "pulse-wasm"]
+ignore-tests = true
+skip-clean = true
+target-dir = "target/tarpaulin"
+output-dir = "target/tarpaulin/report"
+timeout = "300s"
+out = ["Stdout", "Html", "Lcov", "Xml"]
+# Baseline: 66.59% (2026-12-21, 10042/15081 lines, 8 crates excl. pulse-desktop & pulse-wasm); ratchet margin ~2%
+fail-under = 64.0

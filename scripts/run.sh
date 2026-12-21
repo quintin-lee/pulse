@@ -9,6 +9,7 @@
 #   check [--rust|--web|--fast] [cargo args...]   cargo check + clippy + fmt --check + tsc
 #   lint [--rust|--web] [cargo args...]           cargo clippy + tsc
 #   test [rust|web|all] [args...]                 workspace/crate Rust tests and/or Vitest
+#   coverage [--no-gate] [tarpaulin args...]      Rust coverage report & gate via cargo-tarpaulin
 #   build [--debug|--release] [cargo args...]     build workspace or selected crate
 #   format [--check]                              cargo fmt --all (or check only)
 #   verify [--fix] [--full] [--changed]           smart verify scoped to git changes
@@ -50,7 +51,7 @@ fi
 cmd="$1"
 shift
 case "$cmd" in
-  check|lint|test|build|format|verify|wasm|diff|package|all) ;;
+  check|lint|test|build|format|verify|wasm|diff|package|coverage|all) ;;
   -h|--help|help) usage ;;
   *)
     echo "unknown command: $cmd" >&2
@@ -140,6 +141,9 @@ summarize_success() {
         }
       ')"
       ;;
+    tarpaulin)
+      summary="$(grep -E '^[0-9]+(\.[0-9]+)?% coverage, [0-9]+/[0-9]+ lines covered' "$logfile" | tail -n 1 || true)"
+      ;;
   esac
 
   if [[ -n "$summary" ]]; then
@@ -184,6 +188,12 @@ print_filtered_failure() {
       ;;
     vitest|generic|fmt)
       sed -E 's/\x1B\[[0-9;]*[[:alpha:]]//g' "$logfile" | grep -vE '^(> |$)' >"$tmp_filtered" || true
+      ;;
+    tarpaulin)
+      grep -E '([0-9]+(\.[0-9]+)?% coverage,|ERROR|FAIL|test .* \.\.\. FAILED|failures:|threshold|below|Error)' "$logfile" >"$tmp_filtered" || true
+      if [[ ! -s "$tmp_filtered" ]]; then
+        grep -vE '^[[:space:]]*(Compiling|Checking|Downloading|Updating|Locking|Fresh|Blocking waiting for file lock|Finished|Running|test .* \.\.\. ok)[[:space:]]' "$logfile" >"$tmp_filtered" || true
+      fi
       ;;
   esac
 
@@ -631,6 +641,59 @@ cmd_verify() {
   fi
 }
 
+cmd_coverage() {
+  if ! command -v cargo-tarpaulin >/dev/null 2>&1; then
+    echo "cargo-tarpaulin not found; install via cargo install cargo-tarpaulin --locked" >&2
+    return 1
+  fi
+
+  local no_gate=0
+  local user_args=()
+  local arg
+  for arg in "$@"; do
+    case "$arg" in
+      --no-gate) no_gate=1 ;;
+      *) user_args+=("$arg") ;;
+    esac
+  done
+
+  local args=()
+  if has_pkg_arg ${user_args[@]+"${user_args[@]}"}; then
+    args+=(
+      --ignore-config
+      --engine llvm
+      --ignore-tests
+      --skip-clean
+      --target-dir target/tarpaulin
+      --output-dir target/tarpaulin/report
+      --timeout 300
+    )
+  elif [[ "$no_gate" -eq 1 ]]; then
+    args+=(
+      --ignore-config
+      --engine llvm
+      --workspace
+      --exclude pulse-desktop
+      --exclude pulse-wasm
+      --ignore-tests
+      --skip-clean
+      --target-dir target/tarpaulin
+      --output-dir target/tarpaulin/report
+      --timeout 300
+      --out Stdout
+      --out Html
+      --out Lcov
+      --out Xml
+    )
+  fi
+  if [[ "$no_gate" -eq 1 ]]; then
+    args+=(--fail-under 0)
+  fi
+  args+=(${user_args[@]+"${user_args[@]}"})
+
+  run_step coverage tarpaulin cargo tarpaulin ${args[@]+"${args[@]}"}
+}
+
 cmd_all() {
   cmd_check
   cmd_test all
@@ -646,6 +709,7 @@ case "$cmd" in
   verify)  cmd_verify "$@" ;;
   wasm)    cmd_wasm "$@" ;;
   diff)    cmd_diff "$@" ;;
-  package) cmd_package "$@" ;;
-  all)     cmd_all ;;
+  package)  cmd_package "$@" ;;
+  coverage) cmd_coverage "$@" ;;
+  all)      cmd_all ;;
 esac

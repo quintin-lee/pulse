@@ -9,3 +9,7 @@ apps/web/src/wasm/
 local/
 __pycache__/
 *.py[cod]
+cobertura.xml
+lcov.info
+tarpaulin-report.html
+tarpaulin-report.json

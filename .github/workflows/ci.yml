@@ -112,3 +112,29 @@ jobs:
             echo "=== $fw ==="
             cargo run -p pulse-cli -- diff "$fw" 5000
           done
+
+  # ------------------------------------------------------------------
+  # Rust coverage gate (cargo-tarpaulin)
+  # ------------------------------------------------------------------
+  coverage:
+    name: Rust coverage (tarpaulin)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install cargo-tarpaulin
+        uses: taiki-e/install-action@cargo-tarpaulin
+
+      - name: Run cargo-tarpaulin coverage gate
+        run: cargo tarpaulin
+
+      - name: Upload coverage reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-coverage-report
+          path: target/tarpaulin/report/
+          if-no-files-found: warn
