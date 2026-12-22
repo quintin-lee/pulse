@@ -44,6 +44,7 @@ export default function LogicAnalyzerDrawer({
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const pickerRef = useRef<HTMLDivElement>(null);
 
   const pinGroups = useMemo(() => buildPinGroups(mcuProfile), [mcuProfile]);
   const allCandidatePins = useMemo(
@@ -68,10 +69,41 @@ export default function LogicAnalyzerDrawer({
   const [canvasSize, setCanvasSize] = useState({ w: 600, h: 160 });
   const [localTick, setLocalTick] = useState(0);
   const [protoMode, setProtoMode] = useState<"none" | "uart" | "i2c" | "spi">("none");
+  const [protoCh0, setProtoCh0] = useState<string>("");
+  const [protoCh1, setProtoCh1] = useState<string>("");
+  const [protoCh2, setProtoCh2] = useState<string>("");
   const [uartBaud, setUartBaud] = useState(115200);
   const [protoFilter, setProtoFilter] = useState("");
   const [stopOnTrigger, setStopOnTrigger] = useState(true);
   const prevTriggerCycleRef = useRef<number | null>(capture.triggerCycle);
+
+  useEffect(() => {
+    if (!pickerOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (pickerRef.current && !pickerRef.current.contains(e.target as Node)) {
+        setPickerOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setPickerOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [pickerOpen]);
+
+  const effectiveProtoCh0 = channels.some((c) => c.id === protoCh0)
+    ? protoCh0
+    : (channels[0]?.id ?? "");
+  const effectiveProtoCh1 = channels.some((c) => c.id === protoCh1)
+    ? protoCh1
+    : (channels[1]?.id ?? "");
+  const effectiveProtoCh2 = protoCh2 === "" || channels.some((c) => c.id === protoCh2)
+    ? protoCh2
+    : (channels[2]?.id ?? "");
 
   useEffect(() => {
     const prev = prevTriggerCycleRef.current;
@@ -139,10 +171,13 @@ export default function LogicAnalyzerDrawer({
     if (protoMode === "none" || channels.length === 0) return [];
     const dEnd = Math.max(windowCycles, capture.latestCycle - viewEndOffset);
     const dStart = Math.max(0, dEnd - windowCycles);
-    if (protoMode === "uart") {
+    const ch0 = channels.find((c) => c.id === effectiveProtoCh0) ?? channels[0];
+    const ch1 = channels.find((c) => c.id === effectiveProtoCh1) ?? channels[1];
+    const ch2 = effectiveProtoCh2 ? (channels.find((c) => c.id === effectiveProtoCh2) ?? null) : null;
+    if (protoMode === "uart" && ch0) {
       return decodeUartFrames(
         capture,
-        channels[0].pinId,
+        ch0.pinId,
         uartBaud,
         clockHz,
         cyclesPerMachine,
@@ -150,15 +185,14 @@ export default function LogicAnalyzerDrawer({
         dEnd,
       );
     }
-    if (protoMode === "i2c" && channels.length >= 2) {
-      return decodeI2cFrames(capture, channels[0].pinId, channels[1].pinId, dStart, dEnd);
+    if (protoMode === "i2c" && ch0 && ch1) {
+      return decodeI2cFrames(capture, ch0.pinId, ch1.pinId, dStart, dEnd);
     }
-    if (protoMode === "spi" && channels.length >= 2) {
-      const csPin = channels.length >= 3 ? channels[2].pinId : null;
-      return decodeSpiFrames(capture, channels[0].pinId, channels[1].pinId, csPin, dStart, dEnd);
+    if (protoMode === "spi" && ch0 && ch1) {
+      return decodeSpiFrames(capture, ch0.pinId, ch1.pinId, ch2?.pinId ?? null, dStart, dEnd);
     }
     return [];
-  }, [protoMode, channels, uartBaud, clockHz, cyclesPerMachine, viewEndOffset, windowCycles, decodeBucket, localTick, capture]);
+  }, [protoMode, channels, effectiveProtoCh0, effectiveProtoCh1, effectiveProtoCh2, uartBaud, clockHz, cyclesPerMachine, viewEndOffset, windowCycles, decodeBucket, localTick, capture]);
 
   const handleExportVcd = () => {
     const vcd = exportLogicVcd(capture, channels, clockHz, cyclesPerMachine);
@@ -361,6 +395,16 @@ export default function LogicAnalyzerDrawer({
         <span style={{ fontFamily: "var(--font-mono)", color: "var(--text-secondary)" }}>
           窗口 {fmtDuration(windowCycles, clockHz, cyclesPerMachine)}
         </span>
+        {viewEndOffset > 0 && (
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => setViewEndOffset(0)}
+            title="跳回最新采样位置"
+          >
+            回最新
+          </button>
+        )}
 
         <span style={{ color: "var(--border-strong)" }}>|</span>
 
@@ -370,9 +414,9 @@ export default function LogicAnalyzerDrawer({
           width={92}
           options={[
             { value: "none", label: "解码: 关" },
-            { value: "uart", label: "UART (Ch0)" },
-            { value: "i2c", label: "I2C (0:SCL 1:SDA)" },
-            { value: "spi", label: "SPI (0:SCK 1:MOSI)" },
+            { value: "uart", label: "UART" },
+            { value: "i2c", label: "I2C" },
+            { value: "spi", label: "SPI" },
           ]}
         />
         {protoMode === "uart" && (
@@ -433,19 +477,20 @@ export default function LogicAnalyzerDrawer({
       {/* 通道选择器浮层 */}
       {pickerOpen && (
         <div
+          ref={pickerRef}
           style={{
             position: "absolute",
             top: 30,
             left: 0,
             zIndex: 40,
-            width: 420,
+            width: "min(420px, calc(100% - 16px))",
             maxHeight: 220,
             overflowY: "auto",
             padding: 10,
             borderRadius: 8,
             background: "var(--bg-panel)",
             border: "1px solid var(--border-strong)",
-            boxShadow: "0 12px 32px rgba(0,0,0,0.6)",
+            boxShadow: "var(--shadow-popover)",
             display: "flex",
             flexDirection: "column",
             gap: 8,
@@ -506,8 +551,18 @@ export default function LogicAnalyzerDrawer({
           ref={canvasRef}
           onWheel={(e) => {
             e.preventDefault();
+            const rect = e.currentTarget.getBoundingClientRect();
+            const px = e.clientX - rect.left;
+            const waveW = Math.max(40, canvasSize.w - GUTTER_W);
+            const ratio = Math.min(1, Math.max(0, (px - GUTTER_W) / waveW));
+            const curSpan = Math.max(1, endCycle - startCycle);
+            const anchorCycle = startCycle + ratio * curSpan;
             const factor = e.deltaY > 0 ? 1.25 : 0.8;
-            setWindowCycles((w) => Math.max(200, Math.min(500_000, Math.round(w * factor))));
+            const nextWindow = Math.max(200, Math.min(500_000, Math.round(windowCycles * factor)));
+            const nextEnd = anchorCycle + (1 - ratio) * nextWindow;
+            const nextOffset = Math.max(0, Math.round(capture.latestCycle - nextEnd));
+            setWindowCycles(nextWindow);
+            setViewEndOffset(nextOffset);
           }}
           onPointerDown={(e) => {
             const rect = e.currentTarget.getBoundingClientRect();
@@ -580,6 +635,39 @@ export default function LogicAnalyzerDrawer({
           <span style={{ color: "var(--text-muted)", flexShrink: 0 }}>
             {protoMode.toUpperCase()} ({decodedItems.length}):
           </span>
+          {channels.length > 0 && (
+            <DarkSelect
+              compact
+              width={78}
+              value={effectiveProtoCh0}
+              onChange={setProtoCh0}
+              title={protoMode === "uart" ? "UART 数据通道" : protoMode === "i2c" ? "I2C SCL 时钟通道" : "SPI SCK 时钟通道"}
+              options={channels.map((c) => ({ value: c.id, label: c.id }))}
+            />
+          )}
+          {(protoMode === "i2c" || protoMode === "spi") && channels.length >= 2 && (
+            <DarkSelect
+              compact
+              width={78}
+              value={effectiveProtoCh1}
+              onChange={setProtoCh1}
+              title={protoMode === "i2c" ? "I2C SDA 数据通道" : "SPI MOSI 数据通道"}
+              options={channels.map((c) => ({ value: c.id, label: c.id }))}
+            />
+          )}
+          {protoMode === "spi" && channels.length >= 3 && (
+            <DarkSelect
+              compact
+              width={86}
+              value={effectiveProtoCh2}
+              onChange={setProtoCh2}
+              title="SPI CS 片选通道（可选）"
+              options={[
+                { value: "", label: "无 CS" },
+                ...channels.map((c) => ({ value: c.id, label: `CS:${c.id}` })),
+              ]}
+            />
+          )}
           <input
             type="text"
             value={protoFilter}
@@ -624,9 +712,9 @@ export default function LogicAnalyzerDrawer({
                 style={{
                   padding: "1px 6px",
                   borderRadius: 4,
-                  border: `1px solid ${item.ok ? "#38bdf8" : "#f87171"}`,
-                  background: item.ok ? "rgba(56,189,248,0.14)" : "rgba(248,113,113,0.16)",
-                  color: item.ok ? "#e2e8f0" : "#fca5a5",
+                  border: `1px solid ${item.ok ? "var(--cyan)" : "var(--danger)"}`,
+                  background: item.ok ? "var(--tone-cyan-bg)" : "var(--tone-danger-bg)",
+                  color: item.ok ? "var(--text-primary)" : "var(--tone-danger-text)",
                   cursor: "pointer",
                   whiteSpace: "nowrap",
                   fontSize: 12,

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 
 export interface DarkSelectOption {
   value: string;
@@ -43,7 +43,10 @@ export default function DarkSelect({
   const [open, setOpen] = useState(false);
   const [activeIdx, setActiveIdx] = useState<number>(-1);
   const [searchQuery, setSearchQuery] = useState("");
+  const [menuStyle, setMenuStyle] = useState<Record<string, string | number> | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
@@ -107,6 +110,59 @@ export default function DarkSelect({
     optionRefs.current[activeIdx]?.scrollIntoView({ block: "nearest" });
   }, [open, activeIdx]);
 
+  const updateMenuPosition = useCallback(() => {
+    const trigger = triggerRef.current;
+    if (!trigger) return;
+    const rect = trigger.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const spaceBelow = vh - rect.bottom - 12;
+    const spaceAbove = rect.top - 12;
+    const placeTop =
+      menuPlacement === "top"
+        ? spaceAbove >= 120 || spaceAbove >= spaceBelow
+        : spaceBelow < 180 && spaceAbove > spaceBelow;
+    const maxHeight = Math.max(100, Math.min(300, placeTop ? spaceAbove : spaceBelow));
+    const estWidth = Math.max(rect.width, menuRef.current?.offsetWidth ?? rect.width);
+    const desiredLeft = menuAlign === "right" ? rect.right - estWidth : rect.left;
+    const left = Math.max(8, Math.min(desiredLeft, vw - Math.min(estWidth, vw - 16) - 8));
+    setMenuStyle({
+      position: "fixed",
+      zIndex: 1300,
+      minWidth: `${Math.round(rect.width)}px`,
+      maxWidth: `${Math.max(120, Math.min(380, vw - 16))}px`,
+      maxHeight: `${Math.round(maxHeight)}px`,
+      left: `${Math.round(left)}px`,
+      ...(placeTop
+        ? { bottom: `${Math.round(vh - rect.top + 4)}px`, top: "auto" }
+        : { top: `${Math.round(rect.bottom + 4)}px`, bottom: "auto" }),
+    });
+  }, [menuAlign, menuPlacement]);
+
+  useLayoutEffect(() => {
+    if (!open) {
+      setMenuStyle(null);
+      return;
+    }
+    updateMenuPosition();
+    const onResize = () => updateMenuPosition();
+    const onScroll = (e: Event) => {
+      if (menuRef.current && e.target instanceof Node && menuRef.current.contains(e.target)) return;
+      updateMenuPosition();
+    };
+    window.addEventListener("resize", onResize);
+    window.addEventListener("scroll", onScroll, true);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("scroll", onScroll, true);
+    };
+  }, [open, updateMenuPosition, visibleOptions.length]);
+
+  useEffect(() => {
+    if (!open) return;
+    requestAnimationFrame(() => updateMenuPosition());
+  }, [open, updateMenuPosition, searchQuery]);
+
   useEffect(() => {
     if (!open || !searchable) return;
     const firstEnabled = visibleOptions.findIndex((o) => !o.disabled);
@@ -150,6 +206,7 @@ export default function DarkSelect({
   return (
     <div ref={rootRef} className="dark-select" style={{ width, minWidth }}>
       <button
+        ref={triggerRef}
         type="button"
         disabled={disabled}
         title={title ?? selectedOpt?.title}
@@ -167,14 +224,18 @@ export default function DarkSelect({
 
       {open && (
         <div
+          ref={menuRef}
           role="listbox"
           className="dark-select-menu"
-          style={{
-            ...(menuPlacement === "top"
-              ? { bottom: "calc(100% + 4px)" }
-              : { top: "calc(100% + 4px)" }),
-            ...(menuAlign === "right" ? { right: 0 } : { left: 0 }),
-          }}
+          style={
+            menuStyle ?? {
+              ...(menuPlacement === "top"
+                ? { bottom: "calc(100% + 4px)" }
+                : { top: "calc(100% + 4px)" }),
+              ...(menuAlign === "right" ? { right: 0 } : { left: 0 }),
+              visibility: "hidden",
+            }
+          }
         >
           {searchable && (
             <div className="dark-select-search-wrap">

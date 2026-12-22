@@ -137,8 +137,15 @@ interface Props {
 interface UartEntry {
   id: number;
   dir: "rx" | "tx";
+  ts: string;
   raw?: Uint8Array;
   text?: string;
+}
+
+function formatNowTs(): string {
+  const d = new Date();
+  const p = (n: number, w = 2) => String(n).padStart(w, "0");
+  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}.${p(d.getMilliseconds(), 3)}`;
 }
 
 export default function UartPanel({ backend, snapshot, clockHz, mcuProfile, onTxBytes }: Props) {
@@ -150,6 +157,8 @@ export default function UartPanel({ backend, snapshot, clockHz, mcuProfile, onTx
   const [rxBytes, setRxBytes] = useState(0);
 
   const [view, setView] = useState<ViewMode>("text");
+  const [showTs, setShowTs] = useState(false);
+  const [copied, setCopied] = useState(false);
   const [input, setInput] = useState("");
   const [newline, setNewline] = useState<NewlineMode>("\n");
   const [sendHex, setSendHex] = useState(false);
@@ -161,10 +170,10 @@ export default function UartPanel({ backend, snapshot, clockHz, mcuProfile, onTx
   const autoScrollRef = useRef(true);
   autoScrollRef.current = autoScroll;
 
-  const appendEntry = useCallback((entry: Omit<UartEntry, "id">) => {
+  const appendEntry = useCallback((entry: Omit<UartEntry, "id" | "ts">) => {
     const id = nextIdRef.current++;
     setEntries((prev) => {
-      const next = [...prev, { ...entry, id }];
+      const next = [...prev, { ...entry, id, ts: formatNowTs() }];
       return next.length > 500 ? next.slice(-500) : next;
     });
   }, []);
@@ -193,7 +202,7 @@ export default function UartPanel({ backend, snapshot, clockHz, mcuProfile, onTx
           merged.set(slice, last.raw.length);
           next[next.length - 1] = { ...last, raw: merged };
         } else {
-          next.push({ id: nextIdRef.current++, dir: "tx", raw: new Uint8Array(slice) });
+          next.push({ id: nextIdRef.current++, dir: "tx", ts: formatNowTs(), raw: new Uint8Array(slice) });
         }
       }
       return next.length > 500 ? next.slice(-500) : next;
@@ -308,8 +317,29 @@ export default function UartPanel({ backend, snapshot, clockHz, mcuProfile, onTx
     [view],
   );
 
+  const copyLogs = useCallback(() => {
+    const text = entries
+      .map((entry) => {
+        const prefix = `${showTs ? `[${entry.ts}] ` : ""}${entry.dir === "rx" ? "» " : "« "}`;
+        const body =
+          entry.dir === "rx"
+            ? entry.raw && view === "hex"
+              ? `[HEX] ${bytesToHex(entry.raw)}`
+              : entry.text ?? ""
+            : entry.raw
+              ? renderTxLine(entry.raw)
+              : "";
+        return prefix + body;
+      })
+      .join("\n");
+    void navigator.clipboard?.writeText(text).then(() => {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    });
+  }, [entries, showTs, view, renderTxLine]);
+
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 6, flex: 1, minHeight: 0, height: "100%" }}>
       {/* 顶部工具栏：视图切换 + 计数 + 清空 */}
       <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
         <button
@@ -340,6 +370,24 @@ export default function UartPanel({ backend, snapshot, clockHz, mcuProfile, onTx
         <span style={{ marginLeft: "auto" }} />
         <button
           type="button"
+          className={`btn btn-sm ${showTs ? "btn-secondary" : "btn-ghost"}`}
+          aria-pressed={showTs}
+          onClick={() => setShowTs((v) => !v)}
+          title="显示或隐藏接收时间戳"
+        >
+          时间
+        </button>
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm"
+          disabled={entries.length === 0}
+          onClick={copyLogs}
+          title="复制当前日志内容到剪贴板"
+        >
+          {copied ? "已复制" : "复制"}
+        </button>
+        <button
+          type="button"
           className="btn btn-ghost btn-sm"
           onClick={clearAll}
         >
@@ -356,41 +404,63 @@ export default function UartPanel({ backend, snapshot, clockHz, mcuProfile, onTx
       )}
 
       {/* 日志区 */}
-      <div
-        ref={logRef}
-        onScroll={handleScroll}
-        style={{
-          height: 200,
-          overflowY: "auto",
-          background: "var(--bg-inset)",
-          border: "1px solid var(--border-strong)",
-          borderRadius: 6,
-          padding: "4px 8px",
-          fontFamily: "var(--font-mono)",
-          fontSize: 12,
-          lineHeight: 1.5,
-        }}
-      >
-        {entries.length === 0 ? (
-          <div style={{ color: "var(--text-muted)", fontSize: 12 }}>
-            {view === "hex" ? "等待串口数据（HEX 视图）…" : "等待串口数据（文本视图）…"}
-            <br />
-            下方输入栏可直接向单片机发送串口数据。
-          </div>
-        ) : (
-          entries.map((entry) =>
-            entry.dir === "rx" ? (
-              <div key={entry.id} style={{ color: "var(--cyan)" }}>
-                <span style={{ color: "var(--text-muted)", marginRight: 4 }}>»</span>
-                {entry.raw && view === "hex" ? `[HEX] ${bytesToHex(entry.raw)}` : entry.text}
-              </div>
-            ) : (
-              <div key={entry.id} style={{ color: "var(--text-primary)", whiteSpace: "pre-wrap", wordBreak: "break-all" }}>
-                <span style={{ color: "var(--text-muted)", marginRight: 4 }}>«</span>
-                {entry.raw ? renderTxLine(entry.raw) : ""}
-              </div>
-            ),
-          )
+      <div style={{ position: "relative", flex: 1, minHeight: 200, display: "flex", flexDirection: "column" }}>
+        <div
+          ref={logRef}
+          onScroll={handleScroll}
+          style={{
+            flex: 1,
+            minHeight: 200,
+            overflowY: "auto",
+            background: "var(--bg-inset)",
+            border: "1px solid var(--border-strong)",
+            borderRadius: 6,
+            padding: "4px 8px",
+            fontFamily: "var(--font-mono)",
+            fontSize: 12,
+            lineHeight: 1.5,
+          }}
+        >
+          {entries.length === 0 ? (
+            <div style={{ color: "var(--text-muted)", fontSize: 12 }}>
+              {view === "hex" ? "等待串口数据（HEX 视图）…" : "等待串口数据（文本视图）…"}
+              <br />
+              下方输入栏可直接向单片机发送串口数据。
+            </div>
+          ) : (
+            entries.map((entry) =>
+              entry.dir === "rx" ? (
+                <div key={entry.id} style={{ color: "var(--cyan)" }}>
+                  {showTs && (
+                    <span style={{ color: "var(--text-muted)", marginRight: 6 }}>[{entry.ts}]</span>
+                  )}
+                  <span style={{ color: "var(--text-muted)", marginRight: 4 }}>»</span>
+                  {entry.raw && view === "hex" ? `[HEX] ${bytesToHex(entry.raw)}` : entry.text}
+                </div>
+              ) : (
+                <div key={entry.id} style={{ color: "var(--text-primary)", whiteSpace: "pre-wrap", wordBreak: "break-all" }}>
+                  {showTs && (
+                    <span style={{ color: "var(--text-muted)", marginRight: 6 }}>[{entry.ts}]</span>
+                  )}
+                  <span style={{ color: "var(--text-muted)", marginRight: 4 }}>«</span>
+                  {entry.raw ? renderTxLine(entry.raw) : ""}
+                </div>
+              ),
+            )
+          )}
+        </div>
+        {!autoScroll && entries.length > 0 && (
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            style={{ position: "absolute", right: 10, bottom: 10, boxShadow: "var(--shadow-popover)" }}
+            onClick={() => {
+              setAutoScroll(true);
+              if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
+            }}
+          >
+            ↓ 跳到最新
+          </button>
         )}
       </div>
 
