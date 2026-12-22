@@ -2491,3 +2491,93 @@ fn tim15_irq_no_collision_with_i2c3_error() {
     assert!(m2.periph.nvic.is_pending(76)); // TIM15 UP → 76
     assert!(!m2.periph.nvic.is_pending(73)); // 73 保留给 I2C3_ER
 }
+
+#[test]
+fn tim15_16_17_bdtr_rcr_break_trgo_and_channel_limits() {
+    let mut f4 = stm32f4();
+    const TIM2: u32 = 0x4000_0000;
+    const TIM15: u32 = 0x4000_6C00;
+    const TIM16: u32 = 0x4000_6D00;
+    const TIM17: u32 = 0x4000_6E00;
+
+    // TIM15: 2 通道限制（CCR1/CCR2 可读写，CCR3 忽略并读 0）
+    f4.bus_write32(TIM15 + 0x34, 11);
+    f4.bus_write32(TIM15 + 0x38, 22);
+    f4.bus_write32(TIM15 + 0x3C, 33);
+    assert_eq!(f4.bus_read32(TIM15 + 0x34), 11);
+    assert_eq!(f4.bus_read32(TIM15 + 0x38), 22);
+    assert_eq!(f4.bus_read32(TIM15 + 0x3C), 0);
+
+    // TIM15: RCR=2 须在第 3 次溢出才产生 UIF/IRQ76
+    f4.bus_write32(TIM15 + 0x2C, 9); // ARR=9 (period=10)
+    f4.bus_write32(TIM15 + 0x30, 2); // RCR=2
+    f4.bus_write32(TIM15 + 0x0C, 1 | (1 << 7) | (1 << 8)); // UIE | BIE | UDE
+    f4.bus_write32(TIM15 + 0x04, 2 << 4); // CR2.MMS=Update (TRGO)
+    f4.bus_write32(TIM15, 1); // CEN
+    f4.periph.sync_all(20); // 2 wraps → rep_left 2→1→0，无 UIF
+    assert_eq!(f4.bus_read32(TIM15 + 0x10) & 1, 0);
+    assert!(!f4.periph.nvic.is_pending(76));
+    f4.periph.sync_all(30); // 第 3 次 wrap → UIF + IRQ76 + DMA UP
+    assert_ne!(f4.bus_read32(TIM15 + 0x10) & 1, 0);
+    assert!(f4.periph.nvic.is_pending(76));
+    assert!(f4
+        .periph
+        .take_dma_requests()
+        .contains(&crate::periph::DmaRequest::TimUp(15)));
+
+    // TIM15: BDTR 死区/MOE 门控 PWM/刹车/AOE 自动恢复
+    f4.bus_write32(TIM15 + 0x20, 1); // CCER.CC1E
+    f4.bus_write32(TIM15 + 0x44, 0x0000_0020); // DTG=0x20, MOE=0
+    assert_eq!(f4.periph.tim15.deadtime_cycles(), 0x20);
+    f4.events.clear();
+    f4.bus_write32(TIM15 + 0x34, 5); // MOE=0 时不应上报 PwmDuty
+    assert!(f4
+        .events
+        .as_slice()
+        .iter()
+        .all(|e| e.kind != EventKind::PwmDuty));
+    f4.bus_write32(TIM15 + 0x44, (1 << 15) | (1 << 14) | (1 << 12) | 0x20); // MOE|AOE|BKE|DTG
+    assert!(f4
+        .events
+        .as_slice()
+        .iter()
+        .any(|e| e.kind == EventKind::PwmDuty && e.channel == 15));
+    f4.periph.nvic.clear_pend(76);
+    f4.periph.tim15.trigger_break(&mut f4.periph.nvic);
+    assert_eq!(f4.bus_read32(TIM15 + 0x44) & (1 << 15), 0); // MOE 被清
+    assert_ne!(f4.bus_read32(TIM15 + 0x10) & (1 << 7), 0); // BIF 置位
+    assert!(f4.periph.nvic.is_pending(76));
+    // AOE 在下一次更新事件自动恢复 MOE
+    f4.bus_write32(TIM15 + 0x30, 0);
+    f4.periph.sync_all(70);
+    assert_ne!(f4.bus_read32(TIM15 + 0x44) & (1 << 15), 0);
+
+    // TIM2 TRGO → TIM15 从模式 Trigger (SMS=6, TS=0 -> ITR0=TIM2)
+    f4.bus_write32(TIM15, 0); // 停止 TIM15
+    f4.bus_write32(TIM15 + 0x08, 6); // SMCR: SMS=6, TS=0
+    f4.bus_write32(TIM2 + 0x2C, 4); // ARR=4 (period=5)
+    f4.bus_write32(TIM2 + 0x04, 2 << 4); // MMS=Update
+    f4.bus_write32(TIM2, 1); // CEN
+    f4.periph.sync_all(80);
+    assert_ne!(f4.bus_read32(TIM15) & 1, 0); // 被 TIM2 TRGO 自动启动
+
+    // TIM16/TIM17: 1 通道限制 + BDTR + RCR + DMA UP
+    for (base, ch_id, irq) in [(TIM16, 16u8, 74u8), (TIM17, 17u8, 75u8)] {
+        f4.bus_write32(base + 0x34, 7);
+        f4.bus_write32(base + 0x38, 9);
+        assert_eq!(f4.bus_read32(base + 0x34), 7);
+        assert_eq!(f4.bus_read32(base + 0x38), 0); // 仅 1 通道
+        f4.bus_write32(base + 0x2C, 4);
+        f4.bus_write32(base + 0x30, 1); // RCR=1
+        f4.bus_write32(base + 0x0C, 1 | (1 << 7) | (1 << 8));
+        f4.bus_write32(base + 0x44, (1 << 15) | (1 << 14) | (1 << 12));
+        f4.bus_write32(base, 1);
+        let t0 = f4.periph.tim16.last_sync.max(f4.periph.tim17.last_sync);
+        f4.periph.sync_all(t0 + 10);
+        assert!(f4.periph.nvic.is_pending(irq));
+        assert!(f4
+            .periph
+            .take_dma_requests()
+            .contains(&crate::periph::DmaRequest::TimUp(ch_id)));
+    }
+}

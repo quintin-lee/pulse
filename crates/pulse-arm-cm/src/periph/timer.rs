@@ -9,6 +9,9 @@ pub struct BasicTimer {
     pub irq_num: u8,
     pub is_32bit: bool,
     pub is_advanced: bool,
+    pub has_bdtr: bool,
+    pub has_rcr: bool,
+    pub max_channels: u8,
     pub cr1: u32,
     pub cr2: u32,
     pub smcr: u32,
@@ -39,6 +42,9 @@ impl BasicTimer {
             irq_num,
             is_32bit,
             is_advanced: false,
+            has_bdtr: false,
+            has_rcr: false,
+            max_channels: 4,
             cr1: 0,
             cr2: 0,
             smcr: 0,
@@ -71,16 +77,38 @@ impl BasicTimer {
     pub fn new_advanced_with_brk(channel: u8, irq_num: u8, brk_irq_num: u8) -> Self {
         let mut t = Self::new(channel, irq_num, false);
         t.is_advanced = true;
+        t.has_bdtr = true;
+        t.has_rcr = true;
         t.brk_irq_num = Some(brk_irq_num);
+        t
+    }
+
+    pub fn new_general_with_bdtr(
+        channel: u8,
+        irq_num: u8,
+        brk_irq_num: u8,
+        max_channels: u8,
+    ) -> Self {
+        let mut t = Self::new(channel, irq_num, false);
+        t.has_bdtr = true;
+        t.has_rcr = true;
+        t.brk_irq_num = Some(brk_irq_num);
+        t.max_channels = max_channels.clamp(1, 4);
         t
     }
 
     pub fn reset(&mut self) {
         let is_adv = self.is_advanced;
+        let has_bdtr = self.has_bdtr;
+        let has_rcr = self.has_rcr;
+        let max_ch = self.max_channels;
         let bus_div = self.bus_div;
         let brk_irq = self.brk_irq_num;
         *self = Self::new(self.channel, self.irq_num, self.is_32bit);
         self.is_advanced = is_adv;
+        self.has_bdtr = has_bdtr;
+        self.has_rcr = has_rcr;
+        self.max_channels = max_ch;
         self.bus_div = bus_div;
         self.brk_irq_num = brk_irq;
     }
@@ -106,11 +134,11 @@ impl BasicTimer {
 
     #[inline(always)]
     fn moe_active(&self) -> bool {
-        !self.is_advanced || (self.bdtr & (1 << 15)) != 0
+        !self.has_bdtr || (self.bdtr & (1 << 15)) != 0
     }
 
     fn check_compare_matches(&mut self, prev: u64, ticks: u64, period: u64, nvic: &mut Nvic) {
-        for ch in 0..4usize {
+        for ch in 0..(self.max_channels as usize) {
             let cc_en = (self.ccer & (1 << (ch * 4))) != 0;
             let cc_ie = (self.dier & (1 << (ch + 1))) != 0;
             if !cc_en && !cc_ie {
@@ -203,7 +231,7 @@ impl BasicTimer {
     }
 
     fn emit_update_event(&mut self, nvic: &mut Nvic) {
-        if self.is_advanced {
+        if self.has_rcr {
             if self.rep_left > 0 {
                 self.rep_left -= 1;
                 return;
@@ -214,7 +242,7 @@ impl BasicTimer {
         if (self.dier & 0x01) != 0 {
             nvic.pend(self.irq_num);
         }
-        if self.is_advanced && (self.bdtr & (1 << 14)) != 0 {
+        if self.has_bdtr && (self.bdtr & (1 << 14)) != 0 {
             self.bdtr |= 1 << 15; // AOE re-enables MOE
         }
         if self.mms() == 2 {
@@ -226,14 +254,14 @@ impl BasicTimer {
     }
 
     pub fn trigger_break(&mut self, nvic: &mut Nvic) {
-        if !self.is_advanced || (self.bdtr & (1 << 12)) == 0 {
+        if !self.has_bdtr || (self.bdtr & (1 << 12)) == 0 {
             return;
         }
         self.trigger_break_forced(nvic);
     }
 
     fn trigger_break_forced(&mut self, nvic: &mut Nvic) {
-        if !self.is_advanced {
+        if !self.has_bdtr {
             return;
         }
         self.bdtr &= !(1 << 15); // clear MOE
@@ -290,7 +318,10 @@ impl BasicTimer {
     /// 触发指定通道的输入捕获（将当前 CNT 锁存到 CCRx，必要时置位 CCxOF 过捕获与中断）
     pub fn trigger_capture(&mut self, ch: usize, now: u64, nvic: &mut Nvic) {
         self.sync(now, nvic);
-        if ch >= 4 || (self.ccer & (1 << (ch * 4))) == 0 || !self.cc_input_mode(ch) {
+        if ch >= self.max_channels as usize
+            || (self.ccer & (1 << (ch * 4))) == 0
+            || !self.cc_input_mode(ch)
+        {
             return;
         }
         self.ccr[ch] = self.mask_val(self.cnt);
@@ -424,7 +455,7 @@ impl BasicTimer {
         } else {
             period.saturating_sub(cur).max(1)
         };
-        for ch in 0..4usize {
+        for ch in 0..(self.max_channels as usize) {
             if (self.dier & (1 << (ch + 1))) != 0 {
                 let ccr = self.mask_val(self.ccr[ch]) as u64;
                 if ccr < period {
@@ -455,7 +486,7 @@ impl BasicTimer {
             return;
         }
         let arr = self.arr.max(1);
-        for ch in 0..4usize {
+        for ch in 0..(self.max_channels as usize) {
             if (self.ccer & (1 << (ch * 4))) != 0 {
                 let duty_permille = ((self.ccr[ch] as u64 * 1000) / arr as u64).min(1000) as u32;
                 events.push(
@@ -483,10 +514,14 @@ impl BasicTimer {
             0x28 => self.psc,
             0x2C => self.arr,
             0x30 => self.rcr,
-            0x34 => self.ccr[0],
-            0x38 => self.ccr[1],
-            0x3C => self.ccr[2],
-            0x40 => self.ccr[3],
+            0x34..=0x40 => {
+                let ch = ((off - 0x34) >> 2) as usize;
+                if ch < self.max_channels as usize {
+                    self.ccr[ch]
+                } else {
+                    0
+                }
+            }
             0x44 => self.bdtr,
             _ => 0,
         }
@@ -537,7 +572,7 @@ impl BasicTimer {
                 if (val & (1 << 7)) != 0 {
                     self.trigger_break_forced(nvic);
                 }
-                for ch in 0..4usize {
+                for ch in 0..(self.max_channels as usize) {
                     let bit = 1u32 << (ch + 1);
                     if (val & bit) != 0 {
                         if self.cc_input_mode(ch) {
@@ -564,6 +599,9 @@ impl BasicTimer {
             }
             0x34 | 0x38 | 0x3C | 0x40 => {
                 let ch = ((off - 0x34) >> 2) as usize;
+                if ch >= self.max_channels as usize {
+                    return;
+                }
                 self.ccr[ch] = self.mask_val(val);
                 if (self.ccer & (1 << (ch * 4))) != 0 && self.moe_active() {
                     let arr = self.arr.max(1);

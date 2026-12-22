@@ -306,15 +306,24 @@ impl Stm32Peripherals {
             tim12: BasicTimer::new(12, 43, false),
             tim13: BasicTimer::new(13, 44, false),
             tim14: BasicTimer::new(14, 45, false),
-            tim15: BasicTimer::new(15, 76, false), // 项目虚拟 IRQ 槽（73 被 I2C3_ER 占用，29/30/31 被 TIM3/TIM4/I2C1_EV 占用，76 空闲）
-            tim16: BasicTimer::new(16, 74, false),
-            tim17: BasicTimer::new(17, 75, false),
-            tim_ext: [
-                BasicTimer::new(14, tim_ext0_irq, false),
-                BasicTimer::new(15, tim_ext1_irq, false),
-                BasicTimer::new(16, tim_ext2_irq, false),
-                BasicTimer::new(17, tim_ext3_irq, false),
-            ],
+            tim15: BasicTimer::new_general_with_bdtr(15, 76, 76, 2), // 项目虚拟 IRQ 槽（73 被 I2C3_ER 占用，29/30/31 被 TIM3/TIM4/I2C1_EV 占用，76 空闲）
+            tim16: BasicTimer::new_general_with_bdtr(16, 74, 74, 1),
+            tim17: BasicTimer::new_general_with_bdtr(17, 75, 75, 1),
+            tim_ext: if variant == Stm32Variant::F0 {
+                [
+                    BasicTimer::new(14, tim_ext0_irq, false),
+                    BasicTimer::new_general_with_bdtr(15, tim_ext1_irq, tim_ext1_irq, 2),
+                    BasicTimer::new_general_with_bdtr(16, tim_ext2_irq, tim_ext2_irq, 1),
+                    BasicTimer::new_general_with_bdtr(17, tim_ext3_irq, tim_ext3_irq, 1),
+                ]
+            } else {
+                [
+                    BasicTimer::new(14, tim_ext0_irq, false),
+                    BasicTimer::new(15, tim_ext1_irq, false),
+                    BasicTimer::new(16, tim_ext2_irq, false),
+                    BasicTimer::new(17, tim_ext3_irq, false),
+                ]
+            },
             rtc: Stm32Rtc::new(variant, clock_hz),
             i2c1: I2c1::new_channel(variant, 1, i2c1_irq),
             i2c2: I2c1::new_channel(variant, 2, i2c2_irq),
@@ -530,7 +539,7 @@ impl Stm32Peripherals {
 
     /// 收集定时器 TRGO 与 DMA 更新请求，并按 RM0090/RM0008 ITR 映射驱动从定时器
     pub fn route_timer_events(&mut self, now: u64) {
-        let sources: [(u8, u32, u32); 8] = [
+        let sources: [(u8, u32, u32); 11] = [
             (
                 1,
                 self.tim1.take_trgo_pulses(),
@@ -571,6 +580,13 @@ impl Stm32Peripherals {
                 self.tim8.take_trgo_pulses(),
                 self.tim8.take_dma_up_requests(),
             ),
+            (
+                15,
+                self.tim15.take_trgo_pulses(),
+                self.tim15.take_dma_up_requests(),
+            ),
+            (16, 0, self.tim16.take_dma_up_requests()),
+            (17, 0, self.tim17.take_dma_up_requests()),
         ];
         for (ch, trgo, dma_up) in sources {
             for _ in 0..dma_up.min(16) {
@@ -639,6 +655,49 @@ impl Stm32Peripherals {
                 };
                 if m == ch {
                     self.tim1.on_trigger_input(now, &mut self.nvic);
+                }
+                let ts = self.tim15.ts();
+                let m = match ts {
+                    0 => 2,
+                    1 => 3,
+                    2 => 4,
+                    3 => 1,
+                    _ => 0,
+                };
+                if m == ch {
+                    self.tim15.on_trigger_input(now, &mut self.nvic);
+                }
+                if self.variant == Stm32Variant::F0 {
+                    let ts = self.tim_ext[1].ts();
+                    let m = match ts {
+                        0 => 2,
+                        1 => 3,
+                        2 => 4,
+                        3 => 1,
+                        _ => 0,
+                    };
+                    if m == ch {
+                        self.tim_ext[1].on_trigger_input(now, &mut self.nvic);
+                    }
+                }
+            }
+        }
+        if self.variant == Stm32Variant::F0 {
+            let f0_ext_sources: [(u8, u32, u32); 3] = [
+                (
+                    15,
+                    self.tim_ext[1].take_trgo_pulses(),
+                    self.tim_ext[1].take_dma_up_requests(),
+                ),
+                (16, 0, self.tim_ext[2].take_dma_up_requests()),
+                (17, 0, self.tim_ext[3].take_dma_up_requests()),
+            ];
+            for (ch, trgo, dma_up) in f0_ext_sources {
+                for _ in 0..dma_up.min(16) {
+                    self.push_dma_request(DmaRequest::TimUp(ch));
+                }
+                if trgo > 0 && self.pending_trgo.len() < 64 {
+                    self.pending_trgo.push((ch, trgo.min(16)));
                 }
             }
         }
@@ -1302,18 +1361,22 @@ impl Stm32Peripherals {
             }
             PeriphTarget::Tim15 => {
                 self.tim15
-                    .write32(off, val, now, &mut self.nvic, events, cycle_offset)
+                    .write32(off, val, now, &mut self.nvic, events, cycle_offset);
+                self.route_timer_events(now);
             }
             PeriphTarget::Tim16 => {
                 self.tim16
-                    .write32(off, val, now, &mut self.nvic, events, cycle_offset)
+                    .write32(off, val, now, &mut self.nvic, events, cycle_offset);
+                self.route_timer_events(now);
             }
             PeriphTarget::Tim17 => {
                 self.tim17
-                    .write32(off, val, now, &mut self.nvic, events, cycle_offset)
+                    .write32(off, val, now, &mut self.nvic, events, cycle_offset);
+                self.route_timer_events(now);
             }
             PeriphTarget::TimExt(i) => {
-                self.tim_ext[i].write32(off, val, now, &mut self.nvic, events, cycle_offset)
+                self.tim_ext[i].write32(off, val, now, &mut self.nvic, events, cycle_offset);
+                self.route_timer_events(now);
             }
             PeriphTarget::Rtc => self.rtc.write32(off, val, now),
             PeriphTarget::Iwdg => self.iwdg.write32(off, val, now),
