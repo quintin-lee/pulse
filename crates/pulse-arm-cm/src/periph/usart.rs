@@ -20,6 +20,12 @@ pub struct Usart {
     sr_read_armed: bool,
     pub cts_high: bool,
     pub pending_tx: VecDeque<u16>,
+    pub cycle_accurate: bool,
+    pub pclk_hz: u32,
+    pub hclk_hz: u32,
+    tx_shift: Option<(u16, u64)>,
+    tx_hold: Option<u16>,
+    idle_deadline: Option<u64>,
 }
 
 impl Usart {
@@ -38,11 +44,99 @@ impl Usart {
             sr_read_armed: false,
             cts_high: false,
             pending_tx: VecDeque::new(),
+            cycle_accurate: false,
+            pclk_hz: 16_000_000,
+            hclk_hz: 16_000_000,
+            tx_shift: None,
+            tx_hold: None,
+            idle_deadline: None,
         }
     }
 
     pub fn reset(&mut self) {
+        let ca = self.cycle_accurate;
+        let pclk = self.pclk_hz;
+        let hclk = self.hclk_hz;
         *self = Self::new(self.channel, self.irq_num, self.variant);
+        self.cycle_accurate = ca;
+        self.pclk_hz = pclk;
+        self.hclk_hz = hclk;
+    }
+
+    pub fn set_clocks(&mut self, pclk_hz: u32, hclk_hz: u32) {
+        self.pclk_hz = pclk_hz.max(1);
+        self.hclk_hz = hclk_hz.max(1);
+    }
+
+    /// 单帧传输所需 HCLK 周期数（cycle_accurate=false 或 BRR=0 返回 0，退化为即时模式）
+    pub fn frame_cycles(&self) -> u64 {
+        if !self.cycle_accurate {
+            return 0;
+        }
+        let baud = self.baud_rate(self.pclk_hz);
+        if baud == 0 {
+            return 0;
+        }
+        let data_bits = if (self.cr1 & (1 << 12)) != 0 {
+            9u64
+        } else {
+            8u64
+        };
+        let stop_bits = if ((self.cr2 >> 12) & 0x03) == 2 {
+            2u64
+        } else {
+            1u64
+        };
+        let total_bits = 1u64 + data_bits + stop_bits;
+        ((total_bits * (self.hclk_hz.max(1) as u64)) / (baud as u64)).max(1)
+    }
+
+    pub fn next_deadline(&self) -> u64 {
+        let tx = self.tx_shift.map_or(u64::MAX, |(_, d)| d);
+        let id = self.idle_deadline.unwrap_or(u64::MAX);
+        tx.min(id)
+    }
+
+    pub fn sync(
+        &mut self,
+        now: u64,
+        nvic: &mut Nvic,
+        mut events: Option<(&mut EventV2Buffer, u64)>,
+    ) {
+        while let Some((word, done)) = self.tx_shift {
+            if done > now {
+                break;
+            }
+            self.tx_shift = None;
+            if let Some((ref mut ev, frame_start)) = events {
+                ev.push(
+                    done.saturating_sub(frame_start) as u32,
+                    EventKind::UartTx,
+                    self.channel,
+                    0,
+                    word as u32,
+                );
+            }
+            if let Some(next) = self.tx_hold.take() {
+                let fc = self.frame_cycles().max(1);
+                self.tx_shift = Some((next, done.saturating_add(fc)));
+                self.isr |= 1 << 7; // TXE
+                if (self.cr1 & (1 << 7)) != 0 {
+                    nvic.pend(self.irq_num);
+                }
+            } else {
+                self.isr |= (1 << 7) | (1 << 6); // TXE | TC
+                if (self.cr1 & ((1 << 7) | (1 << 6))) != 0 {
+                    nvic.pend(self.irq_num);
+                }
+            }
+        }
+        if let Some(id) = self.idle_deadline {
+            if id <= now {
+                self.idle_deadline = None;
+                self.trigger_idle(nvic);
+            }
+        }
     }
 
     #[inline(always)]
@@ -78,6 +172,17 @@ impl Usart {
             nvic.pend(self.irq_num);
         }
         true
+    }
+
+    pub fn inject_rx9_at(&mut self, word: u16, now: u64, nvic: &mut Nvic) -> bool {
+        let ok = self.inject_rx9(word, nvic);
+        if ok {
+            let fc = self.frame_cycles();
+            if fc > 0 {
+                self.idle_deadline = Some(now.saturating_add(fc));
+            }
+        }
+        ok
     }
 
     pub fn trigger_idle(&mut self, nvic: &mut Nvic) {
@@ -169,9 +274,10 @@ impl Usart {
         }
     }
 
-    fn push_tx(
+    fn push_tx_at(
         &mut self,
         val: u32,
+        now: u64,
         nvic: &mut Nvic,
         events: &mut EventV2Buffer,
         cycle_offset: u32,
@@ -186,6 +292,21 @@ impl Usart {
                 self.pending_tx.push_back(word);
             }
             self.isr &= !(1 << 6); // TC cleared while waiting for CTS
+            return;
+        }
+        let fc = self.frame_cycles();
+        if fc > 0 {
+            self.isr &= !(1 << 6); // TC cleared until shift register drains
+            if self.tx_shift.is_none() {
+                self.tx_shift = Some((word, now.saturating_add(fc)));
+                self.isr |= 1 << 7; // TXE stays set while holding register is free
+                if (self.cr1 & (1 << 7)) != 0 {
+                    nvic.pend(self.irq_num);
+                }
+            } else {
+                self.tx_hold = Some(word);
+                self.isr &= !(1 << 7); // TXE cleared while holding register is occupied
+            }
             return;
         }
         self.emit_tx_word(word, nvic, events, cycle_offset);
@@ -251,6 +372,18 @@ impl Usart {
         events: &mut EventV2Buffer,
         cycle_offset: u32,
     ) {
+        self.write32_at(off, val, 0, nvic, events, cycle_offset);
+    }
+
+    pub fn write32_at(
+        &mut self,
+        off: u32,
+        val: u32,
+        now: u64,
+        nvic: &mut Nvic,
+        events: &mut EventV2Buffer,
+        cycle_offset: u32,
+    ) {
         match self.variant {
             Stm32Variant::F0 => match off {
                 0x00 => {
@@ -268,7 +401,7 @@ impl Usart {
                 0x20 => {
                     self.isr &= !(val & 0x25F);
                 }
-                0x28 => self.push_tx(val, nvic, events, cycle_offset),
+                0x28 => self.push_tx_at(val, now, nvic, events, cycle_offset),
                 _ => {}
             },
             Stm32Variant::F1 | Stm32Variant::F4 => match off {
@@ -276,7 +409,7 @@ impl Usart {
                     // SR: rc_w0 on TC (bit6) / RXNE (bit5)
                     self.isr = (self.isr & !0x60) | (self.isr & val & 0x60);
                 }
-                0x04 => self.push_tx(val, nvic, events, cycle_offset), // DR write -> TX
+                0x04 => self.push_tx_at(val, now, nvic, events, cycle_offset), // DR write -> TX
                 0x08 => self.brr = val & 0xFFFF,
                 0x0C => {
                     self.cr1 = val;

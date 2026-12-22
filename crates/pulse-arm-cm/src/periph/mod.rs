@@ -62,6 +62,7 @@ pub struct Stm32Peripherals {
     pub variant: Stm32Variant,
     pub has_fsmc: bool,
     pub caps: u64,
+    pub cycle_accurate_timing: bool,
     /// CSSI 向量号：仅 F401/F411（Some(2)）；F407 slot2=TSC、F1/F0 无 CSSI → None
     pub cssi_irq: Option<u8>,
     pub systick: SysTick,
@@ -258,6 +259,7 @@ impl Stm32Peripherals {
             variant,
             has_fsmc,
             caps,
+            cycle_accurate_timing: false,
             cssi_irq: None,
             systick: SysTick::new(clock_hz),
             nvic: Nvic::new(),
@@ -502,9 +504,35 @@ impl Stm32Peripherals {
         ];
         self.exti
             .on_pin_change(bank as u8, bit, old_high, new_high, &exticr, &mut self.nvic);
+        self.update_timer_clock_divs(0);
+    }
+
+    pub fn set_cycle_accurate_timing(&mut self, enabled: bool) {
+        self.cycle_accurate_timing = enabled;
+        for u in &mut self.usart {
+            u.cycle_accurate = enabled;
+        }
+        self.spi1.cycle_accurate = enabled;
+        self.spi2.cycle_accurate = enabled;
+        self.spi3.cycle_accurate = enabled;
+        self.spi4.cycle_accurate = enabled;
+        self.spi5.cycle_accurate = enabled;
+        self.i2c1.cycle_accurate = enabled;
+        self.i2c2.cycle_accurate = enabled;
+        self.i2c3.cycle_accurate = enabled;
+        self.i2c4.cycle_accurate = enabled;
+        self.i2c5.cycle_accurate = enabled;
+        self.adc1.cycle_accurate = enabled;
+        self.adc2.cycle_accurate = enabled;
+        self.adc3.cycle_accurate = enabled;
     }
 
     pub fn sync_all(&mut self, now: u64) {
+        let mut scratch = EventV2Buffer::new();
+        self.sync_all_with_events(now, &mut scratch, 0);
+    }
+
+    pub fn sync_all_with_events(&mut self, now: u64, events: &mut EventV2Buffer, frame_start: u64) {
         if self.systick.sync(now) {
             self.scb.pend_systick();
         }
@@ -533,6 +561,46 @@ impl Stm32Peripherals {
         }
         let _ = self.iwdg.sync(now);
         self.wwdg.sync(now, &mut self.nvic);
+        if self.cycle_accurate_timing {
+            for u in &mut self.usart {
+                u.sync(now, &mut self.nvic, Some((events, frame_start)));
+            }
+            self.spi1
+                .sync(now, &mut self.nvic, Some((events, frame_start)));
+            self.spi2
+                .sync(now, &mut self.nvic, Some((events, frame_start)));
+            self.spi3
+                .sync(now, &mut self.nvic, Some((events, frame_start)));
+            self.spi4
+                .sync(now, &mut self.nvic, Some((events, frame_start)));
+            self.spi5
+                .sync(now, &mut self.nvic, Some((events, frame_start)));
+            self.i2c1
+                .sync(now, &mut self.nvic, Some((events, frame_start)));
+            self.i2c2
+                .sync(now, &mut self.nvic, Some((events, frame_start)));
+            self.i2c3
+                .sync(now, &mut self.nvic, Some((events, frame_start)));
+            self.i2c4
+                .sync(now, &mut self.nvic, Some((events, frame_start)));
+            self.i2c5
+                .sync(now, &mut self.nvic, Some((events, frame_start)));
+            let d0 = self.adc1.sync(now, &mut self.nvic);
+            let d1 = self.adc2.sync(now, &mut self.nvic);
+            let d2 = self.adc3.sync(now, &mut self.nvic);
+            if d0 {
+                self.push_dma_request(DmaRequest::Adc(0));
+            }
+            if d1 {
+                self.push_dma_request(DmaRequest::Adc(1));
+            }
+            if d2 {
+                self.push_dma_request(DmaRequest::Adc(2));
+            }
+            if (d0 || d1) && self.variant == Stm32Variant::F4 && (self.adc_common.ccr & 0x1F) != 0 {
+                self.adc_common.cdr = (self.adc1.dr & 0xFFFF) | ((self.adc2.dr & 0xFFFF) << 16);
+            }
+        }
         self.route_timer_events(now);
         self.poll_can_plugins();
     }
@@ -701,16 +769,16 @@ impl Stm32Peripherals {
                 }
             }
         }
-        let trgos = std::mem::take(&mut self.pending_trgo);
-        for (timer_ch, pulses) in trgos {
+        let mut trgos = std::mem::take(&mut self.pending_trgo);
+        for (timer_ch, pulses) in trgos.drain(..) {
             for _ in 0..pulses {
-                if self.adc1.on_timer_trgo(timer_ch, &mut self.nvic) {
+                if self.adc1.on_timer_trgo_at(timer_ch, now, &mut self.nvic) {
                     self.push_dma_request(DmaRequest::Adc(0));
                 }
-                if self.adc2.on_timer_trgo(timer_ch, &mut self.nvic) {
+                if self.adc2.on_timer_trgo_at(timer_ch, now, &mut self.nvic) {
                     self.push_dma_request(DmaRequest::Adc(1));
                 }
-                if self.adc3.on_timer_trgo(timer_ch, &mut self.nvic) {
+                if self.adc3.on_timer_trgo_at(timer_ch, now, &mut self.nvic) {
                     self.push_dma_request(DmaRequest::Adc(2));
                 }
                 let (changed, dma_reqs) = self.dac.on_timer_trgo(timer_ch, &mut self.nvic);
@@ -747,7 +815,26 @@ impl Stm32Peripherals {
         }
         d = d.min(self.rtc.next_deadline(now));
         d = d.min(self.iwdg.next_deadline(now));
-        d.min(self.wwdg.next_deadline(now))
+        d = d.min(self.wwdg.next_deadline(now));
+        if self.cycle_accurate_timing {
+            for u in &self.usart {
+                d = d.min(u.next_deadline());
+            }
+            d = d.min(self.spi1.next_deadline());
+            d = d.min(self.spi2.next_deadline());
+            d = d.min(self.spi3.next_deadline());
+            d = d.min(self.spi4.next_deadline());
+            d = d.min(self.spi5.next_deadline());
+            d = d.min(self.i2c1.next_deadline());
+            d = d.min(self.i2c2.next_deadline());
+            d = d.min(self.i2c3.next_deadline());
+            d = d.min(self.i2c4.next_deadline());
+            d = d.min(self.i2c5.next_deadline());
+            d = d.min(self.adc1.next_deadline());
+            d = d.min(self.adc2.next_deadline());
+            d = d.min(self.adc3.next_deadline());
+        }
+        d
     }
 
     /// Stop/Standby 模式下仅同步保持运行域的外设（RTC 与 IWDG）
@@ -1382,7 +1469,7 @@ impl Stm32Peripherals {
             PeriphTarget::Iwdg => self.iwdg.write32(off, val, now),
             PeriphTarget::Wwdg => self.wwdg.write32(off, val, now, &mut self.nvic),
             PeriphTarget::Usart(i) => {
-                self.usart[i].write32(off, val, &mut self.nvic, events, cycle_offset);
+                self.usart[i].write32_at(off, val, now, &mut self.nvic, events, cycle_offset);
                 let is_tx_reg = (self.variant == Stm32Variant::F0 && off == 0x28)
                     || (self.variant != Stm32Variant::F0 && off == 0x04);
                 if is_tx_reg && !self.uart_plugins.is_empty() {
@@ -1405,39 +1492,40 @@ impl Stm32Peripherals {
             }
             PeriphTarget::I2c(0) => {
                 self.i2c1
-                    .write32_with_irq(off, val, &mut self.nvic, events, cycle_offset)
+                    .write32_with_irq_at(off, val, now, &mut self.nvic, events, cycle_offset)
             }
             PeriphTarget::I2c(1) => {
                 self.i2c2
-                    .write32_with_irq(off, val, &mut self.nvic, events, cycle_offset)
+                    .write32_with_irq_at(off, val, now, &mut self.nvic, events, cycle_offset)
             }
             PeriphTarget::I2c(2) => {
                 self.i2c3
-                    .write32_with_irq(off, val, &mut self.nvic, events, cycle_offset)
+                    .write32_with_irq_at(off, val, now, &mut self.nvic, events, cycle_offset)
             }
             PeriphTarget::I2c(3) => {
                 self.i2c4
-                    .write32_with_irq(off, val, &mut self.nvic, events, cycle_offset)
+                    .write32_with_irq_at(off, val, now, &mut self.nvic, events, cycle_offset)
             }
             PeriphTarget::I2c(4) => {
                 self.i2c5
-                    .write32_with_irq(off, val, &mut self.nvic, events, cycle_offset)
+                    .write32_with_irq_at(off, val, now, &mut self.nvic, events, cycle_offset)
             }
             PeriphTarget::Adc(0) => {
                 let prev_adon = (self.adc1.cr2 & 1) != 0;
-                self.adc1.write32(off, val, &mut self.nvic);
+                self.adc1.write32_at(off, val, now, &mut self.nvic);
                 let triggered = off == 0x08
                     && match self.variant {
                         Stm32Variant::F4 => (val & 1) != 0 && (val & (1 << 30)) != 0,
                         Stm32Variant::F1 => (val & 1) != 0 && ((val & (1 << 22)) != 0 || prev_adon),
                         Stm32Variant::F0 => (val & (1 << 2)) != 0 && (self.adc1.sr & 1) != 0,
                     };
-                if triggered {
+                let deferred = self.adc1.next_deadline() != u64::MAX;
+                if triggered && !deferred {
                     if self.variant == Stm32Variant::F4 && (self.adc_common.ccr & 0x1F) != 0 {
                         let multi = self.adc_common.ccr & 0x1F;
-                        let _ = self.adc2.start_regular_conversion(&mut self.nvic);
+                        let _ = self.adc2.start_regular_conversion_at(now, &mut self.nvic);
                         if multi >= 0x10 {
-                            let _ = self.adc3.start_regular_conversion(&mut self.nvic);
+                            let _ = self.adc3.start_regular_conversion_at(now, &mut self.nvic);
                         }
                         self.adc_common.cdr =
                             (self.adc1.dr & 0xFFFF) | ((self.adc2.dr & 0xFFFF) << 16);
@@ -1445,23 +1533,44 @@ impl Stm32Peripherals {
                     if self.adc_dma_triggered(0, off, val, prev_adon) {
                         self.push_dma_request(DmaRequest::Adc(0));
                     }
+                } else if triggered
+                    && self.variant == Stm32Variant::F4
+                    && (self.adc_common.ccr & 0x1F) != 0
+                {
+                    let multi = self.adc_common.ccr & 0x1F;
+                    let _ = self.adc2.start_regular_conversion_at(now, &mut self.nvic);
+                    if multi >= 0x10 {
+                        let _ = self.adc3.start_regular_conversion_at(now, &mut self.nvic);
+                    }
                 }
             }
             PeriphTarget::Adc(1) => {
                 let prev_adon = (self.adc2.cr2 & 1) != 0;
-                self.adc2.write32(off, val, &mut self.nvic);
-                if self.adc_dma_triggered(1, off, val, prev_adon) {
+                self.adc2.write32_at(off, val, now, &mut self.nvic);
+                if self.adc2.next_deadline() == u64::MAX
+                    && self.adc_dma_triggered(1, off, val, prev_adon)
+                {
                     self.push_dma_request(DmaRequest::Adc(1));
                 }
             }
             PeriphTarget::Adc(_) => {
                 let prev_adon = (self.adc3.cr2 & 1) != 0;
-                self.adc3.write32(off, val, &mut self.nvic);
-                if self.adc_dma_triggered(2, off, val, prev_adon) {
+                self.adc3.write32_at(off, val, now, &mut self.nvic);
+                if self.adc3.next_deadline() == u64::MAX
+                    && self.adc_dma_triggered(2, off, val, prev_adon)
+                {
                     self.push_dma_request(DmaRequest::Adc(2));
                 }
             }
-            PeriphTarget::AdcCommon => self.adc_common.write32(off, val),
+            PeriphTarget::AdcCommon => {
+                self.adc_common.write32(off, val);
+                if off == 0x04 {
+                    let presc = (((val >> 16) & 0x03) + 1) * 2;
+                    self.adc1.adc_prescaler = presc;
+                    self.adc2.adc_prescaler = presc;
+                    self.adc3.adc_prescaler = presc;
+                }
+            }
             PeriphTarget::Dac => {
                 if self.dac.write32(off, val) {
                     self.sync_dac_to_adc();
@@ -1469,33 +1578,30 @@ impl Stm32Peripherals {
             }
             PeriphTarget::Spi(0) => {
                 self.spi1
-                    .write32(off, val, &mut self.nvic, events, cycle_offset);
+                    .write32_at(off, val, now, &mut self.nvic, events, cycle_offset);
                 if off == 0x0C {
                     if let Some(rx) = self.dispatch_spi_plugins(1, (val & 0xFF) as u8) {
-                        self.spi1.rx_data = rx as u16;
-                        self.spi1.sr |= 0x0001;
+                        self.spi1.set_pending_rx_override(rx as u16);
                     }
                     self.forward_spi_to_tft(1, val);
                 }
             }
             PeriphTarget::Spi(1) => {
                 self.spi2
-                    .write32(off, val, &mut self.nvic, events, cycle_offset);
+                    .write32_at(off, val, now, &mut self.nvic, events, cycle_offset);
                 if off == 0x0C {
                     if let Some(rx) = self.dispatch_spi_plugins(2, (val & 0xFF) as u8) {
-                        self.spi2.rx_data = rx as u16;
-                        self.spi2.sr |= 0x0001;
+                        self.spi2.set_pending_rx_override(rx as u16);
                     }
                     self.forward_spi_to_tft(2, val);
                 }
             }
             PeriphTarget::Spi(2) => {
                 self.spi3
-                    .write32(off, val, &mut self.nvic, events, cycle_offset);
+                    .write32_at(off, val, now, &mut self.nvic, events, cycle_offset);
                 if off == 0x0C {
                     if let Some(rx) = self.dispatch_spi_plugins(3, (val & 0xFF) as u8) {
-                        self.spi3.rx_data = rx as u16;
-                        self.spi3.sr |= 0x0001;
+                        self.spi3.set_pending_rx_override(rx as u16);
                     }
                     self.forward_spi_to_tft(3, val);
                 }
@@ -1503,12 +1609,12 @@ impl Stm32Peripherals {
             PeriphTarget::Spi(3) => {
                 // 虚拟 SPI4：不接 TFT 转发、不接 DMA 请求
                 self.spi4
-                    .write32(off, val, &mut self.nvic, events, cycle_offset);
+                    .write32_at(off, val, now, &mut self.nvic, events, cycle_offset);
             }
             PeriphTarget::Spi(4) => {
                 // 虚拟 SPI5：不接 TFT 转发、不接 DMA 请求
                 self.spi5
-                    .write32(off, val, &mut self.nvic, events, cycle_offset);
+                    .write32_at(off, val, now, &mut self.nvic, events, cycle_offset);
             }
             PeriphTarget::I2sExt(0) => {
                 self.i2s2ext
@@ -1627,6 +1733,12 @@ impl Stm32Peripherals {
     fn apply_rcc_write(&mut self, off: u32, val: u32) {
         let old = self.rcc.read32(off);
         self.rcc.write32(off, val);
+        if self.variant == Stm32Variant::F1 && off == 0x04 {
+            let presc = (((val >> 14) & 0x03) + 1) * 2;
+            self.adc1.adc_prescaler = presc;
+            self.adc2.adc_prescaler = presc;
+            self.adc3.adc_prescaler = presc;
+        }
         let rising = val & !old;
         if rising == 0 {
             return;
@@ -1964,6 +2076,29 @@ impl Stm32Peripherals {
                 t.set_bus_div(apb2_tim_div, now, &mut self.nvic);
             }
         }
+        let apb1_div = (tree.hclk_hz / tree.pclk1_hz.max(1)).max(1);
+        let apb2_div = (tree.hclk_hz / tree.pclk2_hz.max(1)).max(1);
+        for (i, u) in self.usart.iter_mut().enumerate() {
+            let pclk = if self.variant == Stm32Variant::F0 || matches!(i, 1..=4) {
+                tree.pclk1_hz
+            } else {
+                tree.pclk2_hz
+            };
+            u.set_clocks(pclk, tree.hclk_hz);
+        }
+        self.spi1.bus_div = apb2_div;
+        self.spi2.bus_div = apb1_div;
+        self.spi3.bus_div = apb1_div;
+        self.spi4.bus_div = apb2_div;
+        self.spi5.bus_div = apb2_div;
+        self.i2c1.bus_div = apb1_div;
+        self.i2c2.bus_div = apb1_div;
+        self.i2c3.bus_div = apb1_div;
+        self.i2c4.bus_div = apb1_div;
+        self.i2c5.bus_div = apb1_div;
+        self.adc1.bus_div = apb2_div;
+        self.adc2.bus_div = apb2_div;
+        self.adc3.bus_div = apb2_div;
     }
 
     pub fn push_dma_request(&mut self, req: DmaRequest) {

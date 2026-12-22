@@ -362,7 +362,8 @@ graph TB
 - **最小外设集**：`GPIO` + `IO_MUX` + `GPIO Matrix`（输入/输出信号矩阵路由）、`INTERRUPT_MATRIX`、`SYSTIMER`、`TIMG0`（含 WDT 写保护寄存器 `WDTWPROTECT = 0x50D83AA1` 解锁）、`UART0`、`I2C0`（`0x6001_3000`，支持 `I2C_CMD0..7` 双向读命令及 `AT24C02`/`LM75` 共享从机总线）、`SPI2`（GPSPI2 @ `0x6002_4000`，支持 `EventKind::SpiXfer`、RX FIFO 注入及 `SPI2_INTR_2` 中断源 `19`）与 **`USB-Serial/JTAG`（`0x6004_3000`）**（C3 开发板大量固件默认控制台输出走此接口）。
 
 **性能与休眠快进保障：**
-- `EventScheduler` 维护所有定时器、UART 波特率、PWM 边沿的最近唤醒点 `next_event_cycle`；
+- `EventScheduler` 维护所有定时器、UART 波特率、SPI/I2C/ADC 周期级完成点与 PWM 边沿的最近唤醒点 `next_event_cycle`；
+- `ArmCmMcu::set_cycle_accurate_timing(bool)`（默认 `false` 保持即时收发/转换兼容）：开启后，`USART`（按 `pclk`/`BRR`/字长/停止位延迟 `TXE`/`TC`/`UartTx` 与 1 帧静默 `IDLE`）、`SPI`（按 `BR` 分频与 8/16 位宽维护 `BSY`→`RXNE|TXE`）、`I2C`（按 `CCR`/`TIMINGR` 分阶段推进 `SB`→`ADDR`/`AF`→`TXE|BTF`）与 `ADC`（按 `SMPR` 采样周期 + 分辨率转换周期 × 预分频延迟置位 `EOC`/AWD/DMA）全部挂入惰性事件调度器，无逐周期轮询开销。当 `BRR=0` 或 `CCR/TIMINGR=0` 时自动退化为即时模式。
 - 当固件执行 `WFI` / `WFE` 时，CPU **SHOULD** 直接将 `total_cycles` 快进至 `min(next_event_cycle, frame_budget_end)`，使 RTOS Idle 任务与延时循环在 60Hz 下近乎零 CPU 消耗。
 
 ---

@@ -22,6 +22,10 @@ pub struct Adc1 {
     pub chselr: u32,
     pub dr: u32,
     seq_pos: usize,
+    pub cycle_accurate: bool,
+    pub bus_div: u32,
+    pub adc_prescaler: u32,
+    pending_conv: Option<(usize, u64)>,
 }
 
 impl Adc1 {
@@ -60,14 +64,102 @@ impl Adc1 {
             chselr: 0,
             dr: 0,
             seq_pos: 0,
+            cycle_accurate: false,
+            bus_div: 1,
+            adc_prescaler: 2,
+            pending_conv: None,
         }
     }
 
     pub fn reset(&mut self) {
         let saved_mv = self.analog_mv;
         let irq = self.irq_num;
+        let ca = self.cycle_accurate;
+        let bus_div = self.bus_div;
+        let presc = self.adc_prescaler;
         *self = Self::new_with_irq(self.variant, irq);
         self.analog_mv = saved_mv;
+        self.cycle_accurate = ca;
+        self.bus_div = bus_div;
+        self.adc_prescaler = presc;
+    }
+
+    fn sample_cycles(&self, ch: usize) -> u32 {
+        let smp = match self.variant {
+            Stm32Variant::F0 => (self.smpr1 & 0x07) as usize,
+            Stm32Variant::F1 | Stm32Variant::F4 => {
+                if ch < 10 {
+                    ((self.smpr2 >> (ch * 3)) & 0x07) as usize
+                } else {
+                    ((self.smpr1 >> ((ch.min(18) - 10) * 3)) & 0x07) as usize
+                }
+            }
+        };
+        const F4_SMP: [u32; 8] = [3, 15, 28, 56, 84, 112, 144, 480];
+        const F1_SMP: [u32; 8] = [2, 8, 14, 29, 42, 56, 72, 240];
+        if self.variant == Stm32Variant::F4 {
+            F4_SMP[smp]
+        } else {
+            F1_SMP[smp]
+        }
+    }
+
+    fn resolution_bits(&self) -> u32 {
+        if self.variant == Stm32Variant::F4 {
+            match (self.cr1 >> 24) & 0x03 {
+                0 => 12,
+                1 => 10,
+                2 => 8,
+                _ => 6,
+            }
+        } else {
+            12
+        }
+    }
+
+    /// 单次规则转换所需 HCLK 周期数（cycle_accurate=false 返回 0，退化为即时模式）
+    pub fn conv_cycles(&self, ch: usize) -> u64 {
+        if !self.cycle_accurate {
+            return 0;
+        }
+        ((self.sample_cycles(ch) + self.resolution_bits()) as u64)
+            * (self.adc_prescaler.max(1) as u64)
+            * (self.bus_div.max(1) as u64)
+    }
+
+    pub fn next_deadline(&self) -> u64 {
+        self.pending_conv.map_or(u64::MAX, |(_, d)| d)
+    }
+
+    pub fn sync(&mut self, now: u64, nvic: &mut Nvic) -> bool {
+        let Some((ch, done)) = self.pending_conv else {
+            return false;
+        };
+        if done > now {
+            return false;
+        }
+        self.pending_conv = None;
+        let res = self.resolution_bits();
+        let raw = self.sample_channel(ch);
+        let val = if res < 12 { raw >> (12 - res) } else { raw };
+        self.dr = val;
+        if self.variant == Stm32Variant::F0 {
+            self.sr |= 1 << 2; // EOC
+            if (self.cr1 & (1 << 2)) != 0 {
+                nvic.pend(self.irq_num);
+            }
+            (self.sqr1 & 1) != 0
+        } else {
+            self.check_awd(ch, raw, false, Some(nvic));
+            self.sr |= (1 << 1) | (1 << 4); // EOC | STRT
+            if (self.cr1 & (1 << 5)) != 0 {
+                nvic.pend(self.irq_num);
+            }
+            if (self.cr1 & (1 << 10)) != 0 {
+                self.start_injected_conversion(nvic);
+            }
+            (self.cr2 & (1 << 8)) != 0
+        }
     }
 
     pub fn pin_to_channel(bank: u8, bit: u8) -> Option<usize> {
@@ -130,6 +222,10 @@ impl Adc1 {
     }
 
     pub fn start_regular_conversion(&mut self, nvic: &mut Nvic) -> bool {
+        self.start_regular_conversion_at(0, nvic)
+    }
+
+    pub fn start_regular_conversion_at(&mut self, now: u64, nvic: &mut Nvic) -> bool {
         self.seq_pos = 0;
         let ch = if self.variant == Stm32Variant::F0 {
             if self.chselr != 0 {
@@ -140,6 +236,16 @@ impl Adc1 {
         } else {
             self.regular_seq_channel(0)
         };
+        let cc = self.conv_cycles(ch);
+        if cc > 0 {
+            if self.variant == Stm32Variant::F0 {
+                self.sr &= !(1 << 2); // clear EOC
+            } else {
+                self.sr = (self.sr & !(1 << 1)) | (1 << 4); // clear EOC, set STRT
+            }
+            self.pending_conv = Some((ch, now.saturating_add(cc)));
+            return false; // DMA fires on completion in sync()
+        }
         let val = self.sample_channel(ch);
         self.dr = val;
         if self.variant == Stm32Variant::F0 {
@@ -178,6 +284,10 @@ impl Adc1 {
     }
 
     pub fn on_timer_trgo(&mut self, timer_ch: u8, nvic: &mut Nvic) -> bool {
+        self.on_timer_trgo_at(timer_ch, 0, nvic)
+    }
+
+    pub fn on_timer_trgo_at(&mut self, timer_ch: u8, now: u64, nvic: &mut Nvic) -> bool {
         if (self.cr2 & 1) == 0 {
             return false;
         }
@@ -195,7 +305,7 @@ impl Adc1 {
             Stm32Variant::F0 => false,
         };
         if matched {
-            self.start_regular_conversion(nvic)
+            self.start_regular_conversion_at(now, nvic)
         } else {
             false
         }
@@ -288,6 +398,10 @@ impl Adc1 {
     }
 
     pub fn write32(&mut self, off: u32, val: u32, nvic: &mut Nvic) {
+        self.write32_at(off, val, 0, nvic);
+    }
+
+    pub fn write32_at(&mut self, off: u32, val: u32, now: u64, nvic: &mut Nvic) {
         match self.variant {
             Stm32Variant::F1 | Stm32Variant::F4 => match off {
                 0x00 => self.sr &= val,
@@ -310,7 +424,7 @@ impl Adc1 {
                         adon && (swstart || prev_adon)
                     };
                     if trigger {
-                        self.start_regular_conversion(nvic);
+                        self.start_regular_conversion_at(now, nvic);
                     }
                     if adon && jswstart {
                         self.start_injected_conversion(nvic);
@@ -347,10 +461,16 @@ impl Adc1 {
                         } else {
                             0
                         };
-                        self.dr = self.sample_channel(ch);
-                        self.sr |= 1 << 2; // EOC
-                        if (self.cr1 & (1 << 2)) != 0 {
-                            nvic.pend(self.irq_num);
+                        let cc = self.conv_cycles(ch);
+                        if cc > 0 {
+                            self.sr &= !(1 << 2);
+                            self.pending_conv = Some((ch, now.saturating_add(cc)));
+                        } else {
+                            self.dr = self.sample_channel(ch);
+                            self.sr |= 1 << 2; // EOC
+                            if (self.cr1 & (1 << 2)) != 0 {
+                                nvic.pend(self.irq_num);
+                            }
                         }
                     }
                 }

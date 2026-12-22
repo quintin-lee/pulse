@@ -5,6 +5,32 @@ use pulse_core::i2c_bus::I2cSlaveBus;
 
 use super::{Nvic, Stm32Variant};
 
+#[derive(Debug, Clone, Copy)]
+enum PendingI2cOp {
+    Start {
+        done_cycle: u64,
+    },
+    Addr7 {
+        byte: u8,
+        done_cycle: u64,
+    },
+    TxByte {
+        byte: u8,
+        mark: u32,
+        done_cycle: u64,
+    },
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PendingSpiXfer {
+    tx_word: u16,
+    rx_word: u16,
+    is_16bit: bool,
+    crcen: bool,
+    crcnext: bool,
+    done_cycle: u64,
+}
+
 /// 双向 I2C 控制器（支持 STM32F0 CR2/ISR/RXDR/TXDR/TIMINGR 与 STM32F1/F4 CR1/OAR/DR/SR1/SR2/CCR/TRISE，
 /// 同步推送 EventKind::I2cTx 并直连虚拟 I2C 从机总线）
 #[derive(Debug)]
@@ -34,6 +60,9 @@ pub struct I2c1 {
     pub read_mode: bool,
     pub rx_fifo: VecDeque<u8>,
     pub bus: I2cSlaveBus,
+    pub cycle_accurate: bool,
+    pub bus_div: u32,
+    pending_op: Option<PendingI2cOp>,
 }
 
 pub type I2c = I2c1;
@@ -80,6 +109,9 @@ impl I2c1 {
             read_mode: false,
             rx_fifo: VecDeque::new(),
             bus: I2cSlaveBus::default(),
+            cycle_accurate: false,
+            bus_div: 1,
+            pending_op: None,
         }
     }
 
@@ -103,7 +135,130 @@ impl I2c1 {
         self.busy = false;
         self.read_mode = false;
         self.rx_fifo.clear();
+        self.pending_op = None;
         self.bus.reset_protocol();
+    }
+
+    /// 单个 SCL 时钟周期对应的 HCLK 周期数（cycle_accurate=false 或 CCR/TIMINGR=0 返回 0，退化为即时模式）
+    pub fn scl_cycles(&self) -> u64 {
+        if !self.cycle_accurate {
+            return 0;
+        }
+        match self.variant {
+            Stm32Variant::F1 | Stm32Variant::F4 => {
+                let ccr = (self.ccr & 0x0FFF) as u64;
+                if ccr == 0 {
+                    return 0;
+                }
+                (ccr * 2 * self.bus_div.max(1) as u64).max(1)
+            }
+            Stm32Variant::F0 => {
+                if self.timingr == 0 {
+                    return 0;
+                }
+                let presc = (((self.timingr >> 28) & 0xF) + 1) as u64;
+                let scll = ((self.timingr & 0xFF) + 1) as u64;
+                let sclh = (((self.timingr >> 8) & 0xFF) + 1) as u64;
+                (presc * (scll + sclh) * self.bus_div.max(1) as u64).max(1)
+            }
+        }
+    }
+
+    pub fn next_deadline(&self) -> u64 {
+        match self.pending_op {
+            Some(PendingI2cOp::Start { done_cycle })
+            | Some(PendingI2cOp::Addr7 { done_cycle, .. })
+            | Some(PendingI2cOp::TxByte { done_cycle, .. }) => done_cycle,
+            None => u64::MAX,
+        }
+    }
+
+    pub fn sync(
+        &mut self,
+        now: u64,
+        nvic: &mut Nvic,
+        mut events: Option<(&mut EventV2Buffer, u64)>,
+    ) {
+        let Some(op) = self.pending_op else {
+            return;
+        };
+        let done = match op {
+            PendingI2cOp::Start { done_cycle }
+            | PendingI2cOp::Addr7 { done_cycle, .. }
+            | PendingI2cOp::TxByte { done_cycle, .. } => done_cycle,
+        };
+        if done > now {
+            return;
+        }
+        self.pending_op = None;
+        match op {
+            PendingI2cOp::Start { .. } => {
+                self.sr1 = 1; // EV5: SB
+                self.sr2 = 0x03; // MSL | BUSY
+                if (self.cr2 & (1 << 9)) != 0 {
+                    nvic.pend(self.irq_num);
+                }
+            }
+            PendingI2cOp::Addr7 { byte, .. } => {
+                let addr7 = (byte >> 1) as u16;
+                if self.strict_ack && !self.bus.has_slave(addr7) {
+                    self.sr1 |= 1 << 10; // AF
+                    if (self.cr2 & (1 << 8)) != 0 {
+                        nvic.pend(self.err_irq_num);
+                    }
+                    return;
+                }
+                if addr7 != 0 {
+                    self.target_addr = addr7;
+                }
+                if (self.cr1 & (1 << 5)) != 0 {
+                    self.pec = Self::crc8_smbus(self.pec, byte);
+                }
+                self.last_dr_byte = Some(byte);
+                self.sr1 |= 1 << 1; // EV6: ADDR
+                if (byte & 1) != 0 {
+                    self.read_mode = true;
+                    self.tx_start = false;
+                    self.sr2 &= !(1 << 2); // TRA=0
+                    self.sr1 |= 1 << 6; // RXNE
+                    self.rx_fifo.clear();
+                    self.bus.begin_read(self.target_addr);
+                    let first = self.bus.read_byte(self.target_addr);
+                    self.rx_fifo.push_back(first);
+                } else {
+                    self.read_mode = false;
+                    self.sr2 |= 1 << 2; // TRA=1
+                    self.sr1 |= 1 << 7; // TXE
+                    self.bus.begin_write(self.target_addr);
+                }
+                if (self.cr2 & (1 << 9)) != 0 {
+                    nvic.pend(self.irq_num);
+                }
+            }
+            PendingI2cOp::TxByte { byte, mark, .. } => {
+                self.bus.write_byte(self.target_addr, byte);
+                if let Some((ref mut ev, frame_start)) = events {
+                    ev.push(
+                        done.saturating_sub(frame_start) as u32,
+                        EventKind::I2cTx,
+                        self.channel,
+                        self.target_addr,
+                        (byte as u32) | mark,
+                    );
+                }
+                if self.variant == Stm32Variant::F0 {
+                    self.f0_isr |= (1 << 0) | (1 << 1) | (1 << 6); // TXE | TXIS | TC
+                    if (self.cr1 & (1 << 1)) != 0 {
+                        nvic.pend(self.irq_num);
+                    }
+                } else {
+                    self.sr1 |= (1 << 7) | (1 << 2); // EV8/EV8_2: TXE | BTF
+                    if (self.cr2 & ((1 << 9) | (1 << 10))) != 0 {
+                        nvic.pend(self.irq_num);
+                    }
+                }
+            }
+        }
     }
 
     fn crc8_smbus(mut crc: u8, byte: u8) -> u8 {
@@ -222,6 +377,18 @@ impl I2c1 {
         events: &mut EventV2Buffer,
         cycle_offset: u32,
     ) {
+        self.write32_with_irq_at(off, val, 0, nvic, events, cycle_offset);
+    }
+
+    pub fn write32_with_irq_at(
+        &mut self,
+        off: u32,
+        val: u32,
+        now: u64,
+        nvic: &mut Nvic,
+        events: &mut EventV2Buffer,
+        cycle_offset: u32,
+    ) {
         match (self.variant, off) {
             (Stm32Variant::F0, 0x00) => self.cr1 = val,
             (Stm32Variant::F0, 0x04) => {
@@ -272,6 +439,16 @@ impl I2c1 {
                     0
                 };
                 let b = (val & 0xFF) as u8;
+                let sc = self.scl_cycles();
+                if sc > 0 {
+                    self.f0_isr &= !((1 << 1) | (1 << 6)); // clear TXIS | TC
+                    self.pending_op = Some(PendingI2cOp::TxByte {
+                        byte: b,
+                        mark,
+                        done_cycle: now.saturating_add(9 * sc),
+                    });
+                    return;
+                }
                 self.bus.write_byte(self.target_addr, b);
                 events.push(
                     cycle_offset,
@@ -304,6 +481,7 @@ impl I2c1 {
                     self.addr10_pending = false;
                     self.read_mode = false;
                     self.busy = false;
+                    self.pending_op = None;
                     self.sr1 &= !0x00CF;
                     self.sr2 &= !0x0007;
                 }
@@ -314,10 +492,19 @@ impl I2c1 {
                     self.read_mode = false;
                     self.busy = true;
                     self.pec = 0;
-                    self.sr1 = 1; // EV5: SB
-                    self.sr2 = 0x03; // MSL | BUSY
-                    if (self.cr2 & (1 << 9)) != 0 {
-                        nvic.pend(self.irq_num);
+                    let sc = self.scl_cycles();
+                    if sc > 0 {
+                        self.sr1 &= !1; // SB pending until 1 SCL cycle
+                        self.sr2 = 0x03; // MSL | BUSY
+                        self.pending_op = Some(PendingI2cOp::Start {
+                            done_cycle: now.saturating_add(sc),
+                        });
+                    } else {
+                        self.sr1 = 1; // EV5: SB
+                        self.sr2 = 0x03; // MSL | BUSY
+                        if (self.cr2 & (1 << 9)) != 0 {
+                            nvic.pend(self.irq_num);
+                        }
                     }
                 }
             }
@@ -349,6 +536,15 @@ impl I2c1 {
                         if (self.cr2 & (1 << 9)) != 0 {
                             nvic.pend(self.irq_num);
                         }
+                        return;
+                    }
+                    let sc = self.scl_cycles();
+                    if sc > 0 {
+                        self.sr1 &= !(1 << 1); // ADDR pending until 9 SCL cycles
+                        self.pending_op = Some(PendingI2cOp::Addr7 {
+                            byte: b,
+                            done_cycle: now.saturating_add(9 * sc),
+                        });
                         return;
                     }
                     let addr7 = (b >> 1) as u16;
@@ -395,6 +591,16 @@ impl I2c1 {
                     } else {
                         0
                     };
+                    let sc = self.scl_cycles();
+                    if sc > 0 {
+                        self.sr1 &= !((1 << 7) | (1 << 2)); // clear TXE | BTF while shifting
+                        self.pending_op = Some(PendingI2cOp::TxByte {
+                            byte: b,
+                            mark,
+                            done_cycle: now.saturating_add(9 * sc),
+                        });
+                        return;
+                    }
                     self.bus.write_byte(self.target_addr, b);
                     events.push(
                         cycle_offset,
@@ -439,6 +645,9 @@ pub struct Spi {
     pub i2s_tx_samples: VecDeque<i16>,
     pub i2s_rx_samples: VecDeque<i16>,
     chside: bool,
+    pub cycle_accurate: bool,
+    pub bus_div: u32,
+    pending_xfer: Option<PendingSpiXfer>,
 }
 
 impl Spi {
@@ -460,6 +669,9 @@ impl Spi {
             i2s_tx_samples: VecDeque::new(),
             i2s_rx_samples: VecDeque::new(),
             chside: false,
+            cycle_accurate: false,
+            bus_div: 1,
+            pending_xfer: None,
         }
     }
 
@@ -478,6 +690,86 @@ impl Spi {
         self.i2s_tx_samples.clear();
         self.i2s_rx_samples.clear();
         self.chside = false;
+        self.pending_xfer = None;
+    }
+
+    /// SPI 单帧移位所需 HCLK 周期数（cycle_accurate=false 返回 0，退化为即时模式）
+    pub fn xfer_cycles(&self) -> u64 {
+        if !self.cycle_accurate {
+            return 0;
+        }
+        let br = (self.cr1 >> 3) & 0x07;
+        let bits = if (self.cr1 & (1 << 11)) != 0 {
+            16u64
+        } else {
+            8u64
+        };
+        bits * (2u64 << br) * (self.bus_div.max(1) as u64)
+    }
+
+    pub fn set_pending_rx_override(&mut self, rx: u16) {
+        if let Some(ref mut x) = self.pending_xfer {
+            x.rx_word = rx;
+        } else {
+            self.rx_data = rx;
+            self.sr |= 0x0001;
+        }
+    }
+
+    pub fn next_deadline(&self) -> u64 {
+        self.pending_xfer.map_or(u64::MAX, |x| x.done_cycle)
+    }
+
+    pub fn sync(
+        &mut self,
+        now: u64,
+        nvic: &mut Nvic,
+        mut events: Option<(&mut EventV2Buffer, u64)>,
+    ) {
+        let Some(x) = self.pending_xfer else {
+            return;
+        };
+        if x.done_cycle > now {
+            return;
+        }
+        self.pending_xfer = None;
+        if let Some((ref mut ev, frame_start)) = events {
+            ev.push(
+                x.done_cycle.saturating_sub(frame_start) as u32,
+                EventKind::SpiXfer,
+                self.channel,
+                0,
+                x.tx_word as u32,
+            );
+        }
+        self.rx_data = x.rx_word;
+        if x.crcen {
+            if x.crcnext {
+                if x.rx_word != (self.rxcrcr as u16) {
+                    self.sr |= 1 << 4; // CRCERR
+                    if (self.cr2 & (1 << 5)) != 0 {
+                        nvic.pend(self.irq);
+                    }
+                }
+            } else {
+                self.txcrcr = Self::spi_crc_step(
+                    self.txcrcr as u16,
+                    x.tx_word,
+                    self.crcpr as u16,
+                    x.is_16bit,
+                ) as u32;
+                self.rxcrcr = Self::spi_crc_step(
+                    self.rxcrcr as u16,
+                    x.rx_word,
+                    self.crcpr as u16,
+                    x.is_16bit,
+                ) as u32;
+            }
+        }
+        self.sr = (self.sr & !(1 << 7)) | 0x0003; // clear BSY, set RXNE | TXE
+        if (self.cr2 & ((1 << 6) | (1 << 7))) != 0 {
+            nvic.pend(self.irq);
+        }
     }
 
     #[inline(always)]
@@ -598,6 +890,18 @@ impl Spi {
         events: &mut EventV2Buffer,
         cycle_offset: u32,
     ) {
+        self.write32_at(off, val, 0, nvic, events, cycle_offset);
+    }
+
+    pub fn write32_at(
+        &mut self,
+        off: u32,
+        val: u32,
+        now: u64,
+        nvic: &mut Nvic,
+        events: &mut EventV2Buffer,
+        cycle_offset: u32,
+    ) {
         match off {
             0x00 => {
                 if (self.cr1 & (1 << 13)) != 0 && (val & (1 << 13)) == 0 {
@@ -643,13 +947,6 @@ impl Spi {
                 } else {
                     (val & 0xFFFF) as u16
                 };
-                events.push(
-                    cycle_offset,
-                    EventKind::SpiXfer,
-                    self.channel,
-                    0,
-                    tx_word as u32,
-                );
                 let rx_word = if is_16bit {
                     let hi = self.rx_fifo.pop_front().map(u16::from).unwrap_or(0xFF);
                     let lo = self.rx_fifo.pop_front().map(u16::from).unwrap_or(0xFF);
@@ -661,6 +958,26 @@ impl Spi {
                 } else {
                     self.rx_fifo.pop_front().map(u16::from).unwrap_or(0xFF)
                 };
+                let xc = self.xfer_cycles();
+                if xc > 0 {
+                    self.sr = (self.sr & !0x0003) | (1 << 7); // clear RXNE|TXE, set BSY
+                    self.pending_xfer = Some(PendingSpiXfer {
+                        tx_word,
+                        rx_word,
+                        is_16bit,
+                        crcen,
+                        crcnext,
+                        done_cycle: now.saturating_add(xc),
+                    });
+                    return;
+                }
+                events.push(
+                    cycle_offset,
+                    EventKind::SpiXfer,
+                    self.channel,
+                    0,
+                    tx_word as u32,
+                );
                 self.rx_data = rx_word;
                 if crcen {
                     if crcnext {

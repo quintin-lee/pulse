@@ -1418,8 +1418,18 @@ impl ArmCmMcu {
         self.periph.update_timer_clock_divs(self.total_cycles);
     }
 
+    /// 启用/关闭 USART/SPI/I2C/ADC 周期级时序（默认 false 保持即时收发/转换兼容）
+    pub fn set_cycle_accurate_timing(&mut self, enabled: bool) {
+        self.periph.set_cycle_accurate_timing(enabled);
+        self.refresh_scheduler();
+    }
+
     pub fn enter_sleep(&mut self) {
-        self.periph.sync_all(self.total_cycles);
+        self.periph.sync_all_with_events(
+            self.total_cycles,
+            &mut self.events,
+            self.frame_start_cycle,
+        );
         let sleepdeep = (self.periph.scb.scr & (1 << 2)) != 0;
         self.power_mode = if !sleepdeep {
             crate::periph::LowPowerMode::Sleep
@@ -1633,7 +1643,11 @@ impl McuCore for ArmCmMcu {
         let cycles = if self.sleeping { 1 } else { step_thumb(self) };
         self.total_cycles += cycles as u64;
         if self.scheduler.is_due(self.total_cycles) {
-            self.periph.sync_all(self.total_cycles);
+            self.periph.sync_all_with_events(
+                self.total_cycles,
+                &mut self.events,
+                self.frame_start_cycle,
+            );
             if self.periph.iwdg.take_reset_requested() || self.periph.wwdg.take_reset_requested() {
                 self.reset();
                 return cycles;
@@ -1706,7 +1720,11 @@ impl McuCore for ArmCmMcu {
                         break;
                     }
                 }
-                self.periph.sync_all(self.total_cycles);
+                self.periph.sync_all_with_events(
+                    self.total_cycles,
+                    &mut self.events,
+                    self.frame_start_cycle,
+                );
                 self.refresh_scheduler();
                 if check_and_enter_exception(self) {
                     continue;
@@ -1714,7 +1732,11 @@ impl McuCore for ArmCmMcu {
                 let next_wake = self.scheduler.wfi_skip_target(self.total_cycles, target);
                 if next_wake > self.total_cycles {
                     self.total_cycles = next_wake;
-                    self.periph.sync_all(self.total_cycles);
+                    self.periph.sync_all_with_events(
+                        self.total_cycles,
+                        &mut self.events,
+                        self.frame_start_cycle,
+                    );
                     if self.periph.iwdg.take_reset_requested()
                         || self.periph.wwdg.take_reset_requested()
                     {
@@ -2059,7 +2081,11 @@ impl McuCore for ArmCmMcu {
     }
 
     fn pack_frame(&mut self, last_status: u8) -> Vec<u8> {
-        self.periph.sync_all(self.total_cycles);
+        self.periph.sync_all_with_events(
+            self.total_cycles,
+            &mut self.events,
+            self.frame_start_cycle,
+        );
         self.refresh_scheduler();
 
         let mut regs_payload = Vec::with_capacity(92);

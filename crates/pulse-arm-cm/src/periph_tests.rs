@@ -2472,7 +2472,7 @@ fn dma1_p2p_multi_hop_dag_and_cycle_guard() {
     f4c.bus_write32(DMA1 + 0x34, BUF2);
     f4c.bus_write32(DMA1 + 0x28, cfg);
     f4c.bus_write32(DMA1 + 0xD0, 1 | (1 << 4));
-    f4c.bus_write32(DMA1 + 0xD4, (1 << 4)); // 指向 stream0
+    f4c.bus_write32(DMA1 + 0xD4, 1 << 4); // 指向 stream0
     f4c.bus_write32(DMA1 + 0x14, 1);
     f4c.bus_write32(DMA1 + 0x18, SRC);
     f4c.bus_write32(DMA1 + 0x1C, BUF1);
@@ -2480,6 +2480,122 @@ fn dma1_p2p_multi_hop_dag_and_cycle_guard() {
     assert!(f4c.periph.dma1_f4.p2p_cycle_aborted);
     assert_eq!(f4c.periph.dma1_f4.p2p_last_hops, 1);
     assert_eq!(f4c.bus_read32(BUF2), 0xAAAA_5555);
+}
+
+#[test]
+fn cycle_accurate_usart_spi_i2c_adc_timing() {
+    let mut f4 = stm32f4();
+    // 默认关闭：即时模式
+    assert!(!f4.periph.cycle_accurate_timing);
+    f4.set_cycle_accurate_timing(true);
+
+    // 1. USART1 (pclk2=16MHz, hclk=16MHz): BRR=139 -> ~115107 baud -> 10 bits ≈ 1390 cycles
+    const USART1: u32 = 0x4001_1000;
+    f4.bus_write32(USART1 + 0x08, 139); // BRR
+    f4.bus_write32(USART1 + 0x0C, (1 << 13) | (1 << 3) | (1 << 6)); // UE | TE | TCIE
+    f4.events.clear();
+    f4.bus_write32(USART1 + 0x04, b'A' as u32);
+    let expected_fc = f4.periph.usart[0].frame_cycles();
+    assert!(expected_fc > 100);
+    assert_eq!(f4.bus_read32(USART1) & (1 << 6), 0); // TC 尚未置位
+    assert_eq!(f4.periph.next_deadline(0), expected_fc);
+    assert!(f4
+        .events
+        .as_slice()
+        .iter()
+        .all(|e| e.kind != EventKind::UartTx));
+    f4.periph
+        .sync_all_with_events(expected_fc - 1, &mut f4.events, 0);
+    assert_eq!(f4.bus_read32(USART1) & (1 << 6), 0);
+    f4.periph
+        .sync_all_with_events(expected_fc, &mut f4.events, 0);
+    assert_ne!(f4.bus_read32(USART1) & (1 << 6), 0); // TC 置位
+    assert!(f4.periph.nvic.is_pending(37)); // USART1 IRQ
+    assert!(f4
+        .events
+        .as_slice()
+        .iter()
+        .any(|e| e.kind == EventKind::UartTx && e.value == b'A' as u32));
+    // IDLE 延迟 1 帧
+    f4.bus_write32(USART1 + 0x0C, (1 << 13) | (1 << 2) | (1 << 4)); // UE | RE | IDLEIE
+    f4.periph.nvic.clear_pend(37);
+    assert!(f4.periph.usart[0].inject_rx9_at(b'Z' as u16, 2000, &mut f4.periph.nvic));
+    assert_eq!(f4.bus_read32(USART1) & (1 << 4), 0); // IDLE 未到期
+    f4.periph.sync_all(2000 + expected_fc);
+    assert_ne!(f4.bus_read32(USART1) & (1 << 4), 0); // IDLE 到期置位
+
+    // 2. SPI1: MSTR | SPE | BR=2 (/8) -> 8 * 8 = 64 cycles
+    const SPI1: u32 = 0x4001_3000;
+    f4.bus_write32(SPI1, (1 << 6) | (1 << 2) | (2 << 3)); // SPE | MSTR | BR=/8
+    f4.periph.spi1.inject_rx(0x5A);
+    f4.events.clear();
+    f4.total_cycles = 10000;
+    f4.bus_write32(SPI1 + 0x0C, 0xA5);
+    assert_eq!(f4.periph.spi1.xfer_cycles(), 64);
+    assert_ne!(f4.bus_read32(SPI1 + 0x08) & (1 << 7), 0); // BSY=1
+    assert_eq!(f4.bus_read32(SPI1 + 0x08) & 1, 0); // RXNE=0
+    f4.periph.sync_all_with_events(10063, &mut f4.events, 0);
+    assert_ne!(f4.bus_read32(SPI1 + 0x08) & (1 << 7), 0);
+    f4.periph.sync_all_with_events(10064, &mut f4.events, 0);
+    assert_eq!(f4.bus_read32(SPI1 + 0x08) & (1 << 7), 0); // BSY=0
+    assert_eq!(f4.bus_read32(SPI1 + 0x08) & 3, 3); // RXNE | TXE
+    assert_eq!(f4.bus_read32(SPI1 + 0x0C), 0x5A);
+    assert!(f4
+        .events
+        .as_slice()
+        .iter()
+        .any(|e| e.kind == EventKind::SpiXfer && e.value == 0xA5));
+
+    // 3. I2C1: CCR=40 -> scl_cycles=80
+    const I2C1: u32 = 0x4000_5400;
+    f4.total_cycles = 20000;
+    f4.bus_write32(I2C1 + 0x1C, 40); // CCR
+    f4.bus_write32(I2C1 + 0x04, 1 << 9); // ITEVTEN
+    assert_eq!(f4.periph.i2c1.scl_cycles(), 80);
+    f4.bus_write32(I2C1, (1 << 8) | 1); // START | PE
+    assert_eq!(f4.bus_read32(I2C1 + 0x14) & 1, 0); // SB 未到期
+    f4.periph.sync_all_with_events(20080, &mut f4.events, 0);
+    assert_ne!(f4.bus_read32(I2C1 + 0x14) & 1, 0); // SB 已置位
+    f4.total_cycles = 20080;
+    f4.bus_write32(I2C1 + 0x10, 0xA0); // 7-bit addr
+    assert_eq!(f4.bus_read32(I2C1 + 0x14) & (1 << 1), 0); // ADDR 未到期
+    f4.periph
+        .sync_all_with_events(20080 + 720, &mut f4.events, 0);
+    assert_ne!(f4.bus_read32(I2C1 + 0x14) & (1 << 1), 0); // ADDR 已置位
+    f4.total_cycles = 20800;
+    f4.events.clear();
+    f4.bus_write32(I2C1 + 0x10, 0x7E); // data byte
+    assert_eq!(f4.bus_read32(I2C1 + 0x14) & (1 << 2), 0); // BTF 未到期
+    f4.periph
+        .sync_all_with_events(20800 + 720, &mut f4.events, 0);
+    assert_ne!(f4.bus_read32(I2C1 + 0x14) & ((1 << 7) | (1 << 2)), 0);
+    assert!(f4
+        .events
+        .as_slice()
+        .iter()
+        .any(|e| e.kind == EventKind::I2cTx && (e.value & 0xFF) == 0x7E));
+
+    // 4. ADC1: SMPR2 ch0 smp=3 (56 cycles on F4) + 12 bit = 68, presc=2 -> 136 cycles
+    const ADC1: u32 = 0x4001_2000;
+    f4.periph.adc1.set_channel_mv(0, 1650);
+    f4.total_cycles = 30000;
+    f4.bus_write32(ADC1 + 0x10, 3); // SMPR2 ch0 = 56 cycles
+    f4.bus_write32(ADC1 + 0x04, 1 << 5); // CR1.EOCIE
+    f4.periph.nvic.clear_pend(18);
+    f4.bus_write32(ADC1 + 0x08, (1 << 30) | (1 << 8) | 1); // SWSTART | DMA | ADON
+    assert_eq!(f4.periph.adc1.conv_cycles(0), 136);
+    assert_eq!(f4.bus_read32(ADC1) & (1 << 1), 0); // EOC 尚未置位
+    assert!(!f4.periph.nvic.is_pending(18));
+    f4.periph.sync_all(30135);
+    assert_eq!(f4.bus_read32(ADC1) & (1 << 1), 0);
+    f4.periph.sync_all(30136);
+    assert_ne!(f4.bus_read32(ADC1) & (1 << 1), 0); // EOC 置位
+    assert!((f4.bus_read32(ADC1 + 0x4C) as i32 - 2047).abs() <= 2);
+    assert!(f4.periph.nvic.is_pending(18));
+    assert!(f4
+        .periph
+        .take_dma_requests()
+        .contains(&crate::periph::DmaRequest::Adc(0)));
 }
 
 #[test]
