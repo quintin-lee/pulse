@@ -45,7 +45,7 @@ import LessonsModal from "./components/LessonsModal";
 import PeripheralPluginsModal from "./components/PeripheralPluginsModal";
 import ShareModal from "./components/ShareModal";
 import StatusBar from "./components/StatusBar";
-import TopToolbar, { formatClockMHz } from "./components/TopToolbar";
+import TopToolbar, { SPEED_STEPS, formatClockMHz } from "./components/TopToolbar";
 import WorkbenchBottomDrawer from "./components/WorkbenchBottomDrawer";
 import WorkbenchRightPane from "./components/WorkbenchRightPane";
 import { LogicCaptureBuffer } from "./devices/logicCapture";
@@ -105,6 +105,15 @@ export default function App() {
     null,
   );
   const [stageFullscreen, setStageFullscreen] = useState(false);
+  const [spacePanHeld, setSpacePanHeld] = useState(false);
+  const [stagePanning, setStagePanning] = useState(false);
+  const stagePanRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    origLeft: number;
+    origTop: number;
+  } | null>(null);
   const [boardContextMenu, setBoardContextMenu] = useState<{
     x: number;
     y: number;
@@ -650,6 +659,40 @@ export default function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [stageFullscreen]);
+
+  useEffect(() => {
+    const isEditable = (target: EventTarget | null) => {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== "Space" || e.repeat) return;
+      if (layout.viewMode !== "2d" || isEditable(e.target)) return;
+      if (document.querySelector('[role="dialog"]')) return;
+      const stage = stageRef.current;
+      if (stage && (stage.scrollWidth > stage.clientWidth || stage.scrollHeight > stage.clientHeight)) {
+        e.preventDefault();
+      }
+      setSpacePanHeld(true);
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === "Space") setSpacePanHeld(false);
+    };
+    const onBlur = () => {
+      setSpacePanHeld(false);
+      setStagePanning(false);
+      stagePanRef.current = null;
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, [layout.viewMode]);
 
   const toggleStageFullscreen = useCallback(() => {
     const el = boardStageWrapRef.current;
@@ -1632,7 +1675,7 @@ export default function App() {
             className={`board-stage-wrap${stageFullscreen ? " is-stage-fullscreen" : ""}`}
           >
             <div
-              className="board-stage"
+              className={`board-stage${spacePanHeld && layout.viewMode === "2d" ? " is-pan-ready" : ""}${stagePanning ? " is-panning" : ""}`}
               ref={stageRef}
               style={{ display: layout.viewMode === "2d" ? undefined : "none" }}
               onWheel={(e) => {
@@ -1640,6 +1683,43 @@ export default function App() {
                   e.preventDefault();
                   layout.zoomByWheel(e.deltaY);
                 }
+              }}
+              onPointerDown={(e) => {
+                const isMiddle = e.button === 1;
+                const isSpaceLeft = spacePanHeld && e.button === 0;
+                if (!isMiddle && !isSpaceLeft) return;
+                const stage = stageRef.current;
+                if (!stage) return;
+                e.preventDefault();
+                stage.setPointerCapture?.(e.pointerId);
+                stagePanRef.current = {
+                  pointerId: e.pointerId,
+                  startX: e.clientX,
+                  startY: e.clientY,
+                  origLeft: stage.scrollLeft,
+                  origTop: stage.scrollTop,
+                };
+                setStagePanning(true);
+              }}
+              onPointerMove={(e) => {
+                const pan = stagePanRef.current;
+                const stage = stageRef.current;
+                if (!pan || !stage || pan.pointerId !== e.pointerId) return;
+                stage.scrollLeft = pan.origLeft - (e.clientX - pan.startX);
+                stage.scrollTop = pan.origTop - (e.clientY - pan.startY);
+              }}
+              onPointerUp={(e) => {
+                const pan = stagePanRef.current;
+                if (!pan || pan.pointerId !== e.pointerId) return;
+                stageRef.current?.releasePointerCapture?.(e.pointerId);
+                stagePanRef.current = null;
+                setStagePanning(false);
+              }}
+              onPointerCancel={(e) => {
+                const pan = stagePanRef.current;
+                if (!pan || pan.pointerId !== e.pointerId) return;
+                stagePanRef.current = null;
+                setStagePanning(false);
               }}
             >
               <div className="board-canvas-frame">
@@ -1650,6 +1730,61 @@ export default function App() {
                 />
               </div>
             </div>
+            {stageFullscreen && (
+              <div className="fullscreen-sim-controls" role="toolbar" aria-label="全屏仿真控制">
+                <span className="fullscreen-sim-state">
+                  <span
+                    className={`fullscreen-sim-dot${running ? " is-running" : ""}`}
+                    aria-hidden="true"
+                  />
+                  {running ? "运行中" : "已暂停"}
+                </span>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${running ? "btn-danger" : "btn-success"}`}
+                  disabled={!backend}
+                  onClick={running ? handlePause : handlePlay}
+                >
+                  {running ? "暂停" : "运行"}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-secondary"
+                  disabled={!backend || running}
+                  onClick={() => handleStep(dbg.cdbLoaded)}
+                >
+                  单步
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost"
+                  disabled={!backend}
+                  onClick={handleReset}
+                >
+                  复位
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost"
+                  disabled={!backend}
+                  onClick={() => {
+                    const idx = SPEED_STEPS.indexOf(speed as (typeof SPEED_STEPS)[number]);
+                    const next = SPEED_STEPS[(idx + 1) % SPEED_STEPS.length];
+                    handleSpeedChange(next);
+                  }}
+                  title="点击切换仿真倍速"
+                >
+                  {speed}x
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost"
+                  onClick={toggleStageFullscreen}
+                >
+                  退出全屏
+                </button>
+              </div>
+            )}
             {layout.viewMode === "3d" && (
               <Board3DCanvas
                 board={boardRef.current}

@@ -639,19 +639,93 @@ option:checked {
   text-align: center;
 }
 
+.board-stage.is-pan-ready {
+  cursor: grab;
+}
+
+.board-stage.is-panning {
+  cursor: grabbing;
+  user-select: none;
+}
+
+.board-stage.is-pan-ready .board-canvas,
+.board-stage.is-panning .board-canvas {
+  pointer-events: none;
+}
+
 .board-3d-hint {
   position: absolute;
   left: 14px;
   bottom: 12px;
   z-index: 4;
-  padding: 4px 9px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 6px;
   border-radius: 6px;
-  background: rgba(17, 22, 31, 0.78);
+  background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   color: var(--text-muted);
   font-size: 12px;
-  pointer-events: none;
+  opacity: 0.9;
   backdrop-filter: blur(4px);
+}
+
+.board-3d-hint.is-open {
+  padding: 4px 8px;
+}
+
+.board-3d-hint-btn {
+  padding: 1px 4px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  line-height: 1.2;
+}
+
+.board-3d-hint-btn:hover {
+  color: var(--text-primary);
+}
+
+.fullscreen-sim-controls {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-popover);
+  backdrop-filter: blur(8px);
+}
+
+.fullscreen-sim-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 6px 0 2px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.fullscreen-sim-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--warning);
+}
+
+.fullscreen-sim-dot.is-running {
+  background: var(--success);
 }
 
 .board-canvas {

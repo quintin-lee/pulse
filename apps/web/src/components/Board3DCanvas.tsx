@@ -32,6 +32,7 @@ export default function Board3DCanvas({
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [sceneReadySeq, setSceneReadySeq] = useState(0);
+  const [hintOpen, setHintOpen] = useState(false);
 
   // 初始化并销毁 WebGL 3D 场景
   useEffect(() => {
@@ -102,8 +103,30 @@ export default function Board3DCanvas({
         </div>
       )}
       {!loading && !errorMsg && (
-        <div className="board-3d-hint">
-          左键拖拽旋转 · 右键拖拽平移 · 滚轮缩放 · 点击器件交互
+        <div className={`board-3d-hint${hintOpen ? " is-open" : ""}`}>
+          {hintOpen ? (
+            <>
+              <span>左键拖拽旋转 · 右键拖拽平移 · 滚轮缩放 · 点击器件交互</span>
+              <button
+                type="button"
+                className="board-3d-hint-btn"
+                aria-label="收起 3D 操作提示"
+                onClick={() => setHintOpen(false)}
+              >
+                ×
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              className="board-3d-hint-btn"
+              aria-label="展开 3D 操作提示"
+              title="查看 3D 操作提示"
+              onClick={() => setHintOpen(true)}
+            >
+              ? 提示
+            </button>
+          )}
         </div>
       )}
     </div>
