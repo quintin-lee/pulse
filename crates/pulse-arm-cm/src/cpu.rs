@@ -1042,6 +1042,10 @@ impl ArmCmMcu {
         self.refresh_scheduler();
     }
 
+    pub fn attach_camera_source(&mut self, camera: Box<dyn pulse_core::ext_bus::CameraSource>) {
+        self.periph.dcmi.attach_camera(camera);
+    }
+
     fn process_eth_tx_ring(&mut self) {
         if (self.periph.eth.dmaomr & (1 << 13)) == 0 || (self.periph.eth.maccr & (1 << 3)) == 0 {
             return;
@@ -2372,6 +2376,14 @@ impl McuCore for ArmCmMcu {
         Ok(())
     }
 
+    fn attach_camera_source(
+        &mut self,
+        camera: Box<dyn pulse_core::ext_bus::CameraSource>,
+    ) -> Result<(), String> {
+        ArmCmMcu::attach_camera_source(self, camera);
+        Ok(())
+    }
+
     fn clear_plugins(&mut self) {
         self.periph.i2c1.bus.clear_plugins();
         self.periph.spi_plugins.clear();
@@ -2381,6 +2393,7 @@ impl McuCore for ArmCmMcu {
         self.periph.eth_backend = None;
         self.periph.sdio.detach_backend();
         self.periph.usb_host_backend = None;
+        self.periph.dcmi.detach_camera();
     }
 
     fn loaded_plugins(&self) -> Vec<pulse_core::plugin::PluginSlotSummary> {
@@ -2451,6 +2464,14 @@ impl McuCore for ArmCmMcu {
                 kind: "usb".into(),
                 transport: "runtime".into(),
                 detail: u.state_summary(),
+            });
+        }
+        if let Some(name) = self.periph.dcmi.camera_name() {
+            out.push(pulse_core::plugin::PluginSlotSummary {
+                id: name.to_string(),
+                kind: "dcmi".into(),
+                transport: "runtime".into(),
+                detail: self.periph.dcmi.camera_summary(),
             });
         }
         out

@@ -112,6 +112,18 @@ pub trait UsbHostBackend: Send {
     }
 }
 
+/// 数字摄像头图像源接口（供 DCMI 捕获 RGB565 帧）
+pub trait CameraSource: Send {
+    fn name(&self) -> &str;
+    fn width(&self) -> u16;
+    fn height(&self) -> u16;
+    fn next_frame_rgb565(&mut self) -> Option<Vec<u16>>;
+    fn set_resolution(&mut self, _width: u16, _height: u16) {}
+    fn state_summary(&self) -> String {
+        String::new()
+    }
+}
+
 // ───────────────────── 声明式 SPI 从机（W25Qxx Flash / Regmap） ─────────────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

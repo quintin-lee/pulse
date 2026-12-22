@@ -3,7 +3,8 @@ use crate::bus::{BusPeripheral, BusSystem};
 use crate::debug_map::{DebugMap, SourceLoc, SourceStepMode};
 use crate::display::{SpiTftBinding, TftDirtyRect};
 use crate::ext_bus::{
-    BlockStorageBackend, CanNode, EthBackend, PinDevice32, SpiSlave, UartDevice, UsbHostBackend,
+    BlockStorageBackend, CameraSource, CanNode, EthBackend, PinDevice32, SpiSlave, UartDevice,
+    UsbHostBackend,
 };
 use crate::firmware::{FirmwareError, FirmwareImage, HexError};
 use crate::i2c_bus::I2cSlave;
@@ -276,6 +277,14 @@ pub trait McuCore: Send {
     fn attach_usb_host(&mut self, _host: Box<dyn UsbHostBackend>) -> Result<(), String> {
         Err(format!(
             "当前架构 {} 不支持 USB 主机后端",
+            self.profile().arch.as_str()
+        ))
+    }
+
+    /// 运行时挂载 DCMI 数字摄像头图像源（RGB565）
+    fn attach_camera_source(&mut self, _camera: Box<dyn CameraSource>) -> Result<(), String> {
+        Err(format!(
+            "当前架构 {} 不支持 DCMI 摄像头图像源",
             self.profile().arch.as_str()
         ))
     }

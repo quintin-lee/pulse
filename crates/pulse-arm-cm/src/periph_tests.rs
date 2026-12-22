@@ -3435,3 +3435,46 @@ fn usb_fs_dev_virtual_host_enumerates_and_echoes_cdc() {
     assert_ne!(f1.bus_read32(USB + 4) & 0x8000, 0);
     assert_eq!(read_pma_rx(&mut f1, 1), b"ECHO!");
 }
+
+#[test]
+fn dcmi_camera_source_sccb_probe_crop_and_fcrc() {
+    const DCMI: u32 = 0x5005_0000;
+    let mut f4 = stm32f4();
+    f4.periph
+        .i2c1
+        .bus
+        .attach_slave(Box::new(pulse_core::camera::SccbCameraSlave::new_ov2640()));
+    f4.attach_camera_source(Box::new(pulse_core::camera::ColorBarCamera::new(16, 4)));
+
+    // Probe OV2640 SCCB over I2C1 slave bus (0x30, bank 1, reg 0x0A/0x0B -> 0x26/0x42)
+    let bus = &mut f4.periph.i2c1.bus;
+    assert!(bus.has_slave(0x30));
+    bus.begin_write(0x30);
+    bus.write_byte(0x30, 0xFF);
+    bus.write_byte(0x30, 0x01);
+    bus.begin_write(0x30);
+    bus.write_byte(0x30, 0x0A);
+    bus.begin_read(0x30);
+    assert_eq!(bus.read_byte(0x30), 0x26);
+    assert_eq!(bus.read_byte(0x30), 0x42);
+
+    // Configure crop: EDM=0 (8-bit, 2 PCLK/px), start_x=2px (4 PCLK), width=4px (8 PCLK -> cwsize=7), start_y=1, height=2 (cwsize_y=1)
+    f4.bus_write32(DCMI + 0x20, (1 << 16) | 4);
+    f4.bus_write32(DCMI + 0x24, (1 << 16) | 7);
+    // Snapshot mode (CM=bit1), CROP=bit2, ENABLE=bit14, CAPTURE=bit0
+    f4.bus_write32(DCMI, (1 << 14) | (1 << 2) | (1 << 1) | 1);
+    // Cropped region: x=[2..6] covers bar 1 (Yellow=0xFFE0, px 2..4) and bar 2 (Cyan=0x07FF, px 4..6)
+    let w0 = f4.bus_read32(DCMI + 0x28);
+    let w1 = f4.bus_read32(DCMI + 0x28);
+    assert_eq!(w0, 0xFFE0 | (0xFFE0 << 16));
+    assert_eq!(w1, 0x07FF | (0x07FF << 16));
+    assert_eq!(f4.bus_read32(DCMI) & 1, 0, "snapshot clears CAPTURE");
+
+    // Test FCRC=1 (every 2nd frame captured); frame_counter is already 1 after the snapshot above
+    f4.periph.dcmi.fifo.clear();
+    f4.bus_write32(DCMI, (1 << 14) | (1 << 8) | (1 << 1)); // FCRC=1
+    assert!(!f4.periph.dcmi.capture_from_camera(&mut f4.periph.nvic)); // frame 2 -> skipped
+    assert!(f4.periph.dcmi.capture_from_camera(&mut f4.periph.nvic)); // frame 3 -> captured
+    f4.periph.dcmi.fifo.clear();
+    assert!(!f4.periph.dcmi.capture_from_camera(&mut f4.periph.nvic)); // frame 4 -> skipped
+}

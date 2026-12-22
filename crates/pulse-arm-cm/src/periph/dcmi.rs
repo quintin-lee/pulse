@@ -1,10 +1,11 @@
 use std::collections::VecDeque;
 
+use pulse_core::ext_bus::CameraSource;
+
 use super::Nvic;
 
-/// STM32F407 数字摄像头接口 (DCMI)
+/// STM32F407/H7 数字摄像头接口 (DCMI)
 /// - 地址: `0x5005_0000..=0x5005_03FF` (IRQ 78)
-#[derive(Debug, Clone)]
 pub struct Dcmi {
     pub irq_num: u8,
     pub cr: u32,
@@ -15,6 +16,20 @@ pub struct Dcmi {
     pub cwstrt: u32,
     pub cwsize: u32,
     pub fifo: VecDeque<u32>,
+    camera: Option<Box<dyn CameraSource>>,
+    frame_counter: u32,
+}
+
+impl std::fmt::Debug for Dcmi {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Dcmi")
+            .field("irq_num", &self.irq_num)
+            .field("cr", &self.cr)
+            .field("ris", &self.ris)
+            .field("fifo_len", &self.fifo.len())
+            .field("camera", &self.camera.as_ref().map(|c| c.name()))
+            .finish()
+    }
 }
 
 impl Default for Dcmi {
@@ -35,11 +50,64 @@ impl Dcmi {
             cwstrt: 0,
             cwsize: 0,
             fifo: VecDeque::new(),
+            camera: None,
+            frame_counter: 0,
         }
     }
 
+    /// 软复位：重置控制器寄存器与 FIFO，但保留已挂载的摄像头图像源
     pub fn reset(&mut self) {
-        *self = Self::new();
+        self.cr = 0;
+        self.ris = 0;
+        self.ier = 0;
+        self.escr = 0;
+        self.esur = 0;
+        self.cwstrt = 0;
+        self.cwsize = 0;
+        self.fifo.clear();
+        self.frame_counter = 0;
+    }
+
+    pub fn attach_camera(&mut self, camera: Box<dyn CameraSource>) {
+        self.camera = Some(camera);
+    }
+
+    pub fn detach_camera(&mut self) {
+        self.camera = None;
+    }
+
+    pub fn camera_name(&self) -> Option<&str> {
+        self.camera.as_ref().map(|c| c.name())
+    }
+
+    pub fn camera_summary(&self) -> String {
+        self.camera
+            .as_ref()
+            .map(|c| c.state_summary())
+            .unwrap_or_default()
+    }
+
+    /// 按 `CR.FCRC` 帧率分频从已挂载摄像头源拉取一帧 RGB565 图像并推入 FIFO
+    pub fn capture_from_camera(&mut self, nvic: &mut Nvic) -> bool {
+        let fcrc = (self.cr >> 8) & 0x03;
+        let divisor = match fcrc {
+            1 => 2,
+            2 => 4,
+            _ => 1,
+        };
+        self.frame_counter = self.frame_counter.wrapping_add(1);
+        if !(self.frame_counter - 1).is_multiple_of(divisor) {
+            return false;
+        }
+        let Some((w, h, pixels)) = self
+            .camera
+            .as_mut()
+            .and_then(|c| Some((c.width(), c.height(), c.next_frame_rgb565()?)))
+        else {
+            return false;
+        };
+        self.inject_image_rgb565(w, h, &pixels, nvic);
+        true
     }
 
     pub fn inject_frame(&mut self, words: &[u32], nvic: &mut Nvic) {
@@ -140,17 +208,27 @@ impl Dcmi {
                 let now_active = (val & (1 << 14)) != 0 && (val & 1) != 0;
                 if !was_active && now_active {
                     if self.fifo.is_empty() {
-                        self.fifo
-                            .extend([0x55AA_0001, 0x55AA_0002, 0x55AA_0003, 0x55AA_0004]);
+                        if self.camera.is_some() {
+                            let _ = self.capture_from_camera(nvic);
+                        } else {
+                            self.fifo
+                                .extend([0x55AA_0001, 0x55AA_0002, 0x55AA_0003, 0x55AA_0004]);
+                            // FRAME_RIS (0) | VSYNC_RIS (3) | LINE_RIS (4)
+                            self.ris |= (1 << 0) | (1 << 3) | (1 << 4);
+                            if (self.ris & self.ier) != 0 {
+                                nvic.pend(self.irq_num);
+                            }
+                        }
+                    } else {
+                        // FRAME_RIS (0) | VSYNC_RIS (3) | LINE_RIS (4)
+                        self.ris |= (1 << 0) | (1 << 3) | (1 << 4);
+                        if (self.ris & self.ier) != 0 {
+                            nvic.pend(self.irq_num);
+                        }
                     }
-                    // FRAME_RIS (0) | VSYNC_RIS (3) | LINE_RIS (4)
-                    self.ris |= (1 << 0) | (1 << 3) | (1 << 4);
                     // Snapshot mode (CM bit 1 == 1): auto-clear CAPTURE (bit 0)
                     if (val & (1 << 1)) != 0 {
                         self.cr &= !1;
-                    }
-                    if (self.ris & self.ier) != 0 {
-                        nvic.pend(self.irq_num);
                     }
                 }
             }

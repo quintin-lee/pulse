@@ -22,6 +22,11 @@ Pulse 提供**零外部依赖核心 + 全栈双通道**的插件式外设系统�
   - `UartDevice`（`channel` / `on_tx` / `poll_rx`）
   - `CanNode`（`on_tx` / `poll_rx`，支持 11-bit/29-bit/RTR `CanBusFrame`）
   - `PinDevice32`（32 位通用引脚边沿与驱动回调）
+  - 重型外设零依赖后端接口（Phase 4）：
+    - `EthBackend`（`send_frame` / `poll_rx_frame`）：内置 `pulse_core::eth_lan::VirtualLanResponder`（ARP/ICMPv4/DHCP）与 CLI `EthUdpBridge`
+    - `BlockStorageBackend`（`capacity_bytes` / `read_block` / `write_block` / `flush`）：供 SDIO 挂载宿主机持久化 `.img` 文件（CLI `--sd-image`）
+    - `UsbHostBackend`（`on_device_tx` / `poll_host_rx`）：内置 `pulse_core::usb_host::VirtualUsbHost`（自动枚举 + CDC-ACM / HID / MSC BOT）
+    - `CameraSource`（`width` / `height` / `next_frame_rgb565`）：内置 `pulse_core::camera::ColorBarCamera`、`StaticRgb565Camera`（P6 PPM）与虚拟 I2C `SccbCameraSlave`（OV2640 `0x30` / OV7670 `0x21`）
   - 原生动态库优先探测 `pulse_peripheral_plugin_v2`（`PULSE_PLUGIN_ABI_VERSION_V2 = 2`），同时完全向后兼容 `pulse_peripheral_plugin_v1`。
   - 声明式 JSON 新增 `kind: "spi"`（W25Qxx Flash 子集或 `regmap`）、`kind: "uart"`（AT 命令响应表）、`kind: "can"`（回环/ID 应答表），示例见 `examples/plugins/sample_w25q_spi_plugin.json` 与 `examples/plugins/sample_uart_at_plugin.json`。
 - **`Simulator` 门面方法**：

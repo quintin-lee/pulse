@@ -4,6 +4,7 @@ pub mod plugin_loader;
 pub mod xtensa_profiles;
 
 pub use pulse_core::bus;
+pub use pulse_core::camera;
 pub use pulse_core::debug_map;
 pub use pulse_core::display;
 pub use pulse_core::eth_lan;
@@ -20,6 +21,9 @@ pub use pulse_core::usb_host;
 pub use pulse_core::wire as wire_v2;
 pub use pulse_mcs51::{cpu, disasm, interrupt, memory, opcodes, timers, uart, wire};
 
+pub use camera::{
+    parse_ppm_p6_to_rgb565, CameraSensorModel, ColorBarCamera, SccbCameraSlave, StaticRgb565Camera,
+};
 pub use cpu::Mcu;
 pub use debug_map::{DebugMap, FuncSymbol, GlobalVar, MemSpace, SourceLoc, SourceStepMode};
 pub use display::{MipiDcsDisplay, SpiTftBinding, TftConfig, TftController, TftDirtyRect};

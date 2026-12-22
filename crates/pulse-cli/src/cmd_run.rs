@@ -361,6 +361,9 @@ pub(crate) struct RunConfig {
     pub eth_udp: Option<String>,
     pub sd_image: Option<PathBuf>,
     pub usb_host: Option<String>,
+    pub camera_bars: Option<(u16, u16)>,
+    pub camera_ppm: Option<PathBuf>,
+    pub camera_sensor: Option<String>,
     pub vcd_path: Option<PathBuf>,
     pub vcd_pins: Option<Vec<String>>,
     pub base_addr: Option<u32>,
@@ -395,6 +398,9 @@ impl Default for RunConfig {
             eth_udp: None,
             sd_image: None,
             usb_host: None,
+            camera_bars: None,
+            camera_ppm: None,
+            camera_sensor: None,
             vcd_path: None,
             vcd_pins: None,
             base_addr: None,
@@ -546,6 +552,31 @@ pub(crate) fn parse_run_args(args: &[String]) -> Result<RunConfig, String> {
                         .clone(),
                 );
             }
+            "--camera-bars" => {
+                let dims = args
+                    .get(i + 1)
+                    .and_then(|raw| parse_camera_dims(raw))
+                    .inspect(|_| {
+                        i += 1;
+                    })
+                    .unwrap_or((160, 120));
+                cfg.camera_bars = Some(dims);
+            }
+            "--camera-ppm" => {
+                i += 1;
+                cfg.camera_ppm =
+                    Some(PathBuf::from(args.get(i).ok_or_else(|| {
+                        "Missing value for --camera-ppm".to_string()
+                    })?));
+            }
+            "--camera-sensor" => {
+                i += 1;
+                cfg.camera_sensor = Some(
+                    args.get(i)
+                        .ok_or_else(|| "Missing value for --camera-sensor".to_string())?
+                        .clone(),
+                );
+            }
             "--vcd" => {
                 i += 1;
                 cfg.vcd_path = Some(PathBuf::from(
@@ -680,10 +711,21 @@ pub(crate) fn parse_run_args(args: &[String]) -> Result<RunConfig, String> {
     }
 
     cfg.firmware = firmware.ok_or_else(|| {
-        "Usage: pulse-cli run <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--max-cycles N] [--max-ms MS] [--uart-rx \"...\"] [--uart-tcp HOST:PORT] [--uart-pty] [--can-if IFACE] [--can-udp BIND[,PEER]] [--eth-lan] [--eth-udp BIND[,PEER]] [--sd-image PATH] [--usb-host cdc|hid|msc] [--vcd OUT.vcd] [--vcd-pins P1,P2,...] [--base-addr HEX] [--tft CTRL] [--tft-pins SPI:DC[:CS[:RST[:BL]]]] [--screenshot OUT.ppm] [--expect-screenshot GOLDEN.ppm] [--screenshot-tolerance N] [--plugin PATH[:SPEC]] [--semihosting] [--rtt] [--expect-uart STR] [--expect-semihost STR] [--fail-on-fault] [--exit-on-timeout CODE] [--format text|json|junit]".to_string()
+        "Usage: pulse-cli run <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--max-cycles N] [--max-ms MS] [--uart-rx \"...\"] [--uart-tcp HOST:PORT] [--uart-pty] [--can-if IFACE] [--can-udp BIND[,PEER]] [--eth-lan] [--eth-udp BIND[,PEER]] [--sd-image PATH] [--usb-host cdc|hid|msc] [--camera-bars [WxH]] [--camera-ppm PATH] [--camera-sensor ov2640|ov7670] [--vcd OUT.vcd] [--vcd-pins P1,P2,...] [--base-addr HEX] [--tft CTRL] [--tft-pins SPI:DC[:CS[:RST[:BL]]]] [--screenshot OUT.ppm] [--expect-screenshot GOLDEN.ppm] [--screenshot-tolerance N] [--plugin PATH[:SPEC]] [--semihosting] [--rtt] [--expect-uart STR] [--expect-semihost STR] [--fail-on-fault] [--exit-on-timeout CODE] [--format text|json|junit]".to_string()
     })?;
 
     Ok(cfg)
+}
+
+fn parse_camera_dims(raw: &str) -> Option<(u16, u16)> {
+    let (w_str, h_str) = raw.split_once('x').or_else(|| raw.split_once('X'))?;
+    let w = w_str.parse::<u16>().ok()?;
+    let h = h_str.parse::<u16>().ok()?;
+    if (1..=2048).contains(&w) && (1..=2048).contains(&h) {
+        Some((w, h))
+    } else {
+        None
+    }
 }
 
 fn parse_ppm_p6(bytes: &[u8]) -> Result<(u16, u16, Vec<u8>), String> {
@@ -936,6 +978,32 @@ pub(crate) fn run_headless(
             }
         };
         sim.attach_usb_host(Box::new(host))?;
+    }
+    if let Some(ppm_path) = cfg.camera_ppm.as_deref() {
+        let bytes = std::fs::read(ppm_path)
+            .map_err(|e| format!("Failed reading camera PPM '{}': {e}", ppm_path.display()))?;
+        let (w, h, pixels) = pulse_sim::camera::parse_ppm_p6_to_rgb565(&bytes)?;
+        let cam = pulse_sim::camera::StaticRgb565Camera::new(
+            format!("ppm:{}", ppm_path.display()),
+            w,
+            h,
+            pixels,
+        );
+        sim.attach_camera_source(Box::new(cam))?;
+    } else if let Some((w, h)) = cfg.camera_bars {
+        sim.attach_camera_source(Box::new(pulse_sim::camera::ColorBarCamera::new(w, h)))?;
+    }
+    if let Some(sensor) = cfg.camera_sensor.as_deref() {
+        let sccb = match sensor.to_ascii_lowercase().as_str() {
+            "ov2640" => pulse_sim::camera::SccbCameraSlave::new_ov2640(),
+            "ov7670" => pulse_sim::camera::SccbCameraSlave::new_ov7670(),
+            other => {
+                return Err(format!(
+                    "Invalid --camera-sensor '{other}': expected ov2640 or ov7670"
+                ));
+            }
+        };
+        sim.attach_i2c_slave(Box::new(sccb))?;
     }
     let mut loaded_plugins = Vec::new();
     for raw_plugin in &cfg.plugins {
@@ -1514,5 +1582,41 @@ mod tests {
             (0, 2)
         );
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn phase4_cli_flags_parse_cleanly() {
+        use super::parse_run_args;
+        use std::path::PathBuf;
+        let args: Vec<String> = [
+            "fw.bin",
+            "--eth-lan",
+            "--sd-image",
+            "sd.img",
+            "--usb-host",
+            "cdc",
+            "--camera-bars",
+            "64x48",
+            "--camera-sensor",
+            "ov2640",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let cfg = parse_run_args(&args).unwrap();
+        assert!(cfg.eth_lan);
+        assert_eq!(cfg.sd_image, Some(PathBuf::from("sd.img")));
+        assert_eq!(cfg.usb_host.as_deref(), Some("cdc"));
+        assert_eq!(cfg.camera_bars, Some((64, 48)));
+        assert_eq!(cfg.camera_sensor.as_deref(), Some("ov2640"));
+
+        // --camera-bars without explicit WxH defaults to 160x120
+        let args_default: Vec<String> = ["--camera-bars", "fw.bin"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let cfg_default = parse_run_args(&args_default).unwrap();
+        assert_eq!(cfg_default.camera_bars, Some((160, 120)));
+        assert_eq!(cfg_default.firmware, "fw.bin");
     }
 }

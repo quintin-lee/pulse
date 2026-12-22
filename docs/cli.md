@@ -101,6 +101,13 @@ cargo run -p pulse-cli -- run <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--max-cycl
 | `--vcd-pins P1,P2,...` | 仅导出指定引脚（逗号分隔，如 `PA5,PB0` 或 `P1.0,P3.2`） | 全部 |
 | `--can-if IFACE` | 将 STM32 CAN1/CAN2 桥接到 Linux SocketCAN 接口（如 `vcan0`） | 关闭 |
 | `--can-udp BIND[,PEER]` | 跨平台 UDP 虚拟 CAN 总线（支持多实例互连） | 关闭 |
+| `--eth-lan` | 挂载内置零依赖虚拟局域网应答器（ARP / ICMPv4 Ping / DHCP Offer/Ack） | 关闭 |
+| `--eth-udp BIND[,PEER]` | 跨平台 UDP 以太网 L2 帧桥接（与 `--eth-lan` 互斥） | 关闭 |
+| `--sd-image PATH` | 挂载持久化 SD 卡镜像文件到 SDIO `BlockStorageBackend`（不存在时默认创建 1MB） | 关闭 |
+| `--usb-host MODE` | 挂载虚拟 USB 主机（`cdc` / `hid` / `msc`）并自动发起标准枚举 | 关闭 |
+| `--camera-bars [WxH]` | 挂载 8 竖条 RGB565 彩条摄像头源到 DCMI（默认 `160x120`） | 关闭 |
+| `--camera-ppm PATH` | 载入二进制 P6 PPM 图片作为 DCMI 静态 RGB565 摄像头源 | 关闭 |
+| `--camera-sensor MODEL` | 在 I2C1 总线挂载虚拟 SCCB 摄像头从机（`ov2640@0x30` / `ov7670@0x21`） | 关闭 |
 
 ### 行为
 
