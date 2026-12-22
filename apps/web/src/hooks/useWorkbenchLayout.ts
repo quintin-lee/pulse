@@ -22,7 +22,7 @@ export type { UiMode, UiTheme };
 const KIDS_RIGHT_TABS: readonly RightTab[] = ["blocks", "source", "uart", "help"];
 const UI_THEMES: readonly UiTheme[] = ["dark", "light"];
 
-export type RightTab = "regs" | "pinout" | "blocks" | "source" | "uart" | "wifi" | "help";
+export type RightTab = "regs" | "pinout" | "blocks" | "source" | "uart" | "wifi" | "stm32-io" | "help";
 export type BottomTab = "disasm" | "logic" | "build";
 /** 板卡画布缩放模式：fit 自适应舞台，actual 固定 1:1，custom 用户自定义缩放比例 */
 export type ZoomMode = "fit" | "actual" | "custom";
@@ -36,6 +36,7 @@ const RIGHT_TABS: readonly RightTab[] = [
   "source",
   "uart",
   "wifi",
+  "stm32-io",
   "help",
 ];
 const BOTTOM_TABS: readonly BottomTab[] = ["disasm", "logic", "build"];

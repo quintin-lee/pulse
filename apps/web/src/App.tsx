@@ -323,12 +323,15 @@ export default function App() {
     .padStart((mcuProfile?.arch ?? "mcs51") !== "mcs51" ? 8 : 4, "0");
 
   const hasWifiTab = Boolean(mcuProfile?.supportsWifi || mcuProfile?.runtimeEngine === "qemu");
+  const hasStm32IoTab = mcuProfile?.arch === "arm-cm";
 
   useEffect(() => {
     if (layout.rightTab === "wifi" && !hasWifiTab) {
       layout.selectRightTab("regs");
+    } else if (layout.rightTab === "stm32-io" && !hasStm32IoTab) {
+      layout.selectRightTab("regs");
     }
-  }, [layout.rightTab, layout.selectRightTab, hasWifiTab]);
+  }, [layout.rightTab, layout.selectRightTab, hasWifiTab, hasStm32IoTab]);
 
   useEffect(() => {
     if (layout.rightTab !== "pinout" && layout.rightTab !== "blocks") {
@@ -422,7 +425,7 @@ export default function App() {
           "blocks",
           "source",
           "uart",
-          hasWifiTab ? "wifi" : "help",
+          hasWifiTab ? "wifi" : hasStm32IoTab ? "stm32-io" : "help",
         ];
         const target = tabs[Number(e.key) - 1];
         if (target) {
@@ -857,11 +860,23 @@ export default function App() {
             },
           ]
         : []),
+      ...(hasStm32IoTab
+        ? [
+            {
+              id: "tab-stm32-io",
+              group: "右侧面板",
+              label: "切换到 STM32 外设后端 (ETH/SDIO/USB/DCMI/时序)",
+              shortcut: hasWifiTab ? undefined : "Alt+6",
+              keywords: "stm32 eth sdio usb dcmi timing",
+              run: () => layout.selectRightTab("stm32-io"),
+            },
+          ]
+        : []),
       {
         id: "tab-help",
         group: "右侧面板",
         label: "查看使用说明",
-        shortcut: hasWifiTab ? undefined : "Alt+6",
+        shortcut: hasWifiTab || hasStm32IoTab ? undefined : "Alt+6",
         keywords: "help docs shortcut",
         run: () => layout.selectRightTab("help"),
       },

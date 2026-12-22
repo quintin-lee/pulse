@@ -15,6 +15,7 @@ import MemoryPanel from "./MemoryPanel";
 import PinoutPanel from "./PinoutPanel";
 import RegisterPanel from "./RegisterPanel";
 import SourceDebugPanel from "./SourceDebugPanel";
+import Stm32PeripheralsPanel from "./Stm32PeripheralsPanel";
 import UartPanel from "./UartPanel";
 import WifiNetworkPanel, { type WifiEventLogItem } from "./WifiNetworkPanel";
 
@@ -187,6 +188,9 @@ export default function WorkbenchRightPane({
         { id: "uart", label: "串口", badge: unreadUart },
         ...(mcuProfile?.supportsWifi || mcuProfile?.runtimeEngine === "qemu"
           ? ([{ id: "wifi", label: "网络" }] as const)
+          : []),
+        ...(mcuProfile?.arch === "arm-cm"
+          ? ([{ id: "stm32-io", label: "外设后端" }] as const)
           : []),
         { id: "help", label: "说明" },
       ] as const);
@@ -403,6 +407,23 @@ export default function WorkbenchRightPane({
 
         <div
           style={{
+            display: rightTab === "stm32-io" ? "flex" : "none",
+            flexDirection: "column",
+            gap: 10,
+          }}
+        >
+          {backend && (
+            <Stm32PeripheralsPanel
+              backend={backend}
+              mcuProfile={mcuProfile}
+              running={running}
+              visible={rightTab === "stm32-io"}
+            />
+          )}
+        </div>
+
+        <div
+          style={{
             display: rightTab === "help" ? "flex" : "none",
             flexDirection: "column",
             gap: 10,
@@ -446,7 +467,10 @@ export default function WorkbenchRightPane({
               <strong>多通道逻辑分析仪与板卡编辑器：</strong> 底部抽屉是统一主逻辑分析仪入口（支持多架构跨端口波形采集、边沿触发与 A/B 游标测频），也可在反汇编与编译器输出间切换；顶部“编辑板卡”按需懒加载，支持拖拽编排外设并导出 board.json
             </li>
             <li>
-              <strong>虚拟外设：</strong> 共 23 类板载外设由 <code>deviceRegistry</code> 单源注册（新增红绿灯、SG90 舵机、光/声/距离环境传感器；逻辑分析仪已收敛至底部抽屉），内置 20 套预设板卡，3D 视图对未定制器件自动提供通用封装占位；全架构统一采用 Wire v2 (<code>"P2"</code>) 二进制帧通信
+              <strong>虚拟外设：</strong> 共 23 类板载外设由 <code>deviceRegistry</code> 单源注册（新增红绿灯、SG90 舵机、光/声/距离环境传感器；逻辑分析仪已收敛至底部抽屉），内置 25 套预设板卡（含 STM32C0/G0/L4/H7/WB），3D 视图对未定制器件自动提供通用封装占位；全架构统一采用 Wire v2 (<code>"P2"</code>) 二进制帧通信
+            </li>
+            <li>
+              <strong>STM32 外设后端与时序：</strong> 选中 ARM Cortex-M 芯片时右侧新增“外设后端”标签页，支持周期级时序开关、ETH 虚拟局域网 (ARP/ICMP/DHCP)、SDIO/SDMMC <code>.img</code> 镜像挂载与导出、USB 虚拟主机 (CDC-ACM/HID/MSC BOT 枚举与收发) 以及 DCMI 彩条/PPM 摄像头抓拍预览
             </li>
             <li>
               <strong>统一拖拽导入：</strong> 支持直接拖拽 <code>.pulseproj</code> / <code>.pulseblocks.json</code> / <code>board.json</code> / <code>.hex</code> / <code>.ihx</code> / <code>.elf</code> / <code>.bin</code> / <code>.cdb</code> / <code>.c</code> 到窗口，多文件同时拖入会自动按依赖顺序处理（避免 <code>.cdb</code> 被覆盖）；桌面端支持多架构工具链编译及固件变更热重载
