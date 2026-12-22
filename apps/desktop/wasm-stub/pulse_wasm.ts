@@ -94,4 +94,14 @@ export class WasmSimulator {
   take_tft_dirty_frame(): Uint8Array {
     return new Uint8Array(0);
   }
+  tft_render_rgba(): Uint8Array {
+    return new Uint8Array(0);
+  }
+  set_semihosting(_enabled: boolean): void {}
+  take_semihost_output(): Uint8Array {
+    return new Uint8Array(0);
+  }
+  semihost_exit_code(): number | undefined {
+    return undefined;
+  }
 }

@@ -240,6 +240,22 @@ impl WasmSimulator {
             .map(|(rect, rgba)| rect.encode_rgba_frame(&rgba))
             .unwrap_or_default()
     }
+
+    pub fn tft_render_rgba(&self) -> Vec<u8> {
+        self.sim.tft_render_rgba().unwrap_or_default()
+    }
+
+    pub fn set_semihosting(&mut self, enabled: bool) {
+        self.sim.set_semihosting(enabled);
+    }
+
+    pub fn take_semihost_output(&mut self) -> Vec<u8> {
+        self.sim.take_semihost_output()
+    }
+
+    pub fn semihost_exit_code(&self) -> Option<i32> {
+        self.sim.semihost_exit_code()
+    }
 }
 
 impl Default for WasmSimulator {
