@@ -65,6 +65,7 @@ impl ArmCmMcu {
             "STM32G0" => Stm32Variant::G0,
             "STM32L4" => Stm32Variant::L4,
             "STM32H7" => Stm32Variant::H7,
+            "STM32WB" => Stm32Variant::Wb,
             _ => Stm32Variant::F0,
         };
         let ccm_size = if matches!(variant, Stm32Variant::F4 | Stm32Variant::L4) {

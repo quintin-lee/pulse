@@ -20,6 +20,7 @@ mod timer;
 mod usart;
 mod usb;
 pub mod usbpd;
+pub mod wb_ipc;
 mod wwdg;
 
 pub use adc::{Adc1, AdcCommon};
@@ -60,6 +61,7 @@ pub enum Stm32Variant {
     G0,
     L4,
     H7,
+    Wb,
 }
 
 impl Stm32Variant {
@@ -75,13 +77,16 @@ impl Stm32Variant {
 
     #[inline(always)]
     pub const fn has_fpu(self) -> bool {
-        matches!(self, Self::F4 | Self::L4 | Self::H7)
+        matches!(self, Self::F4 | Self::L4 | Self::H7 | Self::Wb)
     }
 
     /// USART CR1/ISR/RDR/TDR, I2C TIMINGR/CR2/ISR/TXDR/RXDR, ADC CHSELR/DR, CRC INIT/REV
     #[inline(always)]
     pub const fn uses_v2_comm(self) -> bool {
-        matches!(self, Self::F0 | Self::C0 | Self::G0 | Self::L4 | Self::H7)
+        matches!(
+            self,
+            Self::F0 | Self::C0 | Self::G0 | Self::L4 | Self::H7 | Self::Wb
+        )
     }
 
     #[inline(always)]
@@ -177,6 +182,8 @@ pub struct Stm32Peripherals {
     pub eth: EthMac,
     pub dcmi: Dcmi,
     pub usbpd: UsbPd,
+    pub ipcc: wb_ipc::Ipcc,
+    pub hsem: wb_ipc::Hsem,
     pub iwdg: Iwdg,
     pub wwdg: Wwdg,
     pub dma1: Dma1,
@@ -262,6 +269,8 @@ enum PeriphTarget {
     Eth,
     Dcmi,
     UsbPd,
+    Ipcc,
+    Hsem,
     Afio(usize),
     DmaMux(usize),
     Qspi(usize),
@@ -292,7 +301,11 @@ impl Stm32Peripherals {
     ) -> Self {
         let is_f1_or_f4 = matches!(
             variant,
-            Stm32Variant::F1 | Stm32Variant::F4 | Stm32Variant::L4 | Stm32Variant::H7
+            Stm32Variant::F1
+                | Stm32Variant::F4
+                | Stm32Variant::L4
+                | Stm32Variant::H7
+                | Stm32Variant::Wb
         );
         let (u1_irq, u2_irq, t1_irq, t2_irq, t3_irq, spi1_irq, spi2_irq) = if is_f1_or_f4 {
             (37, 38, 25, 28, 29, 35, 36)
@@ -432,6 +445,8 @@ impl Stm32Peripherals {
             eth: EthMac::new(),
             dcmi: Dcmi::new(),
             usbpd: UsbPd::new_with_irq(if variant == Stm32Variant::G0 { 8 } else { 82 }),
+            ipcc: wb_ipc::Ipcc::new(44, 45),
+            hsem: wb_ipc::Hsem::new(46),
             iwdg: Iwdg::new(clock_hz),
             wwdg: Wwdg::new(),
             dma1: Dma1::new(variant),
@@ -519,6 +534,8 @@ impl Stm32Peripherals {
         self.eth.reset();
         self.dcmi.reset();
         self.usbpd.reset();
+        self.ipcc.reset();
+        self.hsem.reset();
         self.iwdg.reset(clock_hz);
         self.wwdg.reset();
         self.dma1.reset();
@@ -1064,6 +1081,57 @@ impl Stm32Peripherals {
             }
         }
 
+        if variant == Stm32Variant::Wb {
+            return match addr {
+                0xE000_ED90..=0xE000_EDB8 => Some((PeriphTarget::Mpu, addr - 0xE000_ED90)),
+                0xE000_EF30..=0xE000_EF4F => Some((PeriphTarget::FpuSysReg, addr - 0xE000_EF30)),
+                0xE004_2000..=0xE004_200F => Some((PeriphTarget::DbgMcu, addr - 0xE004_2000)),
+                0x4800_0000..=0x4800_13FF => {
+                    let bank = ((addr - 0x4800_0000) / 0x400) as usize;
+                    let off = (addr - 0x4800_0000) % 0x400;
+                    if bank < gpio_len && off <= 0xFF {
+                        Some((PeriphTarget::Gpio(bank), off))
+                    } else {
+                        None
+                    }
+                }
+                0x5800_0000..=0x5800_00FF => Some((PeriphTarget::Rcc, addr - 0x5800_0000)),
+                0x5800_0400..=0x5800_04FF => Some((PeriphTarget::Pwr, addr - 0x5800_0400)),
+                0x5800_0800..=0x5800_089F => Some((PeriphTarget::Exti, addr - 0x5800_0800)),
+                0x5800_0C00..=0x5800_0CFF => Some((PeriphTarget::Ipcc, addr - 0x5800_0C00)),
+                0x5800_1000..=0x5800_10FF if caps & CAP_RNG != 0 => {
+                    Some((PeriphTarget::Rng, addr - 0x5800_1000))
+                }
+                0x5800_1400..=0x5800_15FF => Some((PeriphTarget::Hsem, addr - 0x5800_1400)),
+                0x5800_4000..=0x5800_40FF => Some((PeriphTarget::Flash, addr - 0x5800_4000)),
+                0x4002_0000..=0x4002_00FF => Some((PeriphTarget::Dma1, addr - 0x4002_0000)),
+                0x4002_0400..=0x4002_04FF => Some((PeriphTarget::Dma2F1, addr - 0x4002_0400)),
+                0x4002_0800..=0x4002_083F => Some((
+                    PeriphTarget::DmaMux(((addr - 0x4002_0800) >> 2) as usize),
+                    0,
+                )),
+                0x4001_0000..=0x4001_001C => {
+                    Some((PeriphTarget::Afio(((addr - 0x4001_0000) >> 2) as usize), 0))
+                }
+                0x4001_2C00..=0x4001_2CFF => Some((PeriphTarget::Tim1, addr - 0x4001_2C00)),
+                0x4001_3800..=0x4001_38FF => Some((PeriphTarget::Usart(0), addr - 0x4001_3800)),
+                0x4001_4400..=0x4001_44FF if caps & CAP_TIM15_17 != 0 => {
+                    Some((PeriphTarget::Tim16, addr - 0x4001_4400))
+                }
+                0x4001_4800..=0x4001_48FF if caps & CAP_TIM15_17 != 0 => {
+                    Some((PeriphTarget::Tim17, addr - 0x4001_4800))
+                }
+                0x4000_5C00..=0x4000_5CFF => Some((PeriphTarget::I2c(2), addr - 0x4000_5C00)),
+                0x4000_6800..=0x4000_68FF => Some((PeriphTarget::UsbFs, addr - 0x4000_6800)),
+                0x4000_8000..=0x4000_80FF => Some((PeriphTarget::Usart(5), addr - 0x4000_8000)),
+                0x5004_0000..=0x5004_00FF => Some((PeriphTarget::Adc(0), addr - 0x5004_0000)),
+                0xA000_1000..=0xA000_103F => {
+                    Some((PeriphTarget::Qspi(((addr - 0xA000_1000) >> 2) as usize), 0))
+                }
+                _ => None,
+            };
+        }
+
         if variant == Stm32Variant::H7 {
             return match addr {
                 0xE000_ED90..=0xE000_EDB8 => Some((PeriphTarget::Mpu, addr - 0xE000_ED90)),
@@ -1588,6 +1656,8 @@ impl Stm32Peripherals {
             PeriphTarget::Eth => self.eth.peek32(off),
             PeriphTarget::Dcmi => self.dcmi.peek32(off),
             PeriphTarget::UsbPd => self.usbpd.peek32(off),
+            PeriphTarget::Ipcc => self.ipcc.peek32(off),
+            PeriphTarget::Hsem => self.hsem.peek32(off),
             PeriphTarget::Afio(idx) => self.afio_regs[idx],
             PeriphTarget::DmaMux(idx) => self.dmamux_regs[idx],
             PeriphTarget::Qspi(idx) => self.qspi_regs[idx],
@@ -1673,6 +1743,8 @@ impl Stm32Peripherals {
             PeriphTarget::Eth => self.eth.read32(off),
             PeriphTarget::Dcmi => self.dcmi.read32(off),
             PeriphTarget::UsbPd => self.usbpd.read32(off),
+            PeriphTarget::Ipcc => self.ipcc.read32(off),
+            PeriphTarget::Hsem => self.hsem.read32(off),
             PeriphTarget::Afio(idx) => self.afio_regs[idx],
             PeriphTarget::DmaMux(idx) => self.dmamux_regs[idx],
             PeriphTarget::Qspi(idx) => self.qspi_regs[idx],
@@ -1999,6 +2071,8 @@ impl Stm32Peripherals {
             PeriphTarget::Eth => self.eth.write32(off, val, &mut self.nvic),
             PeriphTarget::Dcmi => self.dcmi.write32(off, val, &mut self.nvic),
             PeriphTarget::UsbPd => self.usbpd.write32_with_irq(off, val, &mut self.nvic),
+            PeriphTarget::Ipcc => self.ipcc.write32(off, val, &mut self.nvic),
+            PeriphTarget::Hsem => self.hsem.write32(off, val, &mut self.nvic),
             PeriphTarget::Afio(idx) => self.afio_regs[idx] = val,
             PeriphTarget::DmaMux(idx) => self.dmamux_regs[idx] = val,
             PeriphTarget::Qspi(idx) => self.qspi_regs[idx] = val,
@@ -2323,7 +2397,11 @@ impl Stm32Peripherals {
                 }
                 _ => {}
             },
-            Stm32Variant::F0 | Stm32Variant::C0 | Stm32Variant::G0 | Stm32Variant::L4 => {
+            Stm32Variant::F0
+            | Stm32Variant::C0
+            | Stm32Variant::G0
+            | Stm32Variant::L4
+            | Stm32Variant::Wb => {
                 match off {
                     0x28 => {
                         // AHBRSTR

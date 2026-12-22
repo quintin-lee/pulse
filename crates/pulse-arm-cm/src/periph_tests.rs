@@ -2802,6 +2802,52 @@ fn stm32h743_profile_axi_sram_itcm_ahb4_gpio_and_peripherals() {
 }
 
 #[test]
+fn stm32wb55_profile_ipcc_hsem_ble_stub_and_peripherals() {
+    let mut wb = ArmCmMcu::with_profile(&crate::profiles::PROFILE_STM32WB55RGV6);
+    assert_eq!(wb.bus_read32(0xE000_ED00), 0x410F_C241); // Cortex-M4
+    assert_eq!(wb.bus_read32(0xE004_2000), 0x1007_6495); // WB55 IDCODE
+                                                         // AHB2 GPIOA @ 0x4800_0000
+    wb.bus_write32(0x4800_0000, 1);
+    wb.bus_write32(0x4800_0014, 1);
+    assert_eq!(wb.bus_read32(0x4800_0010) & 1, 1);
+    // HSEM @ 0x5800_1400: 1-step RLR lock, unlock triggers IRQ 46
+    let rlr = wb.bus_read32(0x5800_1480); // ch0
+    assert_ne!(rlr & (1 << 31), 0);
+    wb.bus_write32(0x5800_1500, 1); // C1IER ch0
+    wb.bus_write32(0x5800_1400, 4 << 8); // unlock with CPU1_CORE_ID=4, PROCID=0
+    assert!(wb.periph.nvic.is_pending(46));
+    assert_eq!(wb.bus_read32(0x5800_1400) & (1 << 31), 0);
+    // IPCC @ 0x5800_0C00: virtual CPU2 auto-ack + RX IRQ 44 / TX IRQ 45
+    wb.bus_write32(0x5800_0C04, 0); // unmask all RX/TX channels
+    wb.bus_write32(0x5800_0C00, 1 | (1 << 16)); // RXOIE | TXFIE
+    wb.periph.nvic.clear_pend(44);
+    wb.periph.nvic.clear_pend(45);
+    wb.bus_write32(0x5800_0C08, 1 << 16); // CPU1 TX ch0
+    assert_eq!(wb.periph.ipcc.last_cpu1_tx_mask, 1);
+    assert_eq!(wb.bus_read32(0x5800_0C0C) & 1, 0); // auto-cleared by CPU2
+    assert_ne!(wb.bus_read32(0x5800_0C1C) & 1, 0); // CPU2 RX response ready
+    assert!(wb.periph.nvic.is_pending(44));
+    assert!(wb.periph.nvic.is_pending(45));
+    // Manual inject when auto_ack_cpu2 = false
+    wb.bus_write32(0x5800_0C08, 1); // clear RX ch0
+    wb.periph.nvic.clear_pend(44);
+    wb.periph.ipcc.auto_ack_cpu2 = false;
+    wb.periph.ipcc.inject_cpu2_rx(2, &mut wb.periph.nvic);
+    assert_ne!(wb.bus_read32(0x5800_0C1C) & (1 << 2), 0);
+    assert!(wb.periph.nvic.is_pending(44));
+    // RNG @ 0x5800_1000 & LPUART1 @ 0x4000_8000
+    wb.bus_write32(0x5800_1000, 1 << 2);
+    assert_eq!(wb.bus_read32(0x5800_1004) & 1, 1);
+    wb.events.clear();
+    wb.bus_write32(0x4000_8028, b'W' as u32);
+    assert!(wb
+        .events
+        .as_slice()
+        .iter()
+        .any(|e| e.kind == EventKind::UartTx && e.value == b'W' as u32));
+}
+
+#[test]
 fn f4_virtual_superset_spi45_i2c45_usbpd() {
     for profile in [
         &crate::profiles::PROFILE_STM32F401CCU6,

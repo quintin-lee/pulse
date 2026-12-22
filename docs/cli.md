@@ -120,7 +120,7 @@ cargo run -p pulse-cli -- run /tmp/uart_test.ihx --max-cycles 500000 --uart-rx "
 # 运行 STM32F030 示例固件
 cargo run -p pulse-cli -- run examples/firmware/stm32f030_blink_uart.bin --mcu stm32f030 --max-cycles 200000
 
-# 运行 STM32F407ZET6 示例固件
+# 运行 STM32F407ZET6 示例固件（同时内置 stm32c031c6t6 / stm32g071rbt6 / stm32l476rgt6 / stm32h743vit6 / stm32wb55rgv6 等型号，可用 `pulse-cli mcus` 查看）
 cargo run -p pulse-cli -- run examples/firmware/stm32f407_explorer_demo.bin --mcu stm32f407zet6 --max-cycles 20000
 
 # 运行 ESP32-C3 示例固件

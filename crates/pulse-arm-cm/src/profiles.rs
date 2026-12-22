@@ -328,6 +328,36 @@ pub static PROFILE_STM32H743VIT6: McuProfile = McuProfile {
     extra_sfrs: &[],
 };
 
+pub static PROFILE_STM32WB55RGV6: McuProfile = McuProfile {
+    id: "stm32wb55rgv6",
+    name: "STM32WB55RGV6 (Cortex-M4F + BLE IPC)",
+    vendor: "STMicroelectronics",
+    arch: McuArch::ArmCortexM,
+    runtime_engine: RuntimeEngine::RustNative,
+    family: "STM32WB",
+    description: "ARM Cortex-M4F (64MHz, 1MB Flash @ 0x08000000, 192KB SRAM @ 0x20000000, AHB2 GPIOA-E @ 0x48000000, FPv4-SP FPU, IPCC @ 0x58000C00 虚拟 CPU2 BLE 应答桩, HSEM @ 0x58001400, RNG, LPUART1, QSPI, USB-FS, TIM1·16-17, DMA1-2, DMAMUX, LSE/CSS)",
+    default_clock_hz: 64_000_000,
+    clock_mode: ClockMode::T1,
+    flash_base: 0x0800_0000,
+    ram_base: 0x2000_0000,
+    rom_size: 1024 * 1024,
+    iram_size: 192 * 1024,
+    xram_size: 0,
+    has_external_bus: false,
+    port_count: 5,
+    pin_count: 64,
+    irq_count: 63,
+    supports_wifi: false,
+    features: ArchFeatures::ArmCm(ArmCmFeatures {
+        has_fpu: true,
+        has_dma: true,
+        has_ccm_ram: false,
+        has_iwdg: true,
+        caps: CAP_RNG | CAP_LSE | CAP_CSS | CAP_TIM15_17,
+    }),
+    extra_sfrs: &[],
+};
+
 pub static ARM_CM_PROFILES: &[McuProfile] = &[
     PROFILE_STM32C031C6T6,
     PROFILE_STM32F030,
@@ -339,6 +369,7 @@ pub static ARM_CM_PROFILES: &[McuProfile] = &[
     PROFILE_STM32F407ZET6,
     PROFILE_STM32L476RGT6,
     PROFILE_STM32H743VIT6,
+    PROFILE_STM32WB55RGV6,
 ];
 
 pub fn find_arm_cm_profile(id: &str) -> Option<&'static McuProfile> {
@@ -361,6 +392,7 @@ pub fn find_arm_cm_profile(id: &str) -> Option<&'static McuProfile> {
         "stm32f407" | "stm32f407ze" | "stm32f4" => Some(&PROFILE_STM32F407ZET6),
         "stm32l476" | "stm32l4" | "nucleo-l476rg" => Some(&PROFILE_STM32L476RGT6),
         "stm32h743" | "stm32h7" => Some(&PROFILE_STM32H743VIT6),
+        "stm32wb55" | "stm32wb" | "p-nucleo-wb55" => Some(&PROFILE_STM32WB55RGV6),
         _ => None,
     }
 }

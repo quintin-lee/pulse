@@ -356,6 +356,12 @@ graph TB
 - **P2P DMA**（仅 F407）：`p2pmd[i]` bits[3:0]=目标流号、bit4=EN、bit5=NOTIFY_IRQ（0=目标流静默不挂 HT/TC 中断，1=允许挂起）；流 i TC 且 EN=1 且目标≠i → 自动启动目标流（要求目标已配置 ndtr>0）。虚拟偏移 0x4002_60D0..0x4002_60EF（RM0090 无 P2PMD 寄存器）；支持多跳 DAG 级联（最长 8 流，`visited` 掩码防环并置位 `p2p_cycle_aborted`）；不限制真实流/通道组合。
 - **虚拟超集（非真实硅片外设）**：SPI4/5（0x4001_4C00/5000）、I2C4/5（0x4001_5400/5800）、USB-PD（0x5005_0400，F469 基址）挂载于全部 F4 profile，作为跨型号仿真超集；SPI4/5 复用 SPI3 IRQ51、I2C4/5 复用 I2C3 IRQ72；不接 DMA 请求；USB-PD 分配空闲虚拟向量 IRQ82（`IMR@0x24` 默认 0 保持旧轮询兼容），补齐 `ICR@0x28`（W1C）、`TX_FIFO@0x2C`、`RX_FIFO@0x30` 及 `STS_VBUS_CHG`/`STS_PD_READY`/`STS_RX_NE`/`STS_TX_DONE`/`STS_HRST_RX` 状态与中断、`set_vbus_with_irq`/`inject_rx_msg`/`inject_hard_reset` 钩子。
 - **裸机 C 端到端回归（`tests/firmware/stm32/`）**：内置 5 个 F030/F103/F407 裸机 C 固件与 GCC/Clang 双工具链 `Makefile`，预置 `bin/*.bin` 并由 `crates/pulse-arm-cm/tests/firmware_e2e.rs` 在无交叉编译器环境下完成端到端回归。
+- **扩展 STM32 芯片族（正交 IP 复用）**：
+  - `STM32C0`（`stm32c031c6t6`，Cortex-M0+ / 48MHz / `VTOR` / `IOPORT GPIO@0x5000_0000` / `EXTI@0x4002_1800` / `DMAMUX@0x4002_0800`）
+  - `STM32G0`（`stm32g071rbt6`，Cortex-M0+ / 64MHz / 真实 `UCPD1@0x4000_A000` IRQ 8 / `DAC` / `TIM15-17`）
+  - `STM32L4`（`stm32l476rgt6`，Cortex-M4F / 80MHz / 32KB `SRAM2@0x1000_0000` / `AHB2 GPIO@0x4800_0000` / `LPUART1` / `QSPI` / `RNG`）
+  - `STM32H7`（`stm32h743vit6`，Cortex-M7F / 480MHz / 512KB `AXI SRAM@0x2400_0000` / 64KB `ITCM@0x0000_0000` / `AHB4 GPIO@0x5802_0000` / `FDCAN1-2` / `ETH` / `DCMI` / `RNG`）
+  - `STM32WB`（`stm32wb55rgv6`，Cortex-M4F / 64MHz / `IPCC@0x5800_0C00` RX IRQ44·TX IRQ45 含虚拟 CPU2 BLE 应答桩 / `HSEM@0x5800_1400` IRQ46 / `LPUART1` / `RNG`）
 
 **ESP32-C3 内核（`crates/pulse-riscv`）：**
 - **CPU**：实现 `RV32IMC` + 机器态 CSR（`mstatus`/`mtvec`/`mepc`/`mcause`/`mie`/`mip`），支持压缩指令 `C` 扩展，同时预留 `McuProfile` 扩展给 CH32V003 / GD32VF103。
