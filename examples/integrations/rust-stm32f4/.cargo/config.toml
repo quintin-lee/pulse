@@ -1,0 +1,5 @@
+[target.thumbv7em-none-eabihf]
+runner = "pulse-cli run --mcu stm32f407zet6 --semihosting --rtt --fail-on-fault"
+
+[build]
+target = "thumbv7em-none-eabihf"

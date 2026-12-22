@@ -1,0 +1,16 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Pulse GDB (STM32F407)",
+      "type": "cortex-debug",
+      "request": "attach",
+      "servertype": "external",
+      "gdbTarget": "127.0.0.1:3333",
+      "executable": "${workspaceFolder}/build/firmware.elf",
+      "preLaunchTask": "pulse: start gdb (stm32f407)",
+      "postRestartCommands": ["monitor reset halt"],
+      "runToEntryPoint": "main"
+    }
+  ]
+}

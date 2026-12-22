@@ -4,7 +4,7 @@ Pulse 是 Rust 编写的**核心零外部依赖**、**WASM 友好**的多架构�
 
 ## 工作区结构
 
-- **Rust**: `crates/pulse-core`（多架构公共抽象）、`crates/pulse-mcs51`（8051/8052/STC89/90/12/15/8 内核）、`crates/pulse-arm-cm`（STM32 Cortex-M0/M3/M4F，含 FPv4-SP FPU + LSPACT）、`crates/pulse-riscv`（ESP32-C3 RV32IMC）、`crates/pulse-debug`（ELF/DWARF 与调用栈/局部变量）、`crates/pulse-qemu-bridge`（QEMU 桥接与下载管理）、`crates/pulse-sim`（统一门面）、`crates/pulse-wasm`（WASM 绑定）、`crates/pulse-cli`（多架构 CLI 与差分测试）、`apps/desktop/src-tauri`（Tauri v2 后端）
+- **Rust**: `crates/pulse-core`（多架构公共抽象）、`crates/pulse-mcs51`（8051/8052/STC89/90/12/15/8 内核）、`crates/pulse-arm-cm`（STM32 Cortex-M0/M3/M4F，含 FPv4-SP FPU + LSPACT）、`crates/pulse-riscv`（ESP32-C3 RV32IMC）、`crates/pulse-debug`（ELF/DWARF 与调用栈/局部变量）、`crates/pulse-qemu-bridge`（QEMU 桥接与下载管理）、`crates/pulse-sim`（统一门面）、`crates/pulse-gdb`（零依赖 GDB RSP Server）、`crates/pulse-wasm`（WASM 绑定）、`crates/pulse-cli`（多架构 CLI 与差分测试）、`apps/desktop/src-tauri`（Tauri v2 后端）
 - **pnpm**: `apps/web`（Vite + Preact + TS + Vitest）、`apps/desktop`
 - **其他**: `tests/firmware/`（SDCC C 验证用例）、`examples/`（多架构示例固件）、`docs/`（项目文档）
 
@@ -34,7 +34,8 @@ cargo run -p pulse-cli -- diff tests/firmware/alu_stress.c 5000 # 差分测试�
 - 二进制帧协议（Wire v1 404B+8B 与 Wire v2 `"P2"`） → `docs/wire.md`
 - 操作码分派表与指令编码 → `docs/opcodes.md`
 - 系统架构与设计决策 → `docs/architecture.md`
-- CLI 差分测试 / 多架构运行 / `mcus` 查询 / `debug` 交互式调试器 → `docs/cli.md`
+- CLI 差分测试 / 多架构运行 / `mcus` 查询 / `debug` 交互式调试器 / `gdb` RSP Server → `docs/cli.md`
+- 生态融合（VS Code / PlatformIO / Embedded Rust / Semihosting / RTT / VCD / CI） → `docs/ecosystem.md`
 - Web 前端、图形化积木与虚拟外设 → `docs/web.md`
 - 少儿编程课堂、互动闯关课与分享链接 → `docs/classroom.md`
 - Tauri 桌面应用 → `docs/desktop.md`

@@ -150,7 +150,8 @@ cargo build --release -p pulse-desktop --features custom-protocol
 | [docs/opcodes.md](docs/opcodes.md) | 操作码分派表与指令编码 |
 | [docs/debug.md](docs/debug.md) | 多架构反汇编、SDCC `.cdb` / ELF32 DWARF、调用栈、GDB RSP 与 SVD |
 | [docs/wire.md](docs/wire.md) | 统一 Wire v2 (`"P2"`) 二进制帧协议 |
-| [docs/cli.md](docs/cli.md) | `pulse-cli` 差分测试 / 无头运行 / 反汇编 / `mcus` 查询 |
+| [docs/cli.md](docs/cli.md) | `pulse-cli` 差分测试 / 无头运行 / 反汇编 / `gdb` / `mcus` 查询 |
+| [docs/ecosystem.md](docs/ecosystem.md) | 成熟生态融合指南（VS Code / PlatformIO / Embedded Rust / Semihosting / RTT / VCD / CI） |
 | [docs/web.md](docs/web.md) | Web 前端集成、2D/3D 视图与虚拟外设 |
 | [docs/classroom.md](docs/classroom.md) | 少儿编程课堂模式、8 关互动闯关课、二维码分享与创客外设指南 |
 | [docs/desktop.md](docs/desktop.md) | Tauri 桌面应用集成、多工具链编译与 QEMU 托管 |

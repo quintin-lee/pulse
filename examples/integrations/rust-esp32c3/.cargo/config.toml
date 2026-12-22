@@ -1,0 +1,5 @@
+[target.riscv32imc-unknown-none-elf]
+runner = "pulse-cli run --mcu esp32-c3 --semihosting --fail-on-fault"
+
+[build]
+target = "riscv32imc-unknown-none-elf"
