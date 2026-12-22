@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use pulse_arm_cm::{ArmCmMcu, PROFILE_STM32F030, PROFILE_STM32F103C8T6};
+use pulse_arm_cm::{ArmCmMcu, PROFILE_STM32F030, PROFILE_STM32F103C8T6, PROFILE_STM32F407ZET6};
 use pulse_core::events::{EventKind, EventV2};
 use pulse_core::firmware::FirmwareImage;
 use pulse_core::machine::McuCore;
@@ -108,4 +108,58 @@ fn e2e_f103_uart_spi_i2c_instant_and_cycle_accurate() {
         cycles[1],
         cycles[0]
     );
+}
+
+#[test]
+fn e2e_f407_fpu_ccm_dma() {
+    let bin = firmware_bin("f407_fpu_ccm_dma.bin");
+    let mut mcu = ArmCmMcu::with_profile(&PROFILE_STM32F407ZET6);
+    mcu.load_firmware(FirmwareImage::RawBin {
+        data: &bin,
+        base_addr: 0x0800_0000,
+    })
+    .unwrap();
+
+    let mbox = 0x2000_0000 + (128 * 1024) - 256;
+    let (status, d0, d1, _events) = run_firmware_until_mailbox(&mut mcu, mbox, 200_000);
+    assert_eq!(status, 1, "expected PASS, got {status:#x} (d0={d0:#x})");
+    assert_eq!(d0, 0x4104_0000); // 8.25f
+    assert_eq!(d1, 0xCAFE_BABE);
+    assert_eq!(mcu.periph.dma1_f4.p2p_last_hops, 2);
+}
+
+#[test]
+fn e2e_f407_adc_pwm_tim15() {
+    let bin = firmware_bin("f407_adc_pwm_exti.bin");
+    let mbox = 0x2000_0000 + (128 * 1024) - 256;
+
+    for cycle_accurate in [false, true] {
+        let mut mcu = ArmCmMcu::with_profile(&PROFILE_STM32F407ZET6);
+        mcu.load_firmware(FirmwareImage::RawBin {
+            data: &bin,
+            base_addr: 0x0800_0000,
+        })
+        .unwrap();
+        mcu.periph.adc1.set_channel_mv(0, 1650);
+        mcu.set_cycle_accurate_timing(cycle_accurate);
+
+        let (status, d0, d1, events) = run_firmware_until_mailbox(&mut mcu, mbox, 200_000);
+        assert_eq!(
+            status, 1,
+            "cycle_accurate={cycle_accurate}: expected PASS, got {status:#x} (d0={d0:#x})"
+        );
+        assert!(
+            (d0 as i32 - 2047).abs() <= 2,
+            "cycle_accurate={cycle_accurate}: unexpected ADC sample {d0}"
+        );
+        assert_eq!(d1 >> 16, 1, "PA6 high edge not observed");
+        assert_eq!((d1 >> 8) & 0xFF, 1, "PA6 low edge not observed");
+        assert!((d1 & 0xFF) >= 2, "TIM15 IRQ76 count too low: {}", d1 & 0xFF);
+        assert!(events
+            .iter()
+            .any(|e| e.kind == EventKind::PwmDuty && e.channel == 3));
+        assert!(events
+            .iter()
+            .any(|e| e.kind == EventKind::PinChange && e.channel == 0 && e.pin_or_sub == 6));
+    }
 }
