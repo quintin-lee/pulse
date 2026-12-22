@@ -12,6 +12,7 @@ import {
 } from "../blocks/friendlyMessages";
 import { validateBlockProgram } from "../blocks/treeOps";
 import { importCubeMxIoc } from "../board/importers/cubemxIoc";
+import { importWokwiDiagram, isWokwiDiagram } from "../board/importers/wokwiDiagram";
 import type { BlockProgram, GeneratedCResult } from "../blocks/types";
 import type { LoadedBoard } from "../board/loader";
 import { BOARD_PRESETS } from "../board/presets";
@@ -192,6 +193,20 @@ export function useFirmwareActions({
           return;
         }
         onImportBlocksProgram?.(res.program);
+        return;
+      }
+      if (isWokwiDiagram(parsed)) {
+        const res = importWokwiDiagram(parsed, lowerName);
+        const { warnings: schemaWarnings } = validateBoardConfig(res.board);
+        await applyBoardConfig(res.board, null);
+        const allWarnings = [...res.warnings, ...schemaWarnings];
+        if (allWarnings.length > 0) {
+          const msg = `已导入 Wokwi 板卡: ${res.board.name}（提示：${allWarnings.slice(0, 3).join("；")}）`;
+          setStatus(msg);
+          pushToast("warning", msg);
+        } else {
+          pushToast("success", `已导入 Wokwi 板卡: ${res.board.name}`);
+        }
         return;
       }
       await applyImportedBoardJson(text);
