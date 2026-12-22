@@ -96,6 +96,7 @@ interface BlockListProps {
   collapseSignal?: CollapseSignal;
   activeBlockId: string | null;
   selectedBlockId: string | null;
+  highlightedBlockIds?: ReadonlySet<string>;
   blockIdToAddr: ReadonlyMap<string, number>;
   breakpoints: ReadonlySet<number>;
   onSelectBlock: (blockId: string) => void;
@@ -167,6 +168,7 @@ function BlockCard({
   collapseSignal,
   activeBlockId,
   selectedBlockId,
+  highlightedBlockIds,
   blockIdToAddr,
   breakpoints,
   onSelectBlock,
@@ -190,6 +192,7 @@ function BlockCard({
   collapseSignal?: CollapseSignal;
   activeBlockId: string | null;
   selectedBlockId: string | null;
+  highlightedBlockIds?: ReadonlySet<string>;
   blockIdToAddr: ReadonlyMap<string, number>;
   breakpoints: ReadonlySet<number>;
   onSelectBlock: (blockId: string) => void;
@@ -224,6 +227,7 @@ function BlockCard({
   const color = meta?.color ?? "#64748b";
   const isActive = activeBlockId === node.id;
   const isSelected = selectedBlockId === node.id;
+  const isCheckHighlighted = Boolean(highlightedBlockIds?.has(node.id));
   const bpAddr = blockIdToAddr.get(node.id);
   const hasBp = bpAddr !== undefined && breakpoints.has(bpAddr);
 
@@ -245,7 +249,7 @@ function BlockCard({
     <div
       ref={cardRef}
       data-block-id={node.id}
-      className={`block-card${isActive ? " is-active" : ""}${isSelected ? " is-selected" : ""}${node.disabled ? " is-disabled" : ""}${node.locked ? " is-locked" : ""}`}
+      className={`block-card${isActive ? " is-active" : ""}${isSelected ? " is-selected" : ""}${isCheckHighlighted ? " is-check-highlight" : ""}${node.disabled ? " is-disabled" : ""}${node.locked ? " is-locked" : ""}`}
       style={{ borderLeftColor: color }}
       draggable={!node.locked}
       onClick={(e) => {
@@ -2443,6 +2447,7 @@ function BlockCard({
             onMoveStep={onMoveStep}
             onDropPayload={onDropPayload}
             onStartTouchDrag={onStartTouchDrag}
+            highlightedBlockIds={highlightedBlockIds}
             emptyHint="拖入或移动循环体内的积木"
           />
         </div>
@@ -2472,6 +2477,7 @@ function BlockCard({
               onMoveStep={onMoveStep}
               onDropPayload={onDropPayload}
               onStartTouchDrag={onStartTouchDrag}
+            highlightedBlockIds={highlightedBlockIds}
               emptyHint="条件成立时执行"
             />
           </div>
@@ -2498,6 +2504,7 @@ function BlockCard({
               onMoveStep={onMoveStep}
               onDropPayload={onDropPayload}
               onStartTouchDrag={onStartTouchDrag}
+            highlightedBlockIds={highlightedBlockIds}
               emptyHint="条件不成立时执行（可空）"
             />
           </div>
@@ -2517,6 +2524,7 @@ export default function BlockList({
   collapseSignal,
   activeBlockId,
   selectedBlockId,
+  highlightedBlockIds,
   blockIdToAddr,
   breakpoints,
   onSelectBlock,
@@ -2568,6 +2576,7 @@ export default function BlockList({
                 onMoveStep={onMoveStep}
                 onDropPayload={onDropPayload}
                 onStartTouchDrag={onStartTouchDrag}
+            highlightedBlockIds={highlightedBlockIds}
               />
               <DropZone slotPath={slotPath} index={idx + 1} onDropPayload={onDropPayload} />
             </div>

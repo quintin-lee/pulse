@@ -342,4 +342,47 @@ test.describe("UI optimization regressions", () => {
 
     guard.assertNoErrors();
   });
+
+  test("streamlines classroom workflow, inline draft rename and safe clear with undo", async ({
+    page,
+  }) => {
+    const guard = attachErrorGuards(page);
+    await waitForSimReady(page);
+
+    const rightPane = page.locator(".pane-right");
+    await rightPane.getByRole("tab", { name: "积木" }).click();
+
+    // Inline draft rename avoids window.prompt
+    await rightPane.getByRole("button", { name: /作品 \(/ }).click();
+    await rightPane.getByRole("button", { name: "重命名作品" }).first().click();
+    const renameInput = rightPane.getByRole("textbox", { name: "作品名称", exact: true });
+    await expect(renameInput).toBeVisible();
+    await renameInput.fill("课堂演示作品");
+    await renameInput.press("Enter");
+    await expect(rightPane.locator(".blocks-draft-select .name").first()).toHaveText("课堂演示作品");
+    await rightPane.getByRole("button", { name: /作品 \(/ }).click();
+
+    // Safe clear via overflow menu offers undo toast
+    const beforeCards = await rightPane.locator(".block-card").count();
+    expect(beforeCards).toBeGreaterThan(0);
+    await rightPane.getByRole("button", { name: /更多/ }).click();
+    await page.getByRole("menuitem", { name: "清空积木" }).click();
+    await expect(rightPane.locator(".block-card")).toHaveCount(0);
+    const undoToast = page.locator(".toast-item", { hasText: "已清空全部积木" });
+    await expect(undoToast).toBeVisible();
+    await undoToast.getByRole("button", { name: "撤销" }).click();
+    await expect(rightPane.locator(".block-card")).toHaveCount(beforeCards);
+
+    // Lesson step bar + bottom action bar + clickable check highlight
+    await page.locator("header.top-toolbar button", { hasText: "闯关课" }).click();
+    await page.getByRole("dialog", { name: "互动闯关课" }).locator(".lesson-card").first().click();
+    await expect(rightPane.locator(".lesson-step-bar")).toBeVisible();
+    const actionBar = rightPane.getByRole("region", { name: "课堂操作栏" });
+    await expect(actionBar).toBeVisible();
+    await actionBar.getByRole("button", { name: "提交检查 ✓" }).click();
+    await rightPane.locator(".lesson-check-item", { hasText: "包含延时控制节奏" }).click();
+    await expect(rightPane.locator(".block-card.is-check-highlight").first()).toBeVisible();
+
+    guard.assertNoErrors();
+  });
 });

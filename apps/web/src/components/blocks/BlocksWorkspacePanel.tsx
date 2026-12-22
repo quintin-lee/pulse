@@ -39,7 +39,9 @@ import {
 } from "../../blocks/types";
 import type { BoardConfig } from "../../board/schema";
 import type { UiMode } from "../../hooks/storage";
+import type { ToastAction, ToastKind } from "../../hooks/useToast";
 import { extractBlockDeviceId } from "../../hooks/interactionUtils";
+import { matchCheckLabelToBlockIds } from "../../hooks/lessonBlockMatch";
 import { TOKEN_COLORS, tokenizeCSource } from "../cSyntax";
 import BlockList, {
   BLOCK_DRAG_MIME,
@@ -88,6 +90,7 @@ export interface BlocksWorkspacePanelProps {
   onRenameDraft?: (id: string, name: string) => void;
   onDeleteDraft?: (id: string) => void;
   onOpenShare?: () => void;
+  onNotify?: (kind: ToastKind, text: string, action?: ToastAction) => void;
   activeLesson?: LessonDef | null;
   lessonChecks?: LessonCheckResult[] | null;
   lessonPassed?: boolean;
@@ -133,6 +136,7 @@ export default function BlocksWorkspacePanel({
   onRenameDraft,
   onDeleteDraft,
   onOpenShare,
+  onNotify,
   activeLesson,
   lessonChecks,
   lessonPassed = false,
@@ -151,10 +155,16 @@ export default function BlocksWorkspacePanel({
   const [insertTarget, setInsertTarget] = useState<BlockSlotPath>({ root: "loop" });
   const [showPreview, setShowPreview] = useState(false);
   const [showHints, setShowHints] = useState(false);
+  const [highlightedBlockIds, setHighlightedBlockIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const [tplId, setTplId] = useState("");
   const [importError, setImportError] = useState<string | null>(null);
   const [draftsOpen, setDraftsOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [newDraftName, setNewDraftName] = useState("");
+  const [renamingDraftId, setRenamingDraftId] = useState<string | null>(null);
+  const [renamingDraftValue, setRenamingDraftValue] = useState("");
   const [touchDrag, setTouchDrag] = useState<{
     payload: DragPayload;
     label: string;
@@ -167,6 +177,8 @@ export default function BlocksWorkspacePanel({
   const hoverDropRef = useRef<Element | null>(null);
   const touchDragMovedRef = useRef(false);
   const draftsWrapRef = useRef<HTMLDivElement>(null);
+  const moreWrapRef = useRef<HTMLDivElement>(null);
+  const shellRef = useRef<HTMLDivElement>(null);
   const [collapseSignal, setCollapseSignal] = useState<CollapseSignal>({
     version: 0,
     collapsed: false,
@@ -317,6 +329,41 @@ export default function BlocksWorkspacePanel({
     redoStackRef.current.push(program);
     setHistRev((v) => v + 1);
     onChange(prev);
+  };
+  const handleUndoRef = useRef(handleUndo);
+  handleUndoRef.current = handleUndo;
+
+  useEffect(() => {
+    setHighlightedBlockIds(new Set());
+  }, [activeLesson?.id]);
+
+  const handleCheckClick = (label: string) => {
+    const ids = matchCheckLabelToBlockIds(program, label);
+    setHighlightedBlockIds(new Set(ids));
+    if (ids.length === 0) {
+      onNotify?.("info", `当前未找到与「${label}」对应的积木，请先从左侧添加`);
+      return;
+    }
+    setSelectedBlockId(ids[0]);
+    requestAnimationFrame(() => {
+      const targetEl = shellRef.current?.querySelector(`[data-block-id="${ids[0]}"]`);
+      if (targetEl instanceof HTMLElement) {
+        targetEl.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      }
+    });
+  };
+
+  const handleClearProgram = () => {
+    const totalBlocks =
+      program.setup.length +
+      program.loop.length +
+      (program.functions ?? []).reduce((sum, fn) => sum + fn.body.length, 0);
+    if (totalBlocks === 0) return;
+    commit(createEmptyProgram(program.name));
+    onNotify?.("info", "已清空全部积木", {
+      label: "撤销",
+      onClick: () => handleUndoRef.current(),
+    });
   };
 
   const handleRedo = () => {
@@ -475,15 +522,30 @@ export default function BlocksWorkspacePanel({
   );
 
   useEffect(() => {
-    if (!draftsOpen) return;
+    if (!draftsOpen && !moreMenuOpen) return;
     const onDown = (e: PointerEvent) => {
-      if (draftsWrapRef.current && !draftsWrapRef.current.contains(e.target as Node)) {
+      if (draftsOpen && draftsWrapRef.current && !draftsWrapRef.current.contains(e.target as Node)) {
         setDraftsOpen(false);
+        setRenamingDraftId(null);
+      }
+      if (moreMenuOpen && moreWrapRef.current && !moreWrapRef.current.contains(e.target as Node)) {
+        setMoreMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setDraftsOpen(false);
+        setRenamingDraftId(null);
+        setMoreMenuOpen(false);
       }
     };
     document.addEventListener("pointerdown", onDown);
-    return () => document.removeEventListener("pointerdown", onDown);
-  }, [draftsOpen]);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [draftsOpen, moreMenuOpen]);
 
   const handleStartTouchDrag = useCallback(
     (payload: DragPayload, label: string, clientX: number, clientY: number) => {
@@ -671,60 +733,121 @@ export default function BlocksWorkspacePanel({
     }
   };
 
+  const showBottomActionBar = uiMode === "kids" || Boolean(activeLesson);
+  const lessonPassCount = lessonChecks ? lessonChecks.filter((c) => c.passed).length : 0;
+
   return (
-    <div className="blocks-shell" tabIndex={-1} onKeyDown={handleKeyDown}>
+    <div ref={shellRef} className="blocks-shell" tabIndex={-1} onKeyDown={handleKeyDown}>
       <datalist id="pulse-block-vars">
         {varNames.map((v) => (
           <option key={v} value={v} />
         ))}
       </datalist>
 
-      <div className="blocks-toolbar">
-        <button
-          type="button"
-          className={`btn ${runnerRunning ? "btn-danger" : "btn-primary"}`}
-          style={{ padding: "4px 10px", fontSize: 12 }}
-          disabled={compiling}
-          onClick={() => void onRunProgram(program, generated, ctx)}
-          title={
-            desktopMode
-              ? "生成 C 代码并调用本地编译器运行（缺失 sdcc 时自动回退内置 8051 编译器）"
-              : ctx.arch === "mcs51"
-                ? "使用内置零依赖 8051 编译器直译为 Intel HEX 并在 WASM 中直接运行"
-                : "在浏览器中直接运行 32 位积木驱动 TFT/OLED/WS2812/ADC（同步生成 C 代码）"
-          }
-        >
-          {runBtnLabel}
-        </button>
+      {activeLesson && (
+        <div className={`lesson-step-bar${lessonPassed ? " is-passed" : ""}`}>
+          <div className="lesson-step-head">
+            <span className="lesson-order">第 {activeLesson.order} 关</span>
+            <strong className="lesson-step-title">{activeLesson.title}</strong>
+            {lessonChecks && lessonChecks.length > 0 && (
+              <span className="lesson-step-progress">
+                {lessonPassCount}/{lessonChecks.length}
+              </span>
+            )}
+            {lessonPassed && <span className="lesson-done-badge">已通关 ✓</span>}
+            <span className="blocks-toolbar-spacer" />
+            <button
+              type="button"
+              className="blocks-mini-btn"
+              onClick={() => setShowHints((v) => !v)}
+            >
+              {showHints ? "收起提示" : "目标/提示"}
+            </button>
+            {onExitLesson && (
+              <button type="button" className="blocks-mini-btn" onClick={onExitLesson}>
+                退出
+              </button>
+            )}
+          </div>
+          {showHints && (
+            <div className="lesson-step-details">
+              <div className="lesson-banner-goal">{activeLesson.goal}</div>
+              <ul className="lesson-hints-list">
+                {activeLesson.hints.map((h, i) => (
+                  <li key={i}>{h}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {lessonChecks && lessonChecks.length > 0 && (
+            <div className="lesson-checks-list">
+              {lessonChecks.map((c, i) => (
+                <button
+                  key={i}
+                  type="button"
+                  className={`lesson-check-item${c.passed ? " pass" : " fail"}`}
+                  onClick={() => handleCheckClick(c.label)}
+                  title="点击高亮定位对应积木"
+                >
+                  {c.passed ? "✓" : "○"} {c.label}
+                  {c.detail ? `（${c.detail}）` : ""}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
-        {onToggleSlowTrace && (
+      <div className="blocks-toolbar">
+        {!showBottomActionBar && (
           <>
             <button
               type="button"
-              className={`btn btn-slow-trace${slowTrace ? " active" : " btn-ghost"}`}
-              style={{ padding: "4px 8px", fontSize: 12 }}
+              className={`btn ${runnerRunning ? "btn-danger" : "btn-primary"}`}
+              style={{ padding: "4px 10px", fontSize: 12 }}
               disabled={compiling}
-              onClick={() => void onToggleSlowTrace(program, generated, ctx)}
-              title="按积木逐块慢速执行，同步高亮当前积木、变量变化和板载外设"
+              onClick={() => void onRunProgram(program, generated, ctx)}
+              title={
+                desktopMode
+                  ? "生成 C 代码并调用本地编译器运行（缺失 sdcc 时自动回退内置 8051 编译器）"
+                  : ctx.arch === "mcs51"
+                    ? "使用内置零依赖 8051 编译器直译为 Intel HEX 并在 WASM 中直接运行"
+                    : "在浏览器中直接运行 32 位积木驱动 TFT/OLED/WS2812/ADC（同步生成 C 代码）"
+              }
             >
-              {slowTrace ? "停止追踪" : "慢动作"}
+              {runBtnLabel}
             </button>
-            {onSlowTraceMsChange && (
-              <select
-                className="blocks-select"
-                style={{ maxWidth: 96 }}
-                value={String(slowTraceMs)}
-                title="慢动作演示每步间隔"
-                onChange={(e) =>
-                  onSlowTraceMsChange(Number((e.currentTarget as HTMLSelectElement).value) || 450)
-                }
-              >
-                {SLOW_TRACE_SPEEDS.map((sp) => (
-                  <option key={sp.ms} value={String(sp.ms)}>
-                    {sp.label}
-                  </option>
-                ))}
-              </select>
+
+            {onToggleSlowTrace && (
+              <>
+                <button
+                  type="button"
+                  className={`btn btn-slow-trace${slowTrace ? " active" : " btn-ghost"}`}
+                  style={{ padding: "4px 8px", fontSize: 12 }}
+                  disabled={compiling}
+                  onClick={() => void onToggleSlowTrace(program, generated, ctx)}
+                  title="按积木逐块慢速执行，同步高亮当前积木、变量变化和板载外设"
+                >
+                  {slowTrace ? "停止追踪" : "慢动作"}
+                </button>
+                {onSlowTraceMsChange && (
+                  <select
+                    className="blocks-select"
+                    style={{ maxWidth: 96 }}
+                    value={String(slowTraceMs)}
+                    title="慢动作演示每步间隔"
+                    onChange={(e) =>
+                      onSlowTraceMsChange(Number((e.currentTarget as HTMLSelectElement).value) || 450)
+                    }
+                  >
+                    {SLOW_TRACE_SPEEDS.map((sp) => (
+                      <option key={sp.ms} value={String(sp.ms)}>
+                        {sp.label}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </>
             )}
           </>
         )}
@@ -807,51 +930,86 @@ export default function BlocksWorkspacePanel({
                   {draftStore.drafts.map((d) => {
                     const isCur = d.id === draftStore.activeId;
                     const count = d.program.setup.length + d.program.loop.length;
+                    const isRenaming = renamingDraftId === d.id;
+                    const commitRename = () => {
+                      const next = renamingDraftValue.trim();
+                      if (next && next !== d.name && onRenameDraft) {
+                        onRenameDraft(d.id, next);
+                      }
+                      setRenamingDraftId(null);
+                    };
                     return (
                       <div key={d.id} className={`blocks-draft-item${isCur ? " active" : ""}`}>
-                        <button
-                          type="button"
-                          className="blocks-draft-select"
-                          onClick={() => {
-                            onSelectDraft(d.id);
-                            setDraftsOpen(false);
-                          }}
-                        >
-                          <span className="name">{d.name}</span>
-                          <span className="meta">{count} 块</span>
-                        </button>
-                        {onRenameDraft && (
-                          <button
-                            type="button"
-                            className="block-act-btn"
-                            title="重命名作品"
-                            onClick={() => {
-                              const next = window.prompt("重命名作品：", d.name);
-                              if (next && next.trim()) onRenameDraft(d.id, next.trim());
+                        {isRenaming ? (
+                          <input
+                            type="text"
+                            autoFocus
+                            className="blocks-search-input blocks-draft-rename-input"
+                            aria-label="作品名称"
+                            value={renamingDraftValue}
+                            onInput={(e) =>
+                              setRenamingDraftValue((e.currentTarget as HTMLInputElement).value)
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                commitRename();
+                              } else if (e.key === "Escape") {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                setRenamingDraftId(null);
+                              }
                             }}
-                          >
-                            ✎
-                          </button>
-                        )}
-                        {onDuplicateDraft && (
-                          <button
-                            type="button"
-                            className="block-act-btn"
-                            title="复制作品"
-                            onClick={() => onDuplicateDraft(d.id)}
-                          >
-                            ⎘
-                          </button>
-                        )}
-                        {onDeleteDraft && (
-                          <button
-                            type="button"
-                            className="block-act-btn danger"
-                            title="删除作品"
-                            onClick={() => onDeleteDraft(d.id)}
-                          >
-                            ×
-                          </button>
+                            onBlur={commitRename}
+                          />
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              className="blocks-draft-select"
+                              onClick={() => {
+                                onSelectDraft(d.id);
+                                setDraftsOpen(false);
+                              }}
+                            >
+                              <span className="name">{d.name}</span>
+                              <span className="meta">{count} 块</span>
+                            </button>
+                            {onRenameDraft && (
+                              <button
+                                type="button"
+                                className="block-act-btn"
+                                title="重命名作品"
+                                aria-label="重命名作品"
+                                onClick={() => {
+                                  setRenamingDraftId(d.id);
+                                  setRenamingDraftValue(d.name);
+                                }}
+                              >
+                                ✎
+                              </button>
+                            )}
+                            {onDuplicateDraft && (
+                              <button
+                                type="button"
+                                className="block-act-btn"
+                                title="复制作品"
+                                onClick={() => onDuplicateDraft(d.id)}
+                              >
+                                ⎘
+                              </button>
+                            )}
+                            {onDeleteDraft && (
+                              <button
+                                type="button"
+                                className="block-act-btn danger"
+                                title="删除作品"
+                                onClick={() => onDeleteDraft(d.id)}
+                              >
+                                ×
+                              </button>
+                            )}
+                          </>
                         )}
                       </div>
                     );
@@ -904,19 +1062,11 @@ export default function BlocksWorkspacePanel({
         )}
         <button
           type="button"
-          className="blocks-mini-btn"
-          onClick={handleExportBlocks}
-          title="导出独立 .pulseblocks.json 积木文件"
+          className={`blocks-mini-btn${showPreview ? " active" : ""}`}
+          onClick={() => setShowPreview((v) => !v)}
+          title="显示/隐藏实时生成的 C 源码预览"
         >
-          导出积木
-        </button>
-        <button
-          type="button"
-          className="blocks-mini-btn"
-          onClick={() => importInputRef.current?.click()}
-          title="导入独立 .pulseblocks.json 积木文件"
-        >
-          导入积木
+          C 预览
         </button>
         <input
           ref={importInputRef}
@@ -925,43 +1075,81 @@ export default function BlocksWorkspacePanel({
           style={{ display: "none" }}
           onChange={(e) => void handleImportBlocksFile(e)}
         />
-        <button
-          type="button"
-          className={`blocks-mini-btn${collapseSignal.collapsed ? " active" : ""}`}
-          onClick={() =>
-            setCollapseSignal((prev) => ({
-              version: prev.version + 1,
-              collapsed: !prev.collapsed,
-            }))
-          }
-          title="批量折叠或展开全部容器积木"
-        >
-          {collapseSignal.collapsed ? "展开全部" : "折叠全部"}
-        </button>
-        <button
-          type="button"
-          className={`blocks-mini-btn${showPreview ? " active" : ""}`}
-          onClick={() => setShowPreview((v) => !v)}
-          title="显示/隐藏实时生成的 C 源码预览"
-        >
-          C 预览
-        </button>
-        <button
-          type="button"
-          className={`blocks-mini-btn${wideMode ? " active" : ""}`}
-          onClick={onToggleWideMode}
-          title="切换宽屏积木编辑视图"
-        >
-          {wideMode ? "还原宽度" : "宽屏"}
-        </button>
-        <button
-          type="button"
-          className="blocks-mini-btn danger"
-          onClick={() => commit(createEmptyProgram(program.name))}
-          title="清空全部积木"
-        >
-          清空
-        </button>
+        <div ref={moreWrapRef} className="blocks-more-wrap">
+          <button
+            type="button"
+            className={`blocks-mini-btn${moreMenuOpen ? " active" : ""}`}
+            aria-haspopup="menu"
+            aria-expanded={moreMenuOpen}
+            onClick={() => setMoreMenuOpen((v) => !v)}
+            title="更多积木工具：导入导出、折叠、宽屏与清空"
+          >
+            更多 ▾
+          </button>
+          {moreMenuOpen && (
+            <div className="blocks-more-popover" role="menu">
+              <button
+                type="button"
+                role="menuitem"
+                className="blocks-more-item"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  handleExportBlocks();
+                }}
+              >
+                导出积木 (.pulseblocks.json)
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="blocks-more-item"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  importInputRef.current?.click();
+                }}
+              >
+                导入积木 (.pulseblocks.json)
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="blocks-more-item"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  setCollapseSignal((prev) => ({
+                    version: prev.version + 1,
+                    collapsed: !prev.collapsed,
+                  }));
+                }}
+              >
+                {collapseSignal.collapsed ? "展开全部容器" : "折叠全部容器"}
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="blocks-more-item"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  onToggleWideMode();
+                }}
+              >
+                {wideMode ? "还原宽度" : "宽屏编辑"}
+              </button>
+              <div className="toolbar-menu-sep" />
+              <button
+                type="button"
+                role="menuitem"
+                className="blocks-more-item danger"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  handleClearProgram();
+                }}
+              >
+                清空积木
+              </button>
+            </div>
+          )}
+        </div>
       </div>
 
       <div className="blocks-meta-bar">
@@ -982,73 +1170,6 @@ export default function BlocksWorkspacePanel({
           <span className="blocks-chip stepping">单步高亮: #{activeBlockId.slice(0, 8)}</span>
         )}
       </div>
-
-      {activeLesson && (
-        <div className={`lesson-banner${lessonPassed ? " is-passed" : ""}`}>
-          <div className="lesson-banner-head">
-            <div className="lesson-banner-title">
-              <span className="lesson-order">第 {activeLesson.order} 关</span>
-              <strong>{activeLesson.title}</strong>
-              {lessonPassed && <span className="lesson-done-badge">已通关 ✓</span>}
-            </div>
-            <div className="lesson-banner-actions">
-              <button
-                type="button"
-                className="blocks-mini-btn"
-                onClick={() => setShowHints((v) => !v)}
-              >
-                {showHints ? "隐藏提示" : "提示"}
-              </button>
-              {onResetLesson && (
-                <button type="button" className="blocks-mini-btn" onClick={onResetLesson}>
-                  重置
-                </button>
-              )}
-              {onCheckLesson && (
-                <button
-                  type="button"
-                  className="blocks-mini-btn active"
-                  onClick={onCheckLesson}
-                >
-                  提交检查 ✓
-                </button>
-              )}
-              {lessonPassed && hasNextLesson && onNextLesson && (
-                <button
-                  type="button"
-                  className="blocks-mini-btn lesson-next-btn"
-                  onClick={onNextLesson}
-                >
-                  进入下一关 →
-                </button>
-              )}
-              {onExitLesson && (
-                <button type="button" className="blocks-mini-btn" onClick={onExitLesson}>
-                  退出
-                </button>
-              )}
-            </div>
-          </div>
-          <div className="lesson-banner-goal">{activeLesson.goal}</div>
-          {showHints && (
-            <ul className="lesson-hints-list">
-              {activeLesson.hints.map((h, i) => (
-                <li key={i}>{h}</li>
-              ))}
-            </ul>
-          )}
-          {lessonChecks && lessonChecks.length > 0 && (
-            <div className="lesson-checks-list">
-              {lessonChecks.map((c, i) => (
-                <span key={i} className={`lesson-check-item${c.passed ? " pass" : " fail"}`}>
-                  {c.passed ? "✓" : "○"} {c.label}
-                  {c.detail ? `（${c.detail}）` : ""}
-                </span>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
 
       {importError && (
         <div className="blocks-error-bar">
@@ -1224,6 +1345,7 @@ export default function BlocksWorkspacePanel({
               collapseSignal={collapseSignal}
               activeBlockId={activeBlockId}
               selectedBlockId={selectedBlockId}
+              highlightedBlockIds={highlightedBlockIds}
               blockIdToAddr={blockIdToAddr}
               breakpoints={breakpoints}
               onSelectBlock={setSelectedBlockId}
@@ -1257,6 +1379,7 @@ export default function BlocksWorkspacePanel({
               collapseSignal={collapseSignal}
               activeBlockId={activeBlockId}
               selectedBlockId={selectedBlockId}
+              highlightedBlockIds={highlightedBlockIds}
               blockIdToAddr={blockIdToAddr}
               breakpoints={breakpoints}
               onSelectBlock={setSelectedBlockId}
@@ -1338,6 +1461,7 @@ export default function BlocksWorkspacePanel({
                   collapseSignal={collapseSignal}
                   activeBlockId={activeBlockId}
                   selectedBlockId={selectedBlockId}
+              highlightedBlockIds={highlightedBlockIds}
                   blockIdToAddr={blockIdToAddr}
                   breakpoints={breakpoints}
                   onSelectBlock={setSelectedBlockId}
@@ -1400,6 +1524,54 @@ export default function BlocksWorkspacePanel({
           </div>
         )}
       </div>
+      {showBottomActionBar && (
+        <div className="blocks-bottom-action-bar" role="region" aria-label="课堂操作栏">
+          <button
+            type="button"
+            className={`btn ${runnerRunning ? "btn-danger" : "btn-primary"}`}
+            style={{ padding: "5px 12px", fontSize: 12 }}
+            disabled={compiling}
+            onClick={() => void onRunProgram(program, generated, ctx)}
+          >
+            {runBtnLabel}
+          </button>
+          {onToggleSlowTrace && (
+            <button
+              type="button"
+              className={`btn btn-slow-trace${slowTrace ? " active" : " btn-ghost"}`}
+              style={{ padding: "5px 10px", fontSize: 12 }}
+              disabled={compiling}
+              onClick={() => void onToggleSlowTrace(program, generated, ctx)}
+            >
+              {slowTrace ? "停止追踪" : "慢动作"}
+            </button>
+          )}
+          <span className="blocks-toolbar-spacer" />
+          {activeLesson && onResetLesson && (
+            <button type="button" className="blocks-mini-btn" onClick={onResetLesson}>
+              重置
+            </button>
+          )}
+          {activeLesson && onCheckLesson && (
+            <button
+              type="button"
+              className="blocks-mini-btn active"
+              onClick={onCheckLesson}
+            >
+              提交检查 ✓
+            </button>
+          )}
+          {activeLesson && lessonPassed && hasNextLesson && onNextLesson && (
+            <button
+              type="button"
+              className="blocks-mini-btn lesson-next-btn"
+              onClick={onNextLesson}
+            >
+              进入下一关 →
+            </button>
+          )}
+        </div>
+      )}
       {touchDrag?.active && (
         <div
           className="block-touch-ghost"

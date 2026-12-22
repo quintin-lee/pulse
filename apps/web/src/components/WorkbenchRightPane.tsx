@@ -9,6 +9,7 @@ import type { BoardConfig } from "../board/schema";
 import type { SdccDiagnostic } from "./cSyntax";
 import { resolveTabListNavIndex } from "../hooks/focusTrapUtils";
 import type { UiMode } from "../hooks/storage";
+import type { ToastAction, ToastKind } from "../hooks/useToast";
 import type { SourceFileItem } from "../hooks/useDebuggerState";
 import { buildRightTabItems } from "../hooks/rightTabs";
 import type { RightTab } from "../hooks/useWorkbenchLayout";
@@ -77,6 +78,7 @@ interface Props {
   onRenameDraft?: (id: string, name: string) => void;
   onDeleteDraft?: (id: string) => void;
   onOpenShare?: () => void;
+  onNotify?: (kind: ToastKind, text: string, action?: ToastAction) => void;
   activeLesson?: LessonDef | null;
   lessonChecks?: LessonCheckResult[] | null;
   lessonPassed?: boolean;
@@ -145,6 +147,7 @@ export default function WorkbenchRightPane({
   onRenameDraft,
   onDeleteDraft,
   onOpenShare,
+  onNotify,
   activeLesson,
   lessonChecks,
   lessonPassed,
@@ -331,6 +334,7 @@ export default function WorkbenchRightPane({
               onRenameDraft={onRenameDraft}
               onDeleteDraft={onDeleteDraft}
               onOpenShare={onOpenShare}
+              onNotify={onNotify}
               activeLesson={activeLesson}
               lessonChecks={lessonChecks}
               lessonPassed={lessonPassed}
