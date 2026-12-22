@@ -1,0 +1,13 @@
+[package]
+name = "pulse-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "pulse_ffi"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pulse-sim = { path = "../pulse-sim" }
+pulse-gdb = { path = "../pulse-gdb" }

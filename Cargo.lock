@@ -2300,6 +2300,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pulse-ffi"
+version = "0.3.0"
+dependencies = [
+ "pulse-gdb",
+ "pulse-sim",
+]
+
+[[package]]
 name = "pulse-gdb"
 version = "0.3.0"
 dependencies = [

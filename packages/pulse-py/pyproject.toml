@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pulse-sim"
+version = "0.1.0"
+description = "Zero-dependency Python SIL testing SDK wrapping Pulse's pulse-ffi C-ABI library."
+requires-python = ">=3.9"
+license = { text = "MIT" }
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["pulse_sim*"]
