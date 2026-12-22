@@ -65,6 +65,12 @@ apps/desktop/
 | `sim_attach_tft` | `{ controller, width, height, xOffset, yOffset, round, spiChannel, dcPin, csPin, rstPin, blPin }` → 空 | — | 挂载虚拟彩色 TFT LCD 控制器并绑定 SPI/FSMC |
 | `sim_detach_tft` | `{}` → 空 | — | 卸载当前虚拟彩色 TFT LCD 控制器 |
 | `sim_take_tft_dirty_frame` | `{}` → `Response(Vec<u8>)` | 脏矩形头 + RGBA 像素 | 拉取并清除最近一次 TFT 脏区帧缓冲（无变化返回空） |
+| `sim_set_cycle_accurate_timing` / `sim_get_cycle_accurate_timing` | `{ enabled: bool }` / `{}` | 空 / `bool` | 开关或查询 USART/SPI/I2C/ADC 周期级时序 |
+| `sim_configure_eth_lan` | `{ enabled: bool }` | `String` | 启停 ETH 虚拟局域网应答器（ARP/ICMP/DHCP） |
+| `sim_configure_sd_image` / `sim_detach_sd_image` / `sim_export_sd_image` | `{ data: Vec<u8> }` / `{}` | `String` / 空 / `Response(Vec<u8>)` | 挂载（空数组生成 1MB 空白卡）、卸载或导出 SDIO/SDMMC SDHC `.img` 镜像 |
+| `sim_configure_usb_host` / `sim_usb_host_write` / `sim_usb_host_take_rx` | `{ mode: String }` / `{ data: Vec<u8> }` / `{}` | `String` / 空 / `Response(Vec<u8>)` | 配置虚拟 USB 主机（`off`/`cdc`/`hid`/`msc`）并注入/拉取主机侧数据 |
+| `sim_configure_camera_bars` / `sim_configure_camera_ppm` / `sim_detach_camera` | `{ width, height, sensor }` / `{ ppmBytes, sensor }` / `{}` | `String` / 空 | 挂载 DCMI 彩条源或 P6 PPM 静态图及可选 OV2640/OV7670 SCCB 从机，或卸载摄像头 |
+| `sim_dcmi_trigger_capture` / `sim_dcmi_preview_frame` | `{}` | `bool` / `Response(Vec<u8>)` | 触发 DCMI 抓拍并拉取 `[w: u16 LE, h: u16 LE] + RGBA8888` 预览帧 |
 | `sim_fetch_snapshot` | `{}` → `Response(ArrayBuffer)` | 二进制帧 | 无副作用读取最新完整快照，不清除事件状态 |
 | `sim_list_mcu_profiles` | `{}` → `String` | JSON 数组 | 获取内置 20 款 MCU 型号档案 |
 | `sim_get_mcu_profile` | `{}` → `String` | JSON 对象 | 获取当前激活 MCU 型号档案 |

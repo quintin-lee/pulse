@@ -23,7 +23,7 @@ apps/web/
     │   ├── mcu.ts        # McuProfileInfo / McuFeatures / 内存格式工具
     │   ├── sfrBits.ts    # 核心与扩展 SFR 位域定义与人类可读解码器
     │   ├── svdCatalog.ts # 32 位 SVD 目录异步懒加载入口（按芯片家族动态 import svd/*.ts）
-    │   ├── svd/          # 按家族拆分的 SVD 数据模块（types / stm32Shared / stm32f0 / stm32f1 / stm32f4 / esp32c3）
+    │   ├── svd/          # 按家族拆分的 SVD 数据模块（types / stm32Shared / stm32f0 / stm32f1 / stm32f4 / stm32Modern / esp32c3）
     │   ├── protocol.ts   # Wire v2 ("P2") 二进制协议 TS 类型 + 解码器
     │   ├── baseBackend.ts # WASM / Tauri 公共帧调度基类（rAF 循环、deltaCycles、Wire v2 / UART 解码与断点暂停）
     │   ├── wasmBackend.ts # WASM 后端实现 (Web Worker，无 QEMU 桩)
@@ -45,6 +45,7 @@ apps/web/
     │   ├── DisasmPanel.tsx  # 反汇编 + 断点管理 + 跳转定位 + 源码行联动
     │   ├── MemoryPanel.tsx  # IRAM/SFR/XRAM/ROM 或 Flash/SRAM/MMIO 查看器 + 暂停态编辑
     │   ├── UartPanel.tsx    # 串口终端：实时收发监视 + 波特率推断 + 双向交互
+    │   ├── Stm32PeripheralsPanel.tsx # STM32 外设后端与周期级时序控制面板（ETH/SDIO/USB/DCMI）
     │   ├── WifiNetworkPanel.tsx # 桌面端 QEMU 虚拟 Wi-Fi AP、延迟模拟与端口转发面板
     │   ├── SourceDebugPanel.tsx # C 源码高亮/编辑器与行断点（拆分 debug/WatchAndLocalsPanel、CompileLogBox）
     │   ├── WorkbenchRightPane.tsx # 右侧检查标签页容器
@@ -137,6 +138,11 @@ WASM 后端运行在专属 Web Worker 中，避免阻塞主线程渲染：
 | `fetchSnapshot()` | 按需拉取最新快照（零周期推进），用于双击改值后局部刷新 |
 | `listMcuProfiles()` / `getMcuProfile()` / `setMcuModel(modelId)` | 查询内置 20 款 MCU 档案或热切换当前仿真内核型号 |
 | `setBusDevices(spec)` / `setBusDeviceParam(...)` / `getBusDeviceState(idx)` | 挂载核心总线器件（DS18B20/AT24C02/DS1302）并读写参数/状态 |
+| `setCycleAccurateTiming?(enabled)` / `getCycleAccurateTiming?()` | 开关 USART/SPI/I2C/ADC 周期级时序 |
+| `configureEthLan?(enabled)` | 启停 ETH 虚拟局域网应答器（ARP/ICMP/DHCP） |
+| `configureSdImage?(data)` / `detachSdImage?()` / `exportSdImage?()` | 挂载/导入/卸载/导出 SDIO/SDMMC 内存 SDHC `.img` 镜像 |
+| `configureUsbHost?(mode)` / `usbHostWrite?(data)` / `usbHostTakeRx?()` | 配置虚拟 USB 主机（`off`/`cdc`/`hid`/`msc`）并交互式收发 |
+| `configureCameraBars?(w, h, sensor)` / `configureCameraPpm?(bytes, sensor)` / `detachCamera?()` / `dcmiTriggerCapture?()` / `dcmiPreviewFrame?()` | 挂载 DCMI 彩条源或 P6 PPM 静态图像及 OV2640/OV7670 SCCB 从机、触发抓拍并获取 RGBA 预览帧 |
 | `dispose()` | 释放 Worker / 后端资源 |
 | `onReady` / `onFrame` / `onUartTx` / `onBreakpoint` / `onHexReloaded` / `onError` | 事件回调 |
 
