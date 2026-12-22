@@ -2260,3 +2260,61 @@ fn arm_cm_semihosting_write0_and_exit_when_enabled() {
     assert_eq!(mcu.take_semihost_output(), b"OK\n");
     assert_eq!(mcu.semihost_exit_code(), Some(0));
 }
+
+#[test]
+fn arm_cm_abi_v2_spi_uart_and_can_plugins() {
+    use pulse_core::ext_bus::{DeclarativeCanNode, DeclarativeSpiSlave, DeclarativeUartDevice};
+
+    let mut mcu = ArmCmMcu::with_profile(&PROFILE_STM32F103C8T6);
+
+    // 1. SPI1 W25Qxx JEDEC ID readout
+    let spi = DeclarativeSpiSlave::from_json(
+        r#"{"kind":"spi","name":"w25q","channel":1,"mode":"flash","jedec":["0xEF","0x40","0x18"]}"#,
+    )
+    .unwrap();
+    mcu.attach_spi_slave(Box::new(spi)).unwrap();
+    mcu.bus_write32(0x4001_3000, (1 << 6) | (1 << 2)); // SPI1 CR1: SPE | MSTR
+    mcu.bus_write32(0x4001_300C, 0x9F); // Read JEDEC ID cmd
+    mcu.bus_write32(0x4001_300C, 0x00);
+    assert_eq!(mcu.bus_read32(0x4001_300C) & 0xFF, 0xEF);
+    mcu.bus_write32(0x4001_300C, 0x00);
+    assert_eq!(mcu.bus_read32(0x4001_300C) & 0xFF, 0x40);
+    mcu.bus_write32(0x4001_300C, 0x00);
+    assert_eq!(mcu.bus_read32(0x4001_300C) & 0xFF, 0x18);
+
+    // 2. USART1 AT modem plugin
+    let uart = DeclarativeUartDevice::from_json(
+        r#"{"kind":"uart","name":"at","channel":1,"responses":{"AT":"OK\r\n"}}"#,
+    )
+    .unwrap();
+    mcu.attach_uart_device(Box::new(uart)).unwrap();
+    for &b in b"AT\n" {
+        mcu.bus_write32(0x4001_3804, b as u32); // USART1 DR
+    }
+    let mut got = Vec::new();
+    for _ in 0..4 {
+        got.push((mcu.bus_read32(0x4001_3804) & 0xFF) as u8);
+    }
+    assert_eq!(got, b"OK\r\n");
+
+    // 3. CAN1 plugin reply delivery
+    let can = DeclarativeCanNode::from_json(
+        r#"{"kind":"can","name":"ecu","replies":{"0x123":{"id":"0x456","data":["0x11","0x22"]}}}"#,
+    )
+    .unwrap();
+    mcu.attach_can_node(Box::new(can)).unwrap();
+    const CAN1: u32 = 0x4000_6400;
+    // Configure filter 0 as accept-all mask mode
+    mcu.bus_write32(CAN1 + 0x200, 1); // FMR FINIT=1
+    mcu.bus_write32(CAN1 + 0x20C, 1); // FS1R 32-bit
+    mcu.bus_write32(CAN1 + 0x240, 0); // FR1 = 0
+    mcu.bus_write32(CAN1 + 0x244, 0); // FR2 = 0
+    mcu.bus_write32(CAN1 + 0x21C, 1); // FA1R enable filter 0
+    mcu.bus_write32(CAN1 + 0x200, 0); // FMR FINIT=0
+                                      // Transmit std ID 0x123
+    mcu.bus_write32(CAN1 + 0x184, 0); // TDTR dlc=0
+    mcu.bus_write32(CAN1 + 0x180, (0x123u32 << 21) | 1); // TI0R TXRQ
+    assert_eq!(mcu.bus_read32(CAN1 + 0x0C) & 0x03, 1); // RF0R FMP0 == 1
+    assert_eq!((mcu.bus_read32(CAN1 + 0x1B0) >> 21) & 0x7FF, 0x456);
+    assert_eq!(mcu.bus_read32(CAN1 + 0x1B8) & 0xFFFF, 0x2211);
+}

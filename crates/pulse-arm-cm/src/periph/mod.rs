@@ -58,7 +58,6 @@ pub enum Stm32Variant {
 }
 
 /// STM32F0 / STM32F1 / STM32F4 统一外设总成
-#[derive(Debug)]
 pub struct Stm32Peripherals {
     pub variant: Stm32Variant,
     pub has_fsmc: bool,
@@ -136,6 +135,23 @@ pub struct Stm32Peripherals {
     pub pending_dma_requests: Vec<DmaRequest>,
     pub pending_trgo: Vec<(u8, u32)>,
     pub tft: Option<SpiTftBinding>,
+    pub spi_plugins: Vec<Box<dyn pulse_core::ext_bus::SpiSlave>>,
+    pub uart_plugins: Vec<Box<dyn pulse_core::ext_bus::UartDevice>>,
+    pub can_plugins: Vec<Box<dyn pulse_core::ext_bus::CanNode>>,
+    pub pin32_plugins: Vec<Box<dyn pulse_core::ext_bus::PinDevice32>>,
+}
+
+impl std::fmt::Debug for Stm32Peripherals {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Stm32Peripherals")
+            .field("variant", &self.variant)
+            .field("caps", &self.caps)
+            .field("spi_plugins", &self.spi_plugins.len())
+            .field("uart_plugins", &self.uart_plugins.len())
+            .field("can_plugins", &self.can_plugins.len())
+            .field("pin32_plugins", &self.pin32_plugins.len())
+            .finish()
+    }
 }
 
 pub type Stm32F0Peripherals = Stm32Peripherals;
@@ -335,6 +351,10 @@ impl Stm32Peripherals {
             pending_dma_requests: Vec::new(),
             pending_trgo: Vec::new(),
             tft: None,
+            spi_plugins: Vec::new(),
+            uart_plugins: Vec::new(),
+            can_plugins: Vec::new(),
+            pin32_plugins: Vec::new(),
         }
     }
 
@@ -418,6 +438,18 @@ impl Stm32Peripherals {
         if let Some(tft) = &mut self.tft {
             tft.display.reset();
         }
+        for s in &mut self.spi_plugins {
+            s.reset_protocol();
+        }
+        for u in &mut self.uart_plugins {
+            u.reset_protocol();
+        }
+        for c in &mut self.can_plugins {
+            c.reset_protocol();
+        }
+        for p in &mut self.pin32_plugins {
+            p.reset_protocol();
+        }
     }
 
     fn sync_dac_to_adc(&mut self) {
@@ -493,6 +525,7 @@ impl Stm32Peripherals {
         let _ = self.iwdg.sync(now);
         self.wwdg.sync(now, &mut self.nvic);
         self.route_timer_events(now);
+        self.poll_can_plugins();
     }
 
     /// 收集定时器 TRGO 与 DMA 更新请求，并按 RM0090/RM0008 ITR 映射驱动从定时器
@@ -1286,7 +1319,26 @@ impl Stm32Peripherals {
             PeriphTarget::Iwdg => self.iwdg.write32(off, val, now),
             PeriphTarget::Wwdg => self.wwdg.write32(off, val, now, &mut self.nvic),
             PeriphTarget::Usart(i) => {
-                self.usart[i].write32(off, val, &mut self.nvic, events, cycle_offset)
+                self.usart[i].write32(off, val, &mut self.nvic, events, cycle_offset);
+                let is_tx_reg = (self.variant == Stm32Variant::F0 && off == 0x28)
+                    || (self.variant != Stm32Variant::F0 && off == 0x04);
+                if is_tx_reg && !self.uart_plugins.is_empty() {
+                    let ch = (i + 1) as u8;
+                    let tx_byte = (val & 0xFF) as u8;
+                    let mut rx_pending = Vec::new();
+                    for dev in &mut self.uart_plugins {
+                        let dch = dev.channel();
+                        if dch == 0 || dch == ch {
+                            dev.on_tx(tx_byte);
+                            while let Some(b) = dev.poll_rx() {
+                                rx_pending.push(b);
+                            }
+                        }
+                    }
+                    for b in rx_pending {
+                        let _ = self.usart[i].inject_rx(b, &mut self.nvic);
+                    }
+                }
             }
             PeriphTarget::I2c(0) => {
                 self.i2c1
@@ -1356,6 +1408,10 @@ impl Stm32Peripherals {
                 self.spi1
                     .write32(off, val, &mut self.nvic, events, cycle_offset);
                 if off == 0x0C {
+                    if let Some(rx) = self.dispatch_spi_plugins(1, (val & 0xFF) as u8) {
+                        self.spi1.rx_data = rx as u16;
+                        self.spi1.sr |= 0x0001;
+                    }
                     self.forward_spi_to_tft(1, val);
                 }
             }
@@ -1363,6 +1419,10 @@ impl Stm32Peripherals {
                 self.spi2
                     .write32(off, val, &mut self.nvic, events, cycle_offset);
                 if off == 0x0C {
+                    if let Some(rx) = self.dispatch_spi_plugins(2, (val & 0xFF) as u8) {
+                        self.spi2.rx_data = rx as u16;
+                        self.spi2.sr |= 0x0001;
+                    }
                     self.forward_spi_to_tft(2, val);
                 }
             }
@@ -1370,6 +1430,10 @@ impl Stm32Peripherals {
                 self.spi3
                     .write32(off, val, &mut self.nvic, events, cycle_offset);
                 if off == 0x0C {
+                    if let Some(rx) = self.dispatch_spi_plugins(3, (val & 0xFF) as u8) {
+                        self.spi3.rx_data = rx as u16;
+                        self.spi3.sr |= 0x0001;
+                    }
                     self.forward_spi_to_tft(3, val);
                 }
             }
@@ -1400,6 +1464,7 @@ impl Stm32Peripherals {
                             &mut self.nvic,
                         );
                     }
+                    self.dispatch_can_plugins_tx(frame);
                 }
             }
             PeriphTarget::Can(_) => {
@@ -1408,6 +1473,7 @@ impl Stm32Peripherals {
                         self.can1
                             .receive_frame_with_shared_filters(frame, None, &mut self.nvic);
                     }
+                    self.dispatch_can_plugins_tx(frame);
                 }
             }
             PeriphTarget::Sdio => self.sdio.write32(off, val, &mut self.nvic),
@@ -1424,6 +1490,74 @@ impl Stm32Peripherals {
             PeriphTarget::I2c(_) | PeriphTarget::Spi(_) => {
                 unreachable!("decode_addr 仅产生 I2c/Spi 索引 0..=4")
             }
+        }
+    }
+
+    fn dispatch_spi_plugins(&mut self, channel: u8, tx: u8) -> Option<u8> {
+        let mut out = None;
+        for slave in &mut self.spi_plugins {
+            let sch = slave.channel();
+            if sch == 0 || sch == channel {
+                out = Some(slave.transfer(tx));
+            }
+        }
+        out
+    }
+
+    fn dispatch_can_plugins_tx(&mut self, frame: CanFrame) {
+        if self.can_plugins.is_empty() {
+            return;
+        }
+        let extended = (frame.id_reg & (1 << 2)) != 0;
+        let id = if extended {
+            (frame.id_reg >> 3) & 0x1FFF_FFFF
+        } else {
+            (frame.id_reg >> 21) & 0x7FF
+        };
+        let rtr = (frame.id_reg & (1 << 1)) != 0;
+        let mut data = [0u8; 8];
+        data[0..4].copy_from_slice(&frame.data_lo.to_le_bytes());
+        data[4..8].copy_from_slice(&frame.data_hi.to_le_bytes());
+        let bus_frame = pulse_core::ext_bus::CanBusFrame {
+            id,
+            extended,
+            rtr,
+            dlc: frame.dlc.min(8),
+            data,
+        };
+        for node in &mut self.can_plugins {
+            node.on_tx(&bus_frame);
+        }
+        self.poll_can_plugins();
+    }
+
+    fn poll_can_plugins(&mut self) {
+        if self.can_plugins.is_empty() {
+            return;
+        }
+        let mut rx_frames = Vec::new();
+        for node in &mut self.can_plugins {
+            while let Some(f) = node.poll_rx() {
+                rx_frames.push(f);
+            }
+        }
+        for bf in rx_frames {
+            let mut id_reg = if bf.extended {
+                ((bf.id & 0x1FFF_FFFF) << 3) | (1 << 2)
+            } else {
+                (bf.id & 0x7FF) << 21
+            };
+            if bf.rtr {
+                id_reg |= 1 << 1;
+            }
+            let frame = CanFrame {
+                id_reg,
+                dlc: bf.dlc.min(8),
+                fmi: 0,
+                data_lo: u32::from_le_bytes([bf.data[0], bf.data[1], bf.data[2], bf.data[3]]),
+                data_hi: u32::from_le_bytes([bf.data[4], bf.data[5], bf.data[6], bf.data[7]]),
+            };
+            let _ = self.can1.receive_frame(frame, &mut self.nvic);
         }
     }
 

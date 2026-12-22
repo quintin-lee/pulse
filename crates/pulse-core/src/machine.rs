@@ -2,6 +2,7 @@ use crate::arch::{McuProfile, PinLevel};
 use crate::bus::{BusPeripheral, BusSystem};
 use crate::debug_map::{DebugMap, SourceLoc, SourceStepMode};
 use crate::display::{SpiTftBinding, TftDirtyRect};
+use crate::ext_bus::{CanNode, PinDevice32, SpiSlave, UartDevice};
 use crate::firmware::{FirmwareError, FirmwareImage, HexError};
 use crate::i2c_bus::I2cSlave;
 use crate::plugin::PluginSlotSummary;
@@ -214,6 +215,38 @@ pub trait McuCore: Send {
     fn attach_i2c_slave(&mut self, _slave: Box<dyn I2cSlave>) -> Result<usize, String> {
         Err(format!(
             "当前架构 {} 不支持硬件 I2C 从机插件",
+            self.profile().arch.as_str()
+        ))
+    }
+
+    /// 运行时挂载硬件 SPI 从机插件（ABI v2）
+    fn attach_spi_slave(&mut self, _slave: Box<dyn SpiSlave>) -> Result<usize, String> {
+        Err(format!(
+            "当前架构 {} 不支持硬件 SPI 从机插件",
+            self.profile().arch.as_str()
+        ))
+    }
+
+    /// 运行时挂载硬件 UART 外设插件（ABI v2）
+    fn attach_uart_device(&mut self, _dev: Box<dyn UartDevice>) -> Result<usize, String> {
+        Err(format!(
+            "当前架构 {} 不支持硬件 UART 外设插件",
+            self.profile().arch.as_str()
+        ))
+    }
+
+    /// 运行时挂载虚拟 CAN 节点插件（ABI v2）
+    fn attach_can_node(&mut self, _node: Box<dyn CanNode>) -> Result<usize, String> {
+        Err(format!(
+            "当前架构 {} 不支持 CAN 节点插件",
+            self.profile().arch.as_str()
+        ))
+    }
+
+    /// 运行时挂载 32 位通用引脚外设插件（ABI v2）
+    fn attach_pin_device32(&mut self, _dev: Box<dyn PinDevice32>) -> Result<usize, String> {
+        Err(format!(
+            "当前架构 {} 不支持 32 位引脚外设插件",
             self.profile().arch.as_str()
         ))
     }

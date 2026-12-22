@@ -1,0 +1,11 @@
+{
+  "kind": "uart",
+  "name": "at_modem",
+  "channel": 1,
+  "responses": {
+    "AT": "OK\r\n",
+    "AT+GMR": "PULSE-AT-1.0\r\nOK\r\n",
+    "AT+CSQ": "+CSQ: 24,0\r\nOK\r\n"
+  },
+  "defaultResponse": "ERROR\r\n"
+}

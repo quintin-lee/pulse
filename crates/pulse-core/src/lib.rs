@@ -4,6 +4,7 @@ pub mod bus;
 pub mod debug_map;
 pub mod display;
 pub mod events;
+pub mod ext_bus;
 pub mod firmware;
 pub mod gdb_rsp;
 pub mod i2c_bus;
@@ -23,6 +24,10 @@ pub use bus::{BusDevice, BusPeripheral, BusSystem, PinRef};
 pub use debug_map::{DebugMap, FuncSymbol, GlobalVar, MemSpace, SourceLoc, SourceStepMode};
 pub use display::{MipiDcsDisplay, SpiTftBinding, TftConfig, TftController, TftDirtyRect};
 pub use events::{EventKind, EventV2, EventV2Buffer};
+pub use ext_bus::{
+    CanBusFrame, CanNode, DeclarativeCanNode, DeclarativeSpiSlave, DeclarativeUartDevice,
+    PinDevice32, SpiSlave, UartDevice,
+};
 pub use firmware::{
     load_intel_hex, load_intel_hex_into_region, FirmwareError, FirmwareImage, HexError,
 };

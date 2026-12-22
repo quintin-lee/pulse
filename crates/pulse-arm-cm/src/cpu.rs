@@ -2114,12 +2114,53 @@ impl McuCore for ArmCmMcu {
         Ok(self.periph.i2c1.bus.attach_slave(slave))
     }
 
+    fn attach_spi_slave(
+        &mut self,
+        slave: Box<dyn pulse_core::ext_bus::SpiSlave>,
+    ) -> Result<usize, String> {
+        let idx = self.periph.spi_plugins.len();
+        self.periph.spi_plugins.push(slave);
+        Ok(idx)
+    }
+
+    fn attach_uart_device(
+        &mut self,
+        dev: Box<dyn pulse_core::ext_bus::UartDevice>,
+    ) -> Result<usize, String> {
+        let idx = self.periph.uart_plugins.len();
+        self.periph.uart_plugins.push(dev);
+        Ok(idx)
+    }
+
+    fn attach_can_node(
+        &mut self,
+        node: Box<dyn pulse_core::ext_bus::CanNode>,
+    ) -> Result<usize, String> {
+        let idx = self.periph.can_plugins.len();
+        self.periph.can_plugins.push(node);
+        Ok(idx)
+    }
+
+    fn attach_pin_device32(
+        &mut self,
+        dev: Box<dyn pulse_core::ext_bus::PinDevice32>,
+    ) -> Result<usize, String> {
+        let idx = self.periph.pin32_plugins.len();
+        self.periph.pin32_plugins.push(dev);
+        Ok(idx)
+    }
+
     fn clear_plugins(&mut self) {
         self.periph.i2c1.bus.clear_plugins();
+        self.periph.spi_plugins.clear();
+        self.periph.uart_plugins.clear();
+        self.periph.can_plugins.clear();
+        self.periph.pin32_plugins.clear();
     }
 
     fn loaded_plugins(&self) -> Vec<pulse_core::plugin::PluginSlotSummary> {
-        self.periph
+        let mut out: Vec<_> = self
+            .periph
             .i2c1
             .bus
             .plugin_summaries()
@@ -2130,7 +2171,40 @@ impl McuCore for ArmCmMcu {
                 transport: "runtime".into(),
                 detail: format!("addr=0x{addr:02X}"),
             })
-            .collect()
+            .collect();
+        for s in &self.periph.spi_plugins {
+            out.push(pulse_core::plugin::PluginSlotSummary {
+                id: s.name().to_string(),
+                kind: "spi".into(),
+                transport: "runtime".into(),
+                detail: format!("ch={}", s.channel()),
+            });
+        }
+        for u in &self.periph.uart_plugins {
+            out.push(pulse_core::plugin::PluginSlotSummary {
+                id: u.name().to_string(),
+                kind: "uart".into(),
+                transport: "runtime".into(),
+                detail: format!("ch={}", u.channel()),
+            });
+        }
+        for c in &self.periph.can_plugins {
+            out.push(pulse_core::plugin::PluginSlotSummary {
+                id: c.name().to_string(),
+                kind: "can".into(),
+                transport: "runtime".into(),
+                detail: c.state_summary(),
+            });
+        }
+        for p in &self.periph.pin32_plugins {
+            out.push(pulse_core::plugin::PluginSlotSummary {
+                id: p.name().to_string(),
+                kind: "pin32".into(),
+                transport: "runtime".into(),
+                detail: p.state_summary(),
+            });
+        }
+        out
     }
 
     fn attach_tft(&mut self, binding: pulse_core::display::SpiTftBinding) {

@@ -115,6 +115,8 @@ pub struct Esp32C3Peripherals {
     pub rmt_int_raw: u32,
     pub rmt_ram: [u32; 48],
     pub tft: Option<SpiTftBinding>,
+    pub spi_plugins: Vec<Box<dyn pulse_core::ext_bus::SpiSlave>>,
+    pub uart_plugins: Vec<Box<dyn pulse_core::ext_bus::UartDevice>>,
 
     pub events: Vec<EventV2>,
     pub events_dropped: u32,
@@ -219,6 +221,8 @@ impl Esp32C3Peripherals {
             rmt_int_raw: 0,
             rmt_ram: [0; 48],
             tft: None,
+            spi_plugins: Vec::new(),
+            uart_plugins: Vec::new(),
 
             events: Vec::new(),
             events_dropped: 0,

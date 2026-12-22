@@ -7,6 +7,7 @@ pub use pulse_core::bus;
 pub use pulse_core::debug_map;
 pub use pulse_core::display;
 pub use pulse_core::events;
+pub use pulse_core::ext_bus;
 pub use pulse_core::firmware as loader;
 pub use pulse_core::gdb_rsp;
 pub use pulse_core::i2c_bus;

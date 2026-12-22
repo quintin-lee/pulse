@@ -385,11 +385,21 @@ impl McuCore for Esp32C3Mcu {
         if let Some(tft) = &mut preserved_tft {
             tft.display.reset();
         }
+        let mut preserved_spi = std::mem::take(&mut self.periph.spi_plugins);
+        for s in &mut preserved_spi {
+            s.reset_protocol();
+        }
+        let mut preserved_uart = std::mem::take(&mut self.periph.uart_plugins);
+        for u in &mut preserved_uart {
+            u.reset_protocol();
+        }
         let preserved_gpio_ext_in = self.periph.gpio_ext_in;
         let preserved_analog_mv = self.periph.analog_mv;
         self.periph = Esp32C3Peripherals::new();
         self.periph.i2c0_bus = preserved_i2c_bus;
         self.periph.tft = preserved_tft;
+        self.periph.spi_plugins = preserved_spi;
+        self.periph.uart_plugins = preserved_uart;
         self.periph.gpio_ext_in = preserved_gpio_ext_in;
         self.periph.analog_mv = preserved_analog_mv;
         self.total_cycles = 0;
@@ -872,12 +882,33 @@ impl McuCore for Esp32C3Mcu {
         Ok(self.periph.i2c0_bus.attach_slave(slave))
     }
 
+    fn attach_spi_slave(
+        &mut self,
+        slave: Box<dyn pulse_core::ext_bus::SpiSlave>,
+    ) -> Result<usize, String> {
+        let idx = self.periph.spi_plugins.len();
+        self.periph.spi_plugins.push(slave);
+        Ok(idx)
+    }
+
+    fn attach_uart_device(
+        &mut self,
+        dev: Box<dyn pulse_core::ext_bus::UartDevice>,
+    ) -> Result<usize, String> {
+        let idx = self.periph.uart_plugins.len();
+        self.periph.uart_plugins.push(dev);
+        Ok(idx)
+    }
+
     fn clear_plugins(&mut self) {
         self.periph.i2c0_bus.clear_plugins();
+        self.periph.spi_plugins.clear();
+        self.periph.uart_plugins.clear();
     }
 
     fn loaded_plugins(&self) -> Vec<pulse_core::plugin::PluginSlotSummary> {
-        self.periph
+        let mut out: Vec<_> = self
+            .periph
             .i2c0_bus
             .plugin_summaries()
             .into_iter()
@@ -887,7 +918,24 @@ impl McuCore for Esp32C3Mcu {
                 transport: "runtime".into(),
                 detail: format!("addr=0x{addr:02X}"),
             })
-            .collect()
+            .collect();
+        for s in &self.periph.spi_plugins {
+            out.push(pulse_core::plugin::PluginSlotSummary {
+                id: s.name().to_string(),
+                kind: "spi".into(),
+                transport: "runtime".into(),
+                detail: format!("ch={}", s.channel()),
+            });
+        }
+        for u in &self.periph.uart_plugins {
+            out.push(pulse_core::plugin::PluginSlotSummary {
+                id: u.name().to_string(),
+                kind: "uart".into(),
+                transport: "runtime".into(),
+                detail: format!("ch={}", u.channel()),
+            });
+        }
+        out
     }
 
     fn attach_tft(&mut self, binding: pulse_core::display::SpiTftBinding) {

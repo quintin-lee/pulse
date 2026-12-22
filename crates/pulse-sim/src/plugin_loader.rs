@@ -7,6 +7,7 @@
 use std::path::Path;
 
 use pulse_core::bus::BusPeripheral;
+use pulse_core::ext_bus::{CanNode, PinDevice32, SpiSlave, UartDevice};
 use pulse_core::i2c_bus::I2cSlave;
 
 /// 已成功加载并实例化的原生动态库外设插件
@@ -19,6 +20,22 @@ pub enum LoadedNativePlugin {
         name: String,
         slave: Box<dyn I2cSlave>,
     },
+    Spi {
+        name: String,
+        slave: Box<dyn SpiSlave>,
+    },
+    Uart {
+        name: String,
+        device: Box<dyn UartDevice>,
+    },
+    Can {
+        name: String,
+        node: Box<dyn CanNode>,
+    },
+    Pin32 {
+        name: String,
+        device: Box<dyn PinDevice32>,
+    },
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -28,9 +45,12 @@ mod native {
     use std::sync::Arc;
 
     use pulse_core::plugin::abi::{
-        CAbiBusPeripheral, CAbiI2cSlave, PulsePluginDescriptor, PulsePluginEntryFn,
-        PULSE_PLUGIN_ABI_VERSION, PULSE_PLUGIN_ENTRY_SYMBOL, PULSE_PLUGIN_KIND_BUS,
-        PULSE_PLUGIN_KIND_I2C,
+        CAbiBusPeripheral, CAbiCanNode, CAbiI2cSlave, CAbiPinDevice32, CAbiSpiSlave,
+        CAbiUartDevice, PulsePluginDescriptor, PulsePluginDescriptorV2, PulsePluginEntryFn,
+        PulsePluginEntryFnV2, PULSE_PLUGIN_ABI_VERSION, PULSE_PLUGIN_ABI_VERSION_V2,
+        PULSE_PLUGIN_ENTRY_SYMBOL, PULSE_PLUGIN_ENTRY_SYMBOL_V2, PULSE_PLUGIN_KIND_BUS,
+        PULSE_PLUGIN_KIND_CAN, PULSE_PLUGIN_KIND_I2C, PULSE_PLUGIN_KIND_PIN32,
+        PULSE_PLUGIN_KIND_SPI, PULSE_PLUGIN_KIND_UART,
     };
 
     use super::LoadedNativePlugin;
@@ -167,6 +187,94 @@ mod native {
         spec: &str,
     ) -> Result<LoadedNativePlugin, String> {
         let lib = Arc::new(SharedLibrary::open(path)?);
+        let keep_alive: Arc<dyn std::any::Any + Send + Sync> = lib.clone();
+
+        // 优先探测 C-ABI v2（SPI / UART / CAN / Pin32）
+        if let Ok(entry_ptr) = lib.symbol(PULSE_PLUGIN_ENTRY_SYMBOL_V2) {
+            let entry: PulsePluginEntryFnV2 = unsafe { std::mem::transmute(entry_ptr) };
+            let desc_ptr = unsafe { entry() };
+            if desc_ptr.is_null() {
+                return Err(format!(
+                    "插件入口 pulse_peripheral_plugin_v2 返回空描述符 ({})",
+                    path.display()
+                ));
+            }
+            let desc: &PulsePluginDescriptorV2 = unsafe { &*desc_ptr };
+            if desc.abi_version != PULSE_PLUGIN_ABI_VERSION_V2 {
+                return Err(format!(
+                    "外设插件 ABI v2 版本不兼容: 插件={} 核心={}",
+                    desc.abi_version, PULSE_PLUGIN_ABI_VERSION_V2
+                ));
+            }
+            let name = if !desc.name_ptr.is_null() && desc.name_len > 0 {
+                let bytes = unsafe { std::slice::from_raw_parts(desc.name_ptr, desc.name_len) };
+                String::from_utf8_lossy(bytes).into_owned()
+            } else {
+                path.file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("native-plugin-v2")
+                    .to_string()
+            };
+            return match desc.plugin_kind {
+                PULSE_PLUGIN_KIND_SPI => {
+                    if desc.spi_vtable.is_null() {
+                        return Err(format!("SPI 插件 {name} 缺少 spi_vtable"));
+                    }
+                    let vt = unsafe { &*desc.spi_vtable };
+                    let inst = unsafe { (vt.create)(spec.as_ptr(), spec.len()) };
+                    let slave = unsafe {
+                        CAbiSpiSlave::from_raw(name.clone(), inst, vt, Some(keep_alive))?
+                    };
+                    Ok(LoadedNativePlugin::Spi {
+                        name,
+                        slave: Box::new(slave),
+                    })
+                }
+                PULSE_PLUGIN_KIND_UART => {
+                    if desc.uart_vtable.is_null() {
+                        return Err(format!("UART 插件 {name} 缺少 uart_vtable"));
+                    }
+                    let vt = unsafe { &*desc.uart_vtable };
+                    let inst = unsafe { (vt.create)(spec.as_ptr(), spec.len()) };
+                    let device = unsafe {
+                        CAbiUartDevice::from_raw(name.clone(), inst, vt, Some(keep_alive))?
+                    };
+                    Ok(LoadedNativePlugin::Uart {
+                        name,
+                        device: Box::new(device),
+                    })
+                }
+                PULSE_PLUGIN_KIND_CAN => {
+                    if desc.can_vtable.is_null() {
+                        return Err(format!("CAN 插件 {name} 缺少 can_vtable"));
+                    }
+                    let vt = unsafe { &*desc.can_vtable };
+                    let inst = unsafe { (vt.create)(spec.as_ptr(), spec.len()) };
+                    let node =
+                        unsafe { CAbiCanNode::from_raw(name.clone(), inst, vt, Some(keep_alive))? };
+                    Ok(LoadedNativePlugin::Can {
+                        name,
+                        node: Box::new(node),
+                    })
+                }
+                PULSE_PLUGIN_KIND_PIN32 => {
+                    if desc.pin32_vtable.is_null() {
+                        return Err(format!("Pin32 插件 {name} 缺少 pin32_vtable"));
+                    }
+                    let vt = unsafe { &*desc.pin32_vtable };
+                    let inst = unsafe { (vt.create)(spec.as_ptr(), spec.len()) };
+                    let device = unsafe {
+                        CAbiPinDevice32::from_raw(name.clone(), inst, vt, Some(keep_alive))?
+                    };
+                    Ok(LoadedNativePlugin::Pin32 {
+                        name,
+                        device: Box::new(device),
+                    })
+                }
+                other => Err(format!("未知 ABI v2 外设插件类型 plugin_kind={other}")),
+            };
+        }
+
         let entry_ptr = lib.symbol(PULSE_PLUGIN_ENTRY_SYMBOL)?;
         // SAFETY: 符号签名由 C-ABI v1 契约保证。
         let entry: PulsePluginEntryFn = unsafe { std::mem::transmute(entry_ptr) };
@@ -195,7 +303,6 @@ mod native {
                 .to_string()
         };
 
-        let keep_alive: Arc<dyn std::any::Any + Send + Sync> = lib.clone();
         match desc.plugin_kind {
             PULSE_PLUGIN_KIND_BUS => {
                 if desc.bus_vtable.is_null() {

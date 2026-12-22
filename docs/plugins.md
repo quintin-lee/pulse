@@ -17,6 +17,13 @@ Pulse 提供**零外部依赖核心 + 全栈双通道**的插件式外设系统�
 
 - **`pulse_core::bus::BusPeripheral`**：8051 引脚级开漏总线外设接口（最多 3 根引脚，`step` / `pull_mask` / `next_deadline` / `set_param` / `state`）。挂载为 `BusDevice::Custom(Box<dyn BusPeripheral>)`。
 - **`pulse_core::i2c_bus::I2cSlave`**：32 位硬件 I2C 从机接口（`addr7` / `begin_write` / `write_byte` / `begin_read` / `read_byte` / `set_param` / `state_summary`）。挂载到 `I2cSlaveBus.plugins` 并**优先按 `addr7` 匹配**（支持覆盖内置地址或新增任意地址从机）。
+- **ABI v2 扩展总线接口（`pulse_core::ext_bus`）**：
+  - `SpiSlave`（`channel` / `cs_change` / `transfer`）
+  - `UartDevice`（`channel` / `on_tx` / `poll_rx`）
+  - `CanNode`（`on_tx` / `poll_rx`，支持 11-bit/29-bit/RTR `CanBusFrame`）
+  - `PinDevice32`（32 位通用引脚边沿与驱动回调）
+  - 原生动态库优先探测 `pulse_peripheral_plugin_v2`（`PULSE_PLUGIN_ABI_VERSION_V2 = 2`），同时完全向后兼容 `pulse_peripheral_plugin_v1`。
+  - 声明式 JSON 新增 `kind: "spi"`（W25Qxx Flash 子集或 `regmap`）、`kind: "uart"`（AT 命令响应表）、`kind: "can"`（回环/ID 应答表），示例见 `examples/plugins/sample_w25q_spi_plugin.json` 与 `examples/plugins/sample_uart_at_plugin.json`。
 - **`Simulator` 门面方法**：
   - `load_declarative_plugin(manifest_json)`
   - `load_native_plugin(path, spec)`

@@ -29,13 +29,32 @@ impl Esp32C3Peripherals {
     pub(super) fn write_uart0(&mut self, off: u32, val: u32, cyc_off: u32) {
         match off {
             0x00 => {
+                let b = (val & 0xFF) as u8;
                 self.push_event(EventV2 {
                     cycle_offset: cyc_off,
                     kind: EventKind::UartTx,
                     channel: 0,
                     pin_or_sub: 0,
-                    value: val & 0xFF,
+                    value: b as u32,
                 });
+                if !self.uart_plugins.is_empty() {
+                    let mut rx_pending = Vec::new();
+                    for dev in &mut self.uart_plugins {
+                        let ch = dev.channel();
+                        if ch == 0 || ch == 1 {
+                            dev.on_tx(b);
+                            while let Some(rb) = dev.poll_rx() {
+                                rx_pending.push(rb);
+                            }
+                        }
+                    }
+                    for rb in rx_pending {
+                        if self.uart0_rx.len() < 256 {
+                            self.uart0_rx.push_back(rb);
+                            self.uart0_int_raw |= 1;
+                        }
+                    }
+                }
             }
             0x0C => self.uart0_int_ena = val,
             0x10 => self.uart0_int_raw &= !val,
@@ -310,6 +329,18 @@ impl Esp32C3Peripherals {
                 });
                 if let Some(tft) = &mut self.tft {
                     tft.on_spi_tx_byte(tx_byte as u8, |p| (gpio_out & (1u32 << p)) != 0);
+                }
+                if !self.spi_plugins.is_empty() {
+                    let mut plugin_rx = None;
+                    for slave in &mut self.spi_plugins {
+                        let ch = slave.channel();
+                        if ch == 0 || ch == 2 {
+                            plugin_rx = Some(slave.transfer(tx_byte as u8));
+                        }
+                    }
+                    if let Some(rb) = plugin_rx {
+                        self.spi2_rx_fifo.push_back(rb);
+                    }
                 }
             }
         }

@@ -388,10 +388,73 @@ impl Simulator {
                 }
                 .to_json())
             }
+            pulse_core::plugin::DeclarativePlugin::Spi(dev) => {
+                let id = dev.name.clone();
+                let ch = dev.channel;
+                let idx = self.core.attach_spi_slave(dev)?;
+                Ok(pulse_core::plugin::PluginSlotSummary {
+                    id,
+                    kind: "spi".into(),
+                    transport: "declarative".into(),
+                    detail: format!("slot={idx},ch={ch}"),
+                }
+                .to_json())
+            }
+            pulse_core::plugin::DeclarativePlugin::Uart(dev) => {
+                let id = dev.name.clone();
+                let ch = dev.channel;
+                let idx = self.core.attach_uart_device(dev)?;
+                Ok(pulse_core::plugin::PluginSlotSummary {
+                    id,
+                    kind: "uart".into(),
+                    transport: "declarative".into(),
+                    detail: format!("slot={idx},ch={ch}"),
+                }
+                .to_json())
+            }
+            pulse_core::plugin::DeclarativePlugin::Can(node) => {
+                let id = node.name.clone();
+                let idx = self.core.attach_can_node(node)?;
+                Ok(pulse_core::plugin::PluginSlotSummary {
+                    id,
+                    kind: "can".into(),
+                    transport: "declarative".into(),
+                    detail: format!("slot={idx}"),
+                }
+                .to_json())
+            }
         }
     }
 
-    /// 从原生动态库（`.so` / `.dylib` / `.dll`）运行时加载 C-ABI v1 外设插件
+    pub fn attach_spi_slave(
+        &mut self,
+        slave: Box<dyn pulse_core::ext_bus::SpiSlave>,
+    ) -> Result<usize, String> {
+        self.core.attach_spi_slave(slave)
+    }
+
+    pub fn attach_uart_device(
+        &mut self,
+        dev: Box<dyn pulse_core::ext_bus::UartDevice>,
+    ) -> Result<usize, String> {
+        self.core.attach_uart_device(dev)
+    }
+
+    pub fn attach_can_node(
+        &mut self,
+        node: Box<dyn pulse_core::ext_bus::CanNode>,
+    ) -> Result<usize, String> {
+        self.core.attach_can_node(node)
+    }
+
+    pub fn attach_pin_device32(
+        &mut self,
+        dev: Box<dyn pulse_core::ext_bus::PinDevice32>,
+    ) -> Result<usize, String> {
+        self.core.attach_pin_device32(dev)
+    }
+
+    /// 从原生动态库（`.so` / `.dylib` / `.dll`）运行时加载 C-ABI v1/v2 外设插件
     pub fn load_native_plugin(&mut self, path: &str, spec: &str) -> Result<String, String> {
         let loaded =
             crate::plugin_loader::load_native_plugin_from_path(std::path::Path::new(path), spec)?;
@@ -414,6 +477,48 @@ impl Simulator {
                     kind: "i2c".into(),
                     transport: "native".into(),
                     detail: format!("slot={idx},addr=0x{addr:02X}"),
+                }
+                .to_json())
+            }
+            crate::plugin_loader::LoadedNativePlugin::Spi { name, slave } => {
+                let ch = slave.channel();
+                let idx = self.core.attach_spi_slave(slave)?;
+                Ok(pulse_core::plugin::PluginSlotSummary {
+                    id: name,
+                    kind: "spi".into(),
+                    transport: "native".into(),
+                    detail: format!("slot={idx},ch={ch}"),
+                }
+                .to_json())
+            }
+            crate::plugin_loader::LoadedNativePlugin::Uart { name, device } => {
+                let ch = device.channel();
+                let idx = self.core.attach_uart_device(device)?;
+                Ok(pulse_core::plugin::PluginSlotSummary {
+                    id: name,
+                    kind: "uart".into(),
+                    transport: "native".into(),
+                    detail: format!("slot={idx},ch={ch}"),
+                }
+                .to_json())
+            }
+            crate::plugin_loader::LoadedNativePlugin::Can { name, node } => {
+                let idx = self.core.attach_can_node(node)?;
+                Ok(pulse_core::plugin::PluginSlotSummary {
+                    id: name,
+                    kind: "can".into(),
+                    transport: "native".into(),
+                    detail: format!("slot={idx}"),
+                }
+                .to_json())
+            }
+            crate::plugin_loader::LoadedNativePlugin::Pin32 { name, device } => {
+                let idx = self.core.attach_pin_device32(device)?;
+                Ok(pulse_core::plugin::PluginSlotSummary {
+                    id: name,
+                    kind: "pin32".into(),
+                    transport: "native".into(),
+                    detail: format!("slot={idx}"),
                 }
                 .to_json())
             }

@@ -919,9 +919,12 @@ impl BusPeripheral for DeclarativePinDevice {
 pub enum DeclarativePlugin {
     I2c(Box<DeclarativeI2cSlave>),
     Pin(DeclarativePinDevice),
+    Spi(Box<crate::ext_bus::DeclarativeSpiSlave>),
+    Uart(Box<crate::ext_bus::DeclarativeUartDevice>),
+    Can(Box<crate::ext_bus::DeclarativeCanNode>),
 }
 
-/// 从 JSON 清单解析声明式外设插件（`kind`: `"i2c"` 或 `"pin"`）
+/// 从 JSON 清单解析声明式外设插件（`kind`: `"i2c"` / `"pin"` / `"spi"` / `"uart"` / `"can"`）
 pub fn parse_declarative_plugin_json(json: &str) -> Result<DeclarativePlugin, String> {
     let root = JsonParser::new(json).parse_root()?;
     let obj = root
@@ -930,14 +933,20 @@ pub fn parse_declarative_plugin_json(json: &str) -> Result<DeclarativePlugin, St
     let kind = obj
         .get("kind")
         .and_then(JsonValue::as_str)
-        .ok_or_else(|| "声明式插件缺少字符串字段 kind（\"i2c\" 或 \"pin\"）".to_string())?;
+        .ok_or_else(|| "声明式插件缺少字符串字段 kind（i2c|pin|spi|uart|can）".to_string())?;
     match kind.trim().to_ascii_lowercase().as_str() {
         "i2c" => {
             DeclarativeI2cSlave::from_json_obj(obj).map(|d| DeclarativePlugin::I2c(Box::new(d)))
         }
         "pin" | "bus" => DeclarativePinDevice::from_json_obj(obj).map(DeclarativePlugin::Pin),
+        "spi" => crate::ext_bus::DeclarativeSpiSlave::from_json_obj(obj)
+            .map(|d| DeclarativePlugin::Spi(Box::new(d))),
+        "uart" => crate::ext_bus::DeclarativeUartDevice::from_json_obj(obj)
+            .map(|d| DeclarativePlugin::Uart(Box::new(d))),
+        "can" => crate::ext_bus::DeclarativeCanNode::from_json_obj(obj)
+            .map(|d| DeclarativePlugin::Can(Box::new(d))),
         other => Err(format!(
-            "不支持的声明式插件类型 kind={other}（仅支持 i2c / pin）"
+            "不支持的声明式插件类型 kind={other}（仅支持 i2c / pin / spi / uart / can）"
         )),
     }
 }
@@ -1262,6 +1271,230 @@ pub mod abi {
             let n = unsafe { f(self.instance, buf.as_mut_ptr(), buf.len()) };
             let clamped = n.min(buf.len());
             String::from_utf8_lossy(&buf[..clamped]).into_owned()
+        }
+    }
+
+    // ───────────────────── 稳定 C-ABI v2 扩展（SPI / UART / CAN / Pin32） ─────────────────────
+
+    use crate::ext_bus::{CanBusFrame, CanNode, PinDevice32, SpiSlave, UartDevice};
+
+    pub const PULSE_PLUGIN_ABI_VERSION_V2: u32 = 2;
+    pub const PULSE_PLUGIN_ENTRY_SYMBOL_V2: &[u8] = b"pulse_peripheral_plugin_v2\0";
+    pub const PULSE_PLUGIN_KIND_SPI: u32 = 3;
+    pub const PULSE_PLUGIN_KIND_UART: u32 = 4;
+    pub const PULSE_PLUGIN_KIND_CAN: u32 = 5;
+    pub const PULSE_PLUGIN_KIND_PIN32: u32 = 6;
+
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct PulseCanFrameC {
+        pub id: u32,
+        pub extended: u8,
+        pub rtr: u8,
+        pub dlc: u8,
+        pub _pad: u8,
+        pub data: [u8; 8],
+    }
+
+    #[repr(C)]
+    pub struct PulseSpiVTable {
+        pub abi_version: u32,
+        pub create: unsafe extern "C" fn(spec_ptr: *const u8, spec_len: usize) -> *mut c_void,
+        pub destroy: unsafe extern "C" fn(inst: *mut c_void),
+        pub channel: unsafe extern "C" fn(inst: *const c_void) -> u8,
+        pub reset_protocol: unsafe extern "C" fn(inst: *mut c_void),
+        pub cs_change: unsafe extern "C" fn(inst: *mut c_void, active: u8),
+        pub transfer: unsafe extern "C" fn(inst: *mut c_void, tx: u8) -> u8,
+    }
+
+    #[repr(C)]
+    pub struct PulseUartVTable {
+        pub abi_version: u32,
+        pub create: unsafe extern "C" fn(spec_ptr: *const u8, spec_len: usize) -> *mut c_void,
+        pub destroy: unsafe extern "C" fn(inst: *mut c_void),
+        pub channel: unsafe extern "C" fn(inst: *const c_void) -> u8,
+        pub reset_protocol: unsafe extern "C" fn(inst: *mut c_void),
+        pub on_tx: unsafe extern "C" fn(inst: *mut c_void, byte: u8),
+        pub poll_rx: unsafe extern "C" fn(inst: *mut c_void, out_byte: *mut u8) -> u8,
+    }
+
+    #[repr(C)]
+    pub struct PulseCanVTable {
+        pub abi_version: u32,
+        pub create: unsafe extern "C" fn(spec_ptr: *const u8, spec_len: usize) -> *mut c_void,
+        pub destroy: unsafe extern "C" fn(inst: *mut c_void),
+        pub reset_protocol: unsafe extern "C" fn(inst: *mut c_void),
+        pub on_tx: unsafe extern "C" fn(inst: *mut c_void, frame: *const PulseCanFrameC),
+        pub poll_rx: unsafe extern "C" fn(inst: *mut c_void, out_frame: *mut PulseCanFrameC) -> u8,
+    }
+
+    #[repr(C)]
+    pub struct PulsePin32VTable {
+        pub abi_version: u32,
+        pub create: unsafe extern "C" fn(spec_ptr: *const u8, spec_len: usize) -> *mut c_void,
+        pub destroy: unsafe extern "C" fn(inst: *mut c_void),
+        pub reset_protocol: unsafe extern "C" fn(inst: *mut c_void),
+        pub on_pin_change:
+            unsafe extern "C" fn(inst: *mut c_void, pin_id: u16, high: u8, cycle: u64),
+        pub poll_pin_drive: unsafe extern "C" fn(
+            inst: *mut c_void,
+            cycle: u64,
+            out_pin: *mut u16,
+            out_high: *mut u8,
+        ) -> u8,
+    }
+
+    #[repr(C)]
+    pub struct PulsePluginDescriptorV2 {
+        pub abi_version: u32,
+        pub plugin_kind: u32,
+        pub name_ptr: *const u8,
+        pub name_len: usize,
+        pub spi_vtable: *const PulseSpiVTable,
+        pub uart_vtable: *const PulseUartVTable,
+        pub can_vtable: *const PulseCanVTable,
+        pub pin32_vtable: *const PulsePin32VTable,
+    }
+
+    pub type PulsePluginEntryFnV2 = unsafe extern "C" fn() -> *const PulsePluginDescriptorV2;
+
+    macro_rules! impl_cabi_v2_wrapper {
+        ($wrapper:ident, $vtable:ident) => {
+            pub struct $wrapper {
+                name: String,
+                instance: *mut c_void,
+                vtable: &'static $vtable,
+                _lib: Option<Arc<dyn Any + Send + Sync>>,
+            }
+            unsafe impl Send for $wrapper {}
+            impl $wrapper {
+                /// # Safety
+                /// 调用方需保证 `instance` 由 `vtable.create` 返回且 `vtable` 在 `_lib` 存活期间有效。
+                pub unsafe fn from_raw(
+                    name: String,
+                    instance: *mut c_void,
+                    vtable: &'static $vtable,
+                    lib: Option<Arc<dyn Any + Send + Sync>>,
+                ) -> Result<Self, String> {
+                    if instance.is_null() {
+                        return Err(format!("插件 {name} create() 返回空指针"));
+                    }
+                    if vtable.abi_version != PULSE_PLUGIN_ABI_VERSION_V2 {
+                        (vtable.destroy)(instance);
+                        return Err(format!(
+                            "插件 {name} vtable ABI 版本不兼容: {}",
+                            vtable.abi_version
+                        ));
+                    }
+                    Ok(Self {
+                        name,
+                        instance,
+                        vtable,
+                        _lib: lib,
+                    })
+                }
+            }
+            impl Drop for $wrapper {
+                fn drop(&mut self) {
+                    if !self.instance.is_null() {
+                        unsafe { (self.vtable.destroy)(self.instance) };
+                        self.instance = std::ptr::null_mut();
+                    }
+                }
+            }
+        };
+    }
+
+    impl_cabi_v2_wrapper!(CAbiSpiSlave, PulseSpiVTable);
+    impl_cabi_v2_wrapper!(CAbiUartDevice, PulseUartVTable);
+    impl_cabi_v2_wrapper!(CAbiCanNode, PulseCanVTable);
+    impl_cabi_v2_wrapper!(CAbiPinDevice32, PulsePin32VTable);
+
+    impl SpiSlave for CAbiSpiSlave {
+        fn name(&self) -> &str {
+            &self.name
+        }
+        fn channel(&self) -> u8 {
+            unsafe { (self.vtable.channel)(self.instance) }
+        }
+        fn reset_protocol(&mut self) {
+            unsafe { (self.vtable.reset_protocol)(self.instance) }
+        }
+        fn cs_change(&mut self, active: bool) {
+            unsafe { (self.vtable.cs_change)(self.instance, active as u8) }
+        }
+        fn transfer(&mut self, tx: u8) -> u8 {
+            unsafe { (self.vtable.transfer)(self.instance, tx) }
+        }
+    }
+
+    impl UartDevice for CAbiUartDevice {
+        fn name(&self) -> &str {
+            &self.name
+        }
+        fn channel(&self) -> u8 {
+            unsafe { (self.vtable.channel)(self.instance) }
+        }
+        fn reset_protocol(&mut self) {
+            unsafe { (self.vtable.reset_protocol)(self.instance) }
+        }
+        fn on_tx(&mut self, byte: u8) {
+            unsafe { (self.vtable.on_tx)(self.instance, byte) }
+        }
+        fn poll_rx(&mut self) -> Option<u8> {
+            let mut b = 0u8;
+            let ok = unsafe { (self.vtable.poll_rx)(self.instance, &mut b) };
+            (ok != 0).then_some(b)
+        }
+    }
+
+    impl CanNode for CAbiCanNode {
+        fn name(&self) -> &str {
+            &self.name
+        }
+        fn reset_protocol(&mut self) {
+            unsafe { (self.vtable.reset_protocol)(self.instance) }
+        }
+        fn on_tx(&mut self, frame: &CanBusFrame) {
+            let c = PulseCanFrameC {
+                id: frame.id,
+                extended: frame.extended as u8,
+                rtr: frame.rtr as u8,
+                dlc: frame.dlc,
+                _pad: 0,
+                data: frame.data,
+            };
+            unsafe { (self.vtable.on_tx)(self.instance, &c) }
+        }
+        fn poll_rx(&mut self) -> Option<CanBusFrame> {
+            let mut c = PulseCanFrameC::default();
+            let ok = unsafe { (self.vtable.poll_rx)(self.instance, &mut c) };
+            (ok != 0).then_some(CanBusFrame {
+                id: c.id,
+                extended: c.extended != 0,
+                rtr: c.rtr != 0,
+                dlc: c.dlc.min(8),
+                data: c.data,
+            })
+        }
+    }
+
+    impl PinDevice32 for CAbiPinDevice32 {
+        fn name(&self) -> &str {
+            &self.name
+        }
+        fn reset_protocol(&mut self) {
+            unsafe { (self.vtable.reset_protocol)(self.instance) }
+        }
+        fn on_pin_change(&mut self, pin_id: u16, high: bool, cycle: u64) {
+            unsafe { (self.vtable.on_pin_change)(self.instance, pin_id, high as u8, cycle) }
+        }
+        fn poll_pin_drive(&mut self, cycle: u64) -> Option<(u16, bool)> {
+            let mut pin = 0u16;
+            let mut high = 0u8;
+            let ok =
+                unsafe { (self.vtable.poll_pin_drive)(self.instance, cycle, &mut pin, &mut high) };
+            (ok != 0).then_some((pin, high != 0))
         }
     }
 }
