@@ -47,7 +47,7 @@ pub fn plugin_summaries_to_json(list: &[PluginSlotSummary]) -> String {
     out
 }
 
-pub(crate) fn escape_json(s: &str) -> String {
+pub fn escape_json(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         match ch {
@@ -68,7 +68,7 @@ pub(crate) fn escape_json(s: &str) -> String {
 // ───────────────────────── 零依赖紧凑 JSON 解析器 ─────────────────────────
 
 #[derive(Debug, Clone, PartialEq)]
-enum JsonValue {
+pub enum JsonValue {
     Null,
     Bool(bool),
     Number(f64),
@@ -78,50 +78,83 @@ enum JsonValue {
 }
 
 impl JsonValue {
-    fn as_object(&self) -> Option<&BTreeMap<String, JsonValue>> {
+    pub fn as_object(&self) -> Option<&BTreeMap<String, JsonValue>> {
         match self {
             JsonValue::Object(m) => Some(m),
             _ => None,
         }
     }
 
-    fn as_str(&self) -> Option<&str> {
+    pub fn as_str(&self) -> Option<&str> {
         match self {
             JsonValue::String(s) => Some(s.as_str()),
             _ => None,
         }
     }
 
-    fn as_array(&self) -> Option<&[JsonValue]> {
+    pub fn as_array(&self) -> Option<&[JsonValue]> {
         match self {
             JsonValue::Array(a) => Some(a.as_slice()),
             _ => None,
         }
     }
 
-    fn as_f64(&self) -> Option<f64> {
+    pub fn as_f64(&self) -> Option<f64> {
         match self {
             JsonValue::Number(n) => Some(*n),
             _ => None,
         }
     }
 
-    fn as_u64_flexible(&self) -> Option<u64> {
+    pub fn as_bool(&self) -> Option<bool> {
+        match self {
+            JsonValue::Bool(b) => Some(*b),
+            _ => None,
+        }
+    }
+
+    pub fn as_u64_flexible(&self) -> Option<u64> {
         match self {
             JsonValue::Number(n) if *n >= 0.0 && n.is_finite() => Some(n.round() as u64),
             JsonValue::String(s) => parse_u64_flexible(s),
             _ => None,
         }
     }
+
+    pub fn to_raw_json(&self) -> String {
+        match self {
+            JsonValue::Null => "null".to_string(),
+            JsonValue::Bool(b) => b.to_string(),
+            JsonValue::Number(n) => {
+                if n.is_finite() && n.fract() == 0.0 && n.abs() < 9_007_199_254_740_992.0 {
+                    format!("{}", *n as i64)
+                } else {
+                    n.to_string()
+                }
+            }
+            JsonValue::String(s) => format!("\"{}\"", escape_json(s)),
+            JsonValue::Array(items) => {
+                let parts: Vec<String> = items.iter().map(JsonValue::to_raw_json).collect();
+                format!("[{}]", parts.join(","))
+            }
+            JsonValue::Object(map) => {
+                let parts: Vec<String> = map
+                    .iter()
+                    .map(|(k, v)| format!("\"{}\":{}", escape_json(k), v.to_raw_json()))
+                    .collect();
+                format!("{{{}}}", parts.join(","))
+            }
+        }
+    }
 }
 
-struct JsonParser<'a> {
+pub struct JsonParser<'a> {
     bytes: &'a [u8],
     pos: usize,
 }
 
 impl<'a> JsonParser<'a> {
-    fn new(input: &'a str) -> Self {
+    pub fn new(input: &'a str) -> Self {
         Self {
             bytes: input.as_bytes(),
             pos: 0,
@@ -140,7 +173,7 @@ impl<'a> JsonParser<'a> {
         self.bytes.get(self.pos).copied()
     }
 
-    fn parse_root(mut self) -> Result<JsonValue, String> {
+    pub fn parse_root(mut self) -> Result<JsonValue, String> {
         self.skip_ws();
         let val = self.parse_value()?;
         self.skip_ws();
@@ -333,7 +366,7 @@ impl<'a> JsonParser<'a> {
     }
 }
 
-fn parse_u64_flexible(s: &str) -> Option<u64> {
+pub fn parse_u64_flexible(s: &str) -> Option<u64> {
     let t = s.trim();
     if let Some(hex) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
         u64::from_str_radix(hex, 16).ok()

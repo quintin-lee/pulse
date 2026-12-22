@@ -2307,6 +2307,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pulse-mcp"
+version = "0.3.0"
+dependencies = [
+ "pulse-gdb",
+ "pulse-sim",
+]
+
+[[package]]
 name = "pulse-mcs51"
 version = "0.3.0"
 dependencies = [

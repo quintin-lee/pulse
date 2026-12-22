@@ -9,6 +9,7 @@ members = [
     "crates/pulse-qemu-bridge",
     "crates/pulse-sim",
     "crates/pulse-gdb",
+    "crates/pulse-mcp",
     "crates/pulse-wasm",
     "crates/pulse-cli",
     "apps/desktop/src-tauri",
