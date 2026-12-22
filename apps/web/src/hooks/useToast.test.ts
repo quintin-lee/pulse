@@ -46,4 +46,14 @@ describe("notification history helpers", () => {
   it("formats notification timestamps as HH:MM:SS", () => {
     expect(formatNotificationTime(1_700_000_000_000)).toMatch(/^\d{2}:\d{2}:\d{2}$/);
   });
+
+  it("retains optional action metadata on notifications", () => {
+    const onClick = () => {};
+    const list = appendNotification([], {
+      ...makeNotification(1),
+      action: { label: "查看日志", onClick },
+    });
+    expect(list[0]?.action?.label).toBe("查看日志");
+    expect(list[0]?.action?.onClick).toBe(onClick);
+  });
 });

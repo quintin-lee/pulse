@@ -2793,3 +2793,17 @@ option:checked {
   color: var(--text-muted);
   font-size: 12px;
 }
+
+.notification-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.notification-action-row {
+  padding: 0 8px 6px 23px;
+}
+
+.notification-action-btn {
+  font-size: 12px;
+}

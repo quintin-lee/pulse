@@ -20,6 +20,7 @@ export interface NotificationItem {
   text: string;
   timestamp: number;
   read: boolean;
+  action?: ToastAction;
 }
 
 export interface ToastStyle {
@@ -161,6 +162,7 @@ export function useToast() {
         text,
         timestamp: Date.now(),
         read: false,
+        ...(action ? { action } : {}),
       };
       const nextNotifications = appendNotification(notificationsRef.current, notification);
       notificationsRef.current = nextNotifications;

@@ -71,6 +71,26 @@ test.describe("UI optimization regressions", () => {
     guard.assertNoErrors();
   });
 
+  test("updates empty-stage quick-start examples when switching to STM32", async ({ page }) => {
+    const guard = attachErrorGuards(page);
+    await waitForSimReady(page);
+
+    await page.locator("header.top-toolbar .btn-mcu").click();
+    const dialog = page.getByRole("dialog", { name: "选择目标 MCU" });
+    await expect(dialog).toBeVisible();
+    await dialog.locator('input[placeholder*="搜索型号"]').fill("STM32F103");
+    await dialog.locator("button", { hasText: "STM32F103C8T6" }).first().click();
+    await dialog.getByRole("button", { name: /应用 STM32F103C8T6/ }).click();
+    await expect(dialog).toBeHidden();
+
+    const quickStart = page.locator(".empty-stage-card");
+    await expect(quickStart).toBeVisible();
+    await expect(quickStart).toContainText(/STM32/);
+    await expect(quickStart).not.toContainText("P1 流水灯");
+
+    guard.assertNoErrors();
+  });
+
   test("enforces readable minimum font sizes, muted contrast and expert large-font toggle", async ({
     page,
   }) => {
@@ -225,6 +245,12 @@ test.describe("UI optimization regressions", () => {
     await panel.getByRole("button", { name: "清空" }).click();
     await expect(panel.locator(".notification-empty")).toHaveText("暂无通知");
     await page.keyboard.press("Escape");
+    await expect(panel).toBeHidden();
+
+    // Clicking outside the notification panel also closes it.
+    await notifBtn.click();
+    await expect(panel).toBeVisible();
+    await page.locator("header.top-toolbar").click({ position: { x: 8, y: 8 } });
     await expect(panel).toBeHidden();
 
     // Jump to the LJMP target 004E, set a breakpoint there, run, and use the banner.

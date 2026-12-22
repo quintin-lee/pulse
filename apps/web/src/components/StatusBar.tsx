@@ -308,6 +308,7 @@ export default function StatusBar({
         {onToggleNotifications && (
           <button
             type="button"
+            data-notif-trigger="true"
             className={`status-pill-btn status-notif-btn${notificationsOpen ? " active" : ""}`}
             onClick={onToggleNotifications}
             aria-label={unreadCount > 0 ? `通知中心，${unreadCount} 条未读` : "通知中心"}

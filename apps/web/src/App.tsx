@@ -54,6 +54,7 @@ import { useFirmwareActions } from "./hooks/useFirmwareActions";
 import { useSimRuntime } from "./hooks/useSimRuntime";
 import { formatNotificationTime, getToastStyle, useToast } from "./hooks/useToast";
 import { deriveFeedbackBanner, type FeedbackBannerActionId } from "./hooks/feedbackBanner";
+import { pickRecommendedExamples } from "./hooks/emptyStageExamples";
 import { buildRightTabItems, resolveAltTabTarget } from "./hooks/rightTabs";
 import { useWorkbenchLayout, type BottomTab } from "./hooks/useWorkbenchLayout";
 
@@ -82,6 +83,7 @@ export default function App() {
   const [lessonChecks, setLessonChecks] = useState<LessonCheckResult[] | null>(null);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const notifPanelRef = useRef<HTMLElement>(null);
   const [dismissedBannerKey, setDismissedBannerKey] = useState<string | null>(null);
   const [highlightedDeviceId, setHighlightedDeviceId] = useState<string | null>(null);
   const [slowTrace, setSlowTrace] = useState(false);
@@ -335,6 +337,24 @@ export default function App() {
   const showBuildTab = desktopMode || dbg.compileLog !== null;
   const activeBottomTab: BottomTab =
     layout.bottomTab === "build" && !showBuildTab ? "disasm" : layout.bottomTab;
+
+  useEffect(() => {
+    if (!notificationsOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (notifPanelRef.current?.contains(target)) return;
+      if (target instanceof Element && target.closest("[data-notif-trigger]")) return;
+      setNotificationsOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => document.removeEventListener("pointerdown", onPointerDown);
+  }, [notificationsOpen]);
+
+  const emptyStageExamples = useMemo(
+    () => pickRecommendedExamples(EXAMPLE_FIRMWARE, { presetId, arch: mcuProfile?.arch }, 3),
+    [presetId, mcuProfile?.arch],
+  );
 
   const activePcVal = dbg.jumpAddr ?? lastSnapshot?.pc ?? 0;
   const activePcHex = activePcVal
@@ -1449,7 +1469,7 @@ export default function App() {
                   <span>载入示例或固件，然后点击右上角「运行」</span>
                 </div>
                 <div className="empty-stage-card-actions">
-                  {EXAMPLE_FIRMWARE.slice(0, 3).map((ex) => (
+                  {emptyStageExamples.map((ex) => (
                     <button
                       key={ex.id}
                       type="button"
@@ -1766,7 +1786,12 @@ export default function App() {
       )}
 
       {notificationsOpen && (
-        <section className="notification-panel" role="region" aria-label="通知中心">
+        <section
+          ref={notifPanelRef}
+          className="notification-panel"
+          role="region"
+          aria-label="通知中心"
+        >
           <header className="notification-panel-head">
             <strong>通知中心</strong>
             <span className="notification-count">
@@ -1802,7 +1827,7 @@ export default function App() {
           ) : (
             <ul className="notification-list">
               {notifications.map((item) => (
-                <li key={item.id}>
+                <li key={item.id} className="notification-row">
                   <button
                     type="button"
                     className={`notification-entry${item.read ? "" : " is-unread"}`}
@@ -1816,6 +1841,21 @@ export default function App() {
                       {formatNotificationTime(item.timestamp)}
                     </span>
                   </button>
+                  {item.action && (
+                    <div className="notification-action-row">
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-secondary notification-action-btn"
+                        onClick={() => {
+                          markNotificationRead(item.id);
+                          setNotificationsOpen(false);
+                          item.action?.onClick();
+                        }}
+                      >
+                        {item.action.label}
+                      </button>
+                    </div>
+                  )}
                 </li>
               ))}
             </ul>
