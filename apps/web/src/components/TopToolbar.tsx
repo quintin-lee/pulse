@@ -191,15 +191,18 @@ export default function TopToolbar({
   }, [moreOpen]);
 
   const isKids = uiMode === "kids";
-  const hasMoreMenu = Boolean(
-    onExportProject ||
-      onImportProject ||
-      onResetLayout ||
-      onOpenCommandPalette ||
-      onToggleUiMode ||
-      onToggleTheme ||
-      onToggleLargeFont,
-  );
+  const density = useToolbarDensity();
+  const compact = density !== "normal";
+  const tight = density === "tight";
+
+  const showThemeInMore = Boolean(onToggleTheme && !isKids);
+  const showLargeFontInMore = Boolean(onToggleLargeFont && !isKids && compact);
+  const showCmdInMore = Boolean(onOpenCommandPalette && tight);
+  const showDisplaySection = showThemeInMore || showLargeFontInMore;
+  const showProjectSection = Boolean(onExportProject || onImportProject);
+  const showUtilSection = Boolean(onResetLayout || showCmdInMore);
+  const hasMoreMenu =
+    compact || tight || showDisplaySection || showProjectSection || showUtilSection;
   const clockOptions = (() => {
     const basePresets =
       mcuProfile?.arch === "arm-cm"
@@ -218,10 +221,6 @@ export default function TopToolbar({
       title: `设置系统晶振频率为 ${hz.toLocaleString()} Hz`,
     }));
   })();
-
-  const density = useToolbarDensity();
-  const compact = density !== "normal";
-  const tight = density === "tight";
 
   const clockModeClass =
     mcuProfile?.clockMode === "1T"
@@ -473,20 +472,7 @@ export default function TopToolbar({
                     <div className="toolbar-menu-sep" />
                   </>
                 )}
-                {onToggleUiMode && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="toolbar-menu-item"
-                    onClick={() => {
-                      setMoreOpen(false);
-                      onToggleUiMode();
-                    }}
-                  >
-                    <span>{isKids ? "切换专家模式" : "切换教学模式"}</span>
-                  </button>
-                )}
-                {onToggleTheme && (
+                {showThemeInMore && onToggleTheme && (
                   <button
                     type="button"
                     role="menuitem"
@@ -499,7 +485,7 @@ export default function TopToolbar({
                     <span>{theme === "light" ? "切换到暗色主题" : "切换到明亮教学主题"}</span>
                   </button>
                 )}
-                {onToggleLargeFont && (
+                {showLargeFontInMore && onToggleLargeFont && (
                   <button
                     type="button"
                     role="menuitem"
@@ -512,8 +498,7 @@ export default function TopToolbar({
                     <span>{largeFont ? "关闭投影大字号" : "开启投影大字号"}</span>
                   </button>
                 )}
-                {(onToggleUiMode || onToggleTheme || onToggleLargeFont) &&
-                  (onExportProject || onImportProject) && <div className="toolbar-menu-sep" />}
+                {showDisplaySection && showProjectSection && <div className="toolbar-menu-sep" />}
                 {onExportProject && (
                   <button
                     type="button"
@@ -544,9 +529,8 @@ export default function TopToolbar({
                     <span>导入工程 (.pulseproj)</span>
                   </button>
                 )}
-                {(onExportProject || onImportProject) && (onResetLayout || onOpenCommandPalette) && (
-                  <div className="toolbar-menu-sep" />
-                )}
+                {(showProjectSection || (!showProjectSection && showDisplaySection)) &&
+                  showUtilSection && <div className="toolbar-menu-sep" />}
                 {onResetLayout && (
                   <button
                     type="button"
@@ -561,7 +545,7 @@ export default function TopToolbar({
                     <span>重置工作台布局</span>
                   </button>
                 )}
-                {onOpenCommandPalette && (
+                {showCmdInMore && onOpenCommandPalette && (
                   <button
                     type="button"
                     role="menuitem"

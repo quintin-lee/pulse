@@ -214,22 +214,22 @@ export default function StatusBar({
             ) : (
               <span style={{ color: "var(--cyan)" }}>PC {pcHex}</span>
             )}
-            <span>周期 {totalCycles.toLocaleString()}</span>
+            <span className="status-tier-1">周期 {totalCycles.toLocaleString()}</span>
             {!running && stepDeltaCycles > 0 && (
               <span
-                className="status-delta-pill"
+                className="status-delta-pill status-tier-2"
                 title="上次单步推进消耗的机器周期与等效真实时间"
               >
                 +{stepDeltaCycles} cyc ({deltaStr})
               </span>
             )}
-            <span>{equivStr}</span>
-            <span>{fps} FPS</span>
+            <span className="status-tier-2">{equivStr}</span>
+            <span className="status-tier-3">{fps} FPS</span>
             <button
               type="button"
               className="status-mcu-btn"
               onClick={onOpenMcuPicker}
-              title="点击切换 MCU 型号与查看芯片规格"
+              title={`点击切换 MCU 型号与查看芯片规格（周期 ${totalCycles.toLocaleString()} · ${equivStr} · ${fps} FPS）`}
             >
               {mcuProfile
                 ? `${mcuProfile.name} (${formatMemorySize(mcuProfile.romSize)}) · ${formatClockMHz(clockHz)}${mcuProfile.arch === "mcs51" ? ` ${cyclesPerMachine}T` : ""} · ${speed}x`
@@ -252,14 +252,14 @@ export default function StatusBar({
             {onOpenCommandPalette && (
               <button
                 type="button"
-                className="status-pill-btn status-kbd-btn"
+                className="status-pill-btn status-kbd-btn status-tier-2"
                 onClick={onOpenCommandPalette}
                 title="打开命令面板与快捷键速查 (Ctrl+K / ?)"
               >
                 Ctrl+K
               </button>
             )}
-            <span className={`status-runtime-badge${desktopMode ? " is-desktop" : ""}`}>
+            <span className={`status-runtime-badge status-tier-3${desktopMode ? " is-desktop" : ""}`}>
               {desktopMode ? "Tauri" : "WASM"}
             </span>
           </>

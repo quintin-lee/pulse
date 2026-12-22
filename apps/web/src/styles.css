@@ -867,6 +867,7 @@ option:checked {
   gap: 12px;
   font-size: 12px;
   color: var(--text-secondary);
+  overflow: hidden;
 }
 
 .toast-stack {
@@ -3414,6 +3415,34 @@ option:checked {
   font-size: 12px;
   font-family: var(--font-sans);
   cursor: pointer;
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 1180px) {
+  .status-tier-3 {
+    display: none;
+  }
+}
+
+@media (max-width: 980px) {
+  .status-tier-2 {
+    display: none;
+  }
+  .status-mcu-btn {
+    max-width: 180px;
+  }
+}
+
+@media (max-width: 820px) {
+  .status-tier-1 {
+    display: none;
+  }
+  .status-mcu-btn {
+    max-width: 140px;
+  }
 }
 
 .status-gdb-btn {
