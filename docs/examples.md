@@ -50,6 +50,12 @@ Web 与桌面应用工具栏的“选择示例固件 (28)”分组下拉菜单�
 ## 多架构内核与桌面 QEMU Wi-Fi 示例
 
 - **`examples/stm32f407/`**（详见 [README.md](../examples/stm32f407/README.md)）：独立可编译的 `arm-none-eabi-gcc` STM32F407ZET6 裸机工程（含 `stm32f407zet6.ld`、`main.c`、`Makefile`、`README.md`），演示 `.ccmram` 段、`CPUID`、FPv4-SP FPU、`USART1`、`I2C1` SSD1306、`ADC1 -> TIM2` PWM 与 `GPIOF` 低电平流水灯。
+- **`tests/firmware/stm32/`**（详见 [README.md](../tests/firmware/stm32/README.md)）：5 个覆盖 STM32F030 / F103 / F407 的裸机 C 验证固件（支持 `arm-none-eabi-gcc` 或自动回退 `clang + ld.lld + llvm-objcopy`），通过预置 `bin/*.bin` 由 `cargo test -p pulse-arm-cm --test firmware_e2e` 零工具链端到端回归：
+  - `f030_gpio_tim_irq.c`（Cortex-M0 GPIO + TIM2 IRQ15）
+  - `f103_uart_spi_i2c.c`（Cortex-M3 USART1/SPI1/I2C1，同时覆盖即时与周期级时序模式）
+  - `f407_fpu_ccm_dma.c`（Cortex-M4F FPv4-SP + CCM RAM + 3 跳 DMA1 P2P DAG）
+  - `f407_adc_pwm_exti.c`（TIM3 PWM PA6 真实电平翻转 + ADC1 + TIM15 RCR/BDTR IRQ76）
+  - `f407_eth_sdio_usbpd.c`（ETH MDIO PHY + SDIO 块读写 + USB-PD IRQ82/TX FIFO）
 - **`crates/pulse-sim/examples/multi_arch_demo.rs`**：无头运行 STM32F030 / STM32F103 / STM32F407 / ESP32-C3 示例固件并解析 Wire v2 帧，运行方式：
   ```bash
   cargo run -p pulse-sim --example multi_arch_demo

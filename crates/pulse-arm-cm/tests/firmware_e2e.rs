@@ -163,3 +163,26 @@ fn e2e_f407_adc_pwm_tim15() {
             .any(|e| e.kind == EventKind::PinChange && e.channel == 0 && e.pin_or_sub == 6));
     }
 }
+
+#[test]
+fn e2e_f407_eth_sdio_usbpd() {
+    let bin = firmware_bin("f407_eth_sdio_usbpd.bin");
+    let mut mcu = ArmCmMcu::with_profile(&PROFILE_STM32F407ZET6);
+    mcu.load_firmware(FirmwareImage::RawBin {
+        data: &bin,
+        base_addr: 0x0800_0000,
+    })
+    .unwrap();
+
+    let mbox = 0x2000_0000 + (128 * 1024) - 256;
+    let (status, d0, d1, _events) = run_firmware_until_mailbox(&mut mcu, mbox, 200_000);
+    assert_eq!(status, 1, "expected PASS, got {status:#x} (d0={d0:#x})");
+    assert_eq!(d0, 0x88E1_5112);
+    assert_eq!(d1 >> 16, 1, "SDIO block readback mismatch");
+    assert!(
+        (d1 & 0xFFFF) >= 2,
+        "USB-PD IRQ82 count too low: {}",
+        d1 & 0xFFFF
+    );
+    assert_eq!(mcu.periph.usbpd.pop_tx_msg(), Some(0xCAFE_1234));
+}
