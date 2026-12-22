@@ -100,6 +100,9 @@ export default function App() {
   const [BoardBuilderComp, setBoardBuilderComp] = useState<ComponentType<BoardBuilderModalProps> | null>(null);
   const [status, setStatus] = useState("初始化…");
   const [running, setRunning] = useState(false);
+  const [hasFirmware, setHasFirmware] = useState(false);
+  const onFirmwareLoaded = useCallback(() => setHasFirmware(true), []);
+  const onBoardReloaded = useCallback(() => setHasFirmware(false), []);
   /** 每次重建板卡渲染器自增，用于触发画布缩放重算 */
   const [boardRev, setBoardRev] = useState(0);
   const [draftStore, setDraftStore] = useState<BlockDraftStore>(() => {
@@ -229,6 +232,7 @@ export default function App() {
     setJumpAddrBoth: dbg.setJumpAddrBoth,
     refreshDesktopDebugInfo: dbg.refreshDesktopDebugInfo,
     onUartTxBytes: embedCfg.enabled ? handleEmbedUartTxBytes : undefined,
+    onBoardReloaded,
     pushToast,
   });
 
@@ -309,6 +313,7 @@ export default function App() {
     onCompiledVarAddrs: setCompiledVarAddrs,
     onImportProjectText: (text) => importProjectTextRef.current(text),
     onImportBlocksProgram: handleImportBlocksProgram,
+    onFirmwareLoaded,
   });
 
   /** 编译输出标签：桌面端常驻，Web 端仅在有日志时出现 */
@@ -1168,6 +1173,18 @@ export default function App() {
   const hideBottomDrawer =
     layout.uiMode === "kids" || (embedCfg.enabled && embedCfg.hideDebug);
 
+  /** 空固件时自动收起底部抽屉；首次载入固件后自动展开 */
+  const prevHasFirmwareRef = useRef(false);
+  useEffect(() => {
+    if (hideBottomDrawer || !backend) return;
+    if (!hasFirmware) {
+      if (!layout.bottomCollapsedRef.current) layout.setBottomCollapsed(true);
+    } else if (!prevHasFirmwareRef.current) {
+      layout.setBottomCollapsed(false);
+    }
+    prevHasFirmwareRef.current = hasFirmware;
+  }, [hasFirmware, backend, hideBottomDrawer, layout.bottomCollapsedRef, layout.setBottomCollapsed]);
+
   return (
     <div className={`app-shell${embedCfg.enabled ? " is-embed" : ""}`}>
       {embedCfg.enabled ? (
@@ -1332,6 +1349,37 @@ export default function App() {
                 snapshotSeq={lastSnapshot ? Number(lastSnapshot.totalCycles) : 0}
                 cameraReq={layout.cameraReq}
               />
+            )}
+            {backend && !hasFirmware && (
+              <div className="empty-stage-card" role="region" aria-label="快速开始">
+                <div className="empty-stage-card-head">
+                  <strong>开始仿真</strong>
+                  <span>载入示例或固件，然后点击右上角「运行」</span>
+                </div>
+                <div className="empty-stage-card-actions">
+                  {EXAMPLE_FIRMWARE.slice(0, 3).map((ex) => (
+                    <button
+                      key={ex.id}
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => void fw.loadExample(ex.id)}
+                      title={ex.description}
+                    >
+                      {ex.name}
+                    </button>
+                  ))}
+                </div>
+                <div className="empty-stage-card-foot">
+                  <button
+                    type="button"
+                    className="btn btn-purple"
+                    onClick={() => void fw.handleOpenFirmwareClick()}
+                  >
+                    加载固件
+                  </button>
+                  <span>也可直接拖拽固件到窗口（.hex / .ihx / .elf / .bin）</span>
+                </div>
+              </div>
             )}
             {activeBoardConfig && (
               <div className="zoom-control" title="视图与板卡缩放">

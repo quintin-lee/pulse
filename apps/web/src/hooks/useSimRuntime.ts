@@ -53,6 +53,7 @@ interface UseSimRuntimeParams {
   setJumpAddrBoth: (addr: number | null) => void;
   refreshDesktopDebugInfo: (sim: SimulatorBackend) => Promise<boolean>;
   onUartTxBytes?: (bytes: number[]) => void;
+  onBoardReloaded?: () => void;
   pushToast: (kind: ToastKind, text: string) => void;
 }
 
@@ -81,6 +82,7 @@ export function useSimRuntime({
   setJumpAddrBoth,
   refreshDesktopDebugInfo,
   onUartTxBytes,
+  onBoardReloaded,
   pushToast,
 }: UseSimRuntimeParams) {
   const boardInitRef = useRef(false);
@@ -183,6 +185,7 @@ export function useSimRuntime({
       logicCaptureRef.current.reset();
       bumpLogicRev();
       bumpFirmwareRev();
+      onBoardReloaded?.();
 
       const mcuLabel = activeProfile ? activeProfile.name : config.mcu.model;
       const modeSuffix =

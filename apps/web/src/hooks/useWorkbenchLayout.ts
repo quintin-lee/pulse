@@ -116,7 +116,7 @@ export function useWorkbenchLayout({
   const [bottomRatio, setBottomRatio] = useState(() =>
     readStoredNumber(STORAGE_KEYS.bottomRatio, BOTTOM_RATIO.def, BOTTOM_RATIO.min, BOTTOM_RATIO.max),
   );
-  const [bottomCollapsed, setBottomCollapsed] = useState(() =>
+  const [bottomCollapsed, setBottomCollapsedState] = useState(() =>
     readStoredBool(STORAGE_KEYS.bottomCollapsed, false),
   );
   const [bottomTab, setBottomTabState] = useState<BottomTab>(() =>
@@ -292,7 +292,7 @@ export function useWorkbenchLayout({
   const openBottomTab = useCallback(
     (tab: BottomTab) => {
       setBottomTab(tab);
-      setBottomCollapsed((cur) => {
+      setBottomCollapsedState((cur) => {
         if (cur) writeStored(STORAGE_KEYS.bottomCollapsed, "false");
         return false;
       });
@@ -300,8 +300,13 @@ export function useWorkbenchLayout({
     [setBottomTab],
   );
 
+  const setBottomCollapsed = useCallback((collapsed: boolean) => {
+    setBottomCollapsedState(collapsed);
+    writeStored(STORAGE_KEYS.bottomCollapsed, String(collapsed));
+  }, []);
+
   const toggleBottomCollapsed = useCallback(() => {
-    setBottomCollapsed((cur) => {
+    setBottomCollapsedState((cur) => {
       const next = !cur;
       writeStored(STORAGE_KEYS.bottomCollapsed, String(next));
       return next;
@@ -342,7 +347,7 @@ export function useWorkbenchLayout({
   const resetLayout = useCallback(() => {
     resetRightRatio();
     resetBottomRatio();
-    setBottomCollapsed(false);
+    setBottomCollapsedState(false);
     writeStored(STORAGE_KEYS.bottomCollapsed, "false");
     setZoomMode("fit");
     writeStored(STORAGE_KEYS.boardZoom, "fit");
@@ -424,6 +429,7 @@ export function useWorkbenchLayout({
     bottomTabRef,
     bottomCollapsedRef,
     openBottomTab,
+    setBottomCollapsed,
     toggleBottomCollapsed,
     draggingSplit,
     setDraggingSplit,

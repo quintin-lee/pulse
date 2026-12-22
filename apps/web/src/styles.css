@@ -452,6 +452,48 @@ option:checked {
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
 }
 
+.empty-stage-card {
+  position: absolute;
+  top: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 6;
+  width: min(560px, calc(100% - 48px));
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: rgba(17, 22, 31, 0.94);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.4);
+}
+.empty-stage-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-primary);
+}
+.empty-stage-card-head span {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.empty-stage-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.empty-stage-card-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
 .zoom-control {
   position: absolute;
   right: 14px;

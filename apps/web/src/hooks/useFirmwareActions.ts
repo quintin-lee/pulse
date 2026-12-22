@@ -60,6 +60,7 @@ interface UseFirmwareActionsParams {
   onCompiledVarAddrs?: (addrs: ReadonlyMap<string, number>) => void;
   onImportProjectText?: (text: string) => Promise<void>;
   onImportBlocksProgram?: (program: BlockProgram) => void;
+  onFirmwareLoaded?: () => void;
 }
 
 /** 管理固件加载、板卡导入、示例切换、SDCC 编译与浏览器/桌面端拖拽 */
@@ -97,6 +98,7 @@ export function useFirmwareActions({
   onCompiledVarAddrs,
   onImportProjectText,
   onImportBlocksProgram,
+  onFirmwareLoaded,
 }: UseFirmwareActionsParams) {
   const [exampleId, setExampleId] = useState<string>("");
   const [dragActive, setDragActive] = useState(false);
@@ -142,6 +144,7 @@ export function useFirmwareActions({
       bumpLogicRev();
       bumpFirmwareRev();
       onCompiledVarAddrs?.(new Map());
+      onFirmwareLoaded?.();
     },
     [
       boardRef,
@@ -153,6 +156,7 @@ export function useFirmwareActions({
       bumpLogicRev,
       bumpFirmwareRev,
       onCompiledVarAddrs,
+      onFirmwareLoaded,
     ],
   );
 

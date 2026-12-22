@@ -49,4 +49,25 @@ test.describe("UI optimization regressions", () => {
 
     guard.assertNoErrors();
   });
+
+  test("auto-collapses empty drawer and shows quick-start card until firmware loads", async ({
+    page,
+  }) => {
+    const guard = attachErrorGuards(page);
+    await waitForSimReady(page);
+
+    const drawer = page.locator(".bottom-drawer");
+    await expect(drawer).not.toHaveClass(/expanded/);
+
+    const quickStart = page.locator(".empty-stage-card");
+    await expect(quickStart).toBeVisible();
+    await expect(quickStart).toContainText("拖拽固件");
+    await expect(quickStart).toContainText("运行");
+
+    await quickStart.locator("button", { hasText: "P1 流水灯" }).click();
+    await expect(quickStart).toBeHidden();
+    await expect(drawer).toHaveClass(/expanded/);
+
+    guard.assertNoErrors();
+  });
 });
