@@ -56,6 +56,50 @@ pub enum Stm32Variant {
     F0,
     F1,
     F4,
+    C0,
+}
+
+impl Stm32Variant {
+    #[inline(always)]
+    pub const fn is_cortex_m0_class(self) -> bool {
+        matches!(self, Self::F0 | Self::C0)
+    }
+
+    #[inline(always)]
+    pub const fn has_vtor(self) -> bool {
+        !matches!(self, Self::F0)
+    }
+
+    #[inline(always)]
+    pub const fn has_fpu(self) -> bool {
+        matches!(self, Self::F4)
+    }
+
+    /// USART CR1/ISR/RDR/TDR, I2C TIMINGR/CR2/ISR/TXDR/RXDR, ADC CHSELR/DR, CRC INIT/REV
+    #[inline(always)]
+    pub const fn uses_v2_comm(self) -> bool {
+        matches!(self, Self::F0 | Self::C0)
+    }
+
+    #[inline(always)]
+    pub const fn uses_moder_gpio(self) -> bool {
+        !matches!(self, Self::F1)
+    }
+
+    #[inline(always)]
+    pub const fn uses_f4_dma(self) -> bool {
+        matches!(self, Self::F4)
+    }
+
+    #[inline(always)]
+    pub const fn uses_f4_rcc_layout(self) -> bool {
+        matches!(self, Self::F4)
+    }
+
+    #[inline(always)]
+    pub const fn uses_f4_pwr_flash(self) -> bool {
+        matches!(self, Self::F4)
+    }
 }
 
 /// STM32F0 / STM32F1 / STM32F4 统一外设总成
@@ -82,6 +126,7 @@ pub struct Stm32Peripherals {
     pub rng: RngUnit,
     pub dbgmcu: DbgMcu,
     pub afio_regs: [u32; 8],
+    pub dmamux_regs: [u32; 16],
     pub exti: Exti,
     pub gpio: Vec<GpioBank>,
     /// USART1..3, UART4, UART5, USART6
@@ -214,6 +259,7 @@ enum PeriphTarget {
     Dcmi,
     UsbPd,
     Afio(usize),
+    DmaMux(usize),
     Exti,
 }
 
@@ -245,14 +291,17 @@ impl Stm32Peripherals {
         } else {
             (27, 28, 13, 15, 16, 25, 26)
         };
-        let (i2c1_irq, i2c2_irq, i2c3_irq) = match variant {
-            Stm32Variant::F0 => (23, 24, 24),
-            Stm32Variant::F1 | Stm32Variant::F4 => (31, 33, 72),
+        let (i2c1_irq, i2c2_irq, i2c3_irq) = if variant.is_cortex_m0_class() {
+            (23, 24, 24)
+        } else {
+            (31, 33, 72)
         };
-        let (tim_ext0_irq, tim_ext1_irq, tim_ext2_irq, tim_ext3_irq) = match variant {
-            Stm32Variant::F0 => (19, 20, 21, 22), // TIM14/15/16/17
-            _ => (24, 25, 26, 27),                // F4 TIM9/10/11
-        };
+        let (tim_ext0_irq, tim_ext1_irq, tim_ext2_irq, tim_ext3_irq) =
+            if variant.is_cortex_m0_class() {
+                (19, 20, 21, 22) // TIM14/15/16/17
+            } else {
+                (24, 25, 26, 27) // F4 TIM9/10/11
+            };
         let gpio = (0..gpio_count)
             .map(|i| GpioBank::new(i as u8, variant))
             .collect();
@@ -282,6 +331,7 @@ impl Stm32Peripherals {
             rng: RngUnit::new(),
             dbgmcu: DbgMcu::new_with_density(variant, high_density),
             afio_regs: [0; 8],
+            dmamux_regs: [0; 16],
             exti: Exti::new(variant),
             gpio,
             usart: [
@@ -297,7 +347,7 @@ impl Stm32Peripherals {
                 BasicTimer::new(3, t3_irq, false),
                 BasicTimer::new(4, 30, false),
             ],
-            tim1: if variant == Stm32Variant::F0 {
+            tim1: if variant.is_cortex_m0_class() {
                 BasicTimer::new_advanced_with_brk(1, t1_irq, 13)
             } else {
                 BasicTimer::new_advanced(1, t1_irq)
@@ -312,7 +362,7 @@ impl Stm32Peripherals {
             tim15: BasicTimer::new_general_with_bdtr(15, 76, 76, 2), // 项目虚拟 IRQ 槽（73 被 I2C3_ER 占用，29/30/31 被 TIM3/TIM4/I2C1_EV 占用，76 空闲）
             tim16: BasicTimer::new_general_with_bdtr(16, 74, 74, 1),
             tim17: BasicTimer::new_general_with_bdtr(17, 75, 75, 1),
-            tim_ext: if variant == Stm32Variant::F0 {
+            tim_ext: if variant.is_cortex_m0_class() {
                 [
                     BasicTimer::new(14, tim_ext0_irq, false),
                     BasicTimer::new_general_with_bdtr(15, tim_ext1_irq, tim_ext1_irq, 2),
@@ -388,6 +438,7 @@ impl Stm32Peripherals {
         self.rng.reset();
         self.dbgmcu.reset();
         self.afio_regs = [0; 8];
+        self.dmamux_regs = [0; 16];
         self.exti.reset();
         for g in &mut self.gpio {
             g.reset();
@@ -642,7 +693,7 @@ impl Stm32Peripherals {
         sync_one(&mut self.tim15);
         sync_one(&mut self.tim16);
         sync_one(&mut self.tim17);
-        if variant == Stm32Variant::F0 {
+        if variant.is_cortex_m0_class() {
             for t in &mut self.tim_ext {
                 sync_one(t);
             }
@@ -792,7 +843,7 @@ impl Stm32Peripherals {
                 if m == ch {
                     self.tim15.on_trigger_input(now, &mut self.nvic);
                 }
-                if self.variant == Stm32Variant::F0 {
+                if self.variant.is_cortex_m0_class() {
                     let ts = self.tim_ext[1].ts();
                     let m = match ts {
                         0 => 2,
@@ -807,7 +858,7 @@ impl Stm32Peripherals {
                 }
             }
         }
-        if self.variant == Stm32Variant::F0 {
+        if self.variant.is_cortex_m0_class() {
             let f0_ext_sources: [(u8, u32, u32); 3] = [
                 (
                     15,
@@ -1098,6 +1149,35 @@ impl Stm32Peripherals {
                 Some((PeriphTarget::Afio(((addr - 0x4001_0000) >> 2) as usize), 0))
             }
             0x4001_0400..=0x4001_041C => Some((PeriphTarget::Exti, addr - 0x4001_0400)),
+            // STM32C0 specific (IOPORT GPIO @ 0x5000_0000, EXTI @ 0x4002_1800, DMAMUX @ 0x4002_0800)
+            0x4000_2000..=0x4000_20FF if variant == Stm32Variant::C0 => {
+                Some((PeriphTarget::TimExt(0), addr - 0x4000_2000))
+            }
+            0x4001_4400..=0x4001_44FF if variant == Stm32Variant::C0 => {
+                Some((PeriphTarget::TimExt(2), addr - 0x4001_4400))
+            }
+            0x4001_4800..=0x4001_48FF if variant == Stm32Variant::C0 => {
+                Some((PeriphTarget::TimExt(3), addr - 0x4001_4800))
+            }
+            0x4001_5800..=0x4001_580F if variant == Stm32Variant::C0 => {
+                Some((PeriphTarget::DbgMcu, addr - 0x4001_5800))
+            }
+            0x4002_0800..=0x4002_083F if variant == Stm32Variant::C0 => Some((
+                PeriphTarget::DmaMux(((addr - 0x4002_0800) >> 2) as usize),
+                0,
+            )),
+            0x4002_1800..=0x4002_189F if variant == Stm32Variant::C0 => {
+                Some((PeriphTarget::Exti, addr - 0x4002_1800))
+            }
+            0x5000_0000..=0x5000_17FF if variant == Stm32Variant::C0 => {
+                let bank = ((addr - 0x5000_0000) / 0x400) as usize;
+                let off = (addr - 0x5000_0000) % 0x400;
+                if bank < gpio_len && off <= 0xFF {
+                    Some((PeriphTarget::Gpio(bank), off))
+                } else {
+                    None
+                }
+            }
             // STM32F0 specific
             0x4000_2000..=0x4000_20FF if variant == Stm32Variant::F0 => {
                 Some((PeriphTarget::TimExt(0), addr - 0x4000_2000))
@@ -1322,6 +1402,7 @@ impl Stm32Peripherals {
             PeriphTarget::Dcmi => self.dcmi.peek32(off),
             PeriphTarget::UsbPd => self.usbpd.peek32(off),
             PeriphTarget::Afio(idx) => self.afio_regs[idx],
+            PeriphTarget::DmaMux(idx) => self.dmamux_regs[idx],
             PeriphTarget::Exti => self.exti.read32(off),
         }
     }
@@ -1405,6 +1486,7 @@ impl Stm32Peripherals {
             PeriphTarget::Dcmi => self.dcmi.read32(off),
             PeriphTarget::UsbPd => self.usbpd.read32(off),
             PeriphTarget::Afio(idx) => self.afio_regs[idx],
+            PeriphTarget::DmaMux(idx) => self.dmamux_regs[idx],
             PeriphTarget::Exti => self.exti.read32(off),
         }
     }
@@ -1451,9 +1533,8 @@ impl Stm32Peripherals {
             PeriphTarget::Gpio(bank) => {
                 self.gpio[bank].write32(off, val, events, cycle_offset);
                 if matches!(
-                    (self.variant, off),
-                    (Stm32Variant::F0 | Stm32Variant::F4, 0x00 | 0x20 | 0x24)
-                        | (Stm32Variant::F1, 0x00 | 0x04)
+                    (self.variant.uses_moder_gpio(), off),
+                    (true, 0x00 | 0x20 | 0x24) | (false, 0x00 | 0x04)
                 ) {
                     self.sync_timer_pwm_pins(Some((events, cycle_offset)));
                 }
@@ -1537,7 +1618,7 @@ impl Stm32Peripherals {
             PeriphTarget::TimExt(i) => {
                 self.tim_ext[i].write32(off, val, now, &mut self.nvic, events, cycle_offset);
                 self.route_timer_events(now);
-                if self.variant == Stm32Variant::F0 {
+                if self.variant.is_cortex_m0_class() {
                     self.sync_timer_pwm_pins(Some((events, cycle_offset)));
                 }
             }
@@ -1546,8 +1627,8 @@ impl Stm32Peripherals {
             PeriphTarget::Wwdg => self.wwdg.write32(off, val, now, &mut self.nvic),
             PeriphTarget::Usart(i) => {
                 self.usart[i].write32_at(off, val, now, &mut self.nvic, events, cycle_offset);
-                let is_tx_reg = (self.variant == Stm32Variant::F0 && off == 0x28)
-                    || (self.variant != Stm32Variant::F0 && off == 0x04);
+                let is_tx_reg = (self.variant.uses_v2_comm() && off == 0x28)
+                    || (!self.variant.uses_v2_comm() && off == 0x04);
                 if is_tx_reg && !self.uart_plugins.is_empty() {
                     let ch = (i + 1) as u8;
                     let tx_byte = (val & 0xFF) as u8;
@@ -1593,7 +1674,7 @@ impl Stm32Peripherals {
                     && match self.variant {
                         Stm32Variant::F4 => (val & 1) != 0 && (val & (1 << 30)) != 0,
                         Stm32Variant::F1 => (val & 1) != 0 && ((val & (1 << 22)) != 0 || prev_adon),
-                        Stm32Variant::F0 => (val & (1 << 2)) != 0 && (self.adc1.sr & 1) != 0,
+                        _ => (val & (1 << 2)) != 0 && (self.adc1.sr & 1) != 0,
                     };
                 let deferred = self.adc1.next_deadline() != u64::MAX;
                 if triggered && !deferred {
@@ -1730,6 +1811,7 @@ impl Stm32Peripherals {
             PeriphTarget::Dcmi => self.dcmi.write32(off, val, &mut self.nvic),
             PeriphTarget::UsbPd => self.usbpd.write32_with_irq(off, val, &mut self.nvic),
             PeriphTarget::Afio(idx) => self.afio_regs[idx] = val,
+            PeriphTarget::DmaMux(idx) => self.dmamux_regs[idx] = val,
             PeriphTarget::Exti => self.exti.write32(off, val, &mut self.nvic),
             // decode_addr 仅产生 I2c/Spi 索引 0..=4（0..=2 已由上方显式臂处理）
             PeriphTarget::I2c(_) | PeriphTarget::Spi(_) => {
@@ -2051,7 +2133,7 @@ impl Stm32Peripherals {
                 }
                 _ => {}
             },
-            Stm32Variant::F0 => match off {
+            Stm32Variant::F0 | Stm32Variant::C0 => match off {
                 0x28 => {
                     // AHBRSTR
                     for i in 0..3usize {
@@ -2142,7 +2224,7 @@ impl Stm32Peripherals {
         self.tim15.set_bus_div(apb2_tim_div, now, &mut self.nvic);
         self.tim16.set_bus_div(apb2_tim_div, now, &mut self.nvic);
         self.tim17.set_bus_div(apb2_tim_div, now, &mut self.nvic);
-        if self.variant == Stm32Variant::F0 {
+        if self.variant.is_cortex_m0_class() {
             self.tim_ext[0].set_bus_div(apb1_tim_div, now, &mut self.nvic);
             for t in &mut self.tim_ext[1..4] {
                 t.set_bus_div(apb2_tim_div, now, &mut self.nvic);
@@ -2155,7 +2237,7 @@ impl Stm32Peripherals {
         let apb1_div = (tree.hclk_hz / tree.pclk1_hz.max(1)).max(1);
         let apb2_div = (tree.hclk_hz / tree.pclk2_hz.max(1)).max(1);
         for (i, u) in self.usart.iter_mut().enumerate() {
-            let pclk = if self.variant == Stm32Variant::F0 || matches!(i, 1..=4) {
+            let pclk = if self.variant.is_cortex_m0_class() || matches!(i, 1..=4) {
                 tree.pclk1_hz
             } else {
                 tree.pclk2_hz
@@ -2197,7 +2279,7 @@ impl Stm32Peripherals {
             Stm32Variant::F1 => {
                 (val & 1) != 0 && ((val & (1 << 22)) != 0 || prev_adon) && (val & (1 << 8)) != 0
             }
-            Stm32Variant::F0 => (val & (1 << 2)) != 0 && (adc.sr & 1) != 0 && (adc.sqr1 & 1) != 0,
+            _ => (val & (1 << 2)) != 0 && (adc.sr & 1) != 0 && (adc.sqr1 & 1) != 0,
         }
     }
 
@@ -2213,7 +2295,7 @@ impl Stm32Peripherals {
                 if dir_mem_to_periph {
                     return false;
                 }
-                if self.variant == Stm32Variant::F0 {
+                if self.variant.uses_v2_comm() {
                     (self.adc_ref(i).sqr1 & 1) != 0
                 } else {
                     (self.adc_ref(i).cr2 & (1 << 8)) != 0

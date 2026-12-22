@@ -172,8 +172,7 @@ pub fn enter_exception(mcu: &mut ArmCmMcu, exc: u16) {
         _ => {}
     }
 
-    let has_fp_frame =
-        mcu.periph.variant == crate::periph::Stm32Variant::F4 && (mcu.regs.control & 0x04) != 0;
+    let has_fp_frame = mcu.periph.variant.has_fpu() && (mcu.regs.control & 0x04) != 0;
     let frame_size = if has_fp_frame { 104u32 } else { 32u32 };
     let pre_sp = mcu.regs.sp().wrapping_sub(frame_size);
     let align_bit = (pre_sp & 4) != 0;
@@ -260,8 +259,7 @@ pub(super) fn return_from_exception(mcu: &mut ArmCmMcu, exc_return: u32) {
         mcu.regs.control &= !0x02;
     }
 
-    let has_fp_frame =
-        mcu.periph.variant == crate::periph::Stm32Variant::F4 && (exc_return & 0x10) == 0;
+    let has_fp_frame = mcu.periph.variant.has_fpu() && (exc_return & 0x10) == 0;
     let frame_sp = mcu.regs.sp();
     mcu.regs.r[0] = mcu.bus_read32(frame_sp);
     mcu.regs.r[1] = mcu.bus_read32(frame_sp.wrapping_add(4));

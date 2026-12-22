@@ -33,7 +33,7 @@ impl GpioBank {
         let (moder, pupdr) = match (variant, bank_idx) {
             (Stm32Variant::F4, 0) => (0xA800_0000, 0x6400_0000),
             (Stm32Variant::F4, 1) => (0x0000_0280, 0x0000_0100),
-            (Stm32Variant::F0, 0) => (0x2800_0000, 0x2400_0000),
+            (Stm32Variant::F0 | Stm32Variant::C0, 0) => (0x2800_0000, 0x2400_0000),
             _ => (0, 0),
         };
         Self {
@@ -61,8 +61,8 @@ impl GpioBank {
         if bit >= 16 {
             return false;
         }
-        match self.variant {
-            Stm32Variant::F0 | Stm32Variant::F4 => {
+        match self.variant.uses_moder_gpio() {
+            true => {
                 let mode = (self.moder >> ((bit as u32) * 2)) & 0x03;
                 if mode != 2 {
                     return false;
@@ -74,7 +74,7 @@ impl GpioBank {
                 };
                 af == expected_af as u32
             }
-            Stm32Variant::F1 => {
+            false => {
                 let (mode, cnf) = self.f1_mode_cnf(bit as u32);
                 mode != 0 && (cnf & 2) != 0
             }
@@ -140,12 +140,12 @@ impl GpioBank {
     pub fn dir_mask(&self) -> u16 {
         let mut mask = 0u16;
         for bit in 0..16 {
-            let is_out = match self.variant {
-                Stm32Variant::F0 | Stm32Variant::F4 => {
+            let is_out = match self.variant.uses_moder_gpio() {
+                true => {
                     let mode = (self.moder >> (bit * 2)) & 0x03;
                     mode == 1 || mode == 2
                 }
-                Stm32Variant::F1 => self.f1_mode_cnf(bit).0 != 0,
+                false => self.f1_mode_cnf(bit).0 != 0,
             };
             if is_out {
                 mask |= 1u16 << bit;
@@ -162,8 +162,8 @@ impl GpioBank {
             let ext_driven = (self.external_driven & bit_mask) != 0;
             let ext_high = (self.external_val & bit_mask) != 0;
 
-            let level = match self.variant {
-                Stm32Variant::F0 | Stm32Variant::F4 => {
+            let level = match self.variant.uses_moder_gpio() {
+                true => {
                     let mode = (self.moder >> (bit * 2)) & 0x03;
                     let pupd = (self.pupdr >> (bit * 2)) & 0x03;
                     match mode {
@@ -195,7 +195,7 @@ impl GpioBank {
                         }
                     }
                 }
-                Stm32Variant::F1 => {
+                false => {
                     let (mode, cnf) = self.f1_mode_cnf(bit);
                     if mode != 0 {
                         let eff_out = if (cnf & 2) != 0 && (self.af_driven & bit_mask) != 0 {
@@ -287,8 +287,8 @@ impl GpioBank {
     }
 
     pub fn read32(&self, off: u32) -> u32 {
-        match self.variant {
-            Stm32Variant::F0 | Stm32Variant::F4 => match off {
+        match self.variant.uses_moder_gpio() {
+            true => match off {
                 0x00 => self.moder,
                 0x04 => self.otyper,
                 0x08 => self.ospeedr,
@@ -302,7 +302,7 @@ impl GpioBank {
                 0x28 => 0,
                 _ => 0,
             },
-            Stm32Variant::F1 => match off {
+            false => match off {
                 0x00 => self.crl,
                 0x04 => self.crh,
                 0x08 => self.compute_pins() as u32,
@@ -316,8 +316,8 @@ impl GpioBank {
     }
 
     pub fn write32(&mut self, off: u32, val: u32, events: &mut EventV2Buffer, cycle_offset: u32) {
-        match self.variant {
-            Stm32Variant::F0 | Stm32Variant::F4 => match off {
+        match self.variant.uses_moder_gpio() {
+            true => match off {
                 0x00 => self.moder = val,
                 0x04 => self.otyper = val & 0xFFFF,
                 0x08 => self.ospeedr = val,
@@ -331,10 +331,10 @@ impl GpioBank {
                 0x1C => self.lckr = val,
                 0x20 => self.afrl = val,
                 0x24 => self.afrh = val,
-                0x28 if self.variant == Stm32Variant::F0 => self.odr &= !(val & 0xFFFF),
+                0x28 if self.variant.uses_v2_comm() => self.odr &= !(val & 0xFFFF),
                 _ => {}
             },
-            Stm32Variant::F1 => match off {
+            false => match off {
                 0x00 => self.crl = val,
                 0x04 => self.crh = val,
                 0x0C => self.odr = val & 0xFFFF,

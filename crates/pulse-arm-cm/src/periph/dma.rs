@@ -202,7 +202,7 @@ impl Dma1 {
         } else {
             match self.variant {
                 Stm32Variant::F1 | Stm32Variant::F4 => 11 + ch as u8,
-                Stm32Variant::F0 => match ch {
+                _ => match ch {
                     0 => 9,
                     1 | 2 => 10,
                     _ => 11,

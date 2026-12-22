@@ -28,7 +28,7 @@ impl CrcUnit {
     }
 
     fn apply_rev_in(&self, word: u32) -> u32 {
-        if self.variant != Stm32Variant::F0 {
+        if !self.variant.uses_v2_comm() {
             return word;
         }
         match (self.cr >> 5) & 0x03 {
@@ -62,7 +62,7 @@ impl CrcUnit {
     pub fn peek32(&self, off: u32) -> u32 {
         match off {
             0x00 => {
-                if self.variant == Stm32Variant::F0 && (self.cr & (1 << 7)) != 0 {
+                if self.variant.uses_v2_comm() && (self.cr & (1 << 7)) != 0 {
                     self.dr.reverse_bits()
                 } else {
                     self.dr
@@ -70,7 +70,7 @@ impl CrcUnit {
             }
             0x04 => self.idr as u32,
             0x08 => self.cr,
-            0x10 if self.variant == Stm32Variant::F0 => self.init,
+            0x10 if self.variant.uses_v2_comm() => self.init,
             _ => 0,
         }
     }
@@ -87,7 +87,7 @@ impl CrcUnit {
             }
             0x04 => self.idr = val as u8,
             0x08 => {
-                if self.variant == Stm32Variant::F0 {
+                if self.variant.uses_v2_comm() {
                     self.cr = val & 0x0000_00FE;
                 } else {
                     self.cr = 0;
@@ -96,7 +96,7 @@ impl CrcUnit {
                     self.dr = self.init;
                 }
             }
-            0x10 if self.variant == Stm32Variant::F0 => {
+            0x10 if self.variant.uses_v2_comm() => {
                 self.init = val;
             }
             _ => {}

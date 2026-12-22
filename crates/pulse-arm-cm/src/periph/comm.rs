@@ -69,12 +69,12 @@ pub type I2c = I2c1;
 
 impl I2c1 {
     pub fn new(variant: Stm32Variant) -> Self {
-        let irq = if variant == Stm32Variant::F0 { 23 } else { 31 };
+        let irq = if variant.is_cortex_m0_class() { 23 } else { 31 };
         Self::new_channel(variant, 1, irq)
     }
 
     pub fn new_channel(variant: Stm32Variant, channel: u8, irq_num: u8) -> Self {
-        let err_irq_num = if variant == Stm32Variant::F0 {
+        let err_irq_num = if variant.is_cortex_m0_class() {
             irq_num
         } else {
             match channel {
@@ -144,15 +144,15 @@ impl I2c1 {
         if !self.cycle_accurate {
             return 0;
         }
-        match self.variant {
-            Stm32Variant::F1 | Stm32Variant::F4 => {
+        match self.variant.uses_v2_comm() {
+            false => {
                 let ccr = (self.ccr & 0x0FFF) as u64;
                 if ccr == 0 {
                     return 0;
                 }
                 (ccr * 2 * self.bus_div.max(1) as u64).max(1)
             }
-            Stm32Variant::F0 => {
+            true => {
                 if self.timingr == 0 {
                     return 0;
                 }
@@ -246,7 +246,7 @@ impl I2c1 {
                         (byte as u32) | mark,
                     );
                 }
-                if self.variant == Stm32Variant::F0 {
+                if self.variant.uses_v2_comm() {
                     self.f0_isr |= (1 << 0) | (1 << 1) | (1 << 6); // TXE | TXIS | TC
                     if (self.cr1 & (1 << 1)) != 0 {
                         nvic.pend(self.irq_num);
@@ -294,37 +294,33 @@ impl I2c1 {
     }
 
     pub fn peek32(&self, off: u32) -> u32 {
-        match (self.variant, off) {
-            (Stm32Variant::F0, 0x00) => self.cr1,
-            (Stm32Variant::F0, 0x04) => self.cr2,
-            (Stm32Variant::F0, 0x08) => self.oar1,
-            (Stm32Variant::F0, 0x0C) => self.oar2,
-            (Stm32Variant::F0, 0x10) => self.timingr,
-            (Stm32Variant::F0, 0x18) => {
+        match (self.variant.uses_v2_comm(), off) {
+            (true, 0x00) => self.cr1,
+            (true, 0x04) => self.cr2,
+            (true, 0x08) => self.oar1,
+            (true, 0x0C) => self.oar2,
+            (true, 0x10) => self.timingr,
+            (true, 0x18) => {
                 let rxne = if !self.rx_fifo.is_empty() { 1 << 2 } else { 0 };
                 self.f0_isr | rxne
             }
-            (Stm32Variant::F0, 0x24) => self.rx_fifo.front().copied().unwrap_or(0) as u32,
-            (Stm32Variant::F1 | Stm32Variant::F4, 0x00) => self.cr1,
-            (Stm32Variant::F1 | Stm32Variant::F4, 0x04) => self.cr2,
-            (Stm32Variant::F1 | Stm32Variant::F4, 0x08) => self.oar1,
-            (Stm32Variant::F1 | Stm32Variant::F4, 0x0C) => self.oar2,
-            (Stm32Variant::F1 | Stm32Variant::F4, 0x10) => {
-                self.rx_fifo.front().copied().unwrap_or(0) as u32
-            }
-            (Stm32Variant::F1 | Stm32Variant::F4, 0x14) => self.sr1,
-            (Stm32Variant::F1 | Stm32Variant::F4, 0x18) => {
-                (self.sr2 & 0xFF) | ((self.pec as u32) << 8)
-            }
-            (Stm32Variant::F1 | Stm32Variant::F4, 0x1C) => self.ccr,
-            (Stm32Variant::F1 | Stm32Variant::F4, 0x20) => self.trise,
+            (true, 0x24) => self.rx_fifo.front().copied().unwrap_or(0) as u32,
+            (false, 0x00) => self.cr1,
+            (false, 0x04) => self.cr2,
+            (false, 0x08) => self.oar1,
+            (false, 0x0C) => self.oar2,
+            (false, 0x10) => self.rx_fifo.front().copied().unwrap_or(0) as u32,
+            (false, 0x14) => self.sr1,
+            (false, 0x18) => (self.sr2 & 0xFF) | ((self.pec as u32) << 8),
+            (false, 0x1C) => self.ccr,
+            (false, 0x20) => self.trise,
             _ => 0,
         }
     }
 
     pub fn read32(&mut self, off: u32) -> u32 {
-        match (self.variant, off) {
-            (Stm32Variant::F0, 0x24) => {
+        match (self.variant.uses_v2_comm(), off) {
+            (true, 0x24) => {
                 if let Some(b) = self.rx_fifo.pop_front() {
                     b as u32
                 } else if self.read_mode {
@@ -333,7 +329,7 @@ impl I2c1 {
                     0
                 }
             }
-            (Stm32Variant::F1 | Stm32Variant::F4, 0x10) => {
+            (false, 0x10) => {
                 let b = if let Some(b) = self.rx_fifo.pop_front() {
                     b
                 } else if self.read_mode {
@@ -349,11 +345,11 @@ impl I2c1 {
                 }
                 b as u32
             }
-            (Stm32Variant::F1 | Stm32Variant::F4, 0x14) => {
+            (false, 0x14) => {
                 self.sr1_read_armed = true;
                 self.sr1
             }
-            (Stm32Variant::F1 | Stm32Variant::F4, 0x18) => {
+            (false, 0x18) => {
                 if self.sr1_read_armed {
                     self.sr1 &= !(1 << 1); // reading SR1 then SR2 clears ADDR
                     self.sr1_read_armed = false;
@@ -389,9 +385,9 @@ impl I2c1 {
         events: &mut EventV2Buffer,
         cycle_offset: u32,
     ) {
-        match (self.variant, off) {
-            (Stm32Variant::F0, 0x00) => self.cr1 = val,
-            (Stm32Variant::F0, 0x04) => {
+        match (self.variant.uses_v2_comm(), off) {
+            (true, 0x00) => self.cr1 = val,
+            (true, 0x04) => {
                 self.cr2 = val;
                 let addr7 = ((val >> 1) & 0x7F) as u16;
                 if addr7 != 0 {
@@ -427,11 +423,11 @@ impl I2c1 {
                     }
                 }
             }
-            (Stm32Variant::F0, 0x08) => self.oar1 = val,
-            (Stm32Variant::F0, 0x0C) => self.oar2 = val,
-            (Stm32Variant::F0, 0x10) => self.timingr = val,
-            (Stm32Variant::F0, 0x1C) => self.f0_isr &= !val, // ICR W1C
-            (Stm32Variant::F0, 0x28) => {
+            (true, 0x08) => self.oar1 = val,
+            (true, 0x0C) => self.oar2 = val,
+            (true, 0x10) => self.timingr = val,
+            (true, 0x1C) => self.f0_isr &= !val, // ICR W1C
+            (true, 0x28) => {
                 let mark = if self.tx_start {
                     self.tx_start = false;
                     0x100
@@ -461,7 +457,7 @@ impl I2c1 {
                     nvic.pend(self.irq_num);
                 }
             }
-            (Stm32Variant::F1 | Stm32Variant::F4, 0x00) => {
+            (false, 0x00) => {
                 // 真实 STM32 硬件在发出 STOP 后自动清零 CR1.STOP (bit 9)，避免后续 `CR1 |= START` 误带 STOP
                 self.cr1 = val & !((1 << 9) | (1 << 12));
                 if (val & (1 << 12)) != 0 && (val & (1 << 5)) != 0 {
@@ -508,10 +504,10 @@ impl I2c1 {
                     }
                 }
             }
-            (Stm32Variant::F1 | Stm32Variant::F4, 0x04) => self.cr2 = val,
-            (Stm32Variant::F1 | Stm32Variant::F4, 0x08) => self.oar1 = val,
-            (Stm32Variant::F1 | Stm32Variant::F4, 0x0C) => self.oar2 = val,
-            (Stm32Variant::F1 | Stm32Variant::F4, 0x10) => {
+            (false, 0x04) => self.cr2 = val,
+            (false, 0x08) => self.oar1 = val,
+            (false, 0x0C) => self.oar2 = val,
+            (false, 0x10) => {
                 let b = (val & 0xFF) as u8;
                 if self.addr10_pending {
                     self.target_addr |= b as u16;
@@ -615,12 +611,12 @@ impl I2c1 {
                     }
                 }
             }
-            (Stm32Variant::F1 | Stm32Variant::F4, 0x14) => {
+            (false, 0x14) => {
                 // SR1 error bits (8..=12) are rc_w0
                 self.sr1 &= val | !0x1F00;
             }
-            (Stm32Variant::F1 | Stm32Variant::F4, 0x1C) => self.ccr = val,
-            (Stm32Variant::F1 | Stm32Variant::F4, 0x20) => self.trise = val,
+            (false, 0x1C) => self.ccr = val,
+            (false, 0x20) => self.trise = val,
             _ => {}
         }
     }

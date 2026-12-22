@@ -200,7 +200,38 @@ pub static PROFILE_STM32F407ZET6: McuProfile = McuProfile {
     extra_sfrs: &[],
 };
 
+pub static PROFILE_STM32C031C6T6: McuProfile = McuProfile {
+    id: "stm32c031c6t6",
+    name: "STM32C031C6T6 (Cortex-M0+)",
+    vendor: "STMicroelectronics",
+    arch: McuArch::ArmCortexM,
+    runtime_engine: RuntimeEngine::RustNative,
+    family: "STM32C0",
+    description: "ARM Cortex-M0+ (48MHz, 32KB Flash @ 0x08000000, 12KB SRAM @ 0x20000000, IOPORT GPIOA-F @ 0x50000000, VTOR, DMAMUX, EXTI @ 0x40021800, USART1-2/TIM1·3·14·16-17/I2C1/SPI1/ADC1/DMA1/CRC/PWR/RTC/IWDG/WWDG/DBGMCU/UID/LSE)",
+    default_clock_hz: 48_000_000,
+    clock_mode: ClockMode::T1,
+    flash_base: 0x0800_0000,
+    ram_base: 0x2000_0000,
+    rom_size: 32 * 1024,
+    iram_size: 12 * 1024,
+    xram_size: 0,
+    has_external_bus: false,
+    port_count: 6,
+    pin_count: 48,
+    irq_count: 32,
+    supports_wifi: false,
+    features: ArchFeatures::ArmCm(ArmCmFeatures {
+        has_fpu: false,
+        has_dma: true,
+        has_ccm_ram: false,
+        has_iwdg: true,
+        caps: CAP_LSE,
+    }),
+    extra_sfrs: &[],
+};
+
 pub static ARM_CM_PROFILES: &[McuProfile] = &[
+    PROFILE_STM32C031C6T6,
     PROFILE_STM32F030,
     PROFILE_STM32F103C8T6,
     PROFILE_STM32F103ZET6,
@@ -217,6 +248,7 @@ pub fn find_arm_cm_profile(id: &str) -> Option<&'static McuProfile> {
         }
     }
     match key.as_str() {
+        "stm32c031" | "stm32c0" => Some(&PROFILE_STM32C031C6T6),
         "stm32f030c8t6" | "stm32f0" => Some(&PROFILE_STM32F030),
         "stm32f103" | "bluepill" | "stm32f1" => Some(&PROFILE_STM32F103C8T6),
         "stm32f103ze" | "stm32f103hd" => Some(&PROFILE_STM32F103ZET6),

@@ -57,6 +57,7 @@ impl ArmCmMcu {
         let variant = match profile.family {
             "STM32F4" => Stm32Variant::F4,
             "STM32F1" => Stm32Variant::F1,
+            "STM32C0" => Stm32Variant::C0,
             _ => Stm32Variant::F0,
         };
         let ccm_size = if variant == Stm32Variant::F4 {
@@ -158,7 +159,7 @@ impl ArmCmMcu {
 
     #[inline]
     fn decode_bitband(&self, addr: u32) -> Option<(bool, u32, u32)> {
-        if self.periph.variant == Stm32Variant::F0 {
+        if self.periph.variant.is_cortex_m0_class() {
             return None;
         }
         if (0x2200_0000..=0x23FF_FFFF).contains(&addr) {
@@ -1029,7 +1030,7 @@ impl ArmCmMcu {
     }
 
     pub fn trigger_dma_request(&mut self, req: crate::periph::DmaRequest) -> bool {
-        if self.periph.variant == Stm32Variant::F4 {
+        if self.periph.variant.uses_f4_dma() {
             if let Some(st) = self.periph.dma1_f4.find_matching_stream(req) {
                 self.step_dma_stream_once(st, true);
                 return true;
@@ -1403,7 +1404,7 @@ impl ArmCmMcu {
             }
         }
         // 3. 回退 HSI（SWS=0），保留 HPRE/PPRE 等其余位，重推时钟树
-        let cfgr_off = if variant == Stm32Variant::F4 {
+        let cfgr_off = if variant.uses_f4_rcc_layout() {
             0x08
         } else {
             0x04
@@ -1991,10 +1992,10 @@ impl McuCore for ArmCmMcu {
                     self.regs.control = value & 0x07;
                     self.regs.r[13] = self.regs.sp();
                 }
-                32..=63 if self.periph.scb.variant == Stm32Variant::F4 => {
+                32..=63 if self.periph.scb.variant.has_fpu() => {
                     self.regs.s[(addr - 32) as usize] = value;
                 }
-                64 if self.periph.scb.variant == Stm32Variant::F4 => {
+                64 if self.periph.scb.variant.has_fpu() => {
                     self.regs.fpscr = value;
                 }
                 _ => {}
@@ -2117,7 +2118,7 @@ impl McuCore for ArmCmMcu {
             if self.events.dropped > 0 { 1 } else { 0 },
         );
         builder.push_tlv(TlvType::CoreRegsArmCm, &regs_payload);
-        if self.periph.scb.variant == Stm32Variant::F4 {
+        if self.periph.scb.variant.has_fpu() {
             let mut fpu_payload = Vec::with_capacity(136);
             for s in self.regs.s {
                 fpu_payload.extend_from_slice(&s.to_le_bytes());

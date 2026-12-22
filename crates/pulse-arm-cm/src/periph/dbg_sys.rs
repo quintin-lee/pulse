@@ -42,6 +42,7 @@ impl DbgMcu {
         }
         match self.variant {
             Stm32Variant::F0 => 0x1000_0440,
+            Stm32Variant::C0 => 0x1000_6443,
             Stm32Variant::F1 => {
                 if self.high_density {
                     0x1003_6414
@@ -83,6 +84,7 @@ pub fn read_sys_rom8(variant: Stm32Variant, rom_size: usize, addr: u32) -> Optio
     let flash_kb = (rom_size / 1024).min(u16::MAX as usize) as u16;
     let uid: [u32; 3] = match variant {
         Stm32Variant::F0 => [0x5055_4C53, 0x3033_3046, 0x0000_00F0],
+        Stm32Variant::C0 => [0x5055_4C53, 0x3133_3043, 0x0000_00C0],
         Stm32Variant::F1 => [0x5055_4C53, 0x3130_3346, 0x0000_00F1],
         Stm32Variant::F4 => [0x5055_4C53, 0x3430_3746, 0x0000_00F4],
     };
@@ -102,6 +104,15 @@ pub fn read_sys_rom8(variant: Stm32Variant, rom_size: usize, addr: u32) -> Optio
                 Some(read_uid(0x1FFF_F7AC, addr))
             } else if (0x1FFF_F7CC..=0x1FFF_F7CD).contains(&addr) {
                 Some(read_u16(0x1FFF_F7CC, flash_kb, addr))
+            } else {
+                None
+            }
+        }
+        Stm32Variant::C0 => {
+            if (0x1FFF_7590..=0x1FFF_759B).contains(&addr) {
+                Some(read_uid(0x1FFF_7590, addr))
+            } else if (0x1FFF_75E0..=0x1FFF_75E1).contains(&addr) {
+                Some(read_u16(0x1FFF_75E0, flash_kb, addr))
             } else {
                 None
             }

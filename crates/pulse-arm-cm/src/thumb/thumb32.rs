@@ -78,7 +78,7 @@ pub(super) fn exec_thumb32(mcu: &mut ArmCmMcu, pc: u32, hw1: u16, hw2: u16) -> u
             }
             19 => mcu.regs.faultmask = val & 1,
             20 if !mcu.regs.in_handler => {
-                let fp_mask = if mcu.periph.variant == crate::periph::Stm32Variant::F4 {
+                let fp_mask = if mcu.periph.variant.has_fpu() {
                     0x06
                 } else {
                     0x02

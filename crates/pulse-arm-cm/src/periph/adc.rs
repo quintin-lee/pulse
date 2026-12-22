@@ -30,7 +30,7 @@ pub struct Adc1 {
 
 impl Adc1 {
     pub fn new(variant: Stm32Variant) -> Self {
-        let irq = if variant == Stm32Variant::F0 { 12 } else { 18 };
+        let irq = if variant.is_cortex_m0_class() { 12 } else { 18 };
         Self::new_with_irq(variant, irq)
     }
 
@@ -85,15 +85,12 @@ impl Adc1 {
     }
 
     fn sample_cycles(&self, ch: usize) -> u32 {
-        let smp = match self.variant {
-            Stm32Variant::F0 => (self.smpr1 & 0x07) as usize,
-            Stm32Variant::F1 | Stm32Variant::F4 => {
-                if ch < 10 {
-                    ((self.smpr2 >> (ch * 3)) & 0x07) as usize
-                } else {
-                    ((self.smpr1 >> ((ch.min(18) - 10) * 3)) & 0x07) as usize
-                }
-            }
+        let smp = if self.variant.uses_v2_comm() {
+            (self.smpr1 & 0x07) as usize
+        } else if ch < 10 {
+            ((self.smpr2 >> (ch * 3)) & 0x07) as usize
+        } else {
+            ((self.smpr1 >> ((ch.min(18) - 10) * 3)) & 0x07) as usize
         };
         const F4_SMP: [u32; 8] = [3, 15, 28, 56, 84, 112, 144, 480];
         const F1_SMP: [u32; 8] = [2, 8, 14, 29, 42, 56, 72, 240];
@@ -143,7 +140,7 @@ impl Adc1 {
         let raw = self.sample_channel(ch);
         let val = if res < 12 { raw >> (12 - res) } else { raw };
         self.dr = val;
-        if self.variant == Stm32Variant::F0 {
+        if self.variant.uses_v2_comm() {
             self.sr |= 1 << 2; // EOC
             if (self.cr1 & (1 << 2)) != 0 {
                 nvic.pend(self.irq_num);
@@ -238,7 +235,7 @@ impl Adc1 {
         };
         let cc = self.conv_cycles(ch);
         if cc > 0 {
-            if self.variant == Stm32Variant::F0 {
+            if self.variant.uses_v2_comm() {
                 self.sr &= !(1 << 2); // clear EOC
             } else {
                 self.sr = (self.sr & !(1 << 1)) | (1 << 4); // clear EOC, set STRT
@@ -248,7 +245,7 @@ impl Adc1 {
         }
         let val = self.sample_channel(ch);
         self.dr = val;
-        if self.variant == Stm32Variant::F0 {
+        if self.variant.uses_v2_comm() {
             self.sr |= 1 << 2; // EOC
             if (self.cr1 & (1 << 2)) != 0 {
                 nvic.pend(self.irq_num);
@@ -302,7 +299,7 @@ impl Adc1 {
                 let extsel = (self.cr2 >> 17) & 0x07;
                 exttrig && matches!((extsel, timer_ch), (3, 2) | (4, 3) | (5, 4))
             }
-            Stm32Variant::F0 => false,
+            _ => false,
         };
         if matched {
             self.start_regular_conversion_at(now, nvic)
@@ -312,8 +309,8 @@ impl Adc1 {
     }
 
     pub fn peek32(&self, off: u32) -> u32 {
-        match self.variant {
-            Stm32Variant::F1 | Stm32Variant::F4 => match off {
+        match self.variant.uses_v2_comm() {
+            false => match off {
                 0x00 => self.sr,
                 0x04 => self.cr1,
                 0x08 => self.cr2,
@@ -336,7 +333,7 @@ impl Adc1 {
                 0x4C => self.dr,
                 _ => 0,
             },
-            Stm32Variant::F0 => match off {
+            true => match off {
                 0x00 => self.sr,
                 0x04 => self.cr1,
                 0x08 => self.cr2,
@@ -350,8 +347,8 @@ impl Adc1 {
     }
 
     pub fn read32(&mut self, off: u32) -> u32 {
-        match self.variant {
-            Stm32Variant::F1 | Stm32Variant::F4 => match off {
+        match self.variant.uses_v2_comm() {
+            false => match off {
                 0x4C => {
                     let val = self.dr;
                     self.sr &= !(1 << 1); // 读 DR 清除 EOC
@@ -387,7 +384,7 @@ impl Adc1 {
                 }
                 _ => self.peek32(off),
             },
-            Stm32Variant::F0 => match off {
+            true => match off {
                 0x40 => {
                     self.sr &= !(1 << 2); // 读 DR 清除 EOC
                     self.dr
@@ -402,8 +399,8 @@ impl Adc1 {
     }
 
     pub fn write32_at(&mut self, off: u32, val: u32, now: u64, nvic: &mut Nvic) {
-        match self.variant {
-            Stm32Variant::F1 | Stm32Variant::F4 => match off {
+        match self.variant.uses_v2_comm() {
+            false => match off {
                 0x00 => self.sr &= val,
                 0x04 => self.cr1 = val,
                 0x08 => {
@@ -444,7 +441,7 @@ impl Adc1 {
                 0x38 => self.jsqr = val,
                 _ => {}
             },
-            Stm32Variant::F0 => match off {
+            true => match off {
                 0x00 => self.sr &= !val,
                 0x04 => self.cr1 = val,
                 0x08 => {

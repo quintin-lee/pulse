@@ -216,7 +216,7 @@ impl Usart {
             }
         }
         self.cts_high = high;
-        if self.variant == Stm32Variant::F0 {
+        if self.variant.uses_v2_comm() {
             if high {
                 self.isr |= 1 << 10;
             } else {
@@ -314,8 +314,8 @@ impl Usart {
 
     pub fn peek32(&self, off: u32) -> u32 {
         let rx_front = self.rx_fifo.front().copied().unwrap_or(0) as u32;
-        match self.variant {
-            Stm32Variant::F0 => match off {
+        match self.variant.uses_v2_comm() {
+            true => match off {
                 0x00 => self.cr1,
                 0x04 => self.cr2,
                 0x08 => self.cr3,
@@ -324,7 +324,7 @@ impl Usart {
                 0x24 => rx_front,
                 _ => 0,
             },
-            Stm32Variant::F1 | Stm32Variant::F4 => match off {
+            false => match off {
                 0x00 => self.isr & 0x3FF,
                 0x04 => rx_front,
                 0x08 => self.brr,
@@ -338,8 +338,8 @@ impl Usart {
     }
 
     pub fn read32(&mut self, off: u32) -> u32 {
-        match self.variant {
-            Stm32Variant::F0 => match off {
+        match self.variant.uses_v2_comm() {
+            true => match off {
                 0x00 => self.cr1,
                 0x04 => self.cr2,
                 0x08 => self.cr3,
@@ -348,7 +348,7 @@ impl Usart {
                 0x24 => self.pop_rx(),
                 _ => 0,
             },
-            Stm32Variant::F1 | Stm32Variant::F4 => match off {
+            false => match off {
                 0x00 => {
                     self.sr_read_armed = true;
                     self.isr & 0x3FF // SR
@@ -384,8 +384,8 @@ impl Usart {
         events: &mut EventV2Buffer,
         cycle_offset: u32,
     ) {
-        match self.variant {
-            Stm32Variant::F0 => match off {
+        match self.variant.uses_v2_comm() {
+            true => match off {
                 0x00 => {
                     self.cr1 = val;
                     if (val & (1 << 5)) != 0 && !self.rx_fifo.is_empty() {
@@ -404,7 +404,7 @@ impl Usart {
                 0x28 => self.push_tx_at(val, now, nvic, events, cycle_offset),
                 _ => {}
             },
-            Stm32Variant::F1 | Stm32Variant::F4 => match off {
+            false => match off {
                 0x00 => {
                     // SR: rc_w0 on TC (bit6) / RXNE (bit5)
                     self.isr = (self.isr & !0x60) | (self.isr & val & 0x60);

@@ -257,10 +257,11 @@ impl Scb {
     pub fn new(flash_base: u32, variant: Stm32Variant) -> Self {
         let cpuid = match variant {
             Stm32Variant::F0 => 0x410C_C200, // Cortex-M0 r0p0
+            Stm32Variant::C0 => 0x410C_C601, // Cortex-M0+ r0p1
             Stm32Variant::F1 => 0x411F_C231, // Cortex-M3 r1p1
             Stm32Variant::F4 => 0x410F_C241, // Cortex-M4 r0p1
         };
-        let fpccr = if variant == Stm32Variant::F4 {
+        let fpccr = if variant.has_fpu() {
             0xC000_0000 // ASPEN | LSPEN
         } else {
             0
@@ -291,11 +292,11 @@ impl Scb {
 
     #[inline(always)]
     pub fn fpu_enabled(&self) -> bool {
-        self.variant == Stm32Variant::F4 && ((self.cpacr >> 20) & 0x0F) == 0x0F
+        self.variant.has_fpu() && ((self.cpacr >> 20) & 0x0F) == 0x0F
     }
 
     pub fn read_fpu_sysreg(&self, off: u32) -> u32 {
-        if self.variant != Stm32Variant::F4 {
+        if !self.variant.has_fpu() {
             return 0;
         }
         match off {
@@ -309,7 +310,7 @@ impl Scb {
     }
 
     pub fn write_fpu_sysreg(&mut self, off: u32, val: u32) {
-        if self.variant != Stm32Variant::F4 {
+        if !self.variant.has_fpu() {
             return;
         }
         match off {
@@ -373,7 +374,7 @@ impl Scb {
                     self.icsr &= !(1 << 26);
                 }
             }
-            0x08 => self.vtor = val & !0x7F,
+            0x08 if self.variant.has_vtor() => self.vtor = val & !0x7F,
             0x0C => {
                 if (val >> 16) == 0x05FA {
                     if (val & 0x04) != 0 {

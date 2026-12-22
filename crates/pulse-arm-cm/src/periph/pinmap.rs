@@ -99,7 +99,11 @@ const F0_TIM16_CH1: &[TimerPinMapping] = &[p(PA, 6, 5), p(PB, 8, 2)];
 const F0_TIM17_CH1: &[TimerPinMapping] = &[p(PA, 7, 5), p(PB, 9, 2)];
 
 pub fn timer_channel_pins(variant: Stm32Variant, tim: u8, ch: usize) -> &'static [TimerPinMapping] {
-    match (variant, tim, ch) {
+    let eff = match variant {
+        Stm32Variant::C0 => Stm32Variant::F0,
+        other => other,
+    };
+    match (eff, tim, ch) {
         (Stm32Variant::F4, 1, 0) => F4_TIM1_CH1,
         (Stm32Variant::F4, 1, 1) => F4_TIM1_CH2,
         (Stm32Variant::F4, 1, 2) => F4_TIM1_CH3,

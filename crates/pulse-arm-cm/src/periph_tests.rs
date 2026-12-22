@@ -2672,6 +2672,41 @@ fn pwm_drives_real_gpio_af_pin_levels() {
 }
 
 #[test]
+fn stm32c031_profile_ioport_vtor_and_peripherals() {
+    let mut c0 = ArmCmMcu::with_profile(&crate::profiles::PROFILE_STM32C031C6T6);
+    // Cortex-M0+ CPUID & writable VTOR
+    assert_eq!(c0.bus_read32(0xE000_ED00), 0x410C_C601);
+    c0.bus_write32(0xE000_ED08, 0x0800_1000);
+    assert_eq!(c0.bus_read32(0xE000_ED08), 0x0800_1000);
+    // DBGMCU IDCODE & sys ROM (Flash 32KB, UID)
+    assert_eq!(c0.bus_read32(0x4001_5800), 0x1000_6443);
+    assert_eq!(c0.bus_read16(0x1FFF_75E0), 32);
+    assert_eq!(c0.bus_read32(0x1FFF_7590), 0x5055_4C53);
+    // IOPORT GPIOA @ 0x5000_0000
+    c0.bus_write32(0x5000_0000, 1); // PA0 output
+    c0.bus_write32(0x5000_0014, 1); // ODR bit0 = 1
+    assert_eq!(c0.bus_read32(0x5000_0010) & 1, 1);
+    // DMAMUX @ 0x4002_0800 & EXTI @ 0x4002_1800
+    c0.bus_write32(0x4002_0800, 0x32);
+    assert_eq!(c0.bus_read32(0x4002_0800), 0x32);
+    c0.bus_write32(0x4002_1800, 0x0001);
+    assert_eq!(c0.bus_read32(0x4002_1800), 0x0001);
+    // USART1 v2 TX & TIM3 IRQ 16
+    c0.events.clear();
+    c0.bus_write32(0x4001_3828, b'C' as u32);
+    assert!(c0
+        .events
+        .as_slice()
+        .iter()
+        .any(|e| e.kind == EventKind::UartTx && e.value == b'C' as u32));
+    c0.bus_write32(0x4000_042C, 9);
+    c0.bus_write32(0x4000_040C, 1);
+    c0.bus_write32(0x4000_0400, 1);
+    c0.periph.sync_all(20);
+    assert!(c0.periph.nvic.is_pending(16));
+}
+
+#[test]
 fn f4_virtual_superset_spi45_i2c45_usbpd() {
     for profile in [
         &crate::profiles::PROFILE_STM32F401CCU6,

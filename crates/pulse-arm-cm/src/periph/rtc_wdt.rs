@@ -138,7 +138,7 @@ pub struct Stm32Rtc {
 impl Stm32Rtc {
     pub fn new(variant: Stm32Variant, clock_hz: u32) -> Self {
         let irq_num = match variant {
-            Stm32Variant::F0 => 2,
+            Stm32Variant::F0 | Stm32Variant::C0 => 2,
             Stm32Variant::F1 => 3,
             Stm32Variant::F4 => 41,
         };

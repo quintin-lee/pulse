@@ -35,7 +35,7 @@ impl Exti {
                 10..=15 => nvic.pend(40),
                 _ => {}
             },
-            Stm32Variant::F0 => match line {
+            Stm32Variant::F0 | Stm32Variant::C0 => match line {
                 0..=1 => nvic.pend(5),
                 2..=3 => nvic.pend(6),
                 4..=15 => nvic.pend(7),
