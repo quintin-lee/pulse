@@ -70,6 +70,17 @@ pub trait PinDevice32: Send {
     }
 }
 
+/// 以太网 L2 帧后端接口（用于虚拟局域网 ARP/ICMP/DHCP 或 UDP/TAP 桥接）
+pub trait EthBackend: Send {
+    fn name(&self) -> &str;
+    fn reset_protocol(&mut self) {}
+    fn send_frame(&mut self, frame: &[u8]);
+    fn poll_rx_frame(&mut self) -> Option<Vec<u8>>;
+    fn state_summary(&self) -> String {
+        String::new()
+    }
+}
+
 // ───────────────────── 声明式 SPI 从机（W25Qxx Flash / Regmap） ─────────────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

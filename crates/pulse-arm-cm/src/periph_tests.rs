@@ -3066,3 +3066,100 @@ fn usbpd_interrupts_and_message_fifos() {
     assert_ne!(f4.bus_read32(USBPD + 0x08) & STS_HRST_RX, 0);
     assert!(f4.periph.nvic.is_pending(82));
 }
+
+#[test]
+fn eth_virtual_lan_backend_arp_and_icmp_via_dma_rings() {
+    const ETH: u32 = 0x4002_8000;
+    const TDES: u32 = 0x2000_2000;
+    const RDES: u32 = 0x2000_2020;
+    const TX_BUF: u32 = 0x2000_2100;
+    const RX_BUF: u32 = 0x2000_2800;
+
+    let mut f4 = stm32f4();
+    f4.attach_eth_backend(Box::new(pulse_core::VirtualLanResponder::new_default()));
+
+    // Configure MAC (RE | TE) & DMA (SR | ST | RS/TS IRQ enable)
+    f4.bus_write32(ETH, (1 << 3) | (1 << 2));
+    f4.bus_write32(ETH + 0x1010, TDES);
+    f4.bus_write32(ETH + 0x100C, RDES);
+    f4.bus_write32(ETH + 0x101C, (1 << 16) | (1 << 6) | (1 << 0)); // NISE | RIE | TIE
+    f4.bus_write32(ETH + 0x1018, (1 << 13) | (1 << 1)); // ST | SR
+
+    let write_frame = |mcu: &mut ArmCmMcu, addr: u32, bytes: &[u8]| {
+        for (i, &b) in bytes.iter().enumerate() {
+            mcu.bus_write8(addr + i as u32, b);
+        }
+    };
+    let mcu_mac = [0x02u8, 0x11, 0x22, 0x33, 0x44, 0x55];
+    let mcu_ip = [192u8, 168, 1, 100];
+    let gw_ip = [192u8, 168, 1, 1];
+    let gw_mac = [0x02u8, 0x50, 0x55, 0x4C, 0x53, 0x01];
+
+    // 1. Send ARP Request via TDES and kick DMATPDR
+    let mut arp = [0u8; 60];
+    arp[0..6].copy_from_slice(&[0xFF; 6]);
+    arp[6..12].copy_from_slice(&mcu_mac);
+    arp[12..14].copy_from_slice(&0x0806u16.to_be_bytes());
+    arp[14..16].copy_from_slice(&1u16.to_be_bytes());
+    arp[16..18].copy_from_slice(&0x0800u16.to_be_bytes());
+    arp[18] = 6;
+    arp[19] = 4;
+    arp[20..22].copy_from_slice(&1u16.to_be_bytes());
+    arp[22..28].copy_from_slice(&mcu_mac);
+    arp[28..32].copy_from_slice(&mcu_ip);
+    arp[38..42].copy_from_slice(&gw_ip);
+    write_frame(&mut f4, TX_BUF, &arp);
+    f4.bus_write32(TDES + 4, arp.len() as u32);
+    f4.bus_write32(TDES + 8, TX_BUF);
+    f4.bus_write32(TDES, (1 << 31) | (1 << 21)); // OWN | TER
+    f4.bus_write32(RDES + 4, (1 << 15) | 1522); // RER
+    f4.bus_write32(RDES + 8, RX_BUF);
+    f4.bus_write32(RDES, 1 << 31); // OWN
+
+    f4.bus_write32(ETH + 0x1004, 1); // DMATPDR
+    let rdes0 = f4.bus_read32(RDES);
+    assert_eq!(rdes0 & (1 << 31), 0, "RDES OWN should be cleared");
+    assert_eq!((rdes0 >> 16) & 0x3FFF, 60);
+    assert_ne!(f4.bus_read32(ETH + 0x1014) & (1 << 6), 0); // RS
+    assert!(f4.periph.nvic.is_pending(61));
+    let mut rx_eth = [0u8; 60];
+    for (i, slot) in rx_eth.iter_mut().enumerate() {
+        *slot = f4.bus_read8(RX_BUF + i as u32);
+    }
+    assert_eq!(&rx_eth[12..14], &0x0806u16.to_be_bytes());
+    assert_eq!(&rx_eth[20..22], &2u16.to_be_bytes()); // ARP Reply
+    assert_eq!(&rx_eth[22..28], &gw_mac);
+
+    // 2. Send ICMP Echo Request (using TX checksum offload CIC=3)
+    f4.bus_write32(ETH + 0x1014, 0xFFFF_FFFF); // clear DMASR
+    f4.periph.nvic.clear_pend(61);
+    let mut ping = vec![0u8; 46];
+    ping[0..6].copy_from_slice(&gw_mac);
+    ping[6..12].copy_from_slice(&mcu_mac);
+    ping[12..14].copy_from_slice(&0x0800u16.to_be_bytes());
+    ping[14] = 0x45;
+    ping[16..18].copy_from_slice(&32u16.to_be_bytes());
+    ping[22] = 64;
+    ping[23] = 1; // ICMP
+    ping[26..30].copy_from_slice(&mcu_ip);
+    ping[30..34].copy_from_slice(&gw_ip);
+    ping[34] = 8; // Echo Request
+    ping[38..40].copy_from_slice(&0x0001u16.to_be_bytes());
+    ping[40..42].copy_from_slice(&0x0002u16.to_be_bytes());
+    ping[42..46].copy_from_slice(b"ABCD");
+    write_frame(&mut f4, TX_BUF, &ping);
+    f4.bus_write32(TDES + 4, ping.len() as u32);
+    f4.bus_write32(TDES, (1 << 31) | (3 << 22) | (1 << 21)); // OWN | CIC=3 | TER
+    f4.bus_write32(RDES, 1 << 31); // re-arm RDES
+
+    f4.bus_write32(ETH + 0x1004, 1); // DMATPDR
+    let rdes0 = f4.bus_read32(RDES);
+    assert_eq!(rdes0 & (1 << 31), 0);
+    assert!(f4.periph.nvic.is_pending(61));
+    assert_eq!(f4.bus_read8(RX_BUF + 34), 0); // Echo Reply
+    let mut back = [0u8; 4];
+    for (i, slot) in back.iter_mut().enumerate() {
+        *slot = f4.bus_read8(RX_BUF + 42 + i as u32);
+    }
+    assert_eq!(&back, b"ABCD");
+}

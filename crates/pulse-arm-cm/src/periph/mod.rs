@@ -197,6 +197,7 @@ pub struct Stm32Peripherals {
     pub uart_plugins: Vec<Box<dyn pulse_core::ext_bus::UartDevice>>,
     pub can_plugins: Vec<Box<dyn pulse_core::ext_bus::CanNode>>,
     pub pin32_plugins: Vec<Box<dyn pulse_core::ext_bus::PinDevice32>>,
+    pub eth_backend: Option<Box<dyn pulse_core::ext_bus::EthBackend>>,
 }
 
 impl std::fmt::Debug for Stm32Peripherals {
@@ -208,6 +209,7 @@ impl std::fmt::Debug for Stm32Peripherals {
             .field("uart_plugins", &self.uart_plugins.len())
             .field("can_plugins", &self.can_plugins.len())
             .field("pin32_plugins", &self.pin32_plugins.len())
+            .field("eth_backend", &self.eth_backend.as_ref().map(|b| b.name()))
             .finish()
     }
 }
@@ -460,6 +462,7 @@ impl Stm32Peripherals {
             uart_plugins: Vec::new(),
             can_plugins: Vec::new(),
             pin32_plugins: Vec::new(),
+            eth_backend: None,
         }
     }
 
@@ -558,6 +561,9 @@ impl Stm32Peripherals {
         }
         for p in &mut self.pin32_plugins {
             p.reset_protocol();
+        }
+        if let Some(b) = &mut self.eth_backend {
+            b.reset_protocol();
         }
     }
 
@@ -702,6 +708,11 @@ impl Stm32Peripherals {
         self.route_timer_events(now);
         self.sync_timer_pwm_pins(Some((events, now.saturating_sub(frame_start) as u32)));
         self.poll_can_plugins();
+        if let Some(b) = self.eth_backend.as_mut() {
+            while let Some(frame) = b.poll_rx_frame() {
+                self.eth.inject_rx_frame(frame);
+            }
+        }
     }
 
     /// 按引脚复用映射表将定时器输出比较/PWM 电平驱动至对应 GPIO AF 引脚，并更新 `pin_drive_mask`
@@ -987,6 +998,9 @@ impl Stm32Peripherals {
             d = d.min(self.adc1.next_deadline());
             d = d.min(self.adc2.next_deadline());
             d = d.min(self.adc3.next_deadline());
+        }
+        if self.eth_backend.is_some() {
+            d = d.min(now.saturating_add(10_000));
         }
         d
     }

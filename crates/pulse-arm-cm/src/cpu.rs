@@ -1025,6 +1025,11 @@ impl ArmCmMcu {
         self.service_streaming_dma();
     }
 
+    pub fn attach_eth_backend(&mut self, backend: Box<dyn pulse_core::ext_bus::EthBackend>) {
+        self.periph.eth_backend = Some(backend);
+        self.refresh_scheduler();
+    }
+
     fn process_eth_tx_ring(&mut self) {
         if (self.periph.eth.dmaomr & (1 << 13)) == 0 || (self.periph.eth.maccr & (1 << 3)) == 0 {
             return;
@@ -1064,6 +1069,11 @@ impl ArmCmMcu {
             if loopback {
                 self.periph.eth.rx_queue.push_back(frame.clone());
                 self.periph.eth.rx_poll_pending = true;
+            } else if let Some(b) = self.periph.eth_backend.as_mut() {
+                b.send_frame(&frame);
+                while let Some(rx) = b.poll_rx_frame() {
+                    self.periph.eth.inject_rx_frame(rx);
+                }
             }
             self.periph.eth.tx_frames.push_back(frame);
             sent_any = true;
@@ -1774,6 +1784,9 @@ impl McuCore for ArmCmMcu {
                 &mut self.events,
                 self.frame_start_cycle,
             );
+            if self.periph.eth.take_rx_poll_pending() {
+                self.process_eth_rx_ring();
+            }
             if self.periph.iwdg.take_reset_requested() || self.periph.wwdg.take_reset_requested() {
                 self.reset();
                 return cycles;
@@ -1863,6 +1876,9 @@ impl McuCore for ArmCmMcu {
                         &mut self.events,
                         self.frame_start_cycle,
                     );
+                    if self.periph.eth.take_rx_poll_pending() {
+                        self.process_eth_rx_ring();
+                    }
                     if self.periph.iwdg.take_reset_requested()
                         || self.periph.wwdg.take_reset_requested()
                     {
@@ -2320,12 +2336,21 @@ impl McuCore for ArmCmMcu {
         Ok(idx)
     }
 
+    fn attach_eth_backend(
+        &mut self,
+        backend: Box<dyn pulse_core::ext_bus::EthBackend>,
+    ) -> Result<(), String> {
+        ArmCmMcu::attach_eth_backend(self, backend);
+        Ok(())
+    }
+
     fn clear_plugins(&mut self) {
         self.periph.i2c1.bus.clear_plugins();
         self.periph.spi_plugins.clear();
         self.periph.uart_plugins.clear();
         self.periph.can_plugins.clear();
         self.periph.pin32_plugins.clear();
+        self.periph.eth_backend = None;
     }
 
     fn loaded_plugins(&self) -> Vec<pulse_core::plugin::PluginSlotSummary> {
@@ -2372,6 +2397,14 @@ impl McuCore for ArmCmMcu {
                 kind: "pin32".into(),
                 transport: "runtime".into(),
                 detail: p.state_summary(),
+            });
+        }
+        if let Some(b) = &self.periph.eth_backend {
+            out.push(pulse_core::plugin::PluginSlotSummary {
+                id: b.name().to_string(),
+                kind: "eth".into(),
+                transport: "runtime".into(),
+                detail: b.state_summary(),
             });
         }
         out

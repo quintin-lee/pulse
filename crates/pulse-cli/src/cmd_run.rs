@@ -12,6 +12,7 @@ use pulse_sim::wire_v2::{decode_wire_v2, TlvType};
 use pulse_sim::{EventKind, McuArch, McuProfile, Simulator};
 
 use crate::can_bridge::{parse_can_udp_spec, CanBridgeNode};
+use crate::eth_bridge::{parse_eth_udp_spec, EthUdpBridge};
 use crate::uart_bridge::UartBridge;
 use crate::vcd::VcdRecorder;
 use crate::{
@@ -355,6 +356,8 @@ pub(crate) struct RunConfig {
     pub uart_pty: bool,
     pub can_if: Option<String>,
     pub can_udp: Option<String>,
+    pub eth_lan: bool,
+    pub eth_udp: Option<String>,
     pub vcd_path: Option<PathBuf>,
     pub vcd_pins: Option<Vec<String>>,
     pub base_addr: Option<u32>,
@@ -385,6 +388,8 @@ impl Default for RunConfig {
             uart_pty: false,
             can_if: None,
             can_udp: None,
+            eth_lan: false,
+            eth_udp: None,
             vcd_path: None,
             vcd_pins: None,
             base_addr: None,
@@ -507,6 +512,17 @@ pub(crate) fn parse_run_args(args: &[String]) -> Result<RunConfig, String> {
                 cfg.can_udp = Some(
                     args.get(i)
                         .ok_or_else(|| "Missing value for --can-udp".to_string())?
+                        .clone(),
+                );
+            }
+            "--eth-lan" => {
+                cfg.eth_lan = true;
+            }
+            "--eth-udp" => {
+                i += 1;
+                cfg.eth_udp = Some(
+                    args.get(i)
+                        .ok_or_else(|| "Missing value for --eth-udp".to_string())?
                         .clone(),
                 );
             }
@@ -644,7 +660,7 @@ pub(crate) fn parse_run_args(args: &[String]) -> Result<RunConfig, String> {
     }
 
     cfg.firmware = firmware.ok_or_else(|| {
-        "Usage: pulse-cli run <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--max-cycles N] [--max-ms MS] [--uart-rx \"...\"] [--uart-tcp HOST:PORT] [--uart-pty] [--vcd OUT.vcd] [--vcd-pins P1,P2,...] [--base-addr HEX] [--tft CTRL] [--tft-pins SPI:DC[:CS[:RST[:BL]]]] [--screenshot OUT.ppm] [--expect-screenshot GOLDEN.ppm] [--screenshot-tolerance N] [--plugin PATH[:SPEC]] [--semihosting] [--rtt] [--expect-uart STR] [--expect-semihost STR] [--fail-on-fault] [--exit-on-timeout CODE] [--format text|json|junit]".to_string()
+        "Usage: pulse-cli run <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--max-cycles N] [--max-ms MS] [--uart-rx \"...\"] [--uart-tcp HOST:PORT] [--uart-pty] [--can-if IFACE] [--can-udp BIND[,PEER]] [--eth-lan] [--eth-udp BIND[,PEER]] [--vcd OUT.vcd] [--vcd-pins P1,P2,...] [--base-addr HEX] [--tft CTRL] [--tft-pins SPI:DC[:CS[:RST[:BL]]]] [--screenshot OUT.ppm] [--expect-screenshot GOLDEN.ppm] [--screenshot-tolerance N] [--plugin PATH[:SPEC]] [--semihosting] [--rtt] [--expect-uart STR] [--expect-semihost STR] [--fail-on-fault] [--exit-on-timeout CODE] [--format text|json|junit]".to_string()
     })?;
 
     Ok(cfg)
@@ -873,6 +889,16 @@ pub(crate) fn run_headless(
         let (bind, peer) = parse_can_udp_spec(spec);
         let node = CanBridgeNode::new_udp(bind, peer)?;
         sim.attach_can_node(Box::new(node))?;
+    }
+    if cfg.eth_lan && cfg.eth_udp.is_some() {
+        return Err("Cannot specify both --eth-lan and --eth-udp at the same time".to_string());
+    }
+    if let Some(spec) = cfg.eth_udp.as_deref() {
+        let (bind, peer) = parse_eth_udp_spec(spec);
+        let bridge = EthUdpBridge::new_udp(bind, peer)?;
+        sim.attach_eth_backend(Box::new(bridge))?;
+    } else if cfg.eth_lan {
+        sim.attach_eth_backend(Box::new(pulse_sim::VirtualLanResponder::new_default()))?;
     }
     let mut loaded_plugins = Vec::new();
     for raw_plugin in &cfg.plugins {

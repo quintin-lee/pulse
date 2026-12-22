@@ -2,7 +2,7 @@ use crate::arch::{McuProfile, PinLevel};
 use crate::bus::{BusPeripheral, BusSystem};
 use crate::debug_map::{DebugMap, SourceLoc, SourceStepMode};
 use crate::display::{SpiTftBinding, TftDirtyRect};
-use crate::ext_bus::{CanNode, PinDevice32, SpiSlave, UartDevice};
+use crate::ext_bus::{CanNode, EthBackend, PinDevice32, SpiSlave, UartDevice};
 use crate::firmware::{FirmwareError, FirmwareImage, HexError};
 use crate::i2c_bus::I2cSlave;
 use crate::plugin::PluginSlotSummary;
@@ -247,6 +247,14 @@ pub trait McuCore: Send {
     fn attach_pin_device32(&mut self, _dev: Box<dyn PinDevice32>) -> Result<usize, String> {
         Err(format!(
             "当前架构 {} 不支持 32 位引脚外设插件",
+            self.profile().arch.as_str()
+        ))
+    }
+
+    /// 运行时挂载以太网 L2 帧后端（虚拟 LAN 应答器 / UDP 桥接）
+    fn attach_eth_backend(&mut self, _backend: Box<dyn EthBackend>) -> Result<(), String> {
+        Err(format!(
+            "当前架构 {} 不支持以太网后端插件",
             self.profile().arch.as_str()
         ))
     }

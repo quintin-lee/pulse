@@ -454,6 +454,13 @@ impl Simulator {
         self.core.attach_pin_device32(dev)
     }
 
+    pub fn attach_eth_backend(
+        &mut self,
+        backend: Box<dyn pulse_core::ext_bus::EthBackend>,
+    ) -> Result<(), String> {
+        self.core.attach_eth_backend(backend)
+    }
+
     /// 从原生动态库（`.so` / `.dylib` / `.dll`）运行时加载 C-ABI v1/v2 外设插件
     pub fn load_native_plugin(&mut self, path: &str, spec: &str) -> Result<String, String> {
         let loaded =

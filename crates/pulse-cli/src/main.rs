@@ -36,6 +36,7 @@ mod cmd_disasm;
 mod cmd_gdb;
 mod cmd_mcus;
 mod cmd_run;
+mod eth_bridge;
 mod s51_runner;
 mod trace;
 mod uart_bridge;
