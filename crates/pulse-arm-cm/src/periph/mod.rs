@@ -59,6 +59,7 @@ pub enum Stm32Variant {
     C0,
     G0,
     L4,
+    H7,
 }
 
 impl Stm32Variant {
@@ -74,13 +75,13 @@ impl Stm32Variant {
 
     #[inline(always)]
     pub const fn has_fpu(self) -> bool {
-        matches!(self, Self::F4 | Self::L4)
+        matches!(self, Self::F4 | Self::L4 | Self::H7)
     }
 
     /// USART CR1/ISR/RDR/TDR, I2C TIMINGR/CR2/ISR/TXDR/RXDR, ADC CHSELR/DR, CRC INIT/REV
     #[inline(always)]
     pub const fn uses_v2_comm(self) -> bool {
-        matches!(self, Self::F0 | Self::C0 | Self::G0 | Self::L4)
+        matches!(self, Self::F0 | Self::C0 | Self::G0 | Self::L4 | Self::H7)
     }
 
     #[inline(always)]
@@ -90,17 +91,17 @@ impl Stm32Variant {
 
     #[inline(always)]
     pub const fn uses_f4_dma(self) -> bool {
-        matches!(self, Self::F4)
+        matches!(self, Self::F4 | Self::H7)
     }
 
     #[inline(always)]
     pub const fn uses_f4_rcc_layout(self) -> bool {
-        matches!(self, Self::F4)
+        matches!(self, Self::F4 | Self::H7)
     }
 
     #[inline(always)]
     pub const fn uses_f4_pwr_flash(self) -> bool {
-        matches!(self, Self::F4)
+        matches!(self, Self::F4 | Self::H7)
     }
 }
 
@@ -291,7 +292,7 @@ impl Stm32Peripherals {
     ) -> Self {
         let is_f1_or_f4 = matches!(
             variant,
-            Stm32Variant::F1 | Stm32Variant::F4 | Stm32Variant::L4
+            Stm32Variant::F1 | Stm32Variant::F4 | Stm32Variant::L4 | Stm32Variant::H7
         );
         let (u1_irq, u2_irq, t1_irq, t2_irq, t3_irq, spi1_irq, spi2_irq) = if is_f1_or_f4 {
             (37, 38, 25, 28, 29, 35, 36)
@@ -1061,6 +1062,85 @@ impl Stm32Peripherals {
                 }
                 _ => {}
             }
+        }
+
+        if variant == Stm32Variant::H7 {
+            return match addr {
+                0xE000_ED90..=0xE000_EDB8 => Some((PeriphTarget::Mpu, addr - 0xE000_ED90)),
+                0xE000_EF30..=0xE000_EF4F => Some((PeriphTarget::FpuSysReg, addr - 0xE000_EF30)),
+                0x5C00_1000..=0x5C00_100F => Some((PeriphTarget::DbgMcu, addr - 0x5C00_1000)),
+                0x5802_0000..=0x5802_23FF => {
+                    let bank = ((addr - 0x5802_0000) / 0x400) as usize;
+                    let off = (addr - 0x5802_0000) % 0x400;
+                    if bank < gpio_len && off <= 0xFF {
+                        Some((PeriphTarget::Gpio(bank), off))
+                    } else {
+                        None
+                    }
+                }
+                0x5802_4400..=0x5802_44FF => Some((PeriphTarget::Rcc, addr - 0x5802_4400)),
+                0x5802_4800..=0x5802_48FF => Some((PeriphTarget::Pwr, addr - 0x5802_4800)),
+                0x5802_4C00..=0x5802_4CFF => Some((PeriphTarget::Crc, addr - 0x5802_4C00)),
+                0x5800_0000..=0x5800_009F => Some((PeriphTarget::Exti, addr - 0x5800_0000)),
+                0x5800_0400..=0x5800_041C => {
+                    Some((PeriphTarget::Afio(((addr - 0x5800_0400) >> 2) as usize), 0))
+                }
+                0x5800_4000..=0x5800_40FF => Some((PeriphTarget::Rtc, addr - 0x5800_4000)),
+                0x5800_4800..=0x5800_480F => Some((PeriphTarget::Iwdg, addr - 0x5800_4800)),
+                0x5200_2000..=0x5200_20FF => Some((PeriphTarget::Flash, addr - 0x5200_2000)),
+                0x5200_5000..=0x5200_503F => {
+                    Some((PeriphTarget::Qspi(((addr - 0x5200_5000) >> 2) as usize), 0))
+                }
+                0x5200_7000..=0x5200_70FF => Some((PeriphTarget::Sdio, addr - 0x5200_7000)),
+                0x4802_0000..=0x4802_03FF if caps & CAP_DCMI != 0 => {
+                    Some((PeriphTarget::Dcmi, addr - 0x4802_0000))
+                }
+                0x4802_1800..=0x4802_18FF if caps & CAP_RNG != 0 => {
+                    Some((PeriphTarget::Rng, addr - 0x4802_1800))
+                }
+                0x4002_0000..=0x4002_00FF => Some((PeriphTarget::Dma1F4, addr - 0x4002_0000)),
+                0x4002_0400..=0x4002_04FF => Some((PeriphTarget::Dma2, addr - 0x4002_0400)),
+                0x4002_0800..=0x4002_083F => Some((
+                    PeriphTarget::DmaMux(((addr - 0x4002_0800) >> 2) as usize),
+                    0,
+                )),
+                0x4002_2000..=0x4002_20FF => Some((PeriphTarget::Adc(0), addr - 0x4002_2000)),
+                0x4002_2100..=0x4002_21FF => Some((PeriphTarget::Adc(1), addr - 0x4002_2100)),
+                0x4002_2300..=0x4002_230F => Some((PeriphTarget::AdcCommon, addr - 0x4002_2300)),
+                0x4002_8000..=0x4002_93FF if caps & CAP_ETH != 0 => {
+                    Some((PeriphTarget::Eth, addr - 0x4002_8000))
+                }
+                0x4004_0000..=0x4007_FFFF if caps & CAP_OTG_HS != 0 => {
+                    Some((PeriphTarget::UsbOtg(1), addr - 0x4004_0000))
+                }
+                0x4008_0000..=0x400B_FFFF => Some((PeriphTarget::UsbOtg(0), addr - 0x4008_0000)),
+                0x4000_0C00..=0x4000_0CFF => Some((PeriphTarget::Tim5, addr - 0x4000_0C00)),
+                0x4000_3C00..=0x4000_3CFF => Some((PeriphTarget::Spi(2), addr - 0x4000_3C00)),
+                0x4000_4C00..=0x4000_4CFF => Some((PeriphTarget::Usart(3), addr - 0x4000_4C00)),
+                0x4000_5000..=0x4000_50FF => Some((PeriphTarget::Usart(4), addr - 0x4000_5000)),
+                0x4000_5C00..=0x4000_5CFF => Some((PeriphTarget::I2c(2), addr - 0x4000_5C00)),
+                0x4000_7400..=0x4000_74FF => Some((PeriphTarget::Dac, addr - 0x4000_7400)),
+                0x4000_A000..=0x4000_A3FF if caps & CAP_CAN != 0 => {
+                    Some((PeriphTarget::Can(0), addr - 0x4000_A000))
+                }
+                0x4000_A400..=0x4000_A7FF if caps & CAP_CAN != 0 => {
+                    Some((PeriphTarget::Can(1), addr - 0x4000_A400))
+                }
+                0x4001_0000..=0x4001_00FF => Some((PeriphTarget::Tim1, addr - 0x4001_0000)),
+                0x4001_0400..=0x4001_04FF => Some((PeriphTarget::Tim8, addr - 0x4001_0400)),
+                0x4001_1000..=0x4001_10FF => Some((PeriphTarget::Usart(0), addr - 0x4001_1000)),
+                0x4001_1400..=0x4001_14FF => Some((PeriphTarget::Usart(5), addr - 0x4001_1400)),
+                0x4001_4000..=0x4001_40FF if caps & CAP_TIM15_17 != 0 => {
+                    Some((PeriphTarget::Tim15, addr - 0x4001_4000))
+                }
+                0x4001_4400..=0x4001_44FF if caps & CAP_TIM15_17 != 0 => {
+                    Some((PeriphTarget::Tim16, addr - 0x4001_4400))
+                }
+                0x4001_4800..=0x4001_48FF if caps & CAP_TIM15_17 != 0 => {
+                    Some((PeriphTarget::Tim17, addr - 0x4001_4800))
+                }
+                _ => None,
+            };
         }
 
         if variant == Stm32Variant::L4 {
@@ -2012,7 +2092,7 @@ impl Stm32Peripherals {
             return;
         }
         match self.variant {
-            Stm32Variant::F4 => match off {
+            Stm32Variant::F4 | Stm32Variant::H7 => match off {
                 0x10 => {
                     // AHB1RSTR
                     for i in 0..9usize {

@@ -19,6 +19,8 @@ use crate::regs::{ArmRegs, XPSR_T};
 use crate::thumb::{check_and_enter_exception, step_thumb};
 
 const CCM_BASE: u32 = 0x1000_0000;
+const AXI_SRAM_BASE: u32 = 0x2400_0000;
+const ITCM_BASE: u32 = 0x0000_0000;
 const BKPSRAM_BASE: u32 = 0x4002_4000;
 
 pub struct ArmCmMcu {
@@ -27,6 +29,8 @@ pub struct ArmCmMcu {
     pub flash: Vec<u8>,
     pub sram: Vec<u8>,
     pub ccm: Vec<u8>,
+    pub axi_sram: Vec<u8>,
+    pub itcm: Vec<u8>,
     pub bkpsram: Vec<u8>,
     pub periph: Stm32Peripherals,
     pub total_cycles: u64,
@@ -60,10 +64,21 @@ impl ArmCmMcu {
             "STM32C0" => Stm32Variant::C0,
             "STM32G0" => Stm32Variant::G0,
             "STM32L4" => Stm32Variant::L4,
+            "STM32H7" => Stm32Variant::H7,
             _ => Stm32Variant::F0,
         };
         let ccm_size = if matches!(variant, Stm32Variant::F4 | Stm32Variant::L4) {
             profile.xram_size
+        } else {
+            0
+        };
+        let axi_sram_size = if variant == Stm32Variant::H7 {
+            profile.xram_size
+        } else {
+            0
+        };
+        let itcm_size = if variant == Stm32Variant::H7 {
+            64 * 1024
         } else {
             0
         };
@@ -81,6 +96,8 @@ impl ArmCmMcu {
             flash: vec![0xFF; profile.rom_size],
             sram: vec![0; profile.iram_size],
             ccm: vec![0; ccm_size],
+            axi_sram: vec![0; axi_sram_size],
+            itcm: vec![0; itcm_size],
             bkpsram: vec![0; bkpsram_size],
             periph: Stm32Peripherals::new_with_config(
                 profile.default_clock_hz,
@@ -130,6 +147,8 @@ impl ArmCmMcu {
     pub fn reset(&mut self) {
         self.sram.fill(0);
         self.ccm.fill(0);
+        self.axi_sram.fill(0);
+        self.itcm.fill(0);
         self.periph.reset(self.clock_hz, self.profile.flash_base);
         self.total_cycles = 0;
         self.frame_start_cycle = 0;
@@ -291,6 +310,10 @@ impl ArmCmMcu {
         if addr >= f_start && addr < f_end {
             return self.flash[(addr - f_start) as usize];
         }
+        // H7 ITCM @ 0x0000_0000 (intercept before flash alias)
+        if !self.itcm.is_empty() && addr < self.itcm.len() as u32 {
+            return self.itcm[(addr - ITCM_BASE) as usize];
+        }
         // Flash aliased at 0x0000_0000 when boot from Main Flash
         if addr < (self.flash.len() as u32) {
             return self.flash[addr as usize];
@@ -300,6 +323,12 @@ impl ArmCmMcu {
             && addr < CCM_BASE.saturating_add(self.ccm.len() as u32)
         {
             return self.ccm[(addr - CCM_BASE) as usize];
+        }
+        if !self.axi_sram.is_empty()
+            && addr >= AXI_SRAM_BASE
+            && addr < AXI_SRAM_BASE.saturating_add(self.axi_sram.len() as u32)
+        {
+            return self.axi_sram[(addr - AXI_SRAM_BASE) as usize];
         }
         let r_start = self.profile.ram_base;
         let r_end = r_start.saturating_add(self.sram.len() as u32);
@@ -372,6 +401,15 @@ impl ArmCmMcu {
                 self.flash[i + 3],
             ]);
         }
+        if !self.itcm.is_empty() && addr.saturating_add(3) < self.itcm.len() as u32 {
+            let i = (addr - ITCM_BASE) as usize;
+            return u32::from_le_bytes([
+                self.itcm[i],
+                self.itcm[i + 1],
+                self.itcm[i + 2],
+                self.itcm[i + 3],
+            ]);
+        }
         if addr.saturating_add(3) < self.flash.len() as u32 {
             let i = addr as usize;
             return u32::from_le_bytes([
@@ -391,6 +429,18 @@ impl ArmCmMcu {
                 self.ccm[i + 1],
                 self.ccm[i + 2],
                 self.ccm[i + 3],
+            ]);
+        }
+        if !self.axi_sram.is_empty()
+            && addr >= AXI_SRAM_BASE
+            && addr.saturating_add(3) < AXI_SRAM_BASE.saturating_add(self.axi_sram.len() as u32)
+        {
+            let i = (addr - AXI_SRAM_BASE) as usize;
+            return u32::from_le_bytes([
+                self.axi_sram[i],
+                self.axi_sram[i + 1],
+                self.axi_sram[i + 2],
+                self.axi_sram[i + 3],
             ]);
         }
         let r_start = self.profile.ram_base;
@@ -454,6 +504,15 @@ impl ArmCmMcu {
         if addr >= r_start && addr < r_end {
             return true;
         }
+        if !self.itcm.is_empty() && addr < self.itcm.len() as u32 {
+            return true;
+        }
+        if !self.axi_sram.is_empty()
+            && addr >= AXI_SRAM_BASE
+            && addr < AXI_SRAM_BASE.saturating_add(self.axi_sram.len() as u32)
+        {
+            return true;
+        }
         !self.ccm.is_empty()
             && addr >= CCM_BASE
             && addr < CCM_BASE.saturating_add(self.ccm.len() as u32)
@@ -483,6 +542,9 @@ impl ArmCmMcu {
         if addr >= f_start && addr < f_end {
             return self.flash[(addr - f_start) as usize];
         }
+        if !self.itcm.is_empty() && addr < self.itcm.len() as u32 {
+            return self.itcm[(addr - ITCM_BASE) as usize];
+        }
         if addr < self.flash.len() as u32 {
             return self.flash[addr as usize];
         }
@@ -491,6 +553,12 @@ impl ArmCmMcu {
             && addr < CCM_BASE.saturating_add(self.ccm.len() as u32)
         {
             return self.ccm[(addr - CCM_BASE) as usize];
+        }
+        if !self.axi_sram.is_empty()
+            && addr >= AXI_SRAM_BASE
+            && addr < AXI_SRAM_BASE.saturating_add(self.axi_sram.len() as u32)
+        {
+            return self.axi_sram[(addr - AXI_SRAM_BASE) as usize];
         }
         let r_start = self.profile.ram_base;
         let r_end = r_start.saturating_add(self.sram.len() as u32);
@@ -638,11 +706,22 @@ impl ArmCmMcu {
         if self.try_program_flash(addr, &[val]) {
             return;
         }
+        if !self.itcm.is_empty() && addr < self.itcm.len() as u32 {
+            self.itcm[(addr - ITCM_BASE) as usize] = val;
+            return;
+        }
         if !self.ccm.is_empty()
             && addr >= CCM_BASE
             && addr < CCM_BASE.saturating_add(self.ccm.len() as u32)
         {
             self.ccm[(addr - CCM_BASE) as usize] = val;
+            return;
+        }
+        if !self.axi_sram.is_empty()
+            && addr >= AXI_SRAM_BASE
+            && addr < AXI_SRAM_BASE.saturating_add(self.axi_sram.len() as u32)
+        {
+            self.axi_sram[(addr - AXI_SRAM_BASE) as usize] = val;
             return;
         }
         let r_start = self.profile.ram_base;
@@ -713,6 +792,13 @@ impl ArmCmMcu {
             self.periph.write_fsmc_tft16(addr & !1, val);
             return;
         }
+        if !self.itcm.is_empty() && addr.saturating_add(1) < self.itcm.len() as u32 {
+            let i = (addr - ITCM_BASE) as usize;
+            let b = val.to_le_bytes();
+            self.itcm[i] = b[0];
+            self.itcm[i + 1] = b[1];
+            return;
+        }
         if !self.ccm.is_empty()
             && addr >= CCM_BASE
             && addr.saturating_add(1) < CCM_BASE.saturating_add(self.ccm.len() as u32)
@@ -721,6 +807,16 @@ impl ArmCmMcu {
             let b = val.to_le_bytes();
             self.ccm[i] = b[0];
             self.ccm[i + 1] = b[1];
+            return;
+        }
+        if !self.axi_sram.is_empty()
+            && addr >= AXI_SRAM_BASE
+            && addr.saturating_add(1) < AXI_SRAM_BASE.saturating_add(self.axi_sram.len() as u32)
+        {
+            let i = (addr - AXI_SRAM_BASE) as usize;
+            let b = val.to_le_bytes();
+            self.axi_sram[i] = b[0];
+            self.axi_sram[i + 1] = b[1];
             return;
         }
         let r_start = self.profile.ram_base;
@@ -756,12 +852,25 @@ impl ArmCmMcu {
         if self.try_program_flash(addr, &val.to_le_bytes()) {
             return;
         }
+        if !self.itcm.is_empty() && addr.saturating_add(3) < self.itcm.len() as u32 {
+            let i = (addr - ITCM_BASE) as usize;
+            self.itcm[i..i + 4].copy_from_slice(&val.to_le_bytes());
+            return;
+        }
         if !self.ccm.is_empty()
             && addr >= CCM_BASE
             && addr.saturating_add(3) < CCM_BASE.saturating_add(self.ccm.len() as u32)
         {
             let i = (addr - CCM_BASE) as usize;
             self.ccm[i..i + 4].copy_from_slice(&val.to_le_bytes());
+            return;
+        }
+        if !self.axi_sram.is_empty()
+            && addr >= AXI_SRAM_BASE
+            && addr.saturating_add(3) < AXI_SRAM_BASE.saturating_add(self.axi_sram.len() as u32)
+        {
+            let i = (addr - AXI_SRAM_BASE) as usize;
+            self.axi_sram[i..i + 4].copy_from_slice(&val.to_le_bytes());
             return;
         }
         let r_start = self.profile.ram_base;
@@ -1486,12 +1595,25 @@ impl ArmCmMcu {
             self.flash[off..off + data.len()].copy_from_slice(data);
             return Ok(());
         }
+        if !self.itcm.is_empty() && end <= self.itcm.len() as u32 {
+            let off = (base - ITCM_BASE) as usize;
+            self.itcm[off..off + data.len()].copy_from_slice(data);
+            return Ok(());
+        }
         if !self.ccm.is_empty()
             && base >= CCM_BASE
             && end <= CCM_BASE.saturating_add(self.ccm.len() as u32)
         {
             let off = (base - CCM_BASE) as usize;
             self.ccm[off..off + data.len()].copy_from_slice(data);
+            return Ok(());
+        }
+        if !self.axi_sram.is_empty()
+            && base >= AXI_SRAM_BASE
+            && end <= AXI_SRAM_BASE.saturating_add(self.axi_sram.len() as u32)
+        {
+            let off = (base - AXI_SRAM_BASE) as usize;
+            self.axi_sram[off..off + data.len()].copy_from_slice(data);
             return Ok(());
         }
         let r_start = self.profile.ram_base;

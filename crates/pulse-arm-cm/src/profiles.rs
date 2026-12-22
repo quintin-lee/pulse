@@ -290,6 +290,44 @@ pub static PROFILE_STM32L476RGT6: McuProfile = McuProfile {
     extra_sfrs: &[],
 };
 
+pub static PROFILE_STM32H743VIT6: McuProfile = McuProfile {
+    id: "stm32h743vit6",
+    name: "STM32H743VIT6 (Cortex-M7F)",
+    vendor: "STMicroelectronics",
+    arch: McuArch::ArmCortexM,
+    runtime_engine: RuntimeEngine::RustNative,
+    family: "STM32H7",
+    description: "ARM Cortex-M7F (480MHz, 2MB Flash @ 0x08000000, 128KB DTCM @ 0x20000000, 512KB AXI SRAM @ 0x24000000, 64KB ITCM @ 0x00000000, AHB4 GPIOA-I @ 0x58020000, FDCAN1-2, ETH, DCMI, RNG, QSPI, SDMMC1, USB-OTG-FS/HS, TIM1·5·8·15-17, DMA1-2, DMAMUX, LSE/CSS)",
+    default_clock_hz: 480_000_000,
+    clock_mode: ClockMode::T1,
+    flash_base: 0x0800_0000,
+    ram_base: 0x2000_0000,
+    rom_size: 2048 * 1024,
+    iram_size: 128 * 1024,
+    xram_size: 512 * 1024,
+    has_external_bus: false,
+    port_count: 9,
+    pin_count: 100,
+    irq_count: 96,
+    supports_wifi: false,
+    features: ArchFeatures::ArmCm(ArmCmFeatures {
+        has_fpu: true,
+        has_dma: true,
+        has_ccm_ram: false,
+        has_iwdg: true,
+        caps: CAP_ETH
+            | CAP_DCMI
+            | CAP_CAN
+            | CAP_RNG
+            | CAP_OTG_HS
+            | CAP_FSMC
+            | CAP_TIM15_17
+            | CAP_LSE
+            | CAP_CSS,
+    }),
+    extra_sfrs: &[],
+};
+
 pub static ARM_CM_PROFILES: &[McuProfile] = &[
     PROFILE_STM32C031C6T6,
     PROFILE_STM32F030,
@@ -300,6 +338,7 @@ pub static ARM_CM_PROFILES: &[McuProfile] = &[
     PROFILE_STM32F411CEU6,
     PROFILE_STM32F407ZET6,
     PROFILE_STM32L476RGT6,
+    PROFILE_STM32H743VIT6,
 ];
 
 pub fn find_arm_cm_profile(id: &str) -> Option<&'static McuProfile> {
@@ -321,6 +360,7 @@ pub fn find_arm_cm_profile(id: &str) -> Option<&'static McuProfile> {
         }
         "stm32f407" | "stm32f407ze" | "stm32f4" => Some(&PROFILE_STM32F407ZET6),
         "stm32l476" | "stm32l4" | "nucleo-l476rg" => Some(&PROFILE_STM32L476RGT6),
+        "stm32h743" | "stm32h7" => Some(&PROFILE_STM32H743VIT6),
         _ => None,
     }
 }

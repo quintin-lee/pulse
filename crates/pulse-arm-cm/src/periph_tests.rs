@@ -2771,6 +2771,37 @@ fn stm32l476_profile_fpu_sram2_lpuart_and_rng() {
 }
 
 #[test]
+fn stm32h743_profile_axi_sram_itcm_ahb4_gpio_and_peripherals() {
+    let mut h7 = ArmCmMcu::with_profile(&crate::profiles::PROFILE_STM32H743VIT6);
+    assert_eq!(h7.bus_read32(0xE000_ED00), 0x411F_C271); // Cortex-M7
+    assert_eq!(h7.bus_read32(0x5C00_1000), 0x2003_6450); // H743 IDCODE
+    assert_eq!(h7.bus_read16(0x1FF1_E880), 2048);
+    assert_eq!(h7.bus_read32(0x1FF1_E800), 0x5055_4C53);
+    // AXI SRAM @ 0x2400_0000 & ITCM @ 0x0000_0000 (intercepted before flash alias)
+    h7.bus_write32(0x2400_0000, 0xDEAD_BEEF);
+    assert_eq!(h7.bus_read32(0x2400_0000), 0xDEAD_BEEF);
+    h7.bus_write32(0x0000_0000, 0xA55A_1234);
+    assert_eq!(h7.bus_read32(0x0000_0000), 0xA55A_1234);
+    // AHB4 GPIOA @ 0x5802_0000
+    h7.bus_write32(0x5802_0000, 1);
+    h7.bus_write32(0x5802_0014, 1);
+    assert_eq!(h7.bus_read32(0x5802_0010) & 1, 1);
+    // USART1 v2 TX @ 0x4001_1000
+    h7.events.clear();
+    h7.bus_write32(0x4001_1028, b'H' as u32);
+    assert!(h7
+        .events
+        .as_slice()
+        .iter()
+        .any(|e| e.kind == EventKind::UartTx && e.value == b'H' as u32));
+    // ETH MDIO PHYID1 @ 0x4002_8000 & RNG @ 0x4802_1800
+    h7.bus_write32(0x4002_8010, (2 << 6) | 1);
+    assert_eq!(h7.bus_read32(0x4002_8014), 0x88E1);
+    h7.bus_write32(0x4802_1800, 1 << 2);
+    assert_eq!(h7.bus_read32(0x4802_1804) & 1, 1);
+}
+
+#[test]
 fn f4_virtual_superset_spi45_i2c45_usbpd() {
     for profile in [
         &crate::profiles::PROFILE_STM32F401CCU6,

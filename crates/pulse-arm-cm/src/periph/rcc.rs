@@ -58,7 +58,9 @@ impl Rcc {
             variant,
             caps: 0,
             hse_hz: 8_000_000,
-            hsi_hz: if matches!(
+            hsi_hz: if variant == Stm32Variant::H7 {
+                64_000_000
+            } else if matches!(
                 variant,
                 Stm32Variant::F4 | Stm32Variant::G0 | Stm32Variant::L4
             ) {
@@ -136,7 +138,7 @@ impl Rcc {
     pub fn clock_tree(&self) -> ClockTree {
         let sw = self.cfgr & 0x03;
         match self.variant {
-            Stm32Variant::F4 => {
+            Stm32Variant::F4 | Stm32Variant::H7 => {
                 let pllm = (self.pllcfgr & 0x3F).max(1);
                 let plln = ((self.pllcfgr >> 6) & 0x1FF).max(1);
                 let pllp = (((self.pllcfgr >> 16) & 0x03) + 1) * 2;
@@ -255,7 +257,7 @@ impl Rcc {
     }
 
     pub fn read32(&self, off: u32) -> u32 {
-        if self.variant == Stm32Variant::F4 {
+        if self.variant.uses_f4_rcc_layout() {
             return match off {
                 0x00 => self.cr,
                 0x04 => self.pllcfgr,
@@ -320,7 +322,7 @@ impl Rcc {
     }
 
     pub fn write32(&mut self, off: u32, val: u32) {
-        if self.variant == Stm32Variant::F4 {
+        if self.variant.uses_f4_rcc_layout() {
             match off {
                 0x00 => self.write_cr(val, true),
                 0x04 => {
