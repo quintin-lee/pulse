@@ -10,7 +10,8 @@ use pulse_sim::wire_v2::{decode_wire_v2, TlvType};
 use pulse_sim::{ArchFeatures, EventKind, McuArch, PinLevel};
 
 use crate::{
-    format_watchpoint_stop, lock_unpoisoned, parse_watchpoint_packet, GdbTarget, UartTxSink,
+    format_watchpoint_stop, lock_unpoisoned, parse_watchpoint_packet, GdbTarget, UartRxPoll,
+    UartTxSink,
 };
 
 fn drain_uart_tx(frame: &[u8], sink: &UartTxSink) {
@@ -33,6 +34,7 @@ pub(crate) fn run_continue<T: GdbTarget>(
     stop_flag: &Arc<AtomicBool>,
     pushback: &mut Option<u8>,
     uart_tx_sink: Option<&UartTxSink>,
+    uart_rx_poll: Option<&UartRxPoll>,
 ) -> Option<String> {
     let _ = stream.set_nonblocking(true);
     let mut ctrl_buf = [0u8; 1];
@@ -54,9 +56,13 @@ pub(crate) fn run_continue<T: GdbTarget>(
             _ => {}
         }
 
+        let rx_bytes = uart_rx_poll.map(|poll| poll()).unwrap_or_default();
         let (status, wp_hit, drained_frame) = {
             let mut guard = lock_unpoisoned(target);
             let sim = guard.session_mut();
+            if !rx_bytes.is_empty() {
+                sim.uart_rx_bytes(&rx_bytes);
+            }
             let status = sim.run_frame(50_000);
             let wp_hit = if status == 1 {
                 sim.take_watchpoint_hit()

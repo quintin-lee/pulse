@@ -11,6 +11,8 @@ use pulse_sim::rtt::RttMonitor;
 use pulse_sim::wire_v2::{decode_wire_v2, TlvType};
 use pulse_sim::{EventKind, McuArch, McuProfile, Simulator};
 
+use crate::uart_bridge::UartBridge;
+use crate::vcd::VcdRecorder;
 use crate::{
     compile_with_sdcc, load_cli_plugin_arg, load_firmware_into_sim, parse_hex_u32,
     resolve_profile_or_exit,
@@ -348,6 +350,10 @@ pub(crate) struct RunConfig {
     pub max_cycles: u64,
     pub max_ms: Option<f64>,
     pub uart_rx: Option<String>,
+    pub uart_tcp: Option<String>,
+    pub uart_pty: bool,
+    pub vcd_path: Option<PathBuf>,
+    pub vcd_pins: Option<Vec<String>>,
     pub base_addr: Option<u32>,
     pub tft_spec: Option<String>,
     pub tft_pins: Option<String>,
@@ -372,6 +378,10 @@ impl Default for RunConfig {
             max_cycles: 10_000_000,
             max_ms: None,
             uart_rx: None,
+            uart_tcp: None,
+            uart_pty: false,
+            vcd_path: None,
+            vcd_pins: None,
             base_addr: None,
             tft_spec: None,
             tft_pins: None,
@@ -467,6 +477,31 @@ pub(crate) fn parse_run_args(args: &[String]) -> Result<RunConfig, String> {
                         .ok_or_else(|| "Missing value for --uart-rx".to_string())?
                         .clone(),
                 );
+            }
+            "--uart-tcp" => {
+                i += 1;
+                cfg.uart_tcp = Some(
+                    args.get(i)
+                        .ok_or_else(|| "Missing value for --uart-tcp".to_string())?
+                        .clone(),
+                );
+            }
+            "--uart-pty" => {
+                cfg.uart_pty = true;
+            }
+            "--vcd" => {
+                i += 1;
+                cfg.vcd_path = Some(PathBuf::from(
+                    args.get(i)
+                        .ok_or_else(|| "Missing value for --vcd".to_string())?,
+                ));
+            }
+            "--vcd-pins" => {
+                i += 1;
+                let raw = args
+                    .get(i)
+                    .ok_or_else(|| "Missing value for --vcd-pins".to_string())?;
+                cfg.vcd_pins = Some(raw.split(',').map(|s| s.trim().to_string()).collect());
             }
             "--base-addr" => {
                 i += 1;
@@ -588,7 +623,7 @@ pub(crate) fn parse_run_args(args: &[String]) -> Result<RunConfig, String> {
     }
 
     cfg.firmware = firmware.ok_or_else(|| {
-        "Usage: pulse-cli run <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--max-cycles N] [--max-ms MS] [--uart-rx \"...\"] [--base-addr HEX] [--tft CTRL] [--tft-pins SPI:DC[:CS[:RST[:BL]]]] [--screenshot OUT.ppm] [--expect-screenshot GOLDEN.ppm] [--screenshot-tolerance N] [--plugin PATH[:SPEC]] [--semihosting] [--rtt] [--expect-uart STR] [--expect-semihost STR] [--fail-on-fault] [--exit-on-timeout CODE] [--format text|json|junit]".to_string()
+        "Usage: pulse-cli run <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--max-cycles N] [--max-ms MS] [--uart-rx \"...\"] [--uart-tcp HOST:PORT] [--uart-pty] [--vcd OUT.vcd] [--vcd-pins P1,P2,...] [--base-addr HEX] [--tft CTRL] [--tft-pins SPI:DC[:CS[:RST[:BL]]]] [--screenshot OUT.ppm] [--expect-screenshot GOLDEN.ppm] [--screenshot-tolerance N] [--plugin PATH[:SPEC]] [--semihosting] [--rtt] [--expect-uart STR] [--expect-semihost STR] [--fail-on-fault] [--exit-on-timeout CODE] [--format text|json|junit]".to_string()
     })?;
 
     Ok(cfg)
@@ -857,6 +892,26 @@ pub(crate) fn run_headless(
         cfg.max_cycles
     };
 
+    let mut uart_bridge = if let Some(addr) = cfg.uart_tcp.as_deref() {
+        Some(UartBridge::new_tcp(addr)?)
+    } else if cfg.uart_pty {
+        Some(UartBridge::new_pty()?)
+    } else {
+        None
+    };
+    if let Some(b) = uart_bridge.as_ref() {
+        eprintln!("UART bridge active: {}", b.display_endpoint());
+    }
+
+    let mut vcd_rec = cfg.vcd_path.as_ref().map(|_| {
+        VcdRecorder::new(
+            profile.arch,
+            profile.default_clock_hz,
+            profile.clock_mode.cycles_per_machine() as u32,
+            cfg.vcd_pins.clone(),
+        )
+    });
+
     let start = std::time::Instant::now();
     let mut tx_bytes: Vec<u8> = Vec::new();
     let mut semihost_bytes: Vec<u8> = Vec::new();
@@ -878,21 +933,39 @@ pub(crate) fn run_headless(
         if remaining == 0 {
             break;
         }
+        if let Some(bridge) = uart_bridge.as_mut() {
+            let rx = bridge.poll_rx();
+            if !rx.is_empty() {
+                sim.uart_rx_bytes(&rx);
+            }
+        }
         let budget = cmp::min(frame_budget, remaining);
+        let frame_start_cycle = sim.total_cycles();
         let status = sim.run_frame(budget);
         last_status = status;
         let frame = sim.take_frame();
+        let frame_tx_start = tx_bytes.len();
         if let Ok(dec) = decode_wire_v2(&frame) {
             for ev in &dec.events {
                 match ev.kind {
                     EventKind::UartTx => tx_bytes.push((ev.value & 0xFF) as u8),
-                    EventKind::PinChange => pin_changes += 1,
+                    EventKind::PinChange => {
+                        pin_changes += 1;
+                        if let Some(rec) = vcd_rec.as_mut() {
+                            rec.push_pin_event(frame_start_cycle, ev);
+                        }
+                    }
                     EventKind::I2cTx => i2c_events += 1,
                     EventKind::SpiXfer => spi_events += 1,
                     EventKind::PwmDuty => pwm_events += 1,
                     EventKind::Fault => fault_events += 1,
                     _ => {}
                 }
+            }
+        }
+        if let Some(bridge) = uart_bridge.as_mut() {
+            if tx_bytes.len() > frame_tx_start {
+                bridge.send_tx(&tx_bytes[frame_tx_start..]);
             }
         }
         if cfg.semihosting {
@@ -1064,6 +1137,11 @@ pub(crate) fn run_headless(
                 );
             }
         }
+    }
+
+    if let (Some(vcd_path), Some(rec)) = (cfg.vcd_path.as_deref(), vcd_rec.as_ref()) {
+        rec.write_to_file(vcd_path)
+            .map_err(|e| format!("Failed writing VCD {}: {e}", vcd_path.display()))?;
     }
 
     let total_cycles = sim.total_cycles();

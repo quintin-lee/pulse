@@ -95,6 +95,10 @@ cargo run -p pulse-cli -- run <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--max-cycl
 | `--expect-screenshot GOLDEN.ppm` | 将当前 TFT 帧缓冲与 P6 PPM 基准图逐像素比对 | 无 |
 | `--screenshot-tolerance N` | 截图比对的单通道像素容差 | `0` |
 | `--format text\|json\|junit` | 输出格式（`json` / `junit` 适用于 CI 报告汇总） | `text` |
+| `--uart-tcp HOST:PORT` | 启动非阻塞 TCP 虚拟串口桥接（可供 `pyserial` / `VOFA+` / `nc` 实时双向通信） | 关闭 |
+| `--uart-pty` | 在 Unix 上创建伪终端 PTY 并打印从设备路径（可供 `minicom` / `screen` 连接） | 关闭 |
+| `--vcd OUT.vcd` | 将运行期间的 `PinChange` 事件导出为 IEEE 1364 VCD 波形（`GTKWave` / `PulseView`） | 无 |
+| `--vcd-pins P1,P2,...` | 仅导出指定引脚（逗号分隔，如 `PA5,PB0` 或 `P1.0,P3.2`） | 全部 |
 
 ### 行为
 
@@ -201,6 +205,8 @@ cargo run -p pulse-cli -- gdb <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--listen H
 | `--base-addr HEX` | `.bin` 加载基地址 | 型号默认 `flash_base` |
 | `--plugin PATH[:SPEC]` | 运行时加载外设插件（可重复传入） | 无 |
 | `--uart-stdout` | 将运行期间的 UART TX 字节实时转发到 stdout | 关闭 |
+| `--uart-tcp HOST:PORT` | 启动非阻塞 TCP 虚拟串口桥接（与 GDB 会话并行双向通信） | 关闭 |
+| `--uart-pty` | 在 Unix 上创建伪终端 PTY 并打印从设备路径 | 关闭 |
 | `--once` | 首个 GDB 客户端断开后自动退出进程（适合脚本/CI） | 关闭 |
 | `--halt` | 兼容 OpenOCD/PlatformIO 启动参数的占位标志（默认已在入口停住） | — |
 

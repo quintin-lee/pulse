@@ -31,6 +31,7 @@ impl GdbTarget for Simulator {
 }
 
 pub type UartTxSink = Arc<dyn Fn(&[u8]) + Send + Sync>;
+pub type UartRxPoll = Arc<dyn Fn() -> Vec<u8> + Send + Sync>;
 
 /// GDB RSP Server 启动配置
 #[derive(Clone)]
@@ -38,6 +39,7 @@ pub struct GdbServerConfig {
     pub bind_addr: String,
     pub exit_after_disconnect: bool,
     pub uart_tx_sink: Option<UartTxSink>,
+    pub uart_rx_poll: Option<UartRxPoll>,
 }
 
 impl Default for GdbServerConfig {
@@ -46,6 +48,7 @@ impl Default for GdbServerConfig {
             bind_addr: "127.0.0.1:3333".to_string(),
             exit_after_disconnect: false,
             uart_tx_sink: None,
+            uart_rx_poll: None,
         }
     }
 }
@@ -158,6 +161,7 @@ pub fn start_gdb_server<T: GdbTarget>(
     let conn_clone = Arc::clone(&client_connected);
     let exit_after_disconnect = config.exit_after_disconnect;
     let uart_tx_sink = config.uart_tx_sink;
+    let uart_rx_poll = config.uart_rx_poll;
 
     let join = thread::Builder::new()
         .name("pulse-gdb-rsp".into())
@@ -169,6 +173,7 @@ pub fn start_gdb_server<T: GdbTarget>(
                 conn_clone,
                 exit_after_disconnect,
                 uart_tx_sink,
+                uart_rx_poll,
             );
         })
         .map_err(|e| format!("启动 GDB 服务线程失败: {e}"))?;
@@ -190,12 +195,19 @@ fn accept_loop<T: GdbTarget>(
     client_connected: Arc<AtomicBool>,
     exit_after_disconnect: bool,
     uart_tx_sink: Option<UartTxSink>,
+    uart_rx_poll: Option<UartRxPoll>,
 ) {
     while !stop_flag.load(Ordering::Relaxed) {
         match listener.accept() {
             Ok((stream, _)) => {
                 client_connected.store(true, Ordering::Relaxed);
-                serve_client(stream, &target, &stop_flag, uart_tx_sink.as_ref());
+                serve_client(
+                    stream,
+                    &target,
+                    &stop_flag,
+                    uart_tx_sink.as_ref(),
+                    uart_rx_poll.as_ref(),
+                );
                 client_connected.store(false, Ordering::Relaxed);
                 if exit_after_disconnect {
                     break;
@@ -224,6 +236,7 @@ fn serve_client<T: GdbTarget>(
     target: &Arc<Mutex<T>>,
     stop_flag: &Arc<AtomicBool>,
     uart_tx_sink: Option<&UartTxSink>,
+    uart_rx_poll: Option<&UartRxPoll>,
 ) {
     let _ = stream.set_nodelay(true);
     let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
@@ -263,9 +276,14 @@ fn serve_client<T: GdbTarget>(
                     || cmd == "vCont;C"
                     || cmd.starts_with("vCont;C:")
                 {
-                    let Some(reply) =
-                        run_continue(&mut stream, target, stop_flag, &mut pushback, uart_tx_sink)
-                    else {
+                    let Some(reply) = run_continue(
+                        &mut stream,
+                        target,
+                        stop_flag,
+                        &mut pushback,
+                        uart_tx_sink,
+                        uart_rx_poll,
+                    ) else {
                         break;
                     };
                     if send_rsp_packet(&mut stream, &reply, no_ack, &mut pushback).is_err() {
@@ -492,6 +510,7 @@ mod tests {
             uart_tx_sink: Some(Arc::new(move |bytes| {
                 lock_unpoisoned(&uart_capture).extend_from_slice(bytes);
             })),
+            uart_rx_poll: None,
         };
 
         let target = Arc::new(Mutex::new(sim));
@@ -547,6 +566,7 @@ mod tests {
             uart_tx_sink: Some(Arc::new(move |bytes| {
                 lock_unpoisoned(&uart_capture).extend_from_slice(bytes);
             })),
+            uart_rx_poll: None,
         };
 
         let target = Arc::new(Mutex::new(sim));

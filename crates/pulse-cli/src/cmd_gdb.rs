@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use pulse_gdb::{start_gdb_server, GdbServerConfig};
 use pulse_sim::{McuArch, Simulator};
 
+use crate::uart_bridge::UartBridge;
 use crate::{
     compile_with_sdcc_opts, load_cli_plugin_arg, load_firmware_into_sim, parse_hex_u32,
     resolve_profile_or_exit,
@@ -19,6 +20,8 @@ pub(crate) struct GdbCliArgs {
     pub base_addr: Option<u32>,
     pub plugins: Vec<String>,
     pub uart_stdout: bool,
+    pub uart_tcp: Option<String>,
+    pub uart_pty: bool,
     pub once: bool,
     pub halt: bool,
 }
@@ -30,6 +33,8 @@ pub(crate) fn parse_gdb_args(args: &[String]) -> Result<GdbCliArgs, String> {
     let mut base_addr: Option<u32> = None;
     let mut plugins: Vec<String> = Vec::new();
     let mut uart_stdout = false;
+    let mut uart_tcp: Option<String> = None;
+    let mut uart_pty = false;
     let mut once = false;
     let mut halt = false;
 
@@ -77,6 +82,17 @@ pub(crate) fn parse_gdb_args(args: &[String]) -> Result<GdbCliArgs, String> {
             "--uart-stdout" => {
                 uart_stdout = true;
             }
+            "--uart-tcp" => {
+                i += 1;
+                uart_tcp = Some(
+                    args.get(i)
+                        .ok_or_else(|| "Missing value for --uart-tcp".to_string())?
+                        .clone(),
+                );
+            }
+            "--uart-pty" => {
+                uart_pty = true;
+            }
             "--once" => {
                 once = true;
             }
@@ -98,7 +114,7 @@ pub(crate) fn parse_gdb_args(args: &[String]) -> Result<GdbCliArgs, String> {
     }
 
     let firmware = firmware.ok_or_else(|| {
-        "Usage: pulse-cli gdb <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--listen HOST:PORT] [--port PORT] [--base-addr HEX] [--plugin PATH[:SPEC]] [--uart-stdout] [--once] [--halt]".to_string()
+        "Usage: pulse-cli gdb <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--listen HOST:PORT] [--port PORT] [--base-addr HEX] [--plugin PATH[:SPEC]] [--uart-stdout] [--uart-tcp HOST:PORT] [--uart-pty] [--once] [--halt]".to_string()
     })?;
 
     Ok(GdbCliArgs {
@@ -108,6 +124,8 @@ pub(crate) fn parse_gdb_args(args: &[String]) -> Result<GdbCliArgs, String> {
         base_addr,
         plugins,
         uart_stdout,
+        uart_tcp,
+        uart_pty,
         once,
         halt,
     })
@@ -160,20 +178,57 @@ pub(crate) fn cmd_gdb(args: &[String]) {
         }
     };
 
-    let uart_tx_sink = if parsed.uart_stdout {
-        Some(Arc::new(|bytes: &[u8]| {
-            let mut stdout = io::stdout().lock();
-            let _ = stdout.write_all(bytes);
-            let _ = stdout.flush();
+    let bridge = if let Some(addr) = parsed.uart_tcp.as_deref() {
+        match UartBridge::new_tcp(addr) {
+            Ok(b) => Some(Arc::new(Mutex::new(b))),
+            Err(e) => {
+                eprintln!("Error: {e}");
+                process::exit(1);
+            }
+        }
+    } else if parsed.uart_pty {
+        match UartBridge::new_pty() {
+            Ok(b) => Some(Arc::new(Mutex::new(b))),
+            Err(e) => {
+                eprintln!("Error: {e}");
+                process::exit(1);
+            }
+        }
+    } else {
+        None
+    };
+
+    let uart_tx_sink = if parsed.uart_stdout || bridge.is_some() {
+        let to_stdout = parsed.uart_stdout;
+        let bridge_tx = bridge.as_ref().map(Arc::clone);
+        Some(Arc::new(move |bytes: &[u8]| {
+            if to_stdout {
+                let mut stdout = io::stdout().lock();
+                let _ = stdout.write_all(bytes);
+                let _ = stdout.flush();
+            }
+            if let Some(b) = &bridge_tx {
+                let mut guard = b.lock().unwrap_or_else(|e| e.into_inner());
+                guard.send_tx(bytes);
+            }
         }) as pulse_gdb::UartTxSink)
     } else {
         None
     };
 
+    let uart_rx_poll = bridge.as_ref().map(|b| {
+        let bridge_rx = Arc::clone(b);
+        Arc::new(move || {
+            let mut guard = bridge_rx.lock().unwrap_or_else(|e| e.into_inner());
+            guard.poll_rx()
+        }) as pulse_gdb::UartRxPoll
+    });
+
     let cfg = GdbServerConfig {
         bind_addr: parsed.bind_addr,
         exit_after_disconnect: parsed.once,
         uart_tx_sink,
+        uart_rx_poll,
     };
 
     let target = Arc::new(Mutex::new(sim));
