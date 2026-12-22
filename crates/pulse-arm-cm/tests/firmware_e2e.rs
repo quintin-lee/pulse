@@ -1,0 +1,111 @@
+use std::path::PathBuf;
+
+use pulse_arm_cm::{ArmCmMcu, PROFILE_STM32F030, PROFILE_STM32F103C8T6};
+use pulse_core::events::{EventKind, EventV2};
+use pulse_core::firmware::FirmwareImage;
+use pulse_core::machine::McuCore;
+
+const TEST_MAGIC: u32 = 0x5055_4C53;
+
+fn firmware_bin(name: &str) -> Vec<u8> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/firmware/stm32/bin")
+        .join(name);
+    std::fs::read(&path).unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()))
+}
+
+fn run_firmware_until_mailbox(
+    mcu: &mut ArmCmMcu,
+    mbox_addr: u32,
+    max_cycles: u64,
+) -> (u32, u32, u32, Vec<EventV2>) {
+    let mut events = Vec::new();
+    let mut ran = 0u64;
+    while ran < max_cycles {
+        let _ = mcu.run_cycles(500);
+        events.extend_from_slice(mcu.events.as_slice());
+        ran += 500;
+        if mcu.bus_read32(mbox_addr) == TEST_MAGIC {
+            let status = mcu.bus_read32(mbox_addr + 4);
+            let d0 = mcu.bus_read32(mbox_addr + 8);
+            let d1 = mcu.bus_read32(mbox_addr + 12);
+            return (status, d0, d1, events);
+        }
+    }
+    panic!(
+        "firmware did not write mailbox at {mbox_addr:#010x} within {max_cycles} cycles (pc={:#010x})",
+        mcu.regs.r[15]
+    );
+}
+
+#[test]
+fn e2e_f030_gpio_tim_irq() {
+    let bin = firmware_bin("f030_gpio_tim_irq.bin");
+    let mut mcu = ArmCmMcu::with_profile(&PROFILE_STM32F030);
+    mcu.load_firmware(FirmwareImage::RawBin {
+        data: &bin,
+        base_addr: 0x0800_0000,
+    })
+    .unwrap();
+
+    let mbox = 0x2000_0000 + (8 * 1024) - 256;
+    let (status, d0, _d1, events) = run_firmware_until_mailbox(&mut mcu, mbox, 200_000);
+    assert_eq!(
+        status, 1,
+        "expected PASS status, got {status:#x} (d0={d0:#x})"
+    );
+    assert!(d0 >= 5, "expected at least 5 TIM2 IRQs, got {d0}");
+    assert!(
+        events
+            .iter()
+            .any(|e| e.kind == EventKind::PinChange && e.channel == 0 && e.pin_or_sub == 0),
+        "expected PinChange event on PA0"
+    );
+}
+
+#[test]
+fn e2e_f103_uart_spi_i2c_instant_and_cycle_accurate() {
+    let bin = firmware_bin("f103_uart_spi_i2c.bin");
+    let mbox = 0x2000_0000 + (20 * 1024) - 256;
+    let mut cycles = [0u64; 2];
+
+    for (idx, cycle_accurate) in [false, true].into_iter().enumerate() {
+        let mut mcu = ArmCmMcu::with_profile(&PROFILE_STM32F103C8T6);
+        mcu.load_firmware(FirmwareImage::RawBin {
+            data: &bin,
+            base_addr: 0x0800_0000,
+        })
+        .unwrap();
+        mcu.periph.spi1.inject_rx(0x5A);
+        mcu.set_cycle_accurate_timing(cycle_accurate);
+
+        let (status, d0, d1, events) = run_firmware_until_mailbox(&mut mcu, mbox, 200_000);
+        assert_eq!(
+            status, 1,
+            "cycle_accurate={cycle_accurate}: expected PASS, got {status:#x} (d0={d0:#x})"
+        );
+        assert_eq!(d0, 0x5A);
+        assert_eq!(d1, 2);
+
+        let uart_tx: Vec<u8> = events
+            .iter()
+            .filter(|e| e.kind == EventKind::UartTx)
+            .map(|e| (e.value & 0xFF) as u8)
+            .collect();
+        assert_eq!(uart_tx, b"OK", "cycle_accurate={cycle_accurate}");
+        assert!(events
+            .iter()
+            .any(|e| e.kind == EventKind::SpiXfer && (e.value & 0xFF) == 0xA5));
+        assert!(events
+            .iter()
+            .any(|e| e.kind == EventKind::I2cTx && (e.value & 0xFF) == 0x7E));
+        cycles[idx] = mcu.total_cycles;
+    }
+
+    assert!(
+        cycles[1] > cycles[0],
+        "expected cycle-accurate mode to consume more cycles ({} vs {})",
+        cycles[1],
+        cycles[0]
+    );
+}
