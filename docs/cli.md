@@ -23,6 +23,7 @@ sudo pacman -S sdcc ucsim
 | `diff` | 与参考模拟器逐指令差分比对（MCS-51） | sdcc / s51 |
 | `run` | 无头运行 `.c`/`.ihx`/`.elf`/`.bin`（含 MCS-51 `.bin` 与 ESP `0xE9` 镜像，支持 `--mcu`、`--base-addr`、`--tft`、`--screenshot <out.ppm>`，输出完整 RV32 `t`/`s` 寄存器及 `SpiXfer`/`Fault` 计数） | 仅 `.c` 需 sdcc |
 | `debug` | 交互式多架构单步调试 REPL（支持 `si` / `s` / `n` / `fin` / `c` / `b` / `w` / `regs` / `dasm` / `l` / `x` / `bt` / `locals` / `globals` / `uart` / `reset` 及 `--cmd` 脚本模式） | 仅 `.c` 需 sdcc |
+| `gdb` | 启动本地 GDB RSP Server（复用 `pulse-gdb`，支持 VS Code `cortex-debug` / PlatformIO / `gdb-multiarch` 附着调试） | 仅 `.c` 需 sdcc |
 | `disasm` | 按指定 MCU 型号反汇编 `.ihx`/`.elf`/`.bin` 固件（支持 MCS-51 `.bin`、`--mcu`、`--base-addr`、32 位起始地址） | 无 |
 | `mcus` | 列出或查询内置多架构 MCU 型号（支持 `[ID]`、`--arch`、`--engine`、`--json`，与 `McuProfile::to_json()` 同构） | 无 |
 
@@ -174,6 +175,29 @@ cargo run -p pulse-cli -- debug examples/firmware/stm32f030_blink_uart.bin --mcu
 # 调试 ESP32-C3 固件
 cargo run -p pulse-cli -- debug examples/firmware/esp32c3_oled_rgb_adc.bin --mcu esp32-c3 --cmd "si 2; dasm 6; regs; q"
 ```
+
+## 4.2 gdb — 本地 GDB RSP Server
+
+```bash
+cargo run -p pulse-cli -- gdb <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--listen HOST:PORT] [--port PORT] [--base-addr HEX] [--plugin PATH[:SPEC]] [--uart-stdout] [--once] [--halt]
+```
+
+| 参数 | 说明 | 默认值 |
+|------|------|--------|
+| `fw.c\|fw.ihx\|fw.elf\|fw.bin` | 固件文件（MCS-51 `.c` 自动调用 `sdcc --debug` 编译） | 必填 |
+| `--mcu ID` | 指定 MCU 型号 | `stc89c52rc` |
+| `--listen HOST:PORT` | 监听地址（优先级高于前序 `--port`） | `127.0.0.1:3333` |
+| `--port PORT` | 监听端口（等价于 `--listen 127.0.0.1:PORT`） | `3333` |
+| `--base-addr HEX` | `.bin` 加载基地址 | 型号默认 `flash_base` |
+| `--plugin PATH[:SPEC]` | 运行时加载外设插件（可重复传入） | 无 |
+| `--uart-stdout` | 将运行期间的 UART TX 字节实时转发到 stdout | 关闭 |
+| `--once` | 首个 GDB 客户端断开后自动退出进程（适合脚本/CI） | 关闭 |
+| `--halt` | 兼容 OpenOCD/PlatformIO 启动参数的占位标志（默认已在入口停住） | — |
+
+支持的 `monitor`（`qRcmd`）扩展命令：
+- `monitor reset` / `monitor reset halt`：复位目标 MCU
+- `monitor mcu` / `monitor info`：查询芯片型号、架构、PC 与累计周期
+- `monitor pin <name> <0|1>`：注入引脚输入电平（如 `P3.2 0`、`PA0 1`、`GPIO9 0`）
 
 ## 5. disasm — 反汇编
 

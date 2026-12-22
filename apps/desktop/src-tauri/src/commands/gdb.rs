@@ -30,7 +30,7 @@ pub fn sim_gdb_server_start(
     let mut slot = lock_unpoisoned(&state.gdb_server);
     stop_gdb_server(&mut slot);
     let handle = start_gdb_server(Arc::clone(&state.inner), port.unwrap_or(3333))?;
-    let status = handle.status();
+    let status = handle.status().into();
     *slot = Some(handle);
     Ok(status)
 }
@@ -49,7 +49,7 @@ pub fn sim_gdb_server_stop(state: State<'_, SimState>) -> GdbServerStatusDto {
 pub fn sim_gdb_server_status(state: State<'_, SimState>) -> GdbServerStatusDto {
     let slot = lock_unpoisoned(&state.gdb_server);
     if let Some(handle) = slot.as_ref() {
-        handle.status()
+        handle.status().into()
     } else {
         idle_gdb_status(&state, 3333)
     }

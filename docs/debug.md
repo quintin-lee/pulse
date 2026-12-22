@@ -221,11 +221,11 @@ cd tests/firmware && sdcc -mmcs51 --debug --model-small -o /tmp/bd/ blink_debug.
 
 ## 7. 桌面端本地 GDB RSP Server 与 SVD 外设视图
 
-### 7.1 本地 GDB RSP Server (`apps/desktop/src-tauri/src/gdb_server.rs`)
+### 7.1 本地 GDB RSP Server (`crates/pulse-gdb/` & `apps/desktop/src-tauri/src/gdb_server/mod.rs`)
 
-桌面端可点击底栏 `GDB off / GDB :3333` 按钮启停内置 GDB Remote Serial Protocol (RSP) 服务器（仅监听 `127.0.0.1:3333`，支持纯 Rust 内核：8051 / STM32 / ESP32-C3）：
+Pulse 将零外部依赖的 GDB RSP Server 抽离至独立 crate `pulse-gdb`，同时供桌面端与 `pulse-cli gdb` 复用。桌面端可点击底栏 `GDB off / GDB :3333` 按钮启停（仅监听 `127.0.0.1:3333`，支持纯 Rust 内核：8051 / STM32 / ESP32-C3）；无头场景可直接运行 `pulse-cli gdb <fw.elf> --mcu stm32f407zet6 --port 3333`。
 
-- **支持命令**：`?`、`qSupported`（含 `QStartNoAckMode`）、`g` / `p` / `P`（寄存器读写）、`m` / `M`（物理内存与无副作用 MMIO 读写）、`Z0/Z1` / `z0/z1`（指令/软件断点）、`Z2/Z3/Z4` / `z2/z3/z4`（写/读/读写硬件数据观察点，命中返回标准 `T05watch:<addr>;` / `rwatch` / `awatch` 停止包）、`s` / `c` / `vCont`（单步、继续运行与 `0x03` Ctrl-C 中断）、`qRcmd`（`reset` / `info`）。
+- **支持命令**：`?`、`qSupported`（含 `QStartNoAckMode`、`qXfer:features:read+`）、`g` / `p` / `P`（寄存器读写）、`m` / `M` / `X`（物理内存与无副作用 MMIO 读写）、`Z0/Z1` / `z0/z1`（指令/软件断点）、`Z2/Z3/Z4` / `z2/z3/z4`（写/读/读写硬件数据观察点，命中返回标准 `T05watch:<addr>;` / `rwatch` / `awatch` 停止包）、`s` / `c` / `vCont`（单步、继续运行与 `0x03` Ctrl-C 中断）、`qRcmd`（`reset [halt]` / `mcu` / `info` / `pin <name> <0|1>`）。
 - **外部 IDE 接入示例**（`gdb-multiarch` / VS Code Cortex-Debug）：
 
 ```json

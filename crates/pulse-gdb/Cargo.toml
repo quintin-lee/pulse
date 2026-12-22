@@ -1,0 +1,7 @@
+[package]
+name = "pulse-gdb"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+pulse-sim = { path = "../pulse-sim" }

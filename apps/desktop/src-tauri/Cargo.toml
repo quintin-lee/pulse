@@ -15,6 +15,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 pulse-sim = { path = "../../../crates/pulse-sim" }
+pulse-gdb = { path = "../../../crates/pulse-gdb" }
 pulse-qemu-bridge = { path = "../../../crates/pulse-qemu-bridge" }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"

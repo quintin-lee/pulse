@@ -2269,6 +2269,7 @@ dependencies = [
 name = "pulse-cli"
 version = "0.3.0"
 dependencies = [
+ "pulse-gdb",
  "pulse-sim",
 ]
 
@@ -2288,6 +2289,7 @@ name = "pulse-desktop"
 version = "0.3.0"
 dependencies = [
  "notify",
+ "pulse-gdb",
  "pulse-qemu-bridge",
  "pulse-sim",
  "serde",
@@ -2295,6 +2297,13 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
+]
+
+[[package]]
+name = "pulse-gdb"
+version = "0.3.0"
+dependencies = [
+ "pulse-sim",
 ]
 
 [[package]]

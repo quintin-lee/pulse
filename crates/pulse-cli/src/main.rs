@@ -32,6 +32,7 @@ macro_rules! outln {
 mod cmd_debug;
 mod cmd_diff;
 mod cmd_disasm;
+mod cmd_gdb;
 mod cmd_mcus;
 mod cmd_run;
 mod s51_runner;
@@ -63,6 +64,9 @@ fn main() {
         Some("debug") => {
             cmd_debug::cmd_debug(&args[2..]);
         }
+        Some("gdb") => {
+            cmd_gdb::cmd_gdb(&args[2..]);
+        }
         Some("disasm") => {
             cmd_disasm::cmd_disasm(&args[2..]);
         }
@@ -74,6 +78,7 @@ fn main() {
             outln!("  pulse-cli diff <firmware.c|firmware.ihx> [max_steps]");
             outln!("  pulse-cli run <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--max-cycles N] [--uart-rx \"...\"] [--base-addr HEX] [--tft CTRL] [--tft-pins SPI:DC[:CS[:RST[:BL]]]] [--screenshot OUT.ppm] [--plugin PATH[:SPEC]]");
             outln!("  pulse-cli debug <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--cdb FILE] [--base-addr HEX] [--uart-rx \"...\"] [--plugin PATH[:SPEC]] [--cmd \"c1; c2\"]");
+            outln!("  pulse-cli gdb <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--listen HOST:PORT] [--port PORT] [--base-addr HEX] [--plugin PATH[:SPEC]] [--uart-stdout] [--once] [--halt]");
             outln!("  pulse-cli disasm <fw.ihx|fw.elf|fw.bin> [start_hex] [count] [--mcu ID] [--base-addr HEX]");
             outln!("  pulse-cli mcus [ID] [--arch ARCH] [--engine ENGINE] [--json]");
         }

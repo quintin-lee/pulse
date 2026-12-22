@@ -7,18 +7,32 @@ use std::time::Duration;
 
 use pulse_sim::gdb_rsp::{decode_hex, encode_hex};
 use pulse_sim::wire_v2::{decode_wire_v2, TlvType};
-use pulse_sim::McuArch;
+use pulse_sim::{ArchFeatures, EventKind, McuArch, PinLevel};
 
-use crate::state::lock_unpoisoned;
-use crate::SimInner;
+use crate::{
+    format_watchpoint_stop, lock_unpoisoned, parse_watchpoint_packet, GdbTarget, UartTxSink,
+};
 
-use super::{format_watchpoint_stop, parse_watchpoint_packet};
+fn drain_uart_tx(frame: &[u8], sink: &UartTxSink) {
+    if let Ok(dec) = decode_wire_v2(frame) {
+        let mut bytes = Vec::new();
+        for ev in &dec.events {
+            if ev.kind == EventKind::UartTx {
+                bytes.push((ev.value & 0xFF) as u8);
+            }
+        }
+        if !bytes.is_empty() {
+            sink(&bytes);
+        }
+    }
+}
 
-pub(super) fn run_continue(
+pub(crate) fn run_continue<T: GdbTarget>(
     stream: &mut TcpStream,
-    inner: &Arc<Mutex<SimInner>>,
+    target: &Arc<Mutex<T>>,
     stop_flag: &Arc<AtomicBool>,
     pushback: &mut Option<u8>,
+    uart_tx_sink: Option<&UartTxSink>,
 ) -> Option<String> {
     let _ = stream.set_nonblocking(true);
     let mut ctrl_buf = [0u8; 1];
@@ -40,16 +54,25 @@ pub(super) fn run_continue(
             _ => {}
         }
 
-        let (status, wp_hit) = {
-            let mut guard = lock_unpoisoned(inner);
-            let status = guard.sim.run_frame(50_000);
+        let (status, wp_hit, drained_frame) = {
+            let mut guard = lock_unpoisoned(target);
+            let sim = guard.session_mut();
+            let status = sim.run_frame(50_000);
             let wp_hit = if status == 1 {
-                guard.sim.take_watchpoint_hit()
+                sim.take_watchpoint_hit()
             } else {
                 None
             };
-            (status, wp_hit)
+            let frame = if uart_tx_sink.is_some() {
+                Some(sim.take_frame())
+            } else {
+                None
+            };
+            (status, wp_hit, frame)
         };
+        if let (Some(sink), Some(frame)) = (uart_tx_sink, drained_frame.as_deref()) {
+            drain_uart_tx(frame, sink);
+        }
         match status {
             1 => {
                 if let Some(hit) = wp_hit {
@@ -57,7 +80,7 @@ pub(super) fn run_continue(
                 }
                 break Some("S05".to_string());
             }
-            3 => break Some("S05".to_string()),
+            3 | 4 => break Some("S05".to_string()),
             2 => break Some("S0B".to_string()),
             _ => thread::sleep(Duration::from_millis(1)),
         }
@@ -113,9 +136,10 @@ fn build_target_xml(arch: McuArch, has_fpu: bool) -> String {
     }
 }
 
-fn read_reg_bytes(inner: &mut SimInner) -> Vec<u8> {
-    let arch = inner.sim.profile().arch;
-    let frame = inner.sim.peek_frame();
+fn read_reg_bytes<T: GdbTarget>(target: &mut T) -> Vec<u8> {
+    let sim = target.session_mut();
+    let arch = sim.profile().arch;
+    let frame = sim.peek_frame();
     let Ok(dec) = decode_wire_v2(&frame) else {
         return vec![0; 4];
     };
@@ -124,15 +148,12 @@ fn read_reg_bytes(inner: &mut SimInner) -> Vec<u8> {
     for tlv in &dec.tlvs {
         match (arch, TlvType::from_u8(tlv.raw_type)) {
             (McuArch::ArmCortexM, Some(TlvType::CoreRegsArmCm)) if tlv.payload.len() >= 68 => {
-                // R0..R15 (64B) + xPSR (4B) = 68B
                 core_regs = Some(tlv.payload[..68].to_vec());
             }
             (McuArch::ArmCortexM, Some(TlvType::FpuRegsArmCm)) if tlv.payload.len() >= 132 => {
-                // S0..S31 (128B) + FPSCR (4B) = 132B
                 fpu_regs = Some(&tlv.payload[..132]);
             }
             (McuArch::Riscv32, Some(TlvType::CoreRegsRiscv32)) if tlv.payload.len() >= 132 => {
-                // x0..x31 (128B) + pc (4B) = 132B
                 return tlv.payload[..132].to_vec();
             }
             (McuArch::Mcs51, Some(TlvType::CoreRegsMcs51)) if tlv.payload.len() >= 392 => {
@@ -159,7 +180,56 @@ fn read_reg_bytes(inner: &mut SimInner) -> Vec<u8> {
     dec.header.pc.to_le_bytes().to_vec()
 }
 
-pub(super) fn handle_command(cmd: &str, inner: &Arc<Mutex<SimInner>>) -> String {
+/// 解析各架构常见引脚名称为内部 `pin_id`
+pub fn parse_pin_name(arch: McuArch, raw: &str) -> Option<u16> {
+    let name = raw.trim().to_ascii_uppercase();
+    match arch {
+        McuArch::Mcs51 => {
+            let rest = name.strip_prefix('P')?;
+            let (port_s, bit_s) = rest.split_once('.')?;
+            let port: u16 = port_s.parse().ok()?;
+            let bit: u16 = bit_s.parse().ok()?;
+            if port <= 3 && bit <= 7 {
+                Some(port * 8 + bit)
+            } else {
+                None
+            }
+        }
+        McuArch::ArmCortexM => {
+            let rest = name.strip_prefix('P')?;
+            let mut chars = rest.chars();
+            let bank_ch = chars.next()?;
+            if !('A'..='I').contains(&bank_ch) {
+                return None;
+            }
+            let bank = (bank_ch as u16) - (b'A' as u16);
+            let pin: u16 = chars.as_str().parse().ok()?;
+            if pin <= 15 {
+                Some(bank * 16 + pin)
+            } else {
+                None
+            }
+        }
+        McuArch::Riscv32 => {
+            let rest = name
+                .strip_prefix("GPIO")
+                .or_else(|| name.strip_prefix("IO"))?;
+            let pin: u16 = rest.parse().ok()?;
+            if pin <= 21 {
+                Some(pin)
+            } else {
+                None
+            }
+        }
+        McuArch::Xtensa => None,
+    }
+}
+
+pub(crate) fn handle_command<T: GdbTarget>(
+    cmd: &str,
+    target: &Arc<Mutex<T>>,
+    uart_tx_sink: Option<&UartTxSink>,
+) -> String {
     if cmd == "?" {
         return "S05".into();
     }
@@ -177,12 +247,9 @@ pub(super) fn handle_command(cmd: &str, inner: &Arc<Mutex<SimInner>>) -> String 
             return "E01".into();
         };
         let (arch, has_fpu) = {
-            let guard = lock_unpoisoned(inner);
-            let prof = guard.sim.profile();
-            let fpu = matches!(
-                prof.features,
-                pulse_sim::ArchFeatures::ArmCm(f) if f.has_fpu
-            );
+            let guard = lock_unpoisoned(target);
+            let prof = guard.session().profile();
+            let fpu = matches!(prof.features, ArchFeatures::ArmCm(f) if f.has_fpu);
             (prof.arch, fpu)
         };
         let xml = build_target_xml(arch, has_fpu);
@@ -217,17 +284,17 @@ pub(super) fn handle_command(cmd: &str, inner: &Arc<Mutex<SimInner>>) -> String 
         return "OK".into();
     }
     if cmd == "g" {
-        let mut guard = lock_unpoisoned(inner);
-        let regs = read_reg_bytes(&mut guard);
+        let mut guard = lock_unpoisoned(target);
+        let regs = read_reg_bytes(&mut *guard);
         return encode_hex(&regs);
     }
     if let Some(rest) = cmd.strip_prefix('p') {
         let Ok(reg_idx) = usize::from_str_radix(rest, 16) else {
             return "E01".into();
         };
-        let mut guard = lock_unpoisoned(inner);
-        let arch = guard.sim.profile().arch;
-        let regs = read_reg_bytes(&mut guard);
+        let mut guard = lock_unpoisoned(target);
+        let arch = guard.session().profile().arch;
+        let regs = read_reg_bytes(&mut *guard);
         if arch == McuArch::Mcs51 {
             return match reg_idx {
                 0 if regs.len() >= 4 => encode_hex(&regs[0..4]),
@@ -249,8 +316,9 @@ pub(super) fn handle_command(cmd: &str, inner: &Arc<Mutex<SimInner>>) -> String 
         else {
             return "E01".into();
         };
-        let mut guard = lock_unpoisoned(inner);
-        let arch = guard.sim.profile().arch;
+        let mut guard = lock_unpoisoned(target);
+        let sim = guard.session_mut();
+        let arch = sim.profile().arch;
         if arch == McuArch::Mcs51 {
             if val_bytes.is_empty() {
                 return "E01".into();
@@ -263,28 +331,14 @@ pub(super) fn handle_command(cmd: &str, inner: &Arc<Mutex<SimInner>>) -> String 
                     let mut buf = [0u8; 4];
                     let n = val_bytes.len().min(4);
                     buf[..n].copy_from_slice(&val_bytes[..n]);
-                    guard
-                        .sim
-                        .write_register_or_mem(3, 0, u32::from_le_bytes(buf) & 0xFFFF);
+                    sim.write_register_or_mem(3, 0, u32::from_le_bytes(buf) & 0xFFFF);
                 }
-                1 => guard
-                    .sim
-                    .write_register_or_mem(1, 0xE0, val_bytes[0] as u32), // ACC
-                2 => guard
-                    .sim
-                    .write_register_or_mem(1, 0xF0, val_bytes[0] as u32), // B
-                3 => guard
-                    .sim
-                    .write_register_or_mem(1, 0xD0, val_bytes[0] as u32), // PSW
-                4 => guard
-                    .sim
-                    .write_register_or_mem(1, 0x81, val_bytes[0] as u32), // SP
-                5 => guard
-                    .sim
-                    .write_register_or_mem(1, 0x82, val_bytes[0] as u32), // DPL
-                6 => guard
-                    .sim
-                    .write_register_or_mem(1, 0x83, val_bytes[0] as u32), // DPH
+                1 => sim.write_register_or_mem(1, 0xE0, val_bytes[0] as u32), // ACC
+                2 => sim.write_register_or_mem(1, 0xF0, val_bytes[0] as u32), // B
+                3 => sim.write_register_or_mem(1, 0xD0, val_bytes[0] as u32), // PSW
+                4 => sim.write_register_or_mem(1, 0x81, val_bytes[0] as u32), // SP
+                5 => sim.write_register_or_mem(1, 0x82, val_bytes[0] as u32), // DPL
+                6 => sim.write_register_or_mem(1, 0x83, val_bytes[0] as u32), // DPH
                 _ => return "E01".into(),
             }
             return "OK".into();
@@ -295,24 +349,22 @@ pub(super) fn handle_command(cmd: &str, inner: &Arc<Mutex<SimInner>>) -> String 
         let val = u32::from_le_bytes([val_bytes[0], val_bytes[1], val_bytes[2], val_bytes[3]]);
         match (arch, idx) {
             (McuArch::ArmCortexM, 15) | (McuArch::Riscv32, 32) => {
-                guard.sim.write_register_or_mem(3, 0, val);
+                sim.write_register_or_mem(3, 0, val);
             }
             (McuArch::ArmCortexM, 0..=14) => {
-                guard.sim.write_register_or_mem(0, idx as u32, val);
+                sim.write_register_or_mem(0, idx as u32, val);
             }
             (McuArch::ArmCortexM, 16) => {
-                guard.sim.write_register_or_mem(0, 16, val);
+                sim.write_register_or_mem(0, 16, val);
             }
             (McuArch::ArmCortexM, 17..=48) => {
-                guard
-                    .sim
-                    .write_register_or_mem(0, 32 + (idx - 17) as u32, val);
+                sim.write_register_or_mem(0, 32 + (idx - 17) as u32, val);
             }
             (McuArch::ArmCortexM, 49) => {
-                guard.sim.write_register_or_mem(0, 64, val);
+                sim.write_register_or_mem(0, 64, val);
             }
             (McuArch::Riscv32, 0..=31) => {
-                guard.sim.write_register_or_mem(0, idx as u32, val);
+                sim.write_register_or_mem(0, idx as u32, val);
             }
             _ => return "E01".into(),
         }
@@ -329,33 +381,35 @@ pub(super) fn handle_command(cmd: &str, inner: &Arc<Mutex<SimInner>>) -> String 
             return "E01".into();
         };
         let safe_len = len.min(2048);
-        let guard = lock_unpoisoned(inner);
-        let space = if guard.sim.profile().arch == McuArch::Mcs51 {
+        let guard = lock_unpoisoned(target);
+        let sim = guard.session();
+        let space = if sim.profile().arch == McuArch::Mcs51 {
             0
         } else {
             2
         };
-        let bytes = guard.sim.read_memory(space, addr, safe_len);
+        let bytes = sim.read_memory(space, addr, safe_len);
         return encode_hex(&bytes);
     }
     if let Some(rest) = cmd.strip_prefix('G') {
         let Some(bytes) = decode_hex(rest) else {
             return "E01".into();
         };
-        let mut guard = lock_unpoisoned(inner);
-        let arch = guard.sim.profile().arch;
+        let mut guard = lock_unpoisoned(target);
+        let sim = guard.session_mut();
+        let arch = sim.profile().arch;
         match arch {
             McuArch::Mcs51 => {
                 if bytes.len() < 10 {
                     return "E01".into();
                 }
                 let pc = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) & 0xFFFF;
-                guard.sim.write_register_or_mem(3, 0, pc);
+                sim.write_register_or_mem(3, 0, pc);
                 for (sfr, &b) in [0xE0u32, 0xF0, 0xD0, 0x81, 0x82, 0x83]
                     .iter()
                     .zip(bytes[4..10].iter())
                 {
-                    guard.sim.write_register_or_mem(1, *sfr, b as u32);
+                    sim.write_register_or_mem(1, *sfr, b as u32);
                 }
             }
             McuArch::ArmCortexM => {
@@ -371,10 +425,10 @@ pub(super) fn handle_command(cmd: &str, inner: &Arc<Mutex<SimInner>>) -> String 
                         bytes[i * 4 + 3],
                     ]);
                     match i {
-                        15 => guard.sim.write_register_or_mem(3, 0, v),
-                        0..=14 | 16 => guard.sim.write_register_or_mem(0, i as u32, v),
-                        17..=48 => guard.sim.write_register_or_mem(0, 32 + (i - 17) as u32, v),
-                        49 => guard.sim.write_register_or_mem(0, 64, v),
+                        15 => sim.write_register_or_mem(3, 0, v),
+                        0..=14 | 16 => sim.write_register_or_mem(0, i as u32, v),
+                        17..=48 => sim.write_register_or_mem(0, 32 + (i - 17) as u32, v),
+                        49 => sim.write_register_or_mem(0, 64, v),
                         _ => {}
                     }
                 }
@@ -391,10 +445,10 @@ pub(super) fn handle_command(cmd: &str, inner: &Arc<Mutex<SimInner>>) -> String 
                         bytes[i * 4 + 2],
                         bytes[i * 4 + 3],
                     ]);
-                    guard.sim.write_register_or_mem(0, i as u32, v);
+                    sim.write_register_or_mem(0, i as u32, v);
                 }
                 let pc = u32::from_le_bytes([bytes[128], bytes[129], bytes[130], bytes[131]]);
-                guard.sim.write_register_or_mem(3, 0, pc);
+                sim.write_register_or_mem(3, 0, pc);
             }
             _ => return "E01".into(),
         }
@@ -417,11 +471,10 @@ pub(super) fn handle_command(cmd: &str, inner: &Arc<Mutex<SimInner>>) -> String 
         if bytes.len() != expected_len {
             return "E01".into();
         }
-        let mut guard = lock_unpoisoned(inner);
+        let mut guard = lock_unpoisoned(target);
+        let sim = guard.session_mut();
         for (i, &b) in bytes.iter().enumerate() {
-            guard
-                .sim
-                .write_register_or_mem(2, addr.wrapping_add(i as u32), b as u32);
+            sim.write_register_or_mem(2, addr.wrapping_add(i as u32), b as u32);
         }
         return "OK".into();
     }
@@ -445,11 +498,10 @@ pub(super) fn handle_command(cmd: &str, inner: &Arc<Mutex<SimInner>>) -> String 
         if bytes.len() != expected_len {
             return "E01".into();
         }
-        let mut guard = lock_unpoisoned(inner);
+        let mut guard = lock_unpoisoned(target);
+        let sim = guard.session_mut();
         for (i, &b) in bytes.iter().enumerate() {
-            guard
-                .sim
-                .write_register_or_mem(2, addr.wrapping_add(i as u32), b as u32);
+            sim.write_register_or_mem(2, addr.wrapping_add(i as u32), b as u32);
         }
         return "OK".into();
     }
@@ -460,7 +512,9 @@ pub(super) fn handle_command(cmd: &str, inner: &Arc<Mutex<SimInner>>) -> String 
         let Ok(addr) = u32::from_str_radix(addr_hex, 16) else {
             return "E01".into();
         };
-        lock_unpoisoned(inner).sim.set_breakpoint(addr, true);
+        lock_unpoisoned(target)
+            .session_mut()
+            .set_breakpoint(addr, true);
         return "OK".into();
     }
     if let Some(rest) = cmd.strip_prefix("z0,").or_else(|| cmd.strip_prefix("z1,")) {
@@ -470,7 +524,9 @@ pub(super) fn handle_command(cmd: &str, inner: &Arc<Mutex<SimInner>>) -> String 
         let Ok(addr) = u32::from_str_radix(addr_hex, 16) else {
             return "E01".into();
         };
-        lock_unpoisoned(inner).sim.set_breakpoint(addr, false);
+        lock_unpoisoned(target)
+            .session_mut()
+            .set_breakpoint(addr, false);
         return "OK".into();
     }
     if let Some((wp_kind, enabled, rest)) = parse_watchpoint_packet(cmd) {
@@ -483,9 +539,12 @@ pub(super) fn handle_command(cmd: &str, inner: &Arc<Mutex<SimInner>>) -> String 
         ) else {
             return "E01".into();
         };
-        let ok = lock_unpoisoned(inner)
-            .sim
-            .set_watchpoint(addr, len.max(1), wp_kind, enabled);
+        let ok = lock_unpoisoned(target).session_mut().set_watchpoint(
+            addr,
+            len.max(1),
+            wp_kind,
+            enabled,
+        );
         return if ok { "OK".into() } else { String::new() };
     }
     if cmd == "s"
@@ -494,9 +553,22 @@ pub(super) fn handle_command(cmd: &str, inner: &Arc<Mutex<SimInner>>) -> String 
         || cmd == "vCont;S"
         || cmd.starts_with("vCont;S:")
     {
-        let mut guard = lock_unpoisoned(inner);
-        guard.sim.step();
-        if let Some(hit) = guard.sim.take_watchpoint_hit() {
+        let (wp_hit, drained_frame) = {
+            let mut guard = lock_unpoisoned(target);
+            let sim = guard.session_mut();
+            sim.step();
+            let wp_hit = sim.take_watchpoint_hit();
+            let frame = if uart_tx_sink.is_some() {
+                Some(sim.take_frame())
+            } else {
+                None
+            };
+            (wp_hit, frame)
+        };
+        if let (Some(sink), Some(frame)) = (uart_tx_sink, drained_frame.as_deref()) {
+            drain_uart_tx(frame, sink);
+        }
+        if let Some(hit) = wp_hit {
             return format_watchpoint_stop(hit);
         }
         return "S05".into();
@@ -505,19 +577,53 @@ pub(super) fn handle_command(cmd: &str, inner: &Arc<Mutex<SimInner>>) -> String 
         let Some(bytes) = decode_hex(hex_cmd) else {
             return "E01".into();
         };
-        let text = String::from_utf8_lossy(&bytes).trim().to_ascii_lowercase();
-        let mut guard = lock_unpoisoned(inner);
-        let msg = if text == "reset" || text == "monitor reset" {
-            guard.sim.reset();
+        let raw_text = String::from_utf8_lossy(&bytes);
+        let text = raw_text.trim();
+        let lower = text.to_ascii_lowercase();
+        let stripped = lower.strip_prefix("monitor ").unwrap_or(&lower).trim();
+        let mut guard = lock_unpoisoned(target);
+        let sim = guard.session_mut();
+        let msg = if stripped == "reset" || stripped == "reset halt" || stripped == "reset init" {
+            sim.reset();
             "Target reset.\n".to_string()
-        } else {
-            let prof = guard.sim.profile();
+        } else if stripped == "mcu" || stripped == "info" {
+            let prof = sim.profile();
             format!(
-                "Pulse Target: {} ({}) PC=0x{:08X} cycles={}\n",
+                "Pulse Target: {} ({}, {}) PC=0x{:08X} cycles={}\n",
+                prof.name,
+                prof.id,
+                prof.arch.as_str(),
+                sim.pc(),
+                sim.total_cycles()
+            )
+        } else if let Some(rest) = stripped.strip_prefix("pin ") {
+            let mut parts = rest.split_whitespace();
+            let (Some(pin_name), Some(val_str), None) = (parts.next(), parts.next(), parts.next())
+            else {
+                return encode_hex(b"Usage: monitor pin <name> <0|1>\n");
+            };
+            let arch = sim.profile().arch;
+            let Some(pin_id) = parse_pin_name(arch, pin_name) else {
+                let err = format!("Invalid pin '{pin_name}' for arch {}\n", arch.as_str());
+                return encode_hex(err.as_bytes());
+            };
+            let level = match val_str {
+                "0" | "low" => PinLevel::Low,
+                "1" | "high" => PinLevel::High,
+                _ => {
+                    return encode_hex(b"Invalid pin value (expected 0 or 1)\n");
+                }
+            };
+            sim.set_pin_input(pin_id, level);
+            format!("OK: {}={}\n", pin_name.to_ascii_uppercase(), val_str)
+        } else {
+            let prof = sim.profile();
+            format!(
+                "Pulse Target: {} ({}) PC=0x{:08X} cycles={}\nCommands: reset [halt] | mcu | info | pin <name> <0|1>\n",
                 prof.name,
                 prof.arch.as_str(),
-                guard.sim.pc(),
-                guard.sim.total_cycles()
+                sim.pc(),
+                sim.total_cycles()
             )
         };
         return encode_hex(msg.as_bytes());

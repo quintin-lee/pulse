@@ -1,0 +1,242 @@
+use std::io::{self, Write};
+use std::path::PathBuf;
+use std::process;
+use std::sync::{Arc, Mutex};
+
+use pulse_gdb::{start_gdb_server, GdbServerConfig};
+use pulse_sim::{McuArch, Simulator};
+
+use crate::{
+    compile_with_sdcc_opts, load_cli_plugin_arg, load_firmware_into_sim, parse_hex_u32,
+    resolve_profile_or_exit,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct GdbCliArgs {
+    pub firmware: String,
+    pub mcu_id: Option<String>,
+    pub bind_addr: String,
+    pub base_addr: Option<u32>,
+    pub plugins: Vec<String>,
+    pub uart_stdout: bool,
+    pub once: bool,
+    pub halt: bool,
+}
+
+pub(crate) fn parse_gdb_args(args: &[String]) -> Result<GdbCliArgs, String> {
+    let mut firmware: Option<String> = None;
+    let mut mcu_id: Option<String> = None;
+    let mut bind_addr = "127.0.0.1:3333".to_string();
+    let mut base_addr: Option<u32> = None;
+    let mut plugins: Vec<String> = Vec::new();
+    let mut uart_stdout = false;
+    let mut once = false;
+    let mut halt = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--mcu" => {
+                i += 1;
+                mcu_id = Some(
+                    args.get(i)
+                        .ok_or_else(|| "Missing value for --mcu".to_string())?
+                        .clone(),
+                );
+            }
+            "--listen" => {
+                i += 1;
+                bind_addr = args
+                    .get(i)
+                    .ok_or_else(|| "Missing value for --listen".to_string())?
+                    .clone();
+            }
+            "--port" => {
+                i += 1;
+                let raw = args
+                    .get(i)
+                    .ok_or_else(|| "Missing value for --port".to_string())?;
+                let port: u16 = raw.parse().map_err(|_| format!("Invalid --port: {raw}"))?;
+                bind_addr = format!("127.0.0.1:{port}");
+            }
+            "--base-addr" => {
+                i += 1;
+                let raw = args
+                    .get(i)
+                    .ok_or_else(|| "Missing value for --base-addr".to_string())?;
+                base_addr = Some(parse_hex_u32(raw)?);
+            }
+            "--plugin" => {
+                i += 1;
+                plugins.push(
+                    args.get(i)
+                        .ok_or_else(|| "Missing value for --plugin".to_string())?
+                        .clone(),
+                );
+            }
+            "--uart-stdout" => {
+                uart_stdout = true;
+            }
+            "--once" => {
+                once = true;
+            }
+            "--halt" => {
+                halt = true;
+            }
+            s if s.starts_with('-') => {
+                return Err(format!("Unknown flag: {s}"));
+            }
+            s => {
+                if firmware.is_none() {
+                    firmware = Some(s.to_string());
+                } else {
+                    return Err(format!("Unexpected argument: {s}"));
+                }
+            }
+        }
+        i += 1;
+    }
+
+    let firmware = firmware.ok_or_else(|| {
+        "Usage: pulse-cli gdb <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--listen HOST:PORT] [--port PORT] [--base-addr HEX] [--plugin PATH[:SPEC]] [--uart-stdout] [--once] [--halt]".to_string()
+    })?;
+
+    Ok(GdbCliArgs {
+        firmware,
+        mcu_id,
+        bind_addr,
+        base_addr,
+        plugins,
+        uart_stdout,
+        once,
+        halt,
+    })
+}
+
+pub(crate) fn cmd_gdb(args: &[String]) {
+    let parsed = match parse_gdb_args(args) {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            eprintln!("{e}");
+            process::exit(1);
+        }
+    };
+
+    let profile = resolve_profile_or_exit(parsed.mcu_id.as_deref());
+    let input_path = PathBuf::from(&parsed.firmware);
+    let resolved_path = if profile.arch == McuArch::Mcs51
+        && input_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("c"))
+    {
+        match compile_with_sdcc_opts(&input_path, true) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("Error: {e}");
+                process::exit(1);
+            }
+        }
+    } else {
+        input_path
+    };
+
+    let mut sim = Simulator::with_profile(profile);
+    for raw_plugin in &parsed.plugins {
+        match load_cli_plugin_arg(&mut sim, raw_plugin) {
+            Ok(summary) => eprintln!("Loaded plugin: {summary}"),
+            Err(e) => {
+                eprintln!("Error loading plugin '{raw_plugin}': {e}");
+                process::exit(1);
+            }
+        }
+    }
+
+    let loaded = match load_firmware_into_sim(&mut sim, &resolved_path, profile, parsed.base_addr) {
+        Ok(n) => n,
+        Err(e) => {
+            eprintln!("Error: {e}");
+            process::exit(1);
+        }
+    };
+
+    let uart_tx_sink = if parsed.uart_stdout {
+        Some(Arc::new(|bytes: &[u8]| {
+            let mut stdout = io::stdout().lock();
+            let _ = stdout.write_all(bytes);
+            let _ = stdout.flush();
+        }) as pulse_gdb::UartTxSink)
+    } else {
+        None
+    };
+
+    let cfg = GdbServerConfig {
+        bind_addr: parsed.bind_addr,
+        exit_after_disconnect: parsed.once,
+        uart_tx_sink,
+    };
+
+    let target = Arc::new(Mutex::new(sim));
+    let handle = match start_gdb_server(target, cfg) {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("Error starting GDB server: {e}");
+            process::exit(1);
+        }
+    };
+
+    eprintln!(
+        "Pulse GDB RSP server listening on {} (MCU: {} / {}, arch: {}, loaded {} bytes, halted)",
+        handle.address, profile.name, profile.id, handle.arch, loaded
+    );
+    handle.wait_until_stopped();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(items: &[&str]) -> Vec<String> {
+        items.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn parses_gdb_flags_and_defaults() {
+        let cfg = parse_gdb_args(&s(&["fw.elf"])).unwrap();
+        assert_eq!(cfg.firmware, "fw.elf");
+        assert_eq!(cfg.bind_addr, "127.0.0.1:3333");
+        assert!(!cfg.once);
+        assert!(!cfg.uart_stdout);
+        assert!(!cfg.halt);
+
+        let cfg2 = parse_gdb_args(&s(&[
+            "fw.bin",
+            "--mcu",
+            "stm32f407zet6",
+            "--port",
+            "4444",
+            "--base-addr",
+            "0x08000000",
+            "--plugin",
+            "a.json",
+            "--uart-stdout",
+            "--once",
+            "--halt",
+        ]))
+        .unwrap();
+        assert_eq!(cfg2.mcu_id.as_deref(), Some("stm32f407zet6"));
+        assert_eq!(cfg2.bind_addr, "127.0.0.1:4444");
+        assert_eq!(cfg2.base_addr, Some(0x0800_0000));
+        assert_eq!(cfg2.plugins, vec!["a.json".to_string()]);
+        assert!(cfg2.uart_stdout);
+        assert!(cfg2.once);
+        assert!(cfg2.halt);
+    }
+
+    #[test]
+    fn rejects_invalid_gdb_flags() {
+        assert!(parse_gdb_args(&s(&[])).is_err());
+        assert!(parse_gdb_args(&s(&["fw.elf", "--port", "nope"])).is_err());
+        assert!(parse_gdb_args(&s(&["fw.elf", "--unknown"])).is_err());
+    }
+}
