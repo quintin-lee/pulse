@@ -369,6 +369,8 @@ export default function WorkbenchRightPane({
             display: rightTab === "source" ? "flex" : "none",
             flexDirection: "column",
             gap: 10,
+            height: "100%",
+            minHeight: 0,
           }}
         >
           {backend && (
@@ -405,6 +407,8 @@ export default function WorkbenchRightPane({
             display: rightTab === "uart" ? "flex" : "none",
             flexDirection: "column",
             gap: 10,
+            height: "100%",
+            minHeight: 0,
           }}
         >
           {backend && (

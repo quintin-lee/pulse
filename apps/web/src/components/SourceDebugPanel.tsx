@@ -90,8 +90,15 @@ export default function SourceDebugPanel({
 
   const [editMode, setEditMode] = useState(false);
   const [draft, setDraft] = useState(cSource);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
+  const [findIdx, setFindIdx] = useState(0);
 
   const scrollRef = useRef<HTMLDivElement>(null);
+  const editorRef = useRef<HTMLTextAreaElement>(null);
+  const gutterRef = useRef<HTMLDivElement>(null);
+  const findInputRef = useRef<HTMLInputElement>(null);
 
   const bpLines = useMemo(
     () => bpLinesByFile.get(cFile) ?? new Set<number>(),
@@ -100,11 +107,37 @@ export default function SourceDebugPanel({
 
   const tokenizedLines = useMemo(() => tokenizeCSource(cSource), [cSource]);
   const lines = useMemo(() => (cSource.length > 0 ? cSource.split("\n") : []), [cSource]);
+  const draftLines = useMemo(() => draft.split("\n"), [draft]);
   const activeFilePath = useMemo(
     () => sourceFiles?.find((sf) => sf.name === cFile)?.path ?? null,
     [sourceFiles, cFile],
   );
   const dirty = editMode && draft !== cSource;
+
+  const findMatches = useMemo(() => {
+    const q = findQuery.trim().toLowerCase();
+    if (!q) return [] as number[];
+    const sourceLines = editMode ? draftLines : lines;
+    const out: number[] = [];
+    for (let i = 0; i < sourceLines.length; i++) {
+      if (sourceLines[i].toLowerCase().includes(q)) out.push(i + 1);
+    }
+    return out;
+  }, [findQuery, editMode, draftLines, lines]);
+
+  useEffect(() => {
+    if (!confirmDiscard) return;
+    const timer = window.setTimeout(() => setConfirmDiscard(false), 3000);
+    return () => window.clearTimeout(timer);
+  }, [confirmDiscard]);
+
+  useEffect(() => {
+    if (!dirty && confirmDiscard) setConfirmDiscard(false);
+  }, [dirty, confirmDiscard]);
+
+  useEffect(() => {
+    setFindIdx(0);
+  }, [findQuery, cFile, editMode]);
 
   const diagByLine = useMemo(() => {
     const map = new Map<number, SdccDiagnostic[]>();
@@ -440,8 +473,72 @@ export default function SourceDebugPanel({
     return base === "hex" ? `0x${v.toString(16).toUpperCase().padStart(Math.max(1, size) * 2, "0")}` : String(v);
   };
 
+  const jumpToEditorLine = useCallback(
+    (lineNo: number) => {
+      const ta = editorRef.current;
+      if (!ta) return;
+      const srcLines = draft.split("\n");
+      const clamped = Math.max(1, Math.min(srcLines.length, lineNo));
+      let start = 0;
+      for (let i = 0; i < clamped - 1; i++) start += srcLines[i].length + 1;
+      const end = start + (srcLines[clamped - 1]?.length ?? 0);
+      ta.focus();
+      ta.setSelectionRange(start, end);
+      const lineHeight = 18;
+      ta.scrollTop = Math.max(0, (clamped - 3) * lineHeight);
+      if (gutterRef.current) gutterRef.current.scrollTop = ta.scrollTop;
+    },
+    [draft],
+  );
+
+  const jumpToLine = useCallback(
+    (lineNo: number) => {
+      if (editMode) {
+        jumpToEditorLine(lineNo);
+        return;
+      }
+      setSelLine(lineNo);
+      requestAnimationFrame(() => {
+        const el = scrollRef.current?.querySelector(`[data-line="${lineNo}"]`);
+        if (el) (el as HTMLElement).scrollIntoView({ block: "center", behavior: "smooth" });
+      });
+    },
+    [editMode, jumpToEditorLine],
+  );
+
+  const stepFind = useCallback(
+    (dir: 1 | -1) => {
+      if (findMatches.length === 0) return;
+      const nextIdx = (findIdx + dir + findMatches.length) % findMatches.length;
+      setFindIdx(nextIdx);
+      jumpToLine(findMatches[nextIdx]);
+    },
+    [findMatches, findIdx, jumpToLine],
+  );
+
+  const handleCancelEdit = useCallback(() => {
+    if (dirty && !confirmDiscard) {
+      setConfirmDiscard(true);
+      return;
+    }
+    setConfirmDiscard(false);
+    setDraft(cSource);
+    setEditMode(false);
+  }, [dirty, confirmDiscard, cSource]);
+
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
+    <div
+      style={{ display: "flex", flexDirection: "column", gap: 7, flex: 1, minHeight: 0, height: "100%" }}
+      tabIndex={-1}
+      onKeyDown={(e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
+          e.preventDefault();
+          e.stopPropagation();
+          setFindOpen(true);
+          requestAnimationFrame(() => findInputRef.current?.focus());
+        }
+      }}
+    >
       {sourceFiles && sourceFiles.length > 1 && (
         <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
           {sourceFiles.map((sf) => (
@@ -500,23 +597,51 @@ export default function SourceDebugPanel({
         <button
           type="button"
           onClick={() => {
+            setFindOpen((v) => {
+              const next = !v;
+              if (next) requestAnimationFrame(() => findInputRef.current?.focus());
+              return next;
+            });
+          }}
+          style={{
+            ...btnStyle(false),
+            background: findOpen ? "var(--tone-info-bg)" : "var(--bg-elevated)",
+            color: findOpen ? "var(--tone-info-text)" : "var(--text-primary)",
+            border: `1px solid ${findOpen ? "var(--accent)" : "var(--border-subtle)"}`,
+          }}
+          title="页内查找 (Ctrl+F)"
+        >
+          查找
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
             if (editMode) {
-              setDraft(cSource);
-              setEditMode(false);
+              handleCancelEdit();
             } else {
+              setConfirmDiscard(false);
               setDraft(cSource);
               setEditMode(true);
             }
           }}
           style={{
             ...btnStyle(false),
-            background: editMode ? "var(--tone-info-bg)" : "var(--bg-elevated)",
-            color: editMode ? "var(--tone-info-text)" : "var(--text-primary)",
-            border: `1px solid ${editMode ? "var(--accent)" : "var(--border-subtle)"}`,
+            background: confirmDiscard
+              ? "var(--tone-danger-bg)"
+              : editMode
+                ? "var(--tone-info-bg)"
+                : "var(--bg-elevated)",
+            color: confirmDiscard
+              ? "var(--tone-danger-text)"
+              : editMode
+                ? "var(--tone-info-text)"
+                : "var(--text-primary)",
+            border: `1px solid ${confirmDiscard ? "var(--tone-danger-border)" : editMode ? "var(--accent)" : "var(--border-subtle)"}`,
           }}
-          title="在内置编辑器中修改 C 源码"
+          title={dirty ? "存在未保存修改，再次点击放弃更改" : "在内置编辑器中修改 C 源码"}
         >
-          {editMode ? "取消编辑" : "编辑 .c"}
+          {confirmDiscard ? "确认放弃？" : editMode ? "取消编辑" : "编辑 .c"}
         </button>
 
         {editMode && desktopMode && (
@@ -592,50 +717,98 @@ export default function SourceDebugPanel({
         </div>
       )}
 
+      {findOpen && (
+        <div className="source-find-bar">
+          <input
+            ref={findInputRef}
+            type="text"
+            className="source-find-input"
+            value={findQuery}
+            placeholder="查找源码关键字… (Enter 下一个 / Shift+Enter 上一个 / Esc 关闭)"
+            onInput={(e) => setFindQuery((e.currentTarget as HTMLInputElement).value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                setFindOpen(false);
+              } else if (e.key === "Enter") {
+                e.preventDefault();
+                stepFind(e.shiftKey ? -1 : 1);
+              }
+            }}
+          />
+          <span className="source-find-count">
+            {findQuery.trim()
+              ? findMatches.length > 0
+                ? `${Math.min(findIdx + 1, findMatches.length)}/${findMatches.length}`
+                : "0 匹配"
+              : ""}
+          </span>
+          <button type="button" className="btn btn-ghost btn-sm" disabled={findMatches.length === 0} onClick={() => stepFind(-1)} aria-label="上一个匹配">
+            ↑
+          </button>
+          <button type="button" className="btn btn-ghost btn-sm" disabled={findMatches.length === 0} onClick={() => stepFind(1)} aria-label="下一个匹配">
+            ↓
+          </button>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setFindOpen(false)} aria-label="关闭查找栏">
+            ×
+          </button>
+        </div>
+      )}
+
       {/* 编辑器 vs 语法高亮查看器 */}
       {editMode ? (
-        <textarea
-          value={draft}
-          spellcheck={false}
-          onInput={(e) => setDraft(e.currentTarget.value)}
-          onKeyDown={(e) => {
-            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
-              e.preventDefault();
-              void handleSaveOrCompile();
-              return;
-            }
-            if (e.key === "Tab") {
-              e.preventDefault();
-              const ta = e.currentTarget;
-              const start = ta.selectionStart;
-              const end = ta.selectionEnd;
-              const next = draft.slice(0, start) + "  " + draft.slice(end);
-              setDraft(next);
-              requestAnimationFrame(() => {
-                ta.selectionStart = ta.selectionEnd = start + 2;
-              });
-            }
-          }}
-          style={{
-            width: "100%",
-            height: 310,
-            padding: 8,
-            resize: "vertical",
-            background: "var(--bg-inset)",
-            border: "1px solid var(--accent)",
-            borderRadius: 6,
-            color: "var(--text-primary)",
-            fontFamily: "var(--font-mono)",
-            fontSize: 12,
-            lineHeight: 1.5,
-            outline: "none",
-          }}
-        />
+        <div className="source-editor-wrap">
+          <div ref={gutterRef} className="source-editor-gutter" aria-hidden="true">
+            {draftLines.map((_, idx) => {
+              const ln = idx + 1;
+              const lineDiags = diagByLine.get(ln);
+              const hasErr = lineDiags?.some((d) => d.severity === "error") ?? false;
+              const hasWarn = !hasErr && (lineDiags?.length ?? 0) > 0;
+              return (
+                <div
+                  key={ln}
+                  className={`source-editor-lineno${hasErr ? " is-error" : hasWarn ? " is-warn" : ""}`}
+                >
+                  {ln}
+                </div>
+              );
+            })}
+          </div>
+          <textarea
+            ref={editorRef}
+            value={draft}
+            spellcheck={false}
+            className="source-editor-textarea"
+            onScroll={(e) => {
+              if (gutterRef.current) gutterRef.current.scrollTop = e.currentTarget.scrollTop;
+            }}
+            onInput={(e) => setDraft(e.currentTarget.value)}
+            onKeyDown={(e) => {
+              if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+                e.preventDefault();
+                void handleSaveOrCompile();
+                return;
+              }
+              if (e.key === "Tab") {
+                e.preventDefault();
+                const ta = e.currentTarget;
+                const start = ta.selectionStart;
+                const end = ta.selectionEnd;
+                const next = draft.slice(0, start) + "  " + draft.slice(end);
+                setDraft(next);
+                requestAnimationFrame(() => {
+                  ta.selectionStart = ta.selectionEnd = start + 2;
+                });
+              }
+            }}
+          />
+        </div>
       ) : (
         <div
           ref={scrollRef}
           style={{
-            height: 310,
+            flex: 1,
+            minHeight: 220,
             overflow: "auto",
             background: "var(--bg-inset)",
             border: "1px solid var(--border-strong)",
@@ -657,6 +830,8 @@ export default function SourceDebugPanel({
             const lineDiags = diagByLine.get(lineNo);
             const hasError = lineDiags?.some((d) => d.severity === "error") ?? false;
             const hasWarn = !hasError && (lineDiags?.length ?? 0) > 0;
+            const isFindMatch =
+              findOpen && findQuery.trim() !== "" && findMatches.includes(lineNo);
             const tokens = tokenizedLines[i] ?? [];
 
             return (
@@ -670,6 +845,8 @@ export default function SourceDebugPanel({
                   background: hasError
                     ? "var(--tone-danger-bg)"
                     : hasWarn
+                    ? "var(--tone-warning-bg)"
+                    : isFindMatch
                     ? "var(--tone-warning-bg)"
                     : isCur
                     ? "var(--tone-info-bg)"
@@ -742,14 +919,7 @@ export default function SourceDebugPanel({
 
       <CompileLogBox
         diagnostics={diagnostics}
-        onSelectLine={(line) => {
-          setEditMode(false);
-          setSelLine(line);
-          requestAnimationFrame(() => {
-            const el = scrollRef.current?.querySelector(`[data-line="${line}"]`);
-            if (el) (el as HTMLElement).scrollIntoView({ block: "center", behavior: "smooth" });
-          });
-        }}
+        onSelectLine={jumpToLine}
       />
 
       <WatchAndLocalsPanel
