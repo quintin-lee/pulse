@@ -38,7 +38,7 @@ import { STORAGE_KEYS, resolveEmbedConfig } from "./hooks/storage";
 import type { PaletteCommand } from "./hooks/interactionUtils";
 import Board3DCanvas from "./components/Board3DCanvas";
 import type { BoardBuilderModalProps } from "./components/boardBuilder/BoardBuilderModal";
-import CommandPaletteModal from "./components/CommandPaletteModal";
+import CommandPaletteModal, { type CommandPaletteMode } from "./components/CommandPaletteModal";
 import { IconClose } from "./components/Icons";
 import McuPickerModal from "./components/McuPickerModal";
 import LessonsModal from "./components/LessonsModal";
@@ -82,6 +82,11 @@ export default function App() {
   const [activeLessonId, setActiveLessonId] = useState<string | null>(null);
   const [lessonChecks, setLessonChecks] = useState<LessonCheckResult[] | null>(null);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [commandPaletteMode, setCommandPaletteMode] = useState<CommandPaletteMode>("commands");
+  const openCommandPalette = useCallback((mode: CommandPaletteMode = "commands") => {
+    setCommandPaletteMode(mode);
+    setCommandPaletteOpen(true);
+  }, []);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const notifPanelRef = useRef<HTMLElement>(null);
   const [dismissedBannerKey, setDismissedBannerKey] = useState<string | null>(null);
@@ -473,7 +478,11 @@ export default function App() {
       if (mod && e.key.toLowerCase() === "k") {
         if (modalBlocking) return;
         e.preventDefault();
-        setCommandPaletteOpen((v) => !v);
+        if (commandPaletteOpen) {
+          setCommandPaletteOpen(false);
+        } else {
+          openCommandPalette("commands");
+        }
         return;
       }
       if (modalBlocking) return;
@@ -505,7 +514,7 @@ export default function App() {
           (target instanceof HTMLElement && target.isContentEditable);
         if (!typing) {
           e.preventDefault();
-          setCommandPaletteOpen(true);
+          openCommandPalette("shortcuts");
         }
       }
     };
@@ -770,6 +779,7 @@ export default function App() {
         shortcut: "F5",
         keywords: "play pause run stop",
         disabled: !ready,
+        disabledReason: !ready ? "后端初始化中" : undefined,
         run: running ? handlePause : handlePlay,
       },
       {
@@ -779,6 +789,7 @@ export default function App() {
         shortcut: "F10",
         keywords: "step next",
         disabled: !ready || running,
+        disabledReason: !ready ? "后端初始化中" : running ? "运行中不可单步" : undefined,
         run: () => handleStep(dbg.cdbLoaded),
       },
       {
@@ -788,6 +799,7 @@ export default function App() {
         shortcut: "Shift+F5",
         keywords: "reset reboot",
         disabled: !ready,
+        disabledReason: !ready ? "后端初始化中" : undefined,
         run: handleReset,
       },
       {
@@ -811,6 +823,7 @@ export default function App() {
         shortcut: "Ctrl+滚轮",
         keywords: "zoom in",
         disabled: layout.viewMode !== "2d",
+        disabledReason: layout.viewMode !== "2d" ? "请先切换到 2D 视图" : undefined,
         run: layout.zoomIn,
       },
       {
@@ -819,6 +832,7 @@ export default function App() {
         label: "缩小 2D 板卡",
         keywords: "zoom out",
         disabled: layout.viewMode !== "2d",
+        disabledReason: layout.viewMode !== "2d" ? "请先切换到 2D 视图" : undefined,
         run: layout.zoomOut,
       },
       {
@@ -827,6 +841,7 @@ export default function App() {
         label: "板卡缩放适应舞台",
         keywords: "fit zoom",
         disabled: layout.viewMode !== "2d",
+        disabledReason: layout.viewMode !== "2d" ? "请先切换到 2D 视图" : undefined,
         run: () => layout.changeZoomMode("fit"),
       },
       {
@@ -846,6 +861,7 @@ export default function App() {
         shortcut: "Ctrl+\\",
         keywords: "focus zen distraction hide panes 专注 全屏",
         disabled: layout.uiMode === "kids",
+        disabledReason: layout.uiMode === "kids" ? "教学模式不可用" : undefined,
         run: layout.toggleFocusMode,
       },
       {
@@ -945,6 +961,7 @@ export default function App() {
         label: "打开 MCU 型号选择",
         keywords: "mcu chip model",
         disabled: !ready,
+        disabledReason: !ready ? "后端初始化中" : undefined,
         run: () => setMcuModalOpen(true),
       },
       {
@@ -953,6 +970,7 @@ export default function App() {
         label: "打开板卡编辑器",
         keywords: "board builder edit",
         disabled: !ready,
+        disabledReason: !ready ? "后端初始化中" : undefined,
         run: () => setBoardBuilderOpen(true),
       },
       {
@@ -961,6 +979,7 @@ export default function App() {
         label: "导出工程 (.pulseproj)",
         keywords: "export save project",
         disabled: !ready || !activeBoardConfig || !mcuProfile,
+        disabledReason: !ready ? "后端初始化中" : "当前板卡未就绪",
         run: handleExportProject,
       },
       {
@@ -969,6 +988,7 @@ export default function App() {
         label: "导入工程 (.pulseproj)",
         keywords: "import open project",
         disabled: !ready,
+        disabledReason: !ready ? "后端初始化中" : undefined,
         run: () => projectInputRef.current?.click(),
       },
       {
@@ -977,6 +997,7 @@ export default function App() {
         label: "加载本地固件",
         keywords: "open firmware hex ihx elf bin",
         disabled: !ready,
+        disabledReason: !ready ? "后端初始化中" : undefined,
         run: () => void fw.handleOpenFirmwareClick(),
       },
     ];
@@ -990,6 +1011,7 @@ export default function App() {
         subtitle: qemuOnly && !desktopMode ? "仅桌面端 QEMU" : preset.mcu.model,
         keywords: `board preset ${id} ${preset.mcu.model}`,
         disabled: !ready || (qemuOnly && !desktopMode),
+        disabledReason: !ready ? "后端初始化中" : qemuOnly && !desktopMode ? "仅桌面端 QEMU 可用" : undefined,
         run: () => void loadBoard(id),
       });
     }
@@ -1002,6 +1024,7 @@ export default function App() {
         subtitle: ex.description,
         keywords: `example ${ex.id} ${ex.category} ${ex.sourceFile}`,
         disabled: !ready,
+        disabledReason: !ready ? "后端初始化中" : undefined,
         run: () => void fw.loadExample(ex.id),
       });
     }
@@ -1337,7 +1360,7 @@ export default function App() {
           onExportProject={handleExportProject}
           onImportProject={() => projectInputRef.current?.click()}
           onResetLayout={layout.resetLayout}
-          onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+          onOpenCommandPalette={() => openCommandPalette("commands")}
           onClockHzChange={handleClockHzChange}
           onPlay={handlePlay}
           onPause={handlePause}
@@ -1778,7 +1801,7 @@ export default function App() {
             dbg.setJumpAddrBoth(null);
             layout.openBottomTab("disasm");
           }}
-          onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+          onOpenCommandPalette={() => openCommandPalette("commands")}
           unreadCount={unreadCount}
           notificationsOpen={notificationsOpen}
           onToggleNotifications={() => setNotificationsOpen((open) => !open)}
@@ -1867,6 +1890,7 @@ export default function App() {
         open={commandPaletteOpen}
         commands={paletteCommands}
         rightTabCount={rightTabItems.length}
+        initialMode={commandPaletteMode}
         onClose={() => setCommandPaletteOpen(false)}
       />
 

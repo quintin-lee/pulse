@@ -163,6 +163,25 @@ test.describe("UI optimization regressions", () => {
     await page.keyboard.press("Escape");
     await expect(palette).toBeHidden();
 
+    // Toolbar command trigger button opens palette and shows disabled reason for QEMU boards.
+    await page.locator("header.top-toolbar .btn-cmd-trigger").click();
+    await expect(palette).toBeVisible();
+    await palette.locator("input").fill("ESP32-S3");
+    await expect(palette.locator(".cmd-palette-disabled-reason").first()).toContainText(
+      "仅桌面端 QEMU 可用",
+    );
+    await page.keyboard.press("Escape");
+    await expect(palette).toBeHidden();
+
+    // ? opens shortcut cheat sheet mode.
+    await page.keyboard.press("?");
+    const cheatDialog = page.getByRole("dialog", { name: "快捷键速查" });
+    await expect(cheatDialog).toBeVisible();
+    await expect(cheatDialog).toContainText("打开快捷键速查");
+    await expect(cheatDialog).toContainText("Alt+1..7");
+    await page.keyboard.press("Escape");
+    await expect(cheatDialog).toBeHidden();
+
     await page.keyboard.press("Alt+7");
     await expect(page.locator(".pane-right .tab-btn", { hasText: "说明" })).toHaveClass(/active/);
     await expect(page.locator(".pane-right")).toContainText("Alt+1..7");

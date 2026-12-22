@@ -13,6 +13,7 @@ import {
   IconPause,
   IconPlay,
   IconReset,
+  IconSearch,
   IconSliders,
   IconStep,
   IconUpload,
@@ -624,6 +625,21 @@ export default function TopToolbar({
       </div>
 
       <div className="toolbar-spacer" />
+
+      {onOpenCommandPalette && (
+        <button
+          type="button"
+          className="btn btn-ghost btn-cmd-trigger"
+          onClick={onOpenCommandPalette}
+          aria-label="命令面板 (Ctrl+K)"
+          aria-keyshortcuts="Control+K"
+          title="打开命令面板与快捷键速查 (Ctrl+K / ?)"
+        >
+          <IconSearch size={13} />
+          {!tight && <span className="btn-label">命令</span>}
+          {!compact && <kbd className="toolbar-kbd">Ctrl+K</kbd>}
+        </button>
+      )}
 
       {/* 3. 仿真控制与全局倍速 */}
       <div className="toolbar-group">

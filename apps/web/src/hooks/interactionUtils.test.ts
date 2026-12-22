@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { BlockNode } from "../blocks/types";
 import {
+  buildShortcutCheatSheet,
   clampZoom,
   extractBlockDeviceId,
   extractExprDeviceId,
@@ -128,6 +129,30 @@ describe("filterPaletteCommands", () => {
     expect(filterPaletteCommands(cmds, "运行 仿真").map((c) => c.id)).toEqual(["run"]);
     expect(filterPaletteCommands(cmds, "f10").map((c) => c.id)).toEqual(["step"]);
     expect(filterPaletteCommands(cmds, "nonexistent")).toEqual([]);
+  });
+
+  it("preserves disabledReason on filtered palette commands", () => {
+    const withDisabled: PaletteCommand[] = [
+      ...cmds,
+      {
+        id: "qemu",
+        group: "板卡",
+        label: "ESP32 DevKitC",
+        disabled: true,
+        disabledReason: "仅桌面端 QEMU 可用",
+        run: noop,
+      },
+    ];
+    const hits = filterPaletteCommands(withDisabled, "esp32");
+    expect(hits).toHaveLength(1);
+    expect(hits[0]?.disabledReason).toBe("仅桌面端 QEMU 可用");
+  });
+
+  it("builds a grouped shortcut cheat sheet matching the right tab count", () => {
+    const sheet = buildShortcutCheatSheet(7);
+    expect(sheet.some((item) => item.keys === "Alt+1..7")).toBe(true);
+    expect(sheet.some((item) => item.keys === "?")).toBe(true);
+    expect(sheet.some((item) => item.keys === "Ctrl/Cmd+K")).toBe(true);
   });
 
   it("extracts device IDs from random_range and map_range expressions", () => {

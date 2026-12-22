@@ -128,7 +128,34 @@ export interface PaletteCommand {
   shortcut?: string;
   keywords?: string;
   disabled?: boolean;
+  disabledReason?: string;
   run: () => void;
+}
+
+export interface ShortcutCheatItem {
+  group: string;
+  keys: string;
+  label: string;
+}
+
+export function buildShortcutCheatSheet(rightTabCount: number): ShortcutCheatItem[] {
+  const safeCount = Math.max(1, rightTabCount);
+  return [
+    { group: "仿真控制", keys: "F5", label: "运行 / 暂停仿真" },
+    { group: "仿真控制", keys: "F10", label: "单步 / 源码步过" },
+    { group: "仿真控制", keys: "F11", label: "源码步入" },
+    { group: "仿真控制", keys: "Shift+F11", label: "源码跳出" },
+    { group: "仿真控制", keys: "Shift+F5", label: "复位 MCU 与外设" },
+    { group: "视图与工作台", keys: "Ctrl/Cmd+K", label: "打开命令面板" },
+    { group: "视图与工作台", keys: "?", label: "打开快捷键速查" },
+    { group: "视图与工作台", keys: "Ctrl/Cmd+\\", label: "切换专注模式" },
+    { group: "视图与工作台", keys: "Ctrl/Cmd+J", label: "展开 / 收起底部抽屉" },
+    { group: "视图与工作台", keys: `Alt+1..${safeCount}`, label: "切换右侧标签页" },
+    { group: "视图与工作台", keys: "Ctrl/Cmd+滚轮", label: "缩放 2D 开发板画布" },
+    { group: "编辑器与弹窗", keys: "Ctrl/Cmd+S", label: "保存并编译 C（桌面端）" },
+    { group: "编辑器与弹窗", keys: "Ctrl/Cmd+Z / Shift+Z", label: "积木撤销 / 重做" },
+    { group: "编辑器与弹窗", keys: "Esc", label: "关闭弹窗 / 通知中心" },
+  ];
 }
 
 export function filterPaletteCommands(
