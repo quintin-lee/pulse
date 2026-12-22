@@ -110,3 +110,11 @@ cargo run -p pulse-cli -- run fw.bin --mcu stm32f103c8t6 \
   - `plugin load <path.json|lib.so[:spec]>`
   - `plugin clear`
 - **Tauri 桌面端**：暴露 `sim_load_declarative_plugin`、`sim_load_native_plugin`、`sim_list_plugins`、`sim_clear_plugins`，在插件管理器弹窗内可直接输入 `.so`/`.dylib`/`.dll` 路径动态加载。
+
+---
+
+## 5. Wokwi Custom Chips WASM API 兼容运行时（Web）
+
+`apps/web/src/board/wokwiChipRuntime.ts` 提供零外部依赖的浏览器/Node 原生 `WebAssembly.instantiate` 宿主垫片：
+- 实现 `pin_init` / `pin_mode` / `pin_read` / `pin_write` / `pin_watch` / `timer_init` / `timer_start` / `timer_start_ns` / `timer_stop` / `get_sim_nanos` / `attr_init` / `attr_read` / `i2c_init` / `spi_init` / `uart_init` / `debug_print` 等 Wokwi Custom Chips API v1 符号。
+- 通过 `registerWokwiChipPlugin(manifest, wasmBytes)` 直接注册为 `plugin:wokwi-<slug>` 虚拟外设并接入板卡引脚系统。
