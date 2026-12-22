@@ -259,7 +259,7 @@ impl Scb {
             Stm32Variant::F0 => 0x410C_C200,                    // Cortex-M0 r0p0
             Stm32Variant::C0 | Stm32Variant::G0 => 0x410C_C601, // Cortex-M0+ r0p1
             Stm32Variant::F1 => 0x411F_C231,                    // Cortex-M3 r1p1
-            Stm32Variant::F4 => 0x410F_C241,                    // Cortex-M4 r0p1
+            Stm32Variant::F4 | Stm32Variant::L4 => 0x410F_C241, // Cortex-M4 r0p1
         };
         let fpccr = if variant.has_fpu() {
             0xC000_0000 // ASPEN | LSPEN

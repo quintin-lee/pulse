@@ -2734,6 +2734,43 @@ fn stm32g071_profile_ucpd_irq_dac_and_peripherals() {
 }
 
 #[test]
+fn stm32l476_profile_fpu_sram2_lpuart_and_rng() {
+    let mut l4 = ArmCmMcu::with_profile(&crate::profiles::PROFILE_STM32L476RGT6);
+    assert_eq!(l4.bus_read32(0xE000_ED00), 0x410F_C241); // Cortex-M4
+    assert_eq!(l4.bus_read32(0xE004_2000), 0x1007_6415); // L476 IDCODE
+    assert_eq!(l4.bus_read16(0x1FFF_75E0), 1024);
+    // FPU CPACR
+    l4.bus_write32(0xE000_ED88, 0x00F0_0000);
+    assert!(l4.periph.scb.fpu_enabled());
+    // SRAM2 @ 0x1000_0000
+    l4.bus_write32(0x1000_0000, 0x1234_ABCD);
+    assert_eq!(l4.bus_read32(0x1000_0000), 0x1234_ABCD);
+    // AHB2 GPIOA @ 0x4800_0000
+    l4.bus_write32(0x4800_0000, 1);
+    l4.bus_write32(0x4800_0014, 1);
+    assert_eq!(l4.bus_read32(0x4800_0010) & 1, 1);
+    // LPUART1 @ 0x4000_8000 (v2 TX + IRQ 70)
+    l4.events.clear();
+    l4.bus_write32(0x4000_8028, b'L' as u32);
+    assert!(l4
+        .events
+        .as_slice()
+        .iter()
+        .any(|e| e.kind == EventKind::UartTx && e.value == b'L' as u32));
+    // RNG @ 0x5006_0800 & QSPI @ 0xA000_1000
+    l4.bus_write32(0x5006_0800, 1 << 2);
+    assert_eq!(l4.bus_read32(0x5006_0804) & 1, 1);
+    l4.bus_write32(0xA000_1000, 0xCAFE_0001);
+    assert_eq!(l4.bus_read32(0xA000_1000), 0xCAFE_0001);
+    // TIM15 @ 0x4001_4000 IRQ 24
+    l4.bus_write32(0x4001_402C, 9);
+    l4.bus_write32(0x4001_400C, 1);
+    l4.bus_write32(0x4001_4000, 1);
+    l4.periph.sync_all(20);
+    assert!(l4.periph.nvic.is_pending(24));
+}
+
+#[test]
 fn f4_virtual_superset_spi45_i2c45_usbpd() {
     for profile in [
         &crate::profiles::PROFILE_STM32F401CCU6,

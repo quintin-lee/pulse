@@ -140,7 +140,7 @@ impl Stm32Rtc {
         let irq_num = match variant {
             Stm32Variant::F0 | Stm32Variant::C0 | Stm32Variant::G0 => 2,
             Stm32Variant::F1 => 3,
-            Stm32Variant::F4 => 41,
+            Stm32Variant::F4 | Stm32Variant::L4 => 41,
         };
         Self {
             variant,

@@ -52,6 +52,7 @@ impl DbgMcu {
                 }
             }
             Stm32Variant::F4 => 0x1007_6413,
+            Stm32Variant::L4 => 0x1007_6415,
         }
     }
 
@@ -89,6 +90,7 @@ pub fn read_sys_rom8(variant: Stm32Variant, rom_size: usize, addr: u32) -> Optio
         Stm32Variant::G0 => [0x5055_4C53, 0x3137_3047, 0x0000_0060],
         Stm32Variant::F1 => [0x5055_4C53, 0x3130_3346, 0x0000_00F1],
         Stm32Variant::F4 => [0x5055_4C53, 0x3430_3746, 0x0000_00F4],
+        Stm32Variant::L4 => [0x5055_4C53, 0x3437_364C, 0x0000_004C],
     };
     let read_uid = |base: u32, a: u32| -> u8 {
         let off = (a - base) as usize;
@@ -110,7 +112,7 @@ pub fn read_sys_rom8(variant: Stm32Variant, rom_size: usize, addr: u32) -> Optio
                 None
             }
         }
-        Stm32Variant::C0 | Stm32Variant::G0 => {
+        Stm32Variant::C0 | Stm32Variant::G0 | Stm32Variant::L4 => {
             if (0x1FFF_7590..=0x1FFF_759B).contains(&addr) {
                 Some(read_uid(0x1FFF_7590, addr))
             } else if (0x1FFF_75E0..=0x1FFF_75E1).contains(&addr) {

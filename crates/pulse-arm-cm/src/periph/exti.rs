@@ -29,7 +29,7 @@ impl Exti {
 
     fn pend_line_irq(&self, line: u8, nvic: &mut Nvic) {
         match self.variant {
-            Stm32Variant::F1 | Stm32Variant::F4 => match line {
+            Stm32Variant::F1 | Stm32Variant::F4 | Stm32Variant::L4 => match line {
                 0..=4 => nvic.pend(6 + line),
                 5..=9 => nvic.pend(23),
                 10..=15 => nvic.pend(40),

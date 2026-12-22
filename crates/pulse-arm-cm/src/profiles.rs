@@ -260,6 +260,36 @@ pub static PROFILE_STM32G071RBT6: McuProfile = McuProfile {
     extra_sfrs: &[],
 };
 
+pub static PROFILE_STM32L476RGT6: McuProfile = McuProfile {
+    id: "stm32l476rgt6",
+    name: "STM32L476RGT6 (Cortex-M4F)",
+    vendor: "STMicroelectronics",
+    arch: McuArch::ArmCortexM,
+    runtime_engine: RuntimeEngine::RustNative,
+    family: "STM32L4",
+    description: "ARM Cortex-M4F (80MHz, 1MB Flash @ 0x08000000, 96KB SRAM @ 0x20000000, 32KB SRAM2 @ 0x10000000, AHB2 GPIOA-H @ 0x48000000, FPv4-SP FPU, LPUART1, QSPI, RNG, CAN1, DAC, USB-OTG-FS, TIM1-5·8·15-17, DMA1-2, DMAMUX, LSE/CSS)",
+    default_clock_hz: 80_000_000,
+    clock_mode: ClockMode::T1,
+    flash_base: 0x0800_0000,
+    ram_base: 0x2000_0000,
+    rom_size: 1024 * 1024,
+    iram_size: 96 * 1024,
+    xram_size: 32 * 1024,
+    has_external_bus: false,
+    port_count: 8,
+    pin_count: 64,
+    irq_count: 82,
+    supports_wifi: false,
+    features: ArchFeatures::ArmCm(ArmCmFeatures {
+        has_fpu: true,
+        has_dma: true,
+        has_ccm_ram: true,
+        has_iwdg: true,
+        caps: CAP_RNG | CAP_CAN | CAP_LSE | CAP_CSS | CAP_TIM15_17,
+    }),
+    extra_sfrs: &[],
+};
+
 pub static ARM_CM_PROFILES: &[McuProfile] = &[
     PROFILE_STM32C031C6T6,
     PROFILE_STM32F030,
@@ -269,6 +299,7 @@ pub static ARM_CM_PROFILES: &[McuProfile] = &[
     PROFILE_STM32F401CCU6,
     PROFILE_STM32F411CEU6,
     PROFILE_STM32F407ZET6,
+    PROFILE_STM32L476RGT6,
 ];
 
 pub fn find_arm_cm_profile(id: &str) -> Option<&'static McuProfile> {
@@ -289,6 +320,7 @@ pub fn find_arm_cm_profile(id: &str) -> Option<&'static McuProfile> {
             Some(&PROFILE_STM32F411CEU6)
         }
         "stm32f407" | "stm32f407ze" | "stm32f4" => Some(&PROFILE_STM32F407ZET6),
+        "stm32l476" | "stm32l4" | "nucleo-l476rg" => Some(&PROFILE_STM32L476RGT6),
         _ => None,
     }
 }

@@ -58,7 +58,10 @@ impl Rcc {
             variant,
             caps: 0,
             hse_hz: 8_000_000,
-            hsi_hz: if matches!(variant, Stm32Variant::F4 | Stm32Variant::G0) {
+            hsi_hz: if matches!(
+                variant,
+                Stm32Variant::F4 | Stm32Variant::G0 | Stm32Variant::L4
+            ) {
                 16_000_000
             } else if variant == Stm32Variant::C0 {
                 48_000_000
@@ -216,7 +219,7 @@ impl Rcc {
                     tim2_hz,
                 }
             }
-            Stm32Variant::F0 | Stm32Variant::C0 | Stm32Variant::G0 => {
+            Stm32Variant::F0 | Stm32Variant::C0 | Stm32Variant::G0 | Stm32Variant::L4 => {
                 let prediv = (self.cfgr2 & 0x0F) + 1;
                 let pll_src = if (self.cfgr & (1 << 16)) != 0 {
                     self.hse_hz / prediv

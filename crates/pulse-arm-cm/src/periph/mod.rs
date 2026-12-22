@@ -58,6 +58,7 @@ pub enum Stm32Variant {
     F4,
     C0,
     G0,
+    L4,
 }
 
 impl Stm32Variant {
@@ -73,13 +74,13 @@ impl Stm32Variant {
 
     #[inline(always)]
     pub const fn has_fpu(self) -> bool {
-        matches!(self, Self::F4)
+        matches!(self, Self::F4 | Self::L4)
     }
 
     /// USART CR1/ISR/RDR/TDR, I2C TIMINGR/CR2/ISR/TXDR/RXDR, ADC CHSELR/DR, CRC INIT/REV
     #[inline(always)]
     pub const fn uses_v2_comm(self) -> bool {
-        matches!(self, Self::F0 | Self::C0 | Self::G0)
+        matches!(self, Self::F0 | Self::C0 | Self::G0 | Self::L4)
     }
 
     #[inline(always)]
@@ -128,6 +129,7 @@ pub struct Stm32Peripherals {
     pub dbgmcu: DbgMcu,
     pub afio_regs: [u32; 8],
     pub dmamux_regs: [u32; 16],
+    pub qspi_regs: [u32; 16],
     pub exti: Exti,
     pub gpio: Vec<GpioBank>,
     /// USART1..3, UART4, UART5, USART6
@@ -261,6 +263,7 @@ enum PeriphTarget {
     UsbPd,
     Afio(usize),
     DmaMux(usize),
+    Qspi(usize),
     Exti,
 }
 
@@ -286,7 +289,10 @@ impl Stm32Peripherals {
         high_density: bool,
         caps: u64,
     ) -> Self {
-        let is_f1_or_f4 = matches!(variant, Stm32Variant::F1 | Stm32Variant::F4);
+        let is_f1_or_f4 = matches!(
+            variant,
+            Stm32Variant::F1 | Stm32Variant::F4 | Stm32Variant::L4
+        );
         let (u1_irq, u2_irq, t1_irq, t2_irq, t3_irq, spi1_irq, spi2_irq) = if is_f1_or_f4 {
             (37, 38, 25, 28, 29, 35, 36)
         } else {
@@ -333,6 +339,7 @@ impl Stm32Peripherals {
             dbgmcu: DbgMcu::new_with_density(variant, high_density),
             afio_regs: [0; 8],
             dmamux_regs: [0; 16],
+            qspi_regs: [0; 16],
             exti: Exti::new(variant),
             gpio,
             usart: [
@@ -341,7 +348,11 @@ impl Stm32Peripherals {
                 Usart::new(2, 39, variant),
                 Usart::new(3, 52, variant), // UART4
                 Usart::new(4, 53, variant), // UART5
-                Usart::new(5, 71, variant), // USART6 (F4)
+                Usart::new(
+                    5,
+                    if variant == Stm32Variant::L4 { 70 } else { 71 },
+                    variant,
+                ), // USART6 (F4) / LPUART1 (L4)
             ],
             tim: [
                 BasicTimer::new(2, t2_irq, variant != Stm32Variant::F1),
@@ -360,9 +371,24 @@ impl Stm32Peripherals {
             tim12: BasicTimer::new(12, 43, false),
             tim13: BasicTimer::new(13, 44, false),
             tim14: BasicTimer::new(14, 45, false),
-            tim15: BasicTimer::new_general_with_bdtr(15, 76, 76, 2), // 项目虚拟 IRQ 槽（73 被 I2C3_ER 占用，29/30/31 被 TIM3/TIM4/I2C1_EV 占用，76 空闲）
-            tim16: BasicTimer::new_general_with_bdtr(16, 74, 74, 1),
-            tim17: BasicTimer::new_general_with_bdtr(17, 75, 75, 1),
+            tim15: BasicTimer::new_general_with_bdtr(
+                15,
+                if variant == Stm32Variant::L4 { 24 } else { 76 },
+                if variant == Stm32Variant::L4 { 24 } else { 76 },
+                2,
+            ),
+            tim16: BasicTimer::new_general_with_bdtr(
+                16,
+                if variant == Stm32Variant::L4 { 25 } else { 74 },
+                if variant == Stm32Variant::L4 { 25 } else { 74 },
+                1,
+            ),
+            tim17: BasicTimer::new_general_with_bdtr(
+                17,
+                if variant == Stm32Variant::L4 { 26 } else { 75 },
+                if variant == Stm32Variant::L4 { 26 } else { 75 },
+                1,
+            ),
             tim_ext: if variant.is_cortex_m0_class() {
                 [
                     BasicTimer::new(14, tim_ext0_irq, false),
@@ -440,6 +466,7 @@ impl Stm32Peripherals {
         self.dbgmcu.reset();
         self.afio_regs = [0; 8];
         self.dmamux_regs = [0; 16];
+        self.qspi_regs = [0; 16];
         self.exti.reset();
         for g in &mut self.gpio {
             g.reset();
@@ -1036,6 +1063,69 @@ impl Stm32Peripherals {
             }
         }
 
+        if variant == Stm32Variant::L4 {
+            return match addr {
+                0xE000_ED90..=0xE000_EDB8 => Some((PeriphTarget::Mpu, addr - 0xE000_ED90)),
+                0xE000_EF30..=0xE000_EF4F => Some((PeriphTarget::FpuSysReg, addr - 0xE000_EF30)),
+                0xE004_2000..=0xE004_200F => Some((PeriphTarget::DbgMcu, addr - 0xE004_2000)),
+                0x4000_0C00..=0x4000_0CFF => Some((PeriphTarget::Tim5, addr - 0x4000_0C00)),
+                0x4000_3C00..=0x4000_3CFF => Some((PeriphTarget::Spi(2), addr - 0x4000_3C00)),
+                0x4000_4C00..=0x4000_4CFF => Some((PeriphTarget::Usart(3), addr - 0x4000_4C00)),
+                0x4000_5000..=0x4000_50FF => Some((PeriphTarget::Usart(4), addr - 0x4000_5000)),
+                0x4000_5C00..=0x4000_5CFF => Some((PeriphTarget::I2c(2), addr - 0x4000_5C00)),
+                0x4000_6400..=0x4000_67FF if caps & CAP_CAN != 0 => {
+                    Some((PeriphTarget::Can(0), addr - 0x4000_6400))
+                }
+                0x4000_7400..=0x4000_74FF => Some((PeriphTarget::Dac, addr - 0x4000_7400)),
+                0x4000_8000..=0x4000_80FF => Some((PeriphTarget::Usart(5), addr - 0x4000_8000)), // LPUART1
+                0x4001_0000..=0x4001_001C => {
+                    Some((PeriphTarget::Afio(((addr - 0x4001_0000) >> 2) as usize), 0))
+                }
+                0x4001_0400..=0x4001_041C => Some((PeriphTarget::Exti, addr - 0x4001_0400)),
+                0x4001_2C00..=0x4001_2CFF => Some((PeriphTarget::Tim1, addr - 0x4001_2C00)),
+                0x4001_3400..=0x4001_34FF => Some((PeriphTarget::Tim8, addr - 0x4001_3400)),
+                0x4001_3800..=0x4001_38FF => Some((PeriphTarget::Usart(0), addr - 0x4001_3800)),
+                0x4001_4000..=0x4001_40FF if caps & CAP_TIM15_17 != 0 => {
+                    Some((PeriphTarget::Tim15, addr - 0x4001_4000))
+                }
+                0x4001_4400..=0x4001_44FF if caps & CAP_TIM15_17 != 0 => {
+                    Some((PeriphTarget::Tim16, addr - 0x4001_4400))
+                }
+                0x4001_4800..=0x4001_48FF if caps & CAP_TIM15_17 != 0 => {
+                    Some((PeriphTarget::Tim17, addr - 0x4001_4800))
+                }
+                0x4002_0000..=0x4002_00FF => Some((PeriphTarget::Dma1, addr - 0x4002_0000)),
+                0x4002_0400..=0x4002_04FF => Some((PeriphTarget::Dma2F1, addr - 0x4002_0400)),
+                0x4002_0800..=0x4002_083F => Some((
+                    PeriphTarget::DmaMux(((addr - 0x4002_0800) >> 2) as usize),
+                    0,
+                )),
+                0x4002_1000..=0x4002_10FF => Some((PeriphTarget::Rcc, addr - 0x4002_1000)),
+                0x4002_2000..=0x4002_20FF => Some((PeriphTarget::Flash, addr - 0x4002_2000)),
+                0x4800_0000..=0x4800_1FFF => {
+                    let bank = ((addr - 0x4800_0000) / 0x400) as usize;
+                    let off = (addr - 0x4800_0000) % 0x400;
+                    if bank < gpio_len && off <= 0xFF {
+                        Some((PeriphTarget::Gpio(bank), off))
+                    } else {
+                        None
+                    }
+                }
+                0x5000_0000..=0x5003_FFFF => Some((PeriphTarget::UsbOtg(0), addr - 0x5000_0000)),
+                0x5004_0000..=0x5004_00FF => Some((PeriphTarget::Adc(0), addr - 0x5004_0000)),
+                0x5004_0100..=0x5004_01FF => Some((PeriphTarget::Adc(1), addr - 0x5004_0100)),
+                0x5004_0200..=0x5004_02FF => Some((PeriphTarget::Adc(2), addr - 0x5004_0200)),
+                0x5004_0300..=0x5004_030F => Some((PeriphTarget::AdcCommon, addr - 0x5004_0300)),
+                0x5006_0800..=0x5006_08FF if caps & CAP_RNG != 0 => {
+                    Some((PeriphTarget::Rng, addr - 0x5006_0800))
+                }
+                0xA000_1000..=0xA000_103F => {
+                    Some((PeriphTarget::Qspi(((addr - 0xA000_1000) >> 2) as usize), 0))
+                }
+                _ => None,
+            };
+        }
+
         if variant == Stm32Variant::F4 {
             return match addr {
                 0xE000_ED90..=0xE000_EDB8 => Some((PeriphTarget::Mpu, addr - 0xE000_ED90)),
@@ -1420,6 +1510,7 @@ impl Stm32Peripherals {
             PeriphTarget::UsbPd => self.usbpd.peek32(off),
             PeriphTarget::Afio(idx) => self.afio_regs[idx],
             PeriphTarget::DmaMux(idx) => self.dmamux_regs[idx],
+            PeriphTarget::Qspi(idx) => self.qspi_regs[idx],
             PeriphTarget::Exti => self.exti.read32(off),
         }
     }
@@ -1504,6 +1595,7 @@ impl Stm32Peripherals {
             PeriphTarget::UsbPd => self.usbpd.read32(off),
             PeriphTarget::Afio(idx) => self.afio_regs[idx],
             PeriphTarget::DmaMux(idx) => self.dmamux_regs[idx],
+            PeriphTarget::Qspi(idx) => self.qspi_regs[idx],
             PeriphTarget::Exti => self.exti.read32(off),
         }
     }
@@ -1829,6 +1921,7 @@ impl Stm32Peripherals {
             PeriphTarget::UsbPd => self.usbpd.write32_with_irq(off, val, &mut self.nvic),
             PeriphTarget::Afio(idx) => self.afio_regs[idx] = val,
             PeriphTarget::DmaMux(idx) => self.dmamux_regs[idx] = val,
+            PeriphTarget::Qspi(idx) => self.qspi_regs[idx] = val,
             PeriphTarget::Exti => self.exti.write32(off, val, &mut self.nvic),
             // decode_addr 仅产生 I2c/Spi 索引 0..=4（0..=2 已由上方显式臂处理）
             PeriphTarget::I2c(_) | PeriphTarget::Spi(_) => {
@@ -2150,76 +2243,78 @@ impl Stm32Peripherals {
                 }
                 _ => {}
             },
-            Stm32Variant::F0 | Stm32Variant::C0 | Stm32Variant::G0 => match off {
-                0x28 => {
-                    // AHBRSTR
-                    for i in 0..3usize {
-                        if (rising & (1 << (17 + i))) != 0 && i < self.gpio.len() {
-                            self.gpio[i].reset();
+            Stm32Variant::F0 | Stm32Variant::C0 | Stm32Variant::G0 | Stm32Variant::L4 => {
+                match off {
+                    0x28 => {
+                        // AHBRSTR
+                        for i in 0..3usize {
+                            if (rising & (1 << (17 + i))) != 0 && i < self.gpio.len() {
+                                self.gpio[i].reset();
+                            }
                         }
                     }
-                }
-                0x0C => {
-                    // APB2RSTR
-                    if (rising & (1 << 0)) != 0 {
-                        self.afio_regs = [0; 8];
-                    }
-                    if (rising & (1 << 9)) != 0 {
-                        self.adc1.reset();
-                    }
-                    if (rising & (1 << 11)) != 0 {
-                        self.tim1.reset();
-                    }
-                    if (rising & (1 << 12)) != 0 {
-                        self.spi1.reset();
-                    }
-                    if (rising & (1 << 14)) != 0 {
-                        self.usart[0].reset();
-                    }
-                    for i in 0..3usize {
-                        if (rising & (1 << (16 + i))) != 0 {
-                            self.tim_ext[1 + i].reset();
+                    0x0C => {
+                        // APB2RSTR
+                        if (rising & (1 << 0)) != 0 {
+                            self.afio_regs = [0; 8];
+                        }
+                        if (rising & (1 << 9)) != 0 {
+                            self.adc1.reset();
+                        }
+                        if (rising & (1 << 11)) != 0 {
+                            self.tim1.reset();
+                        }
+                        if (rising & (1 << 12)) != 0 {
+                            self.spi1.reset();
+                        }
+                        if (rising & (1 << 14)) != 0 {
+                            self.usart[0].reset();
+                        }
+                        for i in 0..3usize {
+                            if (rising & (1 << (16 + i))) != 0 {
+                                self.tim_ext[1 + i].reset();
+                            }
                         }
                     }
+                    0x10 => {
+                        // APB1RSTR
+                        if (rising & (1 << 1)) != 0 {
+                            self.tim[1].reset();
+                        }
+                        if (rising & (1 << 4)) != 0 {
+                            self.tim6.reset();
+                        }
+                        if (rising & (1 << 5)) != 0 {
+                            self.tim7.reset();
+                        }
+                        if (rising & (1 << 8)) != 0 {
+                            self.tim_ext[0].reset();
+                        }
+                        if (rising & (1 << 11)) != 0 {
+                            self.wwdg.reset();
+                        }
+                        if (rising & (1 << 14)) != 0 {
+                            self.spi2.reset();
+                        }
+                        if (rising & (1 << 17)) != 0 {
+                            self.usart[1].reset();
+                        }
+                        if (rising & (1 << 21)) != 0 {
+                            self.i2c1.reset();
+                        }
+                        if (rising & (1 << 22)) != 0 {
+                            self.i2c2.reset();
+                        }
+                        if (rising & (1 << 28)) != 0 {
+                            self.pwr.reset();
+                        }
+                    }
+                    0x20 if (rising & (1 << 16)) != 0 => {
+                        self.rtc.reset_backup_domain();
+                    }
+                    _ => {}
                 }
-                0x10 => {
-                    // APB1RSTR
-                    if (rising & (1 << 1)) != 0 {
-                        self.tim[1].reset();
-                    }
-                    if (rising & (1 << 4)) != 0 {
-                        self.tim6.reset();
-                    }
-                    if (rising & (1 << 5)) != 0 {
-                        self.tim7.reset();
-                    }
-                    if (rising & (1 << 8)) != 0 {
-                        self.tim_ext[0].reset();
-                    }
-                    if (rising & (1 << 11)) != 0 {
-                        self.wwdg.reset();
-                    }
-                    if (rising & (1 << 14)) != 0 {
-                        self.spi2.reset();
-                    }
-                    if (rising & (1 << 17)) != 0 {
-                        self.usart[1].reset();
-                    }
-                    if (rising & (1 << 21)) != 0 {
-                        self.i2c1.reset();
-                    }
-                    if (rising & (1 << 22)) != 0 {
-                        self.i2c2.reset();
-                    }
-                    if (rising & (1 << 28)) != 0 {
-                        self.pwr.reset();
-                    }
-                }
-                0x20 if (rising & (1 << 16)) != 0 => {
-                    self.rtc.reset_backup_domain();
-                }
-                _ => {}
-            },
+            }
         }
     }
 

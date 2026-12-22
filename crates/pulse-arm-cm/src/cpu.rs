@@ -59,9 +59,10 @@ impl ArmCmMcu {
             "STM32F1" => Stm32Variant::F1,
             "STM32C0" => Stm32Variant::C0,
             "STM32G0" => Stm32Variant::G0,
+            "STM32L4" => Stm32Variant::L4,
             _ => Stm32Variant::F0,
         };
-        let ccm_size = if variant == Stm32Variant::F4 {
+        let ccm_size = if matches!(variant, Stm32Variant::F4 | Stm32Variant::L4) {
             profile.xram_size
         } else {
             0
