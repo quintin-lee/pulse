@@ -112,7 +112,7 @@ pub fn try_exec_vfp(mcu: &mut ArmCmMcu, pc: u32, hw1: u16, hw2: u16) -> Option<u
         return None;
     }
     if !mcu.periph.scb.fpu_enabled() {
-        mcu.faulted = Some(pc);
+        crate::thumb::trigger_usage_fault(mcu, pc, crate::thumb::UFSR_NOCP);
         return Some(1);
     }
 
@@ -172,7 +172,7 @@ pub fn try_exec_vfp(mcu: &mut ArmCmMcu, pc: u32, hw1: u16, hw2: u16) -> Option<u
                 }
                 return Some(2);
             }
-            mcu.faulted = Some(pc);
+            crate::thumb::trigger_usage_fault(mcu, pc, crate::thumb::UFSR_UNDEFINSTR);
             return Some(1);
         }
 
@@ -185,7 +185,7 @@ pub fn try_exec_vfp(mcu: &mut ArmCmMcu, pc: u32, hw1: u16, hw2: u16) -> Option<u
             let s_lo = if sz {
                 let dm = d_idx(vm, m_bit);
                 if dm >= 16 {
-                    mcu.faulted = Some(pc);
+                    crate::thumb::trigger_usage_fault(mcu, pc, crate::thumb::UFSR_UNDEFINSTR);
                     return Some(1);
                 }
                 2 * dm
@@ -193,7 +193,7 @@ pub fn try_exec_vfp(mcu: &mut ArmCmMcu, pc: u32, hw1: u16, hw2: u16) -> Option<u
                 s_idx(vm, m_bit)
             };
             if s_lo + 1 >= 32 {
-                mcu.faulted = Some(pc);
+                crate::thumb::trigger_usage_fault(mcu, pc, crate::thumb::UFSR_UNDEFINSTR);
                 return Some(1);
             }
             if l {
@@ -215,7 +215,7 @@ pub fn try_exec_vfp(mcu: &mut ArmCmMcu, pc: u32, hw1: u16, hw2: u16) -> Option<u
         let first_s = if sz {
             let d = d_idx(vd, d_bit);
             if d >= 16 {
-                mcu.faulted = Some(pc);
+                crate::thumb::trigger_usage_fault(mcu, pc, crate::thumb::UFSR_UNDEFINSTR);
                 return Some(1);
             }
             2 * d
@@ -224,7 +224,7 @@ pub fn try_exec_vfp(mcu: &mut ArmCmMcu, pc: u32, hw1: u16, hw2: u16) -> Option<u
         };
         let count = if sz { words & !1 } else { words } as usize;
         if first_s + count > 32 {
-            mcu.faulted = Some(pc);
+            crate::thumb::trigger_usage_fault(mcu, pc, crate::thumb::UFSR_UNDEFINSTR);
             return Some(1);
         }
         let base = mcu.regs.reg(rn);
@@ -291,7 +291,7 @@ fn exec_vfp_transfer(mcu: &mut ArmCmMcu, pc: u32, hw1: u16, hw2: u16) -> Option<
             Some(1)
         }
         _ => {
-            mcu.faulted = Some(pc);
+            crate::thumb::trigger_usage_fault(mcu, pc, crate::thumb::UFSR_UNDEFINSTR);
             Some(1)
         }
     }
@@ -318,7 +318,7 @@ fn exec_vfp_dp(mcu: &mut ArmCmMcu, pc: u32, hw1: u16, hw2: u16, sz: bool) -> Opt
                 return Some(1);
             }
         }
-        mcu.faulted = Some(pc);
+        crate::thumb::trigger_usage_fault(mcu, pc, crate::thumb::UFSR_UNDEFINSTR);
         return Some(1);
     }
 
@@ -494,13 +494,13 @@ fn exec_vfp_dp(mcu: &mut ArmCmMcu, pc: u32, hw1: u16, hw2: u16, sz: bool) -> Opt
                     Some(1)
                 }
                 _ => {
-                    mcu.faulted = Some(pc);
+                    crate::thumb::trigger_usage_fault(mcu, pc, crate::thumb::UFSR_UNDEFINSTR);
                     Some(1)
                 }
             }
         }
         _ => {
-            mcu.faulted = Some(pc);
+            crate::thumb::trigger_usage_fault(mcu, pc, crate::thumb::UFSR_UNDEFINSTR);
             Some(1)
         }
     }

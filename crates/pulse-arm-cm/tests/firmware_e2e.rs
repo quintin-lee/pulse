@@ -1,6 +1,10 @@
 use std::path::PathBuf;
 
-use pulse_arm_cm::{ArmCmMcu, PROFILE_STM32F030, PROFILE_STM32F103C8T6, PROFILE_STM32F407ZET6};
+use pulse_arm_cm::{
+    ArmCmMcu, PROFILE_STM32C031C6T6, PROFILE_STM32F030, PROFILE_STM32F103C8T6,
+    PROFILE_STM32F407ZET6, PROFILE_STM32G071RBT6, PROFILE_STM32H743VIT6, PROFILE_STM32L476RGT6,
+    PROFILE_STM32WB55RGV6,
+};
 use pulse_core::events::{EventKind, EventV2};
 use pulse_core::firmware::FirmwareImage;
 use pulse_core::machine::McuCore;
@@ -185,4 +189,117 @@ fn e2e_f407_eth_sdio_usbpd() {
         d1 & 0xFFFF
     );
     assert_eq!(mcu.periph.usbpd.pop_tx_msg(), Some(0xCAFE_1234));
+}
+
+#[test]
+fn e2e_c031_ioport_vtor_uart() {
+    let bin = firmware_bin("c031_ioport_vtor_uart.bin");
+    let mut mcu = ArmCmMcu::with_profile(&PROFILE_STM32C031C6T6);
+    mcu.load_firmware(FirmwareImage::RawBin {
+        data: &bin,
+        base_addr: 0x0800_0000,
+    })
+    .unwrap();
+    let mbox = 0x2000_0000 + (12 * 1024) - 256;
+    let (status, d0, d1, events) = run_firmware_until_mailbox(&mut mcu, mbox, 200_000);
+    assert_eq!(status, 1, "expected PASS, got {status:#x} (d0={d0:#x})");
+    assert_eq!(d0, 0x0800_1000);
+    assert!(d1 >= 3, "expected >= 3 TIM3 IRQs, got {d1}");
+    let uart: Vec<u8> = events
+        .iter()
+        .filter(|e| e.kind == EventKind::UartTx)
+        .map(|e| (e.value & 0xFF) as u8)
+        .collect();
+    assert_eq!(uart, b"C0");
+}
+
+#[test]
+fn e2e_g071_ucpd_dac_tim15() {
+    let bin = firmware_bin("g071_ucpd_dac_tim15.bin");
+    let mut mcu = ArmCmMcu::with_profile(&PROFILE_STM32G071RBT6);
+    mcu.load_firmware(FirmwareImage::RawBin {
+        data: &bin,
+        base_addr: 0x0800_0000,
+    })
+    .unwrap();
+    let mbox = 0x2000_0000 + (36 * 1024) - 256;
+    let (status, d0, d1, events) = run_firmware_until_mailbox(&mut mcu, mbox, 200_000);
+    assert_eq!(status, 1, "expected PASS, got {status:#x} (d0={d0:#x})");
+    assert_eq!(d0, 0x0AAA);
+    assert!((d1 >> 16) >= 1, "expected UCPD1 IRQ8");
+    assert!((d1 & 0xFFFF) >= 2, "expected >= 2 TIM15 IRQ20");
+    let uart: Vec<u8> = events
+        .iter()
+        .filter(|e| e.kind == EventKind::UartTx)
+        .map(|e| (e.value & 0xFF) as u8)
+        .collect();
+    assert_eq!(uart, b"G0");
+}
+
+#[test]
+fn e2e_l476_fpu_sram2_lpuart() {
+    let bin = firmware_bin("l476_fpu_sram2_lpuart.bin");
+    let mut mcu = ArmCmMcu::with_profile(&PROFILE_STM32L476RGT6);
+    mcu.load_firmware(FirmwareImage::RawBin {
+        data: &bin,
+        base_addr: 0x0800_0000,
+    })
+    .unwrap();
+    let mbox = 0x2000_0000 + (96 * 1024) - 256;
+    let (status, d0, d1, events) = run_firmware_until_mailbox(&mut mcu, mbox, 200_000);
+    assert_eq!(status, 1, "expected PASS, got {status:#x} (d0={d0:#x})");
+    assert_eq!(d0, 0x4104_0000);
+    assert!(d1 >= 2, "expected >= 2 TIM15 IRQ24");
+    let uart: Vec<u8> = events
+        .iter()
+        .filter(|e| e.kind == EventKind::UartTx)
+        .map(|e| (e.value & 0xFF) as u8)
+        .collect();
+    assert_eq!(uart, b"L4");
+}
+
+#[test]
+fn e2e_h743_axi_itcm_fpu_eth() {
+    let bin = firmware_bin("h743_axi_itcm_fpu_eth.bin");
+    let mut mcu = ArmCmMcu::with_profile(&PROFILE_STM32H743VIT6);
+    mcu.load_firmware(FirmwareImage::RawBin {
+        data: &bin,
+        base_addr: 0x0800_0000,
+    })
+    .unwrap();
+    let mbox = 0x2000_0000 + (128 * 1024) - 256;
+    let (status, d0, d1, events) = run_firmware_until_mailbox(&mut mcu, mbox, 200_000);
+    assert_eq!(status, 1, "expected PASS, got {status:#x} (d0={d0:#x})");
+    assert_eq!(d0, 0x4104_0000);
+    assert_eq!(d1, 0x88E1);
+    let uart: Vec<u8> = events
+        .iter()
+        .filter(|e| e.kind == EventKind::UartTx)
+        .map(|e| (e.value & 0xFF) as u8)
+        .collect();
+    assert_eq!(uart, b"H7");
+}
+
+#[test]
+fn e2e_wb55_ipcc_hsem_lpuart() {
+    let bin = firmware_bin("wb55_ipcc_hsem_lpuart.bin");
+    let mut mcu = ArmCmMcu::with_profile(&PROFILE_STM32WB55RGV6);
+    mcu.load_firmware(FirmwareImage::RawBin {
+        data: &bin,
+        base_addr: 0x0800_0000,
+    })
+    .unwrap();
+    let mbox = 0x2000_0000 + (192 * 1024) - 256;
+    let (status, d0, d1, events) = run_firmware_until_mailbox(&mut mcu, mbox, 200_000);
+    assert_eq!(status, 1, "expected PASS, got {status:#x} (d0={d0:#x})");
+    assert!((d0 >> 16) >= 1, "expected IPCC RX IRQ44");
+    assert!(((d0 >> 8) & 0xFF) >= 1, "expected IPCC TX IRQ45");
+    assert!((d0 & 0xFF) >= 1, "expected HSEM IRQ46");
+    assert_eq!(d1, 1);
+    let uart: Vec<u8> = events
+        .iter()
+        .filter(|e| e.kind == EventKind::UartTx)
+        .map(|e| (e.value & 0xFF) as u8)
+        .collect();
+    assert_eq!(uart, b"WB");
 }

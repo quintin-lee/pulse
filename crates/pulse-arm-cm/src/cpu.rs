@@ -47,6 +47,7 @@ pub struct ArmCmMcu {
     pub bkpt_hit_pending: bool,
     pub semihost: SemihostState,
     pub exclusive_active: bool,
+    pub active_exceptions: Vec<u16>,
     pub(crate) bypass_mpu: bool,
     pub(crate) in_streaming_dma: bool,
     pub(crate) pending_mem_fault: Option<(u32, u8)>,
@@ -123,6 +124,7 @@ impl ArmCmMcu {
             bkpt_hit_pending: false,
             semihost: SemihostState::new(),
             exclusive_active: false,
+            active_exceptions: Vec::new(),
             bypass_mpu: false,
             in_streaming_dma: false,
             pending_mem_fault: None,
@@ -161,6 +163,7 @@ impl ArmCmMcu {
         self.bkpt_hit_pending = false;
         self.semihost.reset_run_state();
         self.exclusive_active = false;
+        self.active_exceptions.clear();
         self.bypass_mpu = false;
         self.pending_mem_fault = None;
 

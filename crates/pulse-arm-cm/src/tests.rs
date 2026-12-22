@@ -2318,3 +2318,381 @@ fn arm_cm_abi_v2_spi_uart_and_can_plugins() {
     assert_eq!((mcu.bus_read32(CAN1 + 0x1B0) >> 21) & 0x7FF, 0x456);
     assert_eq!(mcu.bus_read32(CAN1 + 0x1B8) & 0xFFFF, 0x2211);
 }
+
+#[test]
+fn armv6m_32bit_whitelist_and_illegal_insn_on_f0_c0_g0() {
+    fn push_t32(buf: &mut Vec<u8>, hw1: u16, hw2: u16) {
+        emit16(buf, hw1);
+        emit16(buf, hw2);
+    }
+
+    for profile in [
+        &PROFILE_STM32F030,
+        &PROFILE_STM32C031C6T6,
+        &PROFILE_STM32G071RBT6,
+    ] {
+        // 1. Whitelisted ARMv6-M 32-bit instructions execute cleanly; BASEPRI/FAULTMASK are RAZ/WI.
+        let mut clean_code = Vec::new();
+        // 0x100: BL 0x0800_0140 (offset = 0x3C = 60 -> imm11 = 30 = 0x1E)
+        push_t32(&mut clean_code, 0xF000, 0xF81E);
+        push_t32(&mut clean_code, 0xF380, 0x8810); // MSR PRIMASK, R0
+        push_t32(&mut clean_code, 0xF3EF, 0x8110); // MRS R1, PRIMASK
+        push_t32(&mut clean_code, 0xF380, 0x8811); // MSR BASEPRI, R0 (RAZ/WI)
+        push_t32(&mut clean_code, 0xF3EF, 0x8211); // MRS R2, BASEPRI (0)
+        push_t32(&mut clean_code, 0xF380, 0x8813); // MSR FAULTMASK, R0 (RAZ/WI)
+        push_t32(&mut clean_code, 0xF3EF, 0x8313); // MRS R3, FAULTMASK (0)
+        push_t32(&mut clean_code, 0xF3BF, 0x8F4F); // DSB SY
+        push_t32(&mut clean_code, 0xF3BF, 0x8F5F); // DMB SY
+        push_t32(&mut clean_code, 0xF3BF, 0x8F6F); // ISB SY
+        emit16(&mut clean_code, 0xE7FE); // B .
+        let mut ok_bin = make_image(
+            0x0800_0100,
+            0x0800_0100,
+            0x0800_0100,
+            0x0800_0100,
+            &clean_code,
+        );
+        // 0x140: MOVS R4, #7; BX LR
+        ok_bin[0x140..0x142].copy_from_slice(&0x2407u16.to_le_bytes());
+        ok_bin[0x142..0x144].copy_from_slice(&0x4770u16.to_le_bytes());
+        let mut mcu = ArmCmMcu::with_profile(profile);
+        mcu.load_firmware(FirmwareImage::RawBin {
+            data: &ok_bin,
+            base_addr: 0x0800_0000,
+        })
+        .unwrap();
+        mcu.regs.set_reg(0, 0x51);
+        mcu.run_cycles(40);
+        assert_eq!(
+            mcu.faulted, None,
+            "{} whitelist should not fault",
+            profile.id
+        );
+        assert_eq!(mcu.regs.reg(4), 7, "{} BL failed", profile.id);
+        assert_eq!(mcu.regs.reg(1), 1, "{} PRIMASK MRS/MSR failed", profile.id);
+        assert_eq!(mcu.regs.reg(2), 0, "{} BASEPRI must be RAZ/WI", profile.id);
+        assert_eq!(
+            mcu.regs.reg(3),
+            0,
+            "{} FAULTMASK must be RAZ/WI",
+            profile.id
+        );
+        assert_eq!(mcu.regs.basepri, 0, "{}", profile.id);
+        assert_eq!(mcu.regs.faultmask, 0, "{}", profile.id);
+
+        // 2. Illegal 32-bit & ARMv7-M 16-bit instructions escalate to HardFault (exc=3) or lockup.
+        let illegal_insns: &[(&str, &[u16])] = &[
+            ("MOVW", &[0xF240, 0x0001]),
+            ("B.W", &[0xF000, 0xB800]),
+            ("UDIV", &[0xFBB1, 0xF0F2]),
+            ("LDREX", &[0xE851, 0x0F00]),
+            ("CLREX", &[0xF3BF, 0x8F2F]),
+            ("NOP.W", &[0xF3AF, 0x8000]),
+            ("VADD.F32", &[0xEE30, 0x1A20]),
+            ("UDF.W", &[0xF7F0, 0xA000]),
+            ("CBZ", &[0xB100]),
+            ("IT", &[0xBF08]),
+            ("UDF", &[0xDE00]),
+        ];
+        for (name, words) in illegal_insns {
+            let mut code = Vec::new();
+            for &hw in *words {
+                emit16(&mut code, hw);
+            }
+            emit16(&mut code, 0xE7FE);
+            let mut bin = make_image(0x0800_0100, 0x0800_0100, 0x0800_0100, 0x0800_0100, &code);
+            // Install HardFault vector at 0x0800_0200 (B .)
+            bin[3 * 4..3 * 4 + 4].copy_from_slice(&0x0800_0201u32.to_le_bytes());
+            bin[0x200..0x202].copy_from_slice(&0xE7FEu16.to_le_bytes());
+            let mut m = ArmCmMcu::with_profile(profile);
+            m.load_firmware(FirmwareImage::RawBin {
+                data: &bin,
+                base_addr: 0x0800_0000,
+            })
+            .unwrap();
+            m.step();
+            assert_eq!(
+                m.regs.current_exception(),
+                3,
+                "{} {name} must enter HardFault",
+                profile.id
+            );
+            assert_eq!(
+                m.bus_read32(m.regs.sp() + 24),
+                0x0800_0100,
+                "{} {name} stacked PC mismatch",
+                profile.id
+            );
+            assert_ne!(
+                m.periph.scb.hfsr & (1 << 30),
+                0,
+                "{} {name} must set HFSR.FORCED",
+                profile.id
+            );
+
+            // Without HardFault vector -> Lockup (faulted = Some(0x0800_0100))
+            let bin_novec = make_image(0x0800_0100, 0x0800_0100, 0x0800_0100, 0x0800_0100, &code);
+            let mut m2 = ArmCmMcu::with_profile(profile);
+            m2.load_firmware(FirmwareImage::RawBin {
+                data: &bin_novec,
+                base_addr: 0x0800_0000,
+            })
+            .unwrap();
+            m2.step();
+            assert_eq!(
+                m2.faulted,
+                Some(0x0800_0100),
+                "{} {name} without vector must lockup",
+                profile.id
+            );
+        }
+    }
+}
+
+#[test]
+fn svc_normal_masking_and_priority_escalation() {
+    let mut code = Vec::new();
+    emit16(&mut code, 0xDF00); // 0x100: SVC #0
+    emit16(&mut code, 0xE7FE); // 0x102: B .
+
+    let make_svc_img = || {
+        let mut bin = make_image(0x0800_0100, 0x0800_0100, 0x0800_0100, 0x0800_0100, &code);
+        bin[3 * 4..3 * 4 + 4].copy_from_slice(&0x0800_0201u32.to_le_bytes()); // HardFault
+        bin[11 * 4..11 * 4 + 4].copy_from_slice(&0x0800_0221u32.to_le_bytes()); // SVCall
+        bin[16 * 4..16 * 4 + 4].copy_from_slice(&0x0800_0241u32.to_le_bytes()); // IRQ0
+        bin[0x200..0x202].copy_from_slice(&0xDF00u16.to_le_bytes()); // HardFault executes SVC -> Lockup
+        bin[0x220..0x222].copy_from_slice(&0x4770u16.to_le_bytes()); // SVCall: BX LR
+        bin[0x240..0x242].copy_from_slice(&0xDF00u16.to_le_bytes()); // IRQ0: SVC #0
+        bin[0x242..0x244].copy_from_slice(&0x4770u16.to_le_bytes()); // IRQ0: BX LR
+        bin
+    };
+
+    // 1. Normal Thread SVC -> exc 11, SVCALLACT=1, stacked PC = svc_pc + 2
+    let mut mcu = ArmCmMcu::with_profile(&PROFILE_STM32F407ZET6);
+    mcu.load_firmware(FirmwareImage::RawBin {
+        data: &make_svc_img(),
+        base_addr: 0x0800_0000,
+    })
+    .unwrap();
+    mcu.bus_write32(0xE000_ED1C, 0x4000_0000); // SVCall prio = 0x40
+    mcu.step();
+    assert_eq!(mcu.regs.current_exception(), 11);
+    assert_ne!(mcu.periph.scb.shcsr & (1 << 7), 0); // SVCALLACT
+    assert_eq!(mcu.bus_read32(mcu.regs.sp() + 24), 0x0800_0102);
+    mcu.step(); // BX LR
+    assert_eq!(mcu.regs.current_exception(), 0);
+    assert_eq!(mcu.periph.scb.shcsr & (1 << 7), 0);
+
+    // 2. PRIMASK=1 -> escalates to HardFault (exc=3), HFSR.FORCED=1, stacked PC = svc_pc
+    mcu.reset();
+    mcu.regs.primask = 1;
+    mcu.step();
+    assert_eq!(mcu.regs.current_exception(), 3);
+    assert_ne!(mcu.periph.scb.hfsr & (1 << 30), 0);
+    assert_eq!(mcu.bus_read32(mcu.regs.sp() + 24), 0x0800_0100);
+    // SVC inside HardFault -> Lockup
+    mcu.step();
+    assert_eq!(mcu.faulted, Some(0x0800_0200));
+
+    // 3. BASEPRI <= SVC prio -> escalates to HardFault
+    mcu.reset();
+    mcu.bus_write32(0xE000_ED1C, 0x8000_0000); // SVCall prio = 0x80
+    mcu.regs.basepri = 0x80;
+    mcu.step();
+    assert_eq!(mcu.regs.current_exception(), 3);
+    assert_ne!(mcu.periph.scb.hfsr & (1 << 30), 0);
+    assert_eq!(mcu.bus_read32(mcu.regs.sp() + 24), 0x0800_0100);
+
+    // 4. Lower-priority IRQ0 (0xC0) calling SVC (0x80) nests normally
+    mcu.reset();
+    mcu.bus_write32(0xE000_ED1C, 0x8000_0000); // SVC prio = 0x80
+    mcu.bus_write8(0xE000_E400, 0xC0); // IRQ0 prio = 0xC0
+    mcu.bus_write32(0xE000_E100, 1);
+    mcu.bus_write32(0xE000_E200, 1);
+    crate::thumb::enter_exception(&mut mcu, 16);
+    mcu.step(); // IRQ0 executes SVC #0
+    assert_eq!(mcu.regs.current_exception(), 11);
+    assert_eq!(mcu.active_exceptions, vec![16, 11]);
+    assert_eq!(mcu.bus_read32(0xE000_ED04) & (1 << 11), 0); // RETTOBASE=0 while nested
+
+    // 5. Same-priority IRQ0 (0x80) calling SVC (0x80) escalates to HardFault
+    mcu.reset();
+    mcu.bus_write32(0xE000_ED1C, 0x8000_0000); // SVC prio = 0x80
+    mcu.bus_write8(0xE000_E400, 0x80); // IRQ0 prio = 0x80
+    crate::thumb::enter_exception(&mut mcu, 16);
+    mcu.step();
+    assert_eq!(mcu.regs.current_exception(), 3);
+    assert_ne!(mcu.periph.scb.hfsr & (1 << 30), 0);
+
+    // 6. FAULTMASK=1 -> Lockup
+    mcu.reset();
+    mcu.regs.faultmask = 1;
+    mcu.step();
+    assert_eq!(mcu.faulted, Some(0x0800_0100));
+}
+
+#[test]
+fn nested_exception_active_state_iabr_shcsr_and_rettobase() {
+    let mut bin = make_image(
+        0x0800_0100,
+        0x0800_0100,
+        0x0800_0100,
+        0x0800_0100,
+        &[0x00, 0xBF, 0xFE, 0xE7],
+    );
+    // UsageFault (6) @ 0x200: B .
+    bin[6 * 4..6 * 4 + 4].copy_from_slice(&0x0800_0201u32.to_le_bytes());
+    bin[0x200..0x202].copy_from_slice(&0xE7FEu16.to_le_bytes());
+    // SVCall (11) @ 0x220: BX LR
+    bin[11 * 4..11 * 4 + 4].copy_from_slice(&0x0800_0221u32.to_le_bytes());
+    bin[0x220..0x222].copy_from_slice(&0x4770u16.to_le_bytes());
+    // SysTick (15) @ 0x240: SVC #0; BX LR
+    bin[15 * 4..15 * 4 + 4].copy_from_slice(&0x0800_0241u32.to_le_bytes());
+    bin[0x240..0x242].copy_from_slice(&0xDF00u16.to_le_bytes());
+    bin[0x242..0x244].copy_from_slice(&0x4770u16.to_le_bytes());
+    // IRQ0 (16) @ 0x260: NOP; BX LR
+    bin[16 * 4..16 * 4 + 4].copy_from_slice(&0x0800_0261u32.to_le_bytes());
+    bin[0x260..0x262].copy_from_slice(&0xBF00u16.to_le_bytes());
+    bin[0x262..0x264].copy_from_slice(&0x4770u16.to_le_bytes());
+
+    let mut mcu = ArmCmMcu::with_profile(&PROFILE_STM32F407ZET6);
+    mcu.load_firmware(FirmwareImage::RawBin {
+        data: &bin,
+        base_addr: 0x0800_0000,
+    })
+    .unwrap();
+    // Priorities: IRQ0=0xC0, SysTick=0x80, SVCall=0x40, UsageFault=0x20
+    mcu.bus_write8(0xE000_E400, 0xC0);
+    mcu.bus_write32(0xE000_ED20, 0x8000_0000); // SHPR3 SysTick=0x80
+    mcu.bus_write32(0xE000_ED1C, 0x4000_0000); // SHPR2 SVCall=0x40
+    mcu.bus_write32(0xE000_ED18, 0x0020_0000); // SHPR1 UsageFault=0x20
+    mcu.bus_write32(0xE000_ED24, 1 << 18); // USGFAULTENA
+    mcu.bus_write32(0xE000_E100, 1); // enable IRQ0
+
+    // Enter IRQ0
+    mcu.bus_write32(0xE000_E200, 1);
+    mcu.step();
+    assert_eq!(mcu.active_exceptions, vec![16]);
+    assert_eq!(mcu.bus_read32(0xE000_E300) & 1, 1); // IABR0 bit0
+    assert_ne!(mcu.bus_read32(0xE000_ED04) & (1 << 11), 0); // RETTOBASE=1
+
+    // Re-pend IRQ0 while active -> must NOT self-preempt; pend SysTick (higher) -> preempts IRQ0
+    mcu.bus_write32(0xE000_E200, 1);
+    mcu.bus_write32(0xE000_ED04, 1 << 26); // PENDSTSET
+    mcu.step();
+    assert_eq!(mcu.active_exceptions, vec![16, 15]);
+    assert_eq!(mcu.bus_read32(0xE000_ED04) & 0x1FF, 15);
+    assert_eq!(mcu.bus_read32(0xE000_ED04) & (1 << 11), 0); // RETTOBASE=0
+    assert_ne!(mcu.periph.scb.shcsr & (1 << 11), 0); // SYSTICKACT
+
+    // SysTick executes SVC #0 -> 3-deep nesting
+    mcu.step();
+    assert_eq!(mcu.active_exceptions, vec![16, 15, 11]);
+    assert_ne!(mcu.periph.scb.shcsr & (1 << 7), 0); // SVCALLACT
+    assert_eq!(mcu.bus_read32(0xE000_ED04) & (1 << 11), 0);
+
+    // Return SVC -> SysTick -> IRQ0 -> Thread
+    mcu.step(); // BX LR (SVC)
+    assert_eq!(mcu.active_exceptions, vec![16, 15]);
+    assert_eq!(mcu.periph.scb.shcsr & (1 << 7), 0);
+    assert_ne!(mcu.periph.scb.shcsr & (1 << 11), 0);
+    mcu.step(); // BX LR (SysTick)
+    assert_eq!(mcu.active_exceptions, vec![16]);
+    assert_eq!(mcu.periph.scb.shcsr & (1 << 11), 0);
+    assert_ne!(mcu.bus_read32(0xE000_ED04) & (1 << 11), 0); // RETTOBASE=1
+    mcu.step(); // NOP (IRQ0)
+    mcu.step(); // BX LR (IRQ0) -> exits, then immediately re-enters re-pended IRQ0
+    assert_eq!(mcu.active_exceptions, vec![16]);
+    assert_eq!(mcu.bus_read32(0xE000_E300) & 1, 1);
+    mcu.step(); // NOP (re-entered IRQ0)
+    mcu.step(); // BX LR (re-entered IRQ0) -> returns to Thread
+    assert!(mcu.active_exceptions.is_empty());
+    assert_eq!(mcu.bus_read32(0xE000_E300) & 1, 0); // IABR0 cleared
+    assert_eq!(mcu.bus_read32(0xE000_ED04) & 0x1FF, 0);
+
+    // Invalid EXC_RETURN (returning to Thread mode while nested without NONBASETHRDENA) -> INVPC UsageFault
+    mcu.bus_write32(0xE000_E200, 1);
+    mcu.step(); // enter IRQ0
+    mcu.bus_write32(0xE000_ED04, 1 << 26); // pend SysTick
+    mcu.step(); // enter SysTick (nested: active=[16, 15])
+    mcu.regs.r[14] = 0xFFFF_FFF9; // illegal Thread return while IRQ0 still active
+    mcu.regs.set_pc(0x0800_0242); // BX LR
+    mcu.step();
+    assert_eq!(mcu.regs.current_exception(), 6);
+    assert_ne!(mcu.periph.scb.cfsr & (1 << 18), 0); // UFSR.INVPC
+}
+
+#[test]
+fn usage_fault_dispatch_and_hardfault_escalation() {
+    let run_case = |profile: &'static pulse_core::arch::McuProfile,
+                    code: &[u16],
+                    setup: &dyn Fn(&mut ArmCmMcu)| {
+        let mut bytes = Vec::new();
+        for &hw in code {
+            emit16(&mut bytes, hw);
+        }
+        emit16(&mut bytes, 0xE7FE);
+        let mut bin = make_image(0x0800_0100, 0x0800_0100, 0x0800_0100, 0x0800_0100, &bytes);
+        bin[3 * 4..3 * 4 + 4].copy_from_slice(&0x0800_0201u32.to_le_bytes()); // HardFault
+        bin[6 * 4..6 * 4 + 4].copy_from_slice(&0x0800_0221u32.to_le_bytes()); // UsageFault
+        bin[0x200..0x202].copy_from_slice(&0xE7FEu16.to_le_bytes());
+        bin[0x220..0x222].copy_from_slice(&0xE7FEu16.to_le_bytes());
+        let mut mcu = ArmCmMcu::with_profile(profile);
+        mcu.load_firmware(FirmwareImage::RawBin {
+            data: &bin,
+            base_addr: 0x0800_0000,
+        })
+        .unwrap();
+        setup(&mut mcu);
+        mcu.step();
+        mcu
+    };
+
+    // 1. UDF -> UsageFault UNDEFINSTR when USGFAULTENA=1
+    let m1 = run_case(&PROFILE_STM32F407ZET6, &[0xDE00], &|m| {
+        m.bus_write32(0xE000_ED24, 1 << 18); // USGFAULTENA
+    });
+    assert_eq!(m1.regs.current_exception(), 6);
+    assert_ne!(m1.periph.scb.shcsr & (1 << 3), 0); // USGFAULTACT
+    assert_ne!(m1.periph.scb.cfsr & (1 << 16), 0); // UNDEFINSTR
+
+    // 2. CPACR disabled VFP -> UsageFault NOCP
+    let m2 = run_case(&PROFILE_STM32F407ZET6, &[0xEEB7, 0x0A00], &|m| {
+        m.bus_write32(0xE000_ED24, 1 << 18);
+    });
+    assert_eq!(m2.regs.current_exception(), 6);
+    assert_ne!(m2.periph.scb.cfsr & (1 << 19), 0); // NOCP
+
+    // 3. DIV_0_TRP + UDIV by zero -> UsageFault DIVBYZERO
+    let m3 = run_case(&PROFILE_STM32F407ZET6, &[0xFBB1, 0xF0F2], &|m| {
+        let ccr = m.bus_read32(0xE000_ED14);
+        m.bus_write32(0xE000_ED14, ccr | (1 << 4)); // CCR.DIV_0_TRP
+        m.bus_write32(0xE000_ED24, 1 << 18);
+        m.regs.set_reg(1, 100);
+        m.regs.set_reg(2, 0);
+    });
+    assert_eq!(m3.regs.current_exception(), 6);
+    assert_ne!(m3.periph.scb.cfsr & (1 << 25), 0); // DIVBYZERO
+
+    // 4. H7 double-precision VADD.F64 -> UsageFault UNDEFINSTR (single-precision FPU positioning)
+    let m4 = run_case(&PROFILE_STM32H743VIT6, &[0xEE30, 0x0B01], &|m| {
+        m.bus_write32(0xE000_ED88, 0x00F0_0000); // enable CP10/CP11
+        m.bus_write32(0xE000_ED24, 1 << 18);
+    });
+    assert_eq!(m4.regs.current_exception(), 6);
+    assert_ne!(m4.periph.scb.cfsr & (1 << 16), 0); // UNDEFINSTR
+
+    // 5. Escalation to HardFault when USGFAULTENA=0 or PRIMASK=1
+    let m5 = run_case(&PROFILE_STM32F407ZET6, &[0xDE00], &|_m| {});
+    assert_eq!(m5.regs.current_exception(), 3);
+    assert_ne!(m5.periph.scb.hfsr & (1 << 30), 0); // FORCED
+    assert_ne!(m5.periph.scb.cfsr & (1 << 16), 0);
+
+    let m6 = run_case(&PROFILE_STM32F407ZET6, &[0xDE00], &|m| {
+        m.bus_write32(0xE000_ED24, 1 << 18);
+        m.regs.primask = 1;
+    });
+    assert_eq!(m6.regs.current_exception(), 3);
+    assert_ne!(m6.periph.scb.hfsr & (1 << 30), 0);
+    assert_ne!(m6.periph.scb.cfsr & (1 << 16), 0);
+}

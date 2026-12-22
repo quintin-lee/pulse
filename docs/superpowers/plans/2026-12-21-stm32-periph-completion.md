@@ -1559,4 +1559,11 @@ git commit -m "docs(stm32): document caps gating, virtual superset and completio
 1. **Spec 覆盖**：§3.1 caps 位 → Task 1；§3.2 per-profile 配置 → Task 1 Step 6；§3.3 数据流（arch.rs/profiles/with_profile/decode_addr/门控关闭行为/CAN 联动）→ Task 2；§4.1 → Task 2；§4.2 → Task 3；§4.3 → Task 4；§4.4 → Task 5；§4.5 → Task 6（含偏移修正）；§4.6 → Task 7；§4.7 → Task 8 Step 1；§6 六个测试 → Task 2-7 Step 1 一一对应（测试名一致）；§7 文档 → Task 8 Step 2-3；§8 YAGNI 项均未实现；§9 风险均有对应缓解（编译器兜底/存量测试不依赖/先读 rcc.rs 位定义/全 6 profile 显式赋值）。
 2. **占位符扫描**：无 TBD/TODO；每个代码步骤含完整代码。
 3. **类型一致性**：`caps: u64` 贯穿 arch.rs/profiles.rs/mod.rs/rcc.rs；`CAP_*` 常量名与 caps.rs 一致；`Dma1P2p`/`UsbPd`/`Tim15/16/17` PeriphTarget 变体名与 decode/peek/read/write 臂一致；`simulate_hse_loss`/`set_vbus`/`p2p_link`/`p2p_quiet` 签名跨任务一致；decode_addr 参数顺序 (variant, gpio_len, has_fsmc, caps, addr) 在 4 处调用点统一。
-4. **已知偏差**（已在「计划期修正」声明）：P2P 偏移 0x74→0xD0；CSS 位号锁定；cssi_irq 机制；虚拟超集 IRQ 复用（SPI4/5→51、I2C4/5→72）；P2P 单跳；TIM15/16/17 IRQ 29/30/31→73/74/75（项目向量冲突修正）。
+4. **已知偏差**（已在「计划期修正」声明）：P2P 偏移 0x74→0xD0；CSS 位号锁定；cssi_irq 机制；虚拟超集 IRQ 复用（SPI4/5→51、I2C4/5→72）；P2P 单跳；TIM15/16/17 IRQ 29/30/31→76/74/75（项目向量冲突修正）。
+
+## 后续演进与收敛记录（2026-12-22）
+
+1. **新 5 系列扩展与门控修复**：在原有 6 款 STM32 基础上扩充 `STM32C031C6T6`、`STM32G071RBT6`、`STM32L476RGT6`、`STM32H743VIT6`、`STM32WB55RGV6`（共 11 款 STM32 / 28 款总型号），补齐 `L4`/`H7`/`WB` 的 `MPU`/`DWT`/`ITM`/`CoreDebug` 映射、`WB55` `USB_FS` 虚拟主机路由与 `TIM16`/`TIM17` IRQ 25/26，并将 `ADC.CHSELR` 判断统一收敛至 `uses_v2_comm()`。
+2. **ARMv6-M 32 位白名单与异常收敛**：`F0`/`C0`/`G0` 强制执行 ARMv6-M 32 位白名单（仅 `BL`/`MRS`/`MSR`/`DSB`/`DMB`/`ISB`）及 `CBZ`/`CBNZ`/`IT`/`UDF` 非法指令升级；`SCB.VTOR` 在 `F0` 上严格实现 RAZ/WI，在 `C0`/`G0` 上保持可写；补齐 `active_exceptions`、`NVIC.IABR`、`SCB.SHCSR`、`ICSR.RETTOBASE`、`SCB.CCR` 写透传、`SVC` 屏蔽/优先级升级 HardFault 与 `UsageFault`（`UNDEFINSTR`/`INVPC`/`NOCP`/`DIVBYZERO`）独立分发/升级。
+3. **H7 FPU 定位与 `caps` 校验**：明确 `STM32H743VIT6` 为 **单精度 FPU（FPv4-SP 兼容，不含 FPv5-DP 双精度）**，补齐 `MVFR2=0`，执行双精度指令触发 `UsageFault(UNDEFINSTR)`；移除未映射的 `CAP_FSMC` 并完成全 11 款 STM32 `caps`/FPU/MMIO 一致性测试。
+4. **组合外设、裸机 C E2E 与 CLI 测试**：新增 5 个新系列组合外设测试、5 份新系列裸机 C 固件（合计 10 份 `tests/firmware/stm32/bin/*.bin`）、`cli_multi_arch` 5 系列 `run`/`disasm` 验证及 Web E2E 切换测试。

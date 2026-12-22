@@ -1,6 +1,6 @@
 # Pulse 可用性完善路线图与任务计划
 
-> **状态归档**：本路线图规划的 M1–M5（5 个阶段共 18 项任务）已**全部完成**。后续多架构扩展（STM32 Cortex-M0/M3/M4F + ESP32-C3 + QEMU ESP32/S3）设计与验收归档详见 [docs/multi-arch-design.md](./multi-arch-design.md)。
+> **状态归档**：本路线图规划的 M1–M5（5 个阶段共 18 项任务）已**全部完成**。后续多架构扩展（11 款 STM32 Cortex-M0/M0+/M3/M4F/M7F + ESP32-C3 + QEMU ESP32/S3，共 28 款内置型号）设计与验收归档详见 [docs/multi-arch-design.md](./multi-arch-design.md)。
 
 本文档梳理了将 Pulse 推进到“真正可用”状态的完整开发计划，共分为 **5 个阶段（M1–M5）、18 个原子任务**。
 

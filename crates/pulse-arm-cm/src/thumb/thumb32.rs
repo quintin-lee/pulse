@@ -1,8 +1,25 @@
-use super::{return_from_exception, EXC_BASE_RETURN};
+use super::{
+    return_from_exception, trigger_usage_fault, EXC_BASE_RETURN, UFSR_DIVBYZERO, UFSR_UNDEFINSTR,
+};
 use crate::cpu::ArmCmMcu;
 use crate::regs::{add_with_carry, XPSR_T};
 
+#[inline]
+fn is_armv6m_thumb32_allowed(hw1: u16, hw2: u16) -> bool {
+    // ARMv6-M §A5.3: 仅 BL, MRS, MSR, DSB, DMB, ISB 为合法 32 位指令（排除 CLREX 等 ARMv7-M 扩展）
+    let is_bl = (hw1 & 0xF800) == 0xF000 && (hw2 & 0xD000) == 0xD000;
+    let is_mrs = hw1 == 0xF3EF && (hw2 & 0xF000) == 0x8000;
+    let is_msr = (hw1 & 0xFFF0) == 0xF380 && (hw2 & 0xFF00) == 0x8800;
+    let is_barrier = hw1 == 0xF3BF && matches!(hw2 & 0xFFF0, 0x8F40 | 0x8F50 | 0x8F60);
+    is_bl || is_mrs || is_msr || is_barrier
+}
+
 pub(super) fn exec_thumb32(mcu: &mut ArmCmMcu, pc: u32, hw1: u16, hw2: u16) -> u8 {
+    if mcu.periph.variant.is_cortex_m0_class() && !is_armv6m_thumb32_allowed(hw1, hw2) {
+        trigger_usage_fault(mcu, pc, UFSR_UNDEFINSTR);
+        return 1;
+    }
+
     // Cortex-M4F FPv4-SP coprocessor instructions (CP10/CP11)
     if let Some(cycles) = crate::fpu::try_exec_vfp(mcu, pc, hw1, hw2) {
         return cycles;
@@ -38,8 +55,8 @@ pub(super) fn exec_thumb32(mcu: &mut ArmCmMcu, pc: u32, hw1: u16, hw2: u16) -> u
             8 => mcu.regs.msp,
             9 => mcu.regs.psp,
             16 => mcu.regs.primask & 1,
-            17 | 18 => mcu.regs.basepri & 0xF0,
-            19 => mcu.regs.faultmask & 1,
+            17 | 18 if !mcu.periph.variant.is_cortex_m0_class() => mcu.regs.basepri & 0xF0,
+            19 if !mcu.periph.variant.is_cortex_m0_class() => mcu.regs.faultmask & 1,
             20 => mcu.regs.control & 0x06,
             _ => 0,
         };
@@ -69,14 +86,14 @@ pub(super) fn exec_thumb32(mcu: &mut ArmCmMcu, pc: u32, hw1: u16, hw2: u16) -> u
                 }
             }
             16 => mcu.regs.primask = val & 1,
-            17 => mcu.regs.basepri = val & 0xF0,
-            18 => {
+            17 if !mcu.periph.variant.is_cortex_m0_class() => mcu.regs.basepri = val & 0xF0,
+            18 if !mcu.periph.variant.is_cortex_m0_class() => {
                 let masked = val & 0xF0;
                 if masked != 0 && (mcu.regs.basepri == 0 || masked < mcu.regs.basepri) {
                     mcu.regs.basepri = masked;
                 }
             }
-            19 => mcu.regs.faultmask = val & 1,
+            19 if !mcu.periph.variant.is_cortex_m0_class() => mcu.regs.faultmask = val & 1,
             20 if !mcu.regs.in_handler => {
                 let fp_mask = if mcu.periph.variant.has_fpu() {
                     0x06
@@ -353,7 +370,7 @@ pub(super) fn exec_thumb32(mcu: &mut ArmCmMcu, pc: u32, hw1: u16, hw2: u16) -> u
                     let val = mcu.bus_read32(addr);
                     if i == 15 {
                         if mcu.regs.in_handler && val >= EXC_BASE_RETURN {
-                            return_from_exception(mcu, val);
+                            return_from_exception(mcu, pc, val);
                         } else {
                             mcu.regs.set_pc(val);
                         }
@@ -494,7 +511,7 @@ pub(super) fn exec_thumb32(mcu: &mut ArmCmMcu, pc: u32, hw1: u16, hw2: u16) -> u
             if rt == 15 {
                 if size == 2 {
                     if mcu.regs.in_handler && val >= EXC_BASE_RETURN {
-                        return_from_exception(mcu, val);
+                        return_from_exception(mcu, pc, val);
                     } else {
                         mcu.regs.set_pc(val);
                     }
@@ -667,6 +684,10 @@ pub(super) fn exec_thumb32(mcu: &mut ArmCmMcu, pc: u32, hw1: u16, hw2: u16) -> u
         let rd = ((hw2 >> 8) & 0x0F) as usize;
         let rm = (hw2 & 0x0F) as usize;
         let d = mcu.regs.reg(rm);
+        if d == 0 && (mcu.periph.scb.ccr & (1 << 4)) != 0 {
+            trigger_usage_fault(mcu, pc, UFSR_DIVBYZERO);
+            return 1;
+        }
         mcu.regs
             .set_reg(rd, mcu.regs.reg(rn).checked_div(d).unwrap_or(0));
         return 4;
@@ -677,6 +698,10 @@ pub(super) fn exec_thumb32(mcu: &mut ArmCmMcu, pc: u32, hw1: u16, hw2: u16) -> u
         let rm = (hw2 & 0x0F) as usize;
         let a = mcu.regs.reg(rn) as i32;
         let b = mcu.regs.reg(rm) as i32;
+        if b == 0 && (mcu.periph.scb.ccr & (1 << 4)) != 0 {
+            trigger_usage_fault(mcu, pc, UFSR_DIVBYZERO);
+            return 1;
+        }
         let q = if b == 0 { 0 } else { a.wrapping_div(b) as u32 };
         mcu.regs.set_reg(rd, q);
         return 4;
@@ -697,7 +722,7 @@ pub(super) fn exec_thumb32(mcu: &mut ArmCmMcu, pc: u32, hw1: u16, hw2: u16) -> u
         return 2;
     }
 
-    mcu.faulted = Some(pc);
+    trigger_usage_fault(mcu, pc, UFSR_UNDEFINSTR);
     1
 }
 

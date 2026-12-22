@@ -20,8 +20,13 @@ fn mcus_lists_all_architectures() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     for id in [
         "stc89c52rc",
+        "stm32c031c6t6",
         "stm32f030",
+        "stm32g071rbt6",
         "stm32f103c8t6",
+        "stm32l476rgt6",
+        "stm32h743vit6",
+        "stm32wb55rgv6",
         "esp32-c3",
         "esp32-devkitc-v4",
         "esp32-s3-devkitc",
@@ -52,6 +57,11 @@ fn mcus_supports_filters_json_and_detail() {
     let arch_stdout = String::from_utf8_lossy(&arch_out.stdout);
     assert!(arch_stdout.contains("stm32f030"));
     assert!(arch_stdout.contains("stm32f103c8t6"));
+    assert!(arch_stdout.contains("stm32c031c6t6"));
+    assert!(arch_stdout.contains("stm32g071rbt6"));
+    assert!(arch_stdout.contains("stm32l476rgt6"));
+    assert!(arch_stdout.contains("stm32h743vit6"));
+    assert!(arch_stdout.contains("stm32wb55rgv6"));
     assert!(!arch_stdout.contains("stc89c52rc"));
     assert!(!arch_stdout.contains("esp32-c3"));
 
@@ -406,4 +416,59 @@ fn debug_esp32c3_step_and_continue() {
         stdout.contains("Hello ESP32-C3 RV32IMC!"),
         "stdout:\n{stdout}"
     );
+}
+
+#[test]
+fn run_and_disasm_new_five_stm32_families() {
+    let cases = [
+        ("stm32c031c6t6", "c031_ioport_vtor_uart.bin", "C0"),
+        ("stm32g071rbt6", "g071_ucpd_dac_tim15.bin", "G0"),
+        ("stm32l476rgt6", "l476_fpu_sram2_lpuart.bin", "L4"),
+        ("stm32h743vit6", "h743_axi_itcm_fpu_eth.bin", "H7"),
+        ("stm32wb55rgv6", "wb55_ipcc_hsem_lpuart.bin", "WB"),
+    ];
+    for (mcu, file, expected_uart) in cases {
+        let fw = repo_root().join("tests/firmware/stm32/bin").join(file);
+        let run_out = Command::new(cli_bin())
+            .args([
+                "run",
+                fw.to_str().unwrap(),
+                "--mcu",
+                mcu,
+                "--max-cycles",
+                "200000",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            run_out.status.success(),
+            "{mcu} stderr: {}",
+            String::from_utf8_lossy(&run_out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&run_out.stdout);
+        assert!(
+            stdout.contains(expected_uart),
+            "{mcu} expected UART '{expected_uart}' in:\n{stdout}"
+        );
+        assert!(stdout.contains("xPSR="), "{mcu} stdout:\n{stdout}");
+
+        let dis_out = Command::new(cli_bin())
+            .args([
+                "disasm",
+                fw.to_str().unwrap(),
+                "08000008",
+                "8",
+                "--mcu",
+                mcu,
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            dis_out.status.success(),
+            "{mcu} disasm stderr: {}",
+            String::from_utf8_lossy(&dis_out.stderr)
+        );
+        let dstdout = String::from_utf8_lossy(&dis_out.stdout);
+        assert!(dstdout.contains(mcu), "{mcu} disasm stdout:\n{dstdout}");
+    }
 }

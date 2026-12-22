@@ -80,6 +80,11 @@ impl Stm32Variant {
         matches!(self, Self::F4 | Self::L4 | Self::H7 | Self::Wb)
     }
 
+    #[inline(always)]
+    pub const fn has_mpu(self) -> bool {
+        matches!(self, Self::F4 | Self::L4 | Self::H7 | Self::Wb)
+    }
+
     /// USART CR1/ISR/RDR/TDR, I2C TIMINGR/CR2/ISR/TXDR/RXDR, ADC CHSELR/DR, CRC INIT/REV
     #[inline(always)]
     pub const fn uses_v2_comm(self) -> bool {
@@ -400,14 +405,30 @@ impl Stm32Peripherals {
             ),
             tim16: BasicTimer::new_general_with_bdtr(
                 16,
-                if variant == Stm32Variant::L4 { 25 } else { 74 },
-                if variant == Stm32Variant::L4 { 25 } else { 74 },
+                if matches!(variant, Stm32Variant::L4 | Stm32Variant::Wb) {
+                    25
+                } else {
+                    74
+                },
+                if matches!(variant, Stm32Variant::L4 | Stm32Variant::Wb) {
+                    25
+                } else {
+                    74
+                },
                 1,
             ),
             tim17: BasicTimer::new_general_with_bdtr(
                 17,
-                if variant == Stm32Variant::L4 { 26 } else { 75 },
-                if variant == Stm32Variant::L4 { 26 } else { 75 },
+                if matches!(variant, Stm32Variant::L4 | Stm32Variant::Wb) {
+                    26
+                } else {
+                    75
+                },
+                if matches!(variant, Stm32Variant::L4 | Stm32Variant::Wb) {
+                    26
+                } else {
+                    75
+                },
                 1,
             ),
             tim_ext: if variant.is_cortex_m0_class() {
@@ -730,7 +751,7 @@ impl Stm32Peripherals {
         let Some(host) = self.usb_host_backend.as_mut() else {
             return;
         };
-        if self.variant == Stm32Variant::F1 {
+        if matches!(self.variant, Stm32Variant::F1 | Stm32Variant::Wb) {
             while let Some((ep, pkt)) = self.usb_fs.tx_packets.pop_front() {
                 host.on_device_tx(ep, &pkt);
             }
@@ -1136,7 +1157,7 @@ impl Stm32Peripherals {
             _ => {}
         }
 
-        if matches!(variant, Stm32Variant::F1 | Stm32Variant::F4) {
+        if !variant.is_cortex_m0_class() {
             match addr {
                 0xE000_0000..=0xE000_0FFF => return Some((PeriphTarget::Itm, addr - 0xE000_0000)),
                 0xE000_1000..=0xE000_1FFF => return Some((PeriphTarget::Dwt, addr - 0xE000_1000)),

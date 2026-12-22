@@ -224,7 +224,7 @@ impl Adc1 {
 
     pub fn start_regular_conversion_at(&mut self, now: u64, nvic: &mut Nvic) -> bool {
         self.seq_pos = 0;
-        let ch = if self.variant == Stm32Variant::F0 {
+        let ch = if self.variant.uses_v2_comm() {
             if self.chselr != 0 {
                 (self.chselr.trailing_zeros() as usize).min(18)
             } else {

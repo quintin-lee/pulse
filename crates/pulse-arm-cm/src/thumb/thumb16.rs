@@ -1,4 +1,6 @@
-use super::{enter_exception, return_from_exception, EXC_BASE_RETURN};
+use super::{
+    handle_svc, return_from_exception, trigger_usage_fault, EXC_BASE_RETURN, UFSR_UNDEFINSTR,
+};
 use crate::cpu::ArmCmMcu;
 use crate::regs::add_with_carry;
 
@@ -275,7 +277,7 @@ pub(super) fn exec_dp_hi_ldr_mem(mcu: &mut ArmCmMcu, pc: u32, hw1: u16) -> u8 {
                         mcu.regs.r[14] = pc.wrapping_add(2) | 1;
                         mcu.regs.set_pc(rm_val);
                     } else if mcu.regs.in_handler && rm_val >= EXC_BASE_RETURN {
-                        return_from_exception(mcu, rm_val);
+                        return_from_exception(mcu, pc, rm_val);
                     } else {
                         mcu.regs.set_pc(rm_val);
                     }
@@ -377,6 +379,10 @@ pub(super) fn exec_misc_sp_adr(mcu: &mut ArmCmMcu, pc: u32, hw1: u16) -> u8 {
             1
         }
         0x1 | 0x3 | 0x9 | 0xB if (hw1 & 0x0500) == 0x0100 => {
+            if mcu.periph.variant.is_cortex_m0_class() {
+                trigger_usage_fault(mcu, pc, UFSR_UNDEFINSTR);
+                return 1;
+            }
             // CBZ / CBNZ (Thumb-2 16-bit)
             let nonzero = (hw1 & 0x0800) != 0;
             let i = ((hw1 >> 9) & 1) as u32;
@@ -427,7 +433,7 @@ pub(super) fn exec_misc_sp_adr(mcu: &mut ArmCmMcu, pc: u32, hw1: u16) -> u8 {
             if (hw1 & 0x02) != 0 {
                 mcu.regs.primask = val;
             }
-            if (hw1 & 0x01) != 0 {
+            if !mcu.periph.variant.is_cortex_m0_class() && (hw1 & 0x01) != 0 {
                 mcu.regs.faultmask = val;
             }
             1
@@ -444,7 +450,10 @@ pub(super) fn exec_misc_sp_adr(mcu: &mut ArmCmMcu, pc: u32, hw1: u16) -> u8 {
                         | (((((v >> 16) as u16).swap_bytes()) as u32) << 16)
                 }
                 3 => (((v as u16).swap_bytes() as i16) as i32) as u32,
-                _ => v,
+                _ => {
+                    trigger_usage_fault(mcu, pc, UFSR_UNDEFINSTR);
+                    return 1;
+                }
             };
             1
         }
@@ -464,7 +473,7 @@ pub(super) fn exec_misc_sp_adr(mcu: &mut ArmCmMcu, pc: u32, hw1: u16) -> u8 {
             if pop_pc {
                 let target = mcu.bus_read32(addr);
                 if mcu.regs.in_handler && target >= EXC_BASE_RETURN {
-                    return_from_exception(mcu, target);
+                    return_from_exception(mcu, pc, target);
                 } else {
                     mcu.regs.set_pc(target);
                 }
@@ -509,6 +518,10 @@ pub(super) fn exec_misc_sp_adr(mcu: &mut ArmCmMcu, pc: u32, hw1: u16) -> u8 {
         }
         0xF => {
             if (hw1 & 0x0F) != 0 {
+                if mcu.periph.variant.is_cortex_m0_class() {
+                    trigger_usage_fault(mcu, pc, UFSR_UNDEFINSTR);
+                    return 1;
+                }
                 // IT{x{y{z}}} <firstcond> (Thumb-2)
                 mcu.regs.it_state = (hw1 & 0xFF) as u8;
                 return 1;
@@ -521,7 +534,7 @@ pub(super) fn exec_misc_sp_adr(mcu: &mut ArmCmMcu, pc: u32, hw1: u16) -> u8 {
             1
         }
         _ => {
-            mcu.faulted = Some(pc);
+            trigger_usage_fault(mcu, pc, UFSR_UNDEFINSTR);
             1
         }
     }
@@ -558,11 +571,11 @@ pub(super) fn exec_ldm_stm_bcond(mcu: &mut ArmCmMcu, pc: u32, hw1: u16) -> u8 {
 
     let cond = ((hw1 >> 8) & 0x0F) as u8;
     if cond == 0xE {
-        mcu.faulted = Some(pc);
+        trigger_usage_fault(mcu, pc, UFSR_UNDEFINSTR);
         return 1;
     }
     if cond == 0xF {
-        enter_exception(mcu, 11);
+        handle_svc(mcu, pc);
         return 2;
     }
     if mcu.regs.cond_passed(cond) {

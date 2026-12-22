@@ -1,6 +1,6 @@
 # STM32 Bare-Metal C Test Firmware Suite
 
-Freestanding C verification firmwares for `pulse-arm-cm` covering STM32F030 (Cortex-M0), STM32F103 (Cortex-M3), and STM32F407 (Cortex-M4F).
+Freestanding C verification firmwares for `pulse-arm-cm` covering STM32F030 (Cortex-M0), STM32C031/G071 (Cortex-M0+), STM32F103 (Cortex-M3), STM32F407/L476/WB55 (Cortex-M4F), and STM32H743 (Cortex-M7F, single-precision FPv4-SP compatible FPU).
 
 ## Result Mailbox Protocol
 

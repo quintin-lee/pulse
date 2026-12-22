@@ -93,7 +93,7 @@ graph TB
 | 目标芯片 | 指令集架构 | 仿真引擎 | 运行环境 | Wi-Fi / TCP-IP | 目标吞吐量 |
 | :--- | :--- | :--- | :--- | :---: | :--- |
 | STC89C52 / STC15 / STC8 等（14 款） | MCS-51 (8-bit) | 自研 `pulse-mcs51` | Web WASM + 桌面 | 不适用 | 100% 实时（1–24 MIPS） |
-| **STM32F030 / F103 / F407ZET6** | ARM Cortex-M0/M3/M4F (Thumb/Thumb-2/FPv4-SP) | 自研 `pulse-arm-cm` | Web WASM + 桌面 | 外接虚拟模块（可选） | WASM 15–35 MIPS / Native 60+ MIPS |
+| **STM32 C0/F0/G0/F1/F4/L4/H7/WB（11 款）** | ARM Cortex-M0/M0+/M3/M4F/M7F (Thumb/Thumb-2/单精度 FPv4-SP 兼容 FPU) | 自研 `pulse-arm-cm` | Web WASM + 桌面 | 外接虚拟模块（可选） | WASM 15–35 MIPS / Native 60+ MIPS |
 | **ESP32-C3** | RISC-V RV32IMC (32-bit) | 自研 `pulse-riscv`（轻量）/ QEMU（完整 Wi-Fi） | Web WASM（外设）/ 桌面（全栈） | 桌面 QEMU 模式支持 | WASM 20–40 MIPS / QEMU 100+ MIPS |
 | **经典 ESP32 / ESP32-S3** | Xtensa LX6/LX7 (双核) | **桌面 `QemuBridge`（Espressif QEMU）** | 仅 Tauri 桌面端 | **完整支持（OpenETH + 虚拟 Wi-Fi 垫片）** | QEMU TCG 80–200 MIPS |
 
@@ -355,13 +355,15 @@ graph TB
 - **ETH 虚拟 PHY**：完整 MII 寄存器组（PHY_BSCR=0x3140、BMSR=0x782D、PHYID1/2=0x88E1/0x5112（Marvell 88E1112）、ANAR=0x01E1、ANLPAR=0x0330、ANER=0x0001、其余 0），MDIO 读写路径不变。
 - **P2P DMA**（仅 F407）：`p2pmd[i]` bits[3:0]=目标流号、bit4=EN、bit5=NOTIFY_IRQ（0=目标流静默不挂 HT/TC 中断，1=允许挂起）；流 i TC 且 EN=1 且目标≠i → 自动启动目标流（要求目标已配置 ndtr>0）。虚拟偏移 0x4002_60D0..0x4002_60EF（RM0090 无 P2PMD 寄存器）；支持多跳 DAG 级联（最长 8 流，`visited` 掩码防环并置位 `p2p_cycle_aborted`）；不限制真实流/通道组合。
 - **虚拟超集（非真实硅片外设）**：SPI4/5（0x4001_4C00/5000）、I2C4/5（0x4001_5400/5800）、USB-PD（0x5005_0400，F469 基址）挂载于全部 F4 profile，作为跨型号仿真超集；SPI4/5 复用 SPI3 IRQ51、I2C4/5 复用 I2C3 IRQ72；不接 DMA 请求；USB-PD 分配空闲虚拟向量 IRQ82（`IMR@0x24` 默认 0 保持旧轮询兼容），补齐 `ICR@0x28`（W1C）、`TX_FIFO@0x2C`、`RX_FIFO@0x30` 及 `STS_VBUS_CHG`/`STS_PD_READY`/`STS_RX_NE`/`STS_TX_DONE`/`STS_HRST_RX` 状态与中断、`set_vbus_with_irq`/`inject_rx_msg`/`inject_hard_reset` 钩子。
-- **裸机 C 端到端回归（`tests/firmware/stm32/`）**：内置 5 个 F030/F103/F407 裸机 C 固件与 GCC/Clang 双工具链 `Makefile`，预置 `bin/*.bin` 并由 `crates/pulse-arm-cm/tests/firmware_e2e.rs` 在无交叉编译器环境下完成端到端回归。
-- **扩展 STM32 芯片族（正交 IP 复用）**：
+- **裸机 C 端到端回归（`tests/firmware/stm32/`）**：内置 10 个 F030/C031/G071/F103/F407/L476/H743/WB55 裸机 C 固件与 GCC/Clang 双工具链 `Makefile`，预置 `bin/*.bin` 并由 `crates/pulse-arm-cm/tests/firmware_e2e.rs` 与 `crates/pulse-cli/tests/cli_multi_arch.rs` 在无交叉编译器环境下完成端到端与 CLI 回归。
+- **扩展 STM32 芯片族（正交 IP 复用与内核收敛，2026-12-22）**：
+  - `ARMv6-M` 32 位指令白名单（`F0`/`C0`/`G0` 仅放行 `BL`/`MRS`/`MSR`/`DSB`/`DMB`/`ISB`，其余 32 位及 `CBZ`/`IT`/`UDF` 触发异常升级），`F0` `SCB.VTOR` 设为 **RAZ/WI**，`C0`/`G0` 保持可写 `VTOR`。
+  - 异常活动状态（`active_exceptions`、`NVIC.IABR`、`SCB.SHCSR`、`ICSR.RETTOBASE`）、`SVC` 屏蔽/优先级同步升级 HardFault 与 `UsageFault`（`UNDEFINSTR`/`INVPC`/`NOCP`/`DIVBYZERO`）独立分发/升级。
   - `STM32C0`（`stm32c031c6t6`，Cortex-M0+ / 48MHz / `VTOR` / `IOPORT GPIO@0x5000_0000` / `EXTI@0x4002_1800` / `DMAMUX@0x4002_0800`）
   - `STM32G0`（`stm32g071rbt6`，Cortex-M0+ / 64MHz / 真实 `UCPD1@0x4000_A000` IRQ 8 / `DAC` / `TIM15-17`）
-  - `STM32L4`（`stm32l476rgt6`，Cortex-M4F / 80MHz / 32KB `SRAM2@0x1000_0000` / `AHB2 GPIO@0x4800_0000` / `LPUART1` / `QSPI` / `RNG`）
-  - `STM32H7`（`stm32h743vit6`，Cortex-M7F / 480MHz / 512KB `AXI SRAM@0x2400_0000` / 64KB `ITCM@0x0000_0000` / `AHB4 GPIO@0x5802_0000` / `FDCAN1-2` / `ETH` / `DCMI` / `RNG`）
-  - `STM32WB`（`stm32wb55rgv6`，Cortex-M4F / 64MHz / `IPCC@0x5800_0C00` RX IRQ44·TX IRQ45 含虚拟 CPU2 BLE 应答桩 / `HSEM@0x5800_1400` IRQ46 / `LPUART1` / `RNG`）
+  - `STM32L4`（`stm32l476rgt6`，Cortex-M4F / 80MHz / 32KB `SRAM2@0x1000_0000` / `AHB2 GPIO@0x4800_0000` / `LPUART1` / `QSPI` / `RNG` / `MPU` / `DWT`）
+  - `STM32H7`（`stm32h743vit6`，Cortex-M7F / 480MHz / 单精度 FPU FPv4-SP 兼容不含 FPv5-DP，`MVFR0/1/2 = 0x1011_0021/0x1100_0011/0` / 512KB `AXI SRAM@0x2400_0000` / 64KB `ITCM@0x0000_0000` / `AHB4 GPIO@0x5802_0000` / `FDCAN1-2` / `ETH` / `DCMI` / `RNG` / `MPU`；已移除未映射的 `CAP_FSMC`）
+  - `STM32WB`（`stm32wb55rgv6`，Cortex-M4F / 64MHz / `IPCC@0x5800_0C00` RX IRQ44·TX IRQ45 含虚拟 CPU2 BLE 应答桩 / `HSEM@0x5800_1400` IRQ46 / `USB_FS@0x4000_6800` / `TIM16-17` IRQ25-26 / `LPUART1` / `RNG` / `MPU`）
 
 **ESP32-C3 内核（`crates/pulse-riscv`）：**
 - **CPU**：实现 `RV32IMC` + 机器态 CSR（`mstatus`/`mtvec`/`mepc`/`mcause`/`mie`/`mip`），支持压缩指令 `C` 扩展，同时预留 `McuProfile` 扩展给 CH32V003 / GD32VF103。
@@ -691,7 +693,7 @@ sequenceDiagram
 1. **Milestone 实施顺序 — 选项 A（已采纳）**：`Milestone 0 → Milestone 1 (STM32) → Milestone 2 (桌面 QEMU ESP32+Wi-Fi) → Milestone 3 (ESP32-C3 RV32IMC + 高级外设)`。
 2. **STM32 首发型号策略 — 选项 A（已采纳）**：先实现 `STM32F030`（Cortex-M0）跑通全链路闭环，再扩展 Thumb-2 至 `STM32F103C8T6`（Blue Pill）。
 3. **当前已实现模块**：
-   - **零外部依赖核心工作区**：`crates/pulse-core`（含 32 位 I2C 从机总线 `AT24C02`/`LM75`/`CST816S`、MIPI-DCS 彩色 TFT 控制器 `MipiDcsDisplay`（支持 `ST7789`/`ILI9341`/`ST7735`/`GC9A01` 与硬件垂直滚动 `VSCRDEF`/`VSCRSADD`）、共享 `DebugMap` 与 `Wire v2`）、`crates/pulse-mcs51`（14 款型号：STC89/90/12/15/8 + AT89 + generic-8052）、`crates/pulse-debug`（ELF32 + DWARF v2–v5 `.debug_line`/`.debug_info`/`.debug_abbrev` 与 32 位符号空间识别）、`crates/pulse-arm-cm`（`STM32F030`/`F103`/`F407ZET6`，含 FPv4-SP 单精度 FPU + `FPCCR.LSPACT` 惰性压栈、`BASEPRI`、`GPIOA–I`、`EXTI`、`ADC1`、`SPI1`/`SPI2`、`FSMC` 8080 16-bit、`DMA1`/`DMA2`、`TIM2/3/4`、`USART1/2/3`、`RTC`、`IWDG`、`I2C1`）、`crates/pulse-riscv`（`ESP32-C3` RV32IMC + INTC/SYSTIMER/TIMG0/SPI2/GDMA/I2C0/LEDC/ADC/UART0/UART1/RMT/USB-JTAG）、`crates/pulse-sim`（20 款 MCU 注册表）；
+   - **零外部依赖核心工作区**：`crates/pulse-core`（含 32 位 I2C 从机总线 `AT24C02`/`LM75`/`CST816S`、MIPI-DCS 彩色 TFT 控制器 `MipiDcsDisplay`（支持 `ST7789`/`ILI9341`/`ST7735`/`GC9A01` 与硬件垂直滚动 `VSCRDEF`/`VSCRSADD`）、共享 `DebugMap` 与 `Wire v2`）、`crates/pulse-mcs51`（14 款型号：STC89/90/12/15/8 + AT89 + generic-8052）、`crates/pulse-debug`（ELF32 + DWARF v2–v5 `.debug_line`/`.debug_info`/`.debug_abbrev` 与 32 位符号空间识别）、`crates/pulse-arm-cm`（11 款 STM32：C0/F0/G0/F1/F4/L4/H7/WB，含 ARMv6-M 32 位白名单、F0 VTOR RAZ/WI、SVC/UsageFault/嵌套异常活动态与单精度 FPv4-SP 兼容 FPU + `FPCCR.LSPACT`）、`crates/pulse-riscv`（`ESP32-C3` RV32IMC + INTC/SYSTIMER/TIMG0/SPI2/GDMA/I2C0/LEDC/ADC/UART0/UART1/RMT/USB-JTAG）、`crates/pulse-sim`（28 款 MCU 注册表）；
    - **桌面端多架构工具链与调试/QEMU 桥接**：`crates/pulse-qemu-bridge` + `apps/desktop/src-tauri`（含 `toolchain.rs` 支持 `sdcc`/`arm-none-eabi-gcc`（含 F4 硬浮点与 `-lgcc`）/`riscv32-gcc` 一键编译、`gdb_server.rs` 支持 Z2–Z4 观察点与粘包回退、按架构 QEMU 状态探测与 SHA-256 应用内下载、Tauri bundle 安装包配置）+ `examples/esp32/pulse_wifi_shim` + `examples/stm32f407/`；
    - **前端 2D/3D 调试工作台与虚拟外设**：`Wire v2` 解码、架构感知寄存器/反汇编/内存/SVD 面板、多架构 Call Stack 与局部变量视图、按需懒加载 Three.js 3D 视图（23 类外设（新增红绿灯、SG90 舵机、光/声/距离环境传感器），含 2D/3D 彩色 TFT LCD 脏帧同步、RGB565 取色与 PNG 导出）、`WifiNetworkPanel`、`oled-ssd1306`/`tft-lcd`/`ws2812-strip`/`adc-pot`、`McuPickerModal`（桌面按架构引导下载 QEMU，支持 `ARM_CAP` 能力标签与 STM32C0/G0/L4/H7/WB 频率预设）、25 套预设板卡（含 `nucleo-c031c6`/`nucleo-g071rb`/`nucleo-l476rg`/`stm32h743-lab`/`p-nucleo-wb55` 与 4 套彩屏预设及 2 套少儿教学板卡）与 28 个按需懒加载示例固件（含 `uCos/8051`、`stm32f407-explorer-demo` 与 5 个彩屏/触控演示）；
    - **STM32 新家族与 Phase 4 后端 UI 对接**：`MemoryPanel` 支持 `STM32F4` CCM、`STM32L4` SRAM2 (`0x10000000`) 与 `STM32H7` AXI SRAM (`0x24000000`)；`svd/stm32Modern.ts` 补齐 C0/G0/L4/H7/WB 内置 SVD，`stm32f4.ts` 补充 `TIM15` 与 `USB-PD`；`pinCatalog`、CubeMX/Wokwi 导入器与积木代码生成器全面覆盖 C0/G0/L4/H7/WB；右侧新增 `Stm32PeripheralsPanel`（「外设后端」页签），通过统一 `SimSession` / `WasmSimulator` / Tauri IPC 接口暴露周期级时序开关、ETH 虚拟 LAN、SDIO `.img` 挂载/导入/导出、USB 虚拟主机（CDC/HID/MSC 收发）与 DCMI 彩条/PPM 摄像头抓拍及 `<canvas>` 实时预览。

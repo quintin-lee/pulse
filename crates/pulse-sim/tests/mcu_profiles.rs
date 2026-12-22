@@ -56,6 +56,25 @@ fn registry_ids_are_unique_and_aliases_resolve() {
     );
     assert_eq!(find_mcu_profile("stm32f411").unwrap().id, "stm32f411ceu6");
     assert_eq!(find_mcu_profile("blackpill").unwrap().id, "stm32f411ceu6");
+    assert_eq!(find_mcu_profile("stm32c031").unwrap().id, "stm32c031c6t6");
+    assert_eq!(find_mcu_profile("stm32c0").unwrap().id, "stm32c031c6t6");
+    assert_eq!(find_mcu_profile("stm32g071").unwrap().id, "stm32g071rbt6");
+    assert_eq!(
+        find_mcu_profile("nucleo-g071rb").unwrap().id,
+        "stm32g071rbt6"
+    );
+    assert_eq!(find_mcu_profile("stm32l476").unwrap().id, "stm32l476rgt6");
+    assert_eq!(
+        find_mcu_profile("nucleo-l476rg").unwrap().id,
+        "stm32l476rgt6"
+    );
+    assert_eq!(find_mcu_profile("stm32h743").unwrap().id, "stm32h743vit6");
+    assert_eq!(find_mcu_profile("stm32h7").unwrap().id, "stm32h743vit6");
+    assert_eq!(find_mcu_profile("stm32wb55").unwrap().id, "stm32wb55rgv6");
+    assert_eq!(
+        find_mcu_profile("p-nucleo-wb55").unwrap().id,
+        "stm32wb55rgv6"
+    );
     assert_eq!(find_mcu_profile("mcs51").unwrap().id, "generic-8052");
     assert!(find_mcu_profile("unknown-mcu").is_none());
 

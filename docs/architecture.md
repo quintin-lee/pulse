@@ -10,10 +10,10 @@ Pulse 是一个用 Rust 编写的 **核心零外部依赖**、**WASM 友好**（
 ├────────────────────────────────────────────────────────────────────┤
 │              pulse-wasm / pulse-cli / apps/desktop             │
 ├────────────────────────────────────────────────────────────────────┤
-│           pulse-sim (统一 Simulator 门面 & 20 款 MCU 注册表)       │
+│           pulse-sim (统一 Simulator 门面 & 28 款 MCU 注册表)       │
 ├──────────────┬───────────────┬──────────────┬───────────┬──────────┤
 │ pulse-mcs51  │ pulse-arm-cm  │ pulse-riscv  │pulse-debug│qemu-bridge│
-│(8051/STC 14款)│(Cortex-M0/3/4F)│(ESP32-C3 RV32)│(ELF/DWARF)│(ESP32/S3) │
+│(8051/STC 14款)│(M0/M0+/3/4F/7F)│(ESP32-C3 RV32)│(ELF/DWARF)│(ESP32/S3) │
 ├──────────────┴───────────────┴──────────────┴───────────┴──────────┤
 │      pulse-core (McuCore / SimSession / Wire v2 / Scheduler / I2C) │
 └────────────────────────────────────────────────────────────────────┘
@@ -26,9 +26,9 @@ Pulse 是一个用 Rust 编写的 **核心零外部依赖**、**WASM 友好**（
 Pulse 通过三层解耦支持多 MCU 变体与多指令集架构扩展：
 
 - **声明式型号注册表（`crates/pulse-sim/src/mcu_profile.rs` 汇总各内核静态表）**：静态注册表 `MCU_PROFILES` 作为前后端唯一事实来源（Single Source of Truth），描述芯片的架构（`McuArch`）、运行引擎（`RuntimeEngine`：`RustNative` / `Qemu`）、时钟分频（`ClockMode`：`12T`/`6T`/`1T`）、存储基址与容量（`flash_base` / `ram_base` / `rom_size` / `iram_size` / `xram_size` / `has_external_bus`）、按架构特化的硬件特性枚举（`ArchFeatures`：`Mcs51`/`ArmCm`/`Riscv32`/`Xtensa`）与扩展 SFR 表（`extra_sfrs`），并提供零外部依赖的 `to_json()` / `profiles_json()`。
-  - 目前共内置 **20 款**型号：
+  - 目前共内置 **28 款**型号：
     - **MCS-51（14 款，`pulse-mcs51`）**：`stc89c51rc`、`stc89c52rc`（12T，默认）、`stc89c52rc-6t`（6T）、`stc89c516rdp`、`stc90c516rdp`、`at89c51`、`at89c52`、`stc12c2052ad`（1T）、`stc12c5a60s2`（1T）、`stc15f2k60s2`（1T）、`stc8a8k64d4`（1T）、`stc8g1k08`（1T）、`stc8h8k64u`（1T）、`generic-8052`。
-    - **ARM Cortex-M（3 款，`pulse-arm-cm`）**：`stm32f030`（Cortex-M0，48MHz）、`stm32f103c8t6`（Cortex-M3，72MHz）、`stm32f407zet6`（Cortex-M4F，168MHz，512KB Flash，128KB SRAM + 64KB CCM RAM）。
+    - **ARM Cortex-M（11 款，`pulse-arm-cm`）**：`stm32c031c6t6`（M0+，48MHz）、`stm32f030`（M0，48MHz）、`stm32g071rbt6`（M0+，64MHz）、`stm32f103c8t6`（M3，72MHz）、`stm32f103zet6`（M3 高密度，72MHz）、`stm32f401ccu6`（M4F，84MHz）、`stm32f411ceu6`（M4F，100MHz）、`stm32f407zet6`（M4F，168MHz，64KB CCM RAM）、`stm32l476rgt6`（M4F，80MHz，32KB SRAM2）、`stm32h743vit6`（M7F，480MHz，512KB AXI SRAM + 64KB ITCM，单精度 FPU FPv4-SP 兼容）、`stm32wb55rgv6`（M4F，64MHz，IPCC/HSEM 虚拟 CPU2 BLE 桩）。
     - **RISC-V（1 款，`pulse-riscv`）**：`esp32-c3`（RV32IMC，160MHz）。
     - **Xtensa QEMU（2 款，`pulse-sim/src/xtensa_profiles.rs` + `pulse-qemu-bridge`）**：`esp32-devkitc-v4`（LX6）、`esp32-s3-devkitc`（LX7）。
   - 兼容旧版别名（如 `"8051"` → `at89c51`、`"8052"` / `"stc89c52"` → `stc89c52rc`、`"stc15"` → `stc15f2k60s2`、`"bluepill"` → `stm32f103c8t6`、`"stm32f4"` → `stm32f407zet6`、`"mcs51"` → `generic-8052`）。
@@ -161,9 +161,11 @@ bind_page_ops!  (8× AJMP/ACALL 页码跳转)
 
 ### 2.12 ARM Cortex-M 内核 (`crates/pulse-arm-cm/`)
 
-- **处理器核心 (`cpu.rs`, `thumb/`, `fpu.rs`, `regs.rs`, `disasm.rs`)**：`thumb/` 已拆分为 `mod.rs`（异常进出与分发）、`thumb16.rs`（16 位 Thumb 指令）与 `thumb32.rs`（32 位 Thumb-2 指令）；覆盖 ARMv6-M (Cortex-M0)、ARMv7-M (Cortex-M3) 与 ARMv7E-M (Cortex-M4F)，支持完整的 16/32 位 Thumb / Thumb-2 指令集（包括 `STRD`/`LDRD`、32 位寄存器移位、符号/零扩展、位域、`CLZ`/`MUL`/DP 家族）、双堆栈 `MSP`/`PSP`、异常压栈/出栈（`EXC_RETURN`）、`BASEPRI`/`BASEPRI_MAX` 中断优先级屏蔽及 `WFI` 在被屏蔽挂起中断上的正确唤醒。
-- **FPv4-SP 单精度 FPU 与 `LSPACT` 惰性压栈 (`fpu.rs` & `thumb.rs`)**：支持 `CPACR` (`CP10`/`CP11`) 使能、`S0..S31` / `D0..D15` 别名、`FPSCR` 与浮点运算（`VADD`/`VSUB`/`VMUL`/`VDIV`/`VMLA`/`VFMA`/`VSQRT`/`VCMP`/`VCVT`/`VLDR`/`VSTR`/`VPUSH`/`VPOP`/`VMRS`/`VMSR`）；异常入口在 `FPCCR.LSPEN == 1` 时模拟 **LSPACT** 延迟写回与 `FPCAR` 记录，并在 ISR 首条 VFP 指令前按需触发 `flush_lazy_fp_state()` 及 `FPDSCR` 到 `FPSCR` 的默认控制位传播。
-- **片上外设与存储 (`periph/`)**：已拆分为 `mod.rs`、`core_periph.rs`（`SysTick`/`Nvic`/`Scb`）、`rcc.rs`、`gpio.rs`、`usart.rs`、`timer.rs`、`comm.rs`（`I2C1`/`SPI`）、`analog_ctrl.rs`（`EXTI`/`ADC1`/`IWDG`/`DMA1`）；支持 STM32F0/F1/F4（F407 新增 `0x1000_0000` 64KB CCM RAM 与 `GPIOA–GPI`) 的 `RCC`/`FLASH_ACR`、`GPIO`（`CRL/CRH` 与 `MODER`）、`EXTI`、`SysTick`、`TIM2–TIM3`（含 PWM 输出）、`USART1–2`、`I2C1`（含 SSD1306 事件与 `AT24C02`/`LM75` 从机）、`SPI1`、`ADC1`（支持 `SWSTART` 触发与引脚模拟值注入）、`DMA1` 与 `IWDG`。
+- **处理器核心 (`cpu.rs`, `thumb/`, `fpu.rs`, `regs.rs`, `disasm.rs`)**：`thumb/` 已拆分为 `mod.rs`（异常进出与分发）、`thumb16.rs`（16 位 Thumb 指令）与 `thumb32.rs`（32 位 Thumb-2 指令）；覆盖 ARMv6-M (Cortex-M0 `F0` 与 M0+ `C0`/`G0`)、ARMv7-M (Cortex-M3 `F1`) 与 ARMv7E-M (Cortex-M4F `F4`/`L4`/`WB` 及 Cortex-M7F `H7`)：
+  - **ARMv6-M 32 位白名单与 VTOR**：`F0`/`C0`/`G0` 仅放行 `BL`/`MRS`/`MSR`/`DSB`/`DMB`/`ISB`（排除 `CLREX` 等 ARMv7-M 扩展），拦截非法 32 位指令及 `CBZ`/`CBNZ`/`IT`/`UDF` 并升级 HardFault；`F0` 严格遵循 Cortex-M0 规范使 `SCB.VTOR` 为 **RAZ/WI**（读 0、写忽略，向量固定 `flash_base`），`C0`/`G0` 保持可写 `VTOR`。
+  - **异常嵌套活动状态、SVC 与 UsageFault**：维护 `active_exceptions` 栈、`NVIC.IABR`、`SCB.SHCSR` 活动位与 `ICSR.RETTOBASE`；`SVC` 受 `PRIMASK`/`FAULTMASK`/`BASEPRI` 与当前活动异常优先级屏蔽，被屏蔽或同/更高优先级内调用时同步升级 HardFault（`HFSR.FORCED=1`，压栈 `svc_pc`）；支持 `UsageFault`（`UNDEFINSTR`/`INVPC`/`NOCP`/`DIVBYZERO`）独立分发与升级，并在 `EXC_RETURN` 非法或嵌套不一致时触发 `UFSR.INVPC`。
+- **单精度 FPU 与 `LSPACT` 惰性压栈 (`fpu.rs` & `thumb/mod.rs`)**：支持 `CPACR` (`CP10`/`CP11`) 使能、`S0..S31` / `D0..D15` 别名、`FPSCR` 与单精度 FPv4-SP 指令集；`STM32H743VIT6` 明确为 **单精度 FPU（FPv4-SP 兼容，不支持 FPv5-DP 双精度）**，与 F4/L4/WB 一致暴露 `MVFR0=0x1011_0021`、`MVFR1=0x1100_0011`、`MVFR2=0x0000_0000`，双精度运算触发 `UsageFault(UNDEFINSTR)`。异常入口在 `FPCCR.LSPEN == 1` 时模拟 **LSPACT** 延迟写回与 `FPCAR` 记录。
+- **片上外设与存储 (`periph/`)**：以 `Stm32Variant` 正交属性方法（`is_cortex_m0_class`/`has_vtor`/`has_fpu`/`has_mpu`/`uses_v2_comm`/`uses_moder_gpio`/`uses_f4_dma`/`uses_f4_rcc_layout`/`uses_f4_pwr_flash`）与 profile 级 `caps: u64` 能力掩码统一覆盖 F0/F1/F4/C0/G0/L4/H7/WB 全部 11 款芯片（含 `C0`/`G0` IOPORT GPIO/DMAMUX/UCPD1、`L4` SRAM2/LPUART1/QSPI、`H7` AXI SRAM/ITCM/AHB4 GPIO/ETH/DCMI/SDMMC1/FDCAN1-2，已移除未映射的 `CAP_FSMC`、`WB55` IPCC/HSEM 虚拟 CPU2 BLE 桩及 `L4`/`H7`/`WB` 的 `MPU`/`DWT`/`ITM`/`CoreDebug` 映射），并按 `uses_v2_comm()` 统一处理 `ADC.CHSELR`。
 
 ### 2.13 RISC-V 内核 (`crates/pulse-riscv/`)
 
@@ -216,11 +218,11 @@ budget = dtMs × clockHz / 12   (8051 每条指令最少 12 个时钟周期)
 ```
 pulse-core (零第三方依赖: McuCore / SimSession / Wire v2 / EventScheduler / I2C Bus)
   ├── pulse-mcs51 (8051/STC89/STC90/AT89/STC12/STC15/STC8，14 款型号，零外部依赖)
-  ├── pulse-arm-cm (STM32F030 Cortex-M0、STM32F103C8T6 Cortex-M3 & STM32F407ZET6 Cortex-M4F/FPv4-SP，零外部依赖)
+  ├── pulse-arm-cm (STM32 C0/F0/G0/F1/F4/L4/H7/WB 11 款型号，含单精度 FPv4-SP 兼容 FPU，零外部依赖)
   ├── pulse-riscv (ESP32-C3 RV32IMC + 最小 HAL 外设，零外部依赖)
   ├── pulse-debug (ELF32 + DWARF v2–v5 .debug_line/.debug_info/.debug_abbrev + .symtab，零外部依赖)
   ├── pulse-qemu-bridge (桌面端 Espressif QEMU QMP/GDB/UART/OpenETH+SLiRP 桥接与下载托管)
-  └── pulse-sim (多架构门面与 20 款 MCU_PROFILES 注册表，零外部依赖)
+  └── pulse-sim (多架构门面与 28 款 MCU_PROFILES 注册表，零外部依赖)
         ├── pulse-wasm (wasm-bindgen 0.2)
         ├── pulse-cli (差分测试 / 多架构无头运行 / 反汇编 / mcus 查询 / 交互式调试器 debug)
         └── apps/desktop/src-tauri (tauri, notify, serde, pulse-qemu-bridge, gdb_server, toolchain)
@@ -231,9 +233,9 @@ pulse-core (零第三方依赖: McuCore / SimSession / Wire v2 / EventScheduler 
 
 ## 6. 测试策略
 
-- **单元测试（Rust 323 个 + Web 27 个测试套件（138 个用例））**：
+- **单元测试（Rust 443 个 + Web 33 个测试套件（163 个用例））**：
   - 8051（255 指令、定时器/Timer2、UART、4 级中断、外部总线器件、反汇编、`.cdb` 源码单步与局部变量）
-  - ARM Cortex-M0/M3/M4F（Thumb-1/2、NVIC/`BASEPRI`/`WFI`、FPv4-SP 单精度 FPU + `FPCCR.LSPACT` 惰性压栈与 `FPDSCR`、SysTick、GPIOA–I/USART/TIM/I2C1/SPI1/ADC1/DMA1/IWDG）
+  - ARM Cortex-M0/M0+/M3/M4F/M7F（ARMv6-M 32 位白名单与非法指令、F0 VTOR RAZ/WI 与 M0+ 可写 VTOR、Thumb-1/2、NVIC/`BASEPRI`/SVC 屏蔽升级/嵌套异常活动态/UsageFault 升级、单精度 FPU + `FPCCR.LSPACT` 与 H7 双精度拒绝、11 款 `caps`/FPU/MMIO 一致性校验、5 新系列组合外设测试与 10 份裸机 C E2E 固件）
   - RISC-V RV32IMC（ESP32-C3 ALU/M/C/CSR/SYSTIMER/TIMG0/GPIO/UART0/USB-JTAG/I2C0/SPI2/LEDC/ADC/WFI）
   - `pulse-debug` ELF/DWARF（`.debug_line` / `.debug_info` / 调用栈与局部变量）、`pulse-qemu-bridge`（SHA-256、Flash 合成、Mock QMP/GDB RSP、按架构探测与下载清单、虚拟 Wi-Fi 控制通道）
   - 多架构集成校验：`crates/pulse-sim/tests/example_firmwares.rs` & `mcu_profiles.rs`、`crates/pulse-cli/tests/cli_multi_arch.rs`

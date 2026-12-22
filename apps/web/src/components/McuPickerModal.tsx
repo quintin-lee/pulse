@@ -318,7 +318,12 @@ export default function McuPickerModal({
                         )}
                         {p.features.arch === "arm-cm" && (
                           <>
-                            {p.features.hasFpu && <FeatureTag label="FPv4-SP FPU" accent />}
+                            {p.features.hasFpu && (
+                              <FeatureTag
+                                label={p.family === "STM32H7" ? "单精度 FPU (FPv4-SP 兼容)" : "FPv4-SP FPU"}
+                                accent
+                              />
+                            )}
                             {p.features.hasCcmRam && (
                               <FeatureTag label={p.family === "STM32L4" ? "SRAM2" : "CCM RAM"} />
                             )}
@@ -479,7 +484,14 @@ export default function McuPickerModal({
                     )}
                     {preview.features.arch === "arm-cm" && (
                       <>
-                        <FeatureRow label="FPv4-SP 单精度 FPU" enabled={preview.features.hasFpu} />
+                        <FeatureRow
+                          label={
+                            preview.family === "STM32H7"
+                              ? "单精度 FPU (FPv4-SP 兼容，不含 FPv5-DP)"
+                              : "FPv4-SP 单精度 FPU"
+                          }
+                          enabled={preview.features.hasFpu}
+                        />
                         <FeatureRow label="DMA 控制器" enabled={preview.features.hasDma} />
                         <FeatureRow
                           label={preview.family === "STM32L4" ? "SRAM2 紧耦合内存 (0x10000000)" : "CCM 紧耦合 RAM"}

@@ -200,3 +200,11 @@ pub use profiles::{PROFILE_STM32F401CCU6, PROFILE_STM32F411CEU6, PROFILE_STM32F1
 | F401/F411 存量固件/示例依赖 unmapped 地址 | `examples/firmware` 中 STM32 .bin 只跑 F103/F407/F030 profile（见 machine.rs 测试），F401/411 无示例固件依赖这些地址 |
 | CSS F4 位布局与现有 `rcc.rs` write32 自动置位逻辑冲突 | 实现时先读 `rcc.rs` CR 现有位操作，CSS 位与 HSE 位相邻，注意 `write32` 掩码范围 |
 | `ArmCmFeatures` 加字段破坏 `PartialEq` 派生比较的既有测试 | 全 6 profile 显式赋值，其他架构变体不含该字段；跑 pulse-core 测试确认 |
+
+## 10. 后续演进与收敛记录（2026-12-22）
+
+- **新 5 系列扩展与门控**：新增 `C031`/`G071`/`L476`/`H743`/`WB55`（共 11 款 STM32），修正 `L4`/`H7`/`WB` `MPU`/`DWT`/`ITM`/`CoreDebug` 映射、`WB55` `USB_FS`/TIM16-17 与 `ADC.CHSELR` `uses_v2_comm()`。
+- **F0 VTOR RAZ/WI**：`F0` 严格遵循 Cortex-M0 无 VTOR 规范（读 0、写忽略，向量固定 `flash_base`）；`C0`/`G0` 保持可写 `VTOR`。
+- **ARMv6-M 白名单与异常升级**：`F0`/`C0`/`G0` 强制 32 位白名单与 `CBZ`/`IT`/`UDF` 非法指令升级；补齐 `SVC` 屏蔽/优先级升级、嵌套异常活动状态（`IABR`/`SHCSR`/`RETTOBASE`）、`SCB.CCR` 写透传与 `UsageFault` 分发/升级。
+- **H7 FPU 与 `caps` 收敛**：`STM32H743VIT6` 定位为单精度 FPU（FPv4-SP 兼容，不含 FPv5-DP 双精度，`MVFR2=0`），移除未映射的 `CAP_FSMC`，并补全 11 款 STM32 `caps`/FPU/MMIO 一致性测试。
+- **测试补齐**：扩充至 10 份裸机 C E2E 固件（含 C0/G0/L4/H7/WB）、5 新系列组合外设测试、CLI `run`/`disasm`/`mcus` 回归与 Web E2E 切换测试。

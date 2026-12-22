@@ -2,6 +2,7 @@ mod thumb16;
 mod thumb32;
 
 use crate::cpu::ArmCmMcu;
+use crate::periph::Scb;
 use thumb16::{
     exec_dp_hi_ldr_mem, exec_imm8_ops, exec_ldm_stm_bcond, exec_ldr_str_imm5, exec_ldrh_strh_sp,
     exec_misc_sp_adr, exec_shift_add_sub,
@@ -9,6 +10,14 @@ use thumb16::{
 use thumb32::exec_thumb32;
 
 pub(super) const EXC_BASE_RETURN: u32 = 0xFFFF_FFE0;
+pub(crate) const UFSR_UNDEFINSTR: u32 = 1 << 16;
+#[allow(dead_code)]
+pub(crate) const UFSR_INVSTATE: u32 = 1 << 17;
+pub(crate) const UFSR_INVPC: u32 = 1 << 18;
+pub(crate) const UFSR_NOCP: u32 = 1 << 19;
+#[allow(dead_code)]
+pub(crate) const UFSR_UNALIGNED: u32 = 1 << 24;
+pub(crate) const UFSR_DIVBYZERO: u32 = 1 << 25;
 const FPCCR_LSPACT: u32 = 1 << 0;
 const FPCCR_USER: u32 = 1 << 1;
 const FPCCR_THREAD: u32 = 1 << 3;
@@ -57,33 +66,22 @@ pub fn check_and_enter_exception(mcu: &mut ArmCmMcu) -> bool {
         mcu.power_mode = crate::periph::LowPowerMode::Active;
     }
 
-    if (mcu.regs.primask & 1) != 0 || (mcu.regs.faultmask & 1) != 0 {
+    let effective_prio = execution_priority(mcu);
+    if effective_prio <= 0 {
         return false;
     }
 
-    // 计算当前激活异常的最高抢占优先级（Thread mode = 256）
-    let active_exc = mcu.regs.current_exception();
-    let mut effective_prio = if active_exc == 0 {
-        256u16
-    } else {
-        exception_priority(mcu, active_exc) as u16
-    };
-    let basepri = (mcu.regs.basepri & 0xFF) as u16;
-    if basepri != 0 && basepri < effective_prio {
-        effective_prio = basepri;
-    }
+    let mut best: Option<(i16, u16)> = None; // (prio, exc_num)
 
-    let mut best: Option<(u16, u16)> = None; // (prio, exc_num)
-
-    // SVCall (11), PendSV (14), SysTick (15)
-    if systick_pending {
-        let p = exception_priority(mcu, 15) as u16;
+    // PendSV (14), SysTick (15)
+    if systick_pending && !is_exception_active(mcu, 15) {
+        let p = exception_priority(mcu, 15);
         if p < effective_prio {
             best = Some((p, 15));
         }
     }
-    if pendsv_pending {
-        let p = exception_priority(mcu, 14) as u16;
+    if pendsv_pending && !is_exception_active(mcu, 14) {
+        let p = exception_priority(mcu, 14);
         if p < effective_prio && best.is_none_or(|(bp, be)| (p, 14) < (bp, be)) {
             best = Some((p, 14));
         }
@@ -96,8 +94,11 @@ pub fn check_and_enter_exception(mcu: &mut ArmCmMcu) -> bool {
             for bit in 0..32u8 {
                 if (pending_enabled & (1 << bit)) != 0 {
                     let irq = (word as u8) * 32 + bit;
-                    let p = mcu.periph.nvic.irq_priority(irq) as u16;
                     let exc = 16 + (irq as u16);
+                    if is_exception_active(mcu, exc) {
+                        continue;
+                    }
+                    let p = mcu.periph.nvic.irq_priority(irq) as i16;
                     if p < effective_prio && best.is_none_or(|(bp, be)| (p, exc) < (bp, be)) {
                         best = Some((p, exc));
                     }
@@ -116,34 +117,62 @@ pub fn check_and_enter_exception(mcu: &mut ArmCmMcu) -> bool {
     true
 }
 
-fn exception_priority(mcu: &ArmCmMcu, exc: u16) -> u8 {
+fn exception_priority(mcu: &ArmCmMcu, exc: u16) -> i16 {
     match exc {
-        1..=3 => 0,
-        4 => (mcu.periph.scb.shpr1 & 0xF0) as u8,
-        5 => ((mcu.periph.scb.shpr1 >> 8) & 0xF0) as u8,
-        6 => ((mcu.periph.scb.shpr1 >> 16) & 0xF0) as u8,
-        11 => ((mcu.periph.scb.shpr2 >> 24) & 0xF0) as u8,
-        14 => ((mcu.periph.scb.shpr3 >> 16) & 0xF0) as u8,
-        15 => ((mcu.periph.scb.shpr3 >> 24) & 0xF0) as u8,
-        16..=111 => mcu.periph.nvic.irq_priority((exc - 16) as u8),
+        1 => -3,
+        2 => -2,
+        3 => -1,
+        4 => (mcu.periph.scb.shpr1 & 0xF0) as i16,
+        5 => ((mcu.periph.scb.shpr1 >> 8) & 0xF0) as i16,
+        6 => ((mcu.periph.scb.shpr1 >> 16) & 0xF0) as i16,
+        11 => ((mcu.periph.scb.shpr2 >> 24) & 0xF0) as i16,
+        14 => ((mcu.periph.scb.shpr3 >> 16) & 0xF0) as i16,
+        15 => ((mcu.periph.scb.shpr3 >> 24) & 0xF0) as i16,
+        16..=111 => mcu.periph.nvic.irq_priority((exc - 16) as u8) as i16,
         _ => 255,
     }
 }
 
-fn trigger_mem_manage_fault(mcu: &mut ArmCmMcu, fault_pc: u32) {
-    mcu.regs.set_pc(fault_pc);
+fn is_exception_active(mcu: &ArmCmMcu, exc: u16) -> bool {
+    if mcu.active_exceptions.contains(&exc) {
+        return true;
+    }
+    match exc {
+        4..=6 | 11 | 14 | 15 => mcu.periph.scb.is_system_exc_active(exc),
+        16..=111 => {
+            let irq = (exc - 16) as usize;
+            (mcu.periph.nvic.iabr[irq >> 5] & (1u32 << (irq & 31))) != 0
+        }
+        _ => false,
+    }
+}
+
+fn execution_priority(mcu: &ArmCmMcu) -> i16 {
+    let mut prio = 256i16;
+    for &exc in &mcu.active_exceptions {
+        prio = prio.min(exception_priority(mcu, exc));
+    }
     let cur_exc = mcu.regs.current_exception();
-    let mem_en = (mcu.periph.scb.shcsr & (1 << 16)) != 0;
-    let target_exc = if mem_en && cur_exc != 2 && cur_exc != 3 && cur_exc != 4 {
-        4u16
-    } else if cur_exc != 3 {
-        mcu.periph.scb.hfsr |= 1 << 30; // FORCED
-        3u16
-    } else {
-        mcu.faulted = Some(fault_pc);
-        return;
-    };
-    let vec_addr = mcu.periph.scb.vtor.wrapping_add((target_exc as u32) * 4);
+    if cur_exc != 0 {
+        prio = prio.min(exception_priority(mcu, cur_exc));
+    }
+    if (mcu.regs.primask & 1) != 0 {
+        prio = prio.min(0);
+    }
+    if !mcu.periph.variant.is_cortex_m0_class() {
+        if (mcu.regs.faultmask & 1) != 0 {
+            prio = prio.min(-1);
+        }
+        let basepri = (mcu.regs.basepri & 0xF0) as i16;
+        if basepri != 0 {
+            prio = prio.min(basepri);
+        }
+    }
+    prio
+}
+
+fn read_valid_vector(mcu: &ArmCmMcu, exc: u16) -> Option<u32> {
+    let vec_addr = mcu.periph.scb.vtor.wrapping_add((exc as u32) * 4);
     let handler = u32::from_le_bytes([
         mcu.peek8(vec_addr),
         mcu.peek8(vec_addr.wrapping_add(1)),
@@ -151,19 +180,96 @@ fn trigger_mem_manage_fault(mcu: &mut ArmCmMcu, fault_pc: u32) {
         mcu.peek8(vec_addr.wrapping_add(3)),
     ]);
     if handler == 0 || handler == 0xFFFF_FFFF || handler == 0xFFFF_FFFE {
+        None
+    } else {
+        Some(handler)
+    }
+}
+
+pub(crate) fn trigger_hard_fault(mcu: &mut ArmCmMcu, fault_pc: u32, forced: bool) {
+    mcu.regs.set_pc(fault_pc);
+    if execution_priority(mcu) <= -1 {
+        // Double fault / Lockup in HardFault, NMI, or with FAULTMASK=1
         mcu.faulted = Some(fault_pc);
         return;
     }
-    enter_exception(mcu, target_exc);
+    if forced {
+        mcu.periph.scb.hfsr |= 1 << 30; // FORCED
+    }
+    if read_valid_vector(mcu, 3).is_none() {
+        mcu.faulted = Some(fault_pc);
+        return;
+    }
+    enter_exception(mcu, 3);
+}
+
+pub(crate) fn trigger_usage_fault(mcu: &mut ArmCmMcu, fault_pc: u32, ufsr_bit: u32) {
+    mcu.regs.set_pc(fault_pc);
+    if mcu.periph.variant.is_cortex_m0_class() {
+        trigger_hard_fault(mcu, fault_pc, true);
+        return;
+    }
+    mcu.periph.scb.cfsr |= ufsr_bit;
+    let usg_en = (mcu.periph.scb.shcsr & Scb::SHCSR_USGFAULTENA) != 0;
+    if usg_en
+        && !is_exception_active(mcu, 6)
+        && exception_priority(mcu, 6) < execution_priority(mcu)
+    {
+        if read_valid_vector(mcu, 6).is_some() {
+            enter_exception(mcu, 6);
+        } else {
+            mcu.faulted = Some(fault_pc);
+        }
+    } else {
+        trigger_hard_fault(mcu, fault_pc, true);
+    }
+}
+
+fn trigger_mem_manage_fault(mcu: &mut ArmCmMcu, fault_pc: u32) {
+    mcu.regs.set_pc(fault_pc);
+    let mem_en = (mcu.periph.scb.shcsr & Scb::SHCSR_MEMFAULTENA) != 0;
+    if !mcu.periph.variant.is_cortex_m0_class()
+        && mem_en
+        && !is_exception_active(mcu, 4)
+        && exception_priority(mcu, 4) < execution_priority(mcu)
+    {
+        if read_valid_vector(mcu, 4).is_some() {
+            enter_exception(mcu, 4);
+        } else {
+            mcu.faulted = Some(fault_pc);
+        }
+    } else {
+        trigger_hard_fault(mcu, fault_pc, true);
+    }
+}
+
+pub(super) fn handle_svc(mcu: &mut ArmCmMcu, svc_pc: u32) {
+    if !is_exception_active(mcu, 11) && exception_priority(mcu, 11) < execution_priority(mcu) {
+        if read_valid_vector(mcu, 11).is_some() {
+            enter_exception(mcu, 11);
+        } else {
+            mcu.faulted = Some(svc_pc);
+        }
+    } else {
+        // Masked by PRIMASK/FAULTMASK/BASEPRI or active exception priority <= SVC -> synchronous HardFault
+        trigger_hard_fault(mcu, svc_pc, true);
+    }
 }
 
 pub fn enter_exception(mcu: &mut ArmCmMcu, exc: u16) {
     let prev_bypass = mcu.bypass_mpu;
     mcu.bypass_mpu = true;
-    // 清除对应挂起位
+    // 清除对应挂起位并标记活动态
     match exc {
-        14 => mcu.periph.scb.icsr &= !(1 << 28),
-        15 => mcu.periph.scb.icsr &= !(1 << 26),
+        4..=6 | 11 => mcu.periph.scb.set_system_exc_active(exc, true),
+        14 => {
+            mcu.periph.scb.icsr &= !(1 << 28);
+            mcu.periph.scb.set_system_exc_active(exc, true);
+        }
+        15 => {
+            mcu.periph.scb.icsr &= !(1 << 26);
+            mcu.periph.scb.set_system_exc_active(exc, true);
+        }
         16..=111 => {
             let irq = (exc - 16) as u8;
             mcu.periph.nvic.clear_pend(irq);
@@ -232,8 +338,12 @@ pub fn enter_exception(mcu: &mut ArmCmMcu, exc: u16) {
     mcu.regs.r[14] = exc_return;
     mcu.regs.in_handler = true;
     mcu.regs.it_state = 0;
+    mcu.active_exceptions.push(exc);
     mcu.regs.set_current_exception(exc);
     mcu.periph.scb.set_vectactive(exc);
+    mcu.periph
+        .scb
+        .set_rettobase(mcu.active_exceptions.len() <= 1);
     mcu.regs.r[13] = mcu.regs.msp;
 
     let vec_addr = mcu.periph.scb.vtor.wrapping_add((exc as u32) * 4);
@@ -242,16 +352,44 @@ pub fn enter_exception(mcu: &mut ArmCmMcu, exc: u16) {
     mcu.bypass_mpu = prev_bypass;
 }
 
-pub(super) fn return_from_exception(mcu: &mut ArmCmMcu, exc_return: u32) {
+pub(super) fn return_from_exception(mcu: &mut ArmCmMcu, fault_pc: u32, exc_return: u32) {
+    let low5 = exc_return & 0x1F;
+    let valid_fmt = (exc_return & 0xFFFF_FFE0) == 0xFFFF_FFE0
+        && (matches!(low5, 0x11 | 0x19 | 0x1D)
+            || (mcu.periph.variant.has_fpu() && matches!(low5, 0x01 | 0x09 | 0x0D)));
+    if !valid_fmt {
+        trigger_usage_fault(mcu, fault_pc, UFSR_INVPC);
+        return;
+    }
+
+    let cur_exc = mcu.regs.current_exception();
+    let return_to_handler = (exc_return & 0x0F) == 0x01;
+    let remaining_active = mcu
+        .active_exceptions
+        .iter()
+        .filter(|&&e| e != cur_exc)
+        .count();
+    let nonbasethrdena = (mcu.periph.scb.ccr & 1) != 0;
+    if !mcu.active_exceptions.is_empty()
+        && ((return_to_handler && remaining_active == 0)
+            || (!return_to_handler && remaining_active > 0 && !nonbasethrdena))
+    {
+        trigger_usage_fault(mcu, fault_pc, UFSR_INVPC);
+        return;
+    }
+
     let prev_bypass = mcu.bypass_mpu;
     mcu.bypass_mpu = true;
-    let cur_exc = mcu.regs.current_exception();
-    if (16..=111).contains(&cur_exc) {
-        mcu.periph.nvic.set_active((cur_exc - 16) as u8, false);
+    if let Some(pos) = mcu.active_exceptions.iter().rposition(|&e| e == cur_exc) {
+        mcu.active_exceptions.remove(pos);
+    }
+    match cur_exc {
+        4..=6 | 11 | 14 | 15 => mcu.periph.scb.set_system_exc_active(cur_exc, false),
+        16..=111 => mcu.periph.nvic.set_active((cur_exc - 16) as u8, false),
+        _ => {}
     }
 
     let return_to_thread_psp = (exc_return & 0x0F) == 0x0D;
-    let return_to_handler = (exc_return & 0x0F) == 0x01;
     mcu.regs.in_handler = return_to_handler;
     if return_to_thread_psp {
         mcu.regs.control |= 0x02;
@@ -301,6 +439,9 @@ pub(super) fn return_from_exception(mcu: &mut ArmCmMcu, exc_return: u32) {
     } else {
         0
     });
+    mcu.periph
+        .scb
+        .set_rettobase(mcu.active_exceptions.len() <= 1);
     mcu.bypass_mpu = prev_bypass;
     if !mcu.regs.in_handler && (mcu.periph.scb.scr & (1 << 1)) != 0 {
         mcu.enter_sleep();
@@ -343,6 +484,8 @@ pub fn step_thumb(mcu: &mut ArmCmMcu) -> u8 {
         None
     };
 
+    let exc_depth_before = mcu.active_exceptions.len();
+    let exc_before = mcu.regs.current_exception();
     let cycles = if is_32 {
         let hw2 = mcu.fetch_u16(pc.wrapping_add(2));
         mcu.regs.set_pc(pc.wrapping_add(4));
@@ -368,11 +511,15 @@ pub fn step_thumb(mcu: &mut ArmCmMcu) -> u8 {
         }
     };
 
-    if let Some(flags) = saved_apsr {
-        mcu.regs.xpsr = (mcu.regs.xpsr & !0xF000_0000) | flags;
-    }
-    if in_it {
-        mcu.regs.advance_it();
+    let entered_exception = mcu.active_exceptions.len() != exc_depth_before
+        || mcu.regs.current_exception() != exc_before;
+    if !entered_exception {
+        if let Some(flags) = saved_apsr {
+            mcu.regs.xpsr = (mcu.regs.xpsr & !0xF000_0000) | flags;
+        }
+        if in_it {
+            mcu.regs.advance_it();
+        }
     }
     if mcu.pending_mem_fault.take().is_some() {
         trigger_mem_manage_fault(mcu, pc);

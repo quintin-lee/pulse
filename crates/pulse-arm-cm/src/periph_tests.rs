@@ -2223,10 +2223,329 @@ fn caps_mask_per_profile() {
         ArchFeatures::ArmCm(f) => assert_eq!(f.caps, CAP_LSE | CAP_CSS),
         _ => panic!("expected arm-cm"),
     }
+    match crate::profiles::PROFILE_STM32F103ZET6.features {
+        ArchFeatures::ArmCm(f) => assert_eq!(f.caps, CAP_LSE | CAP_CSS),
+        _ => panic!("expected arm-cm"),
+    }
     match PROFILE_STM32F030.features {
         ArchFeatures::ArmCm(f) => assert_eq!(f.caps, 0),
         _ => panic!("expected arm-cm"),
     }
+    match crate::profiles::PROFILE_STM32C031C6T6.features {
+        ArchFeatures::ArmCm(f) => assert_eq!(f.caps, CAP_LSE),
+        _ => panic!("expected arm-cm"),
+    }
+    match crate::profiles::PROFILE_STM32G071RBT6.features {
+        ArchFeatures::ArmCm(f) => {
+            assert_eq!(f.caps, CAP_LSE | CAP_CSS | CAP_USBPD | CAP_TIM15_17)
+        }
+        _ => panic!("expected arm-cm"),
+    }
+    match crate::profiles::PROFILE_STM32L476RGT6.features {
+        ArchFeatures::ArmCm(f) => {
+            assert_eq!(f.caps, CAP_RNG | CAP_CAN | CAP_LSE | CAP_CSS | CAP_TIM15_17)
+        }
+        _ => panic!("expected arm-cm"),
+    }
+    match crate::profiles::PROFILE_STM32H743VIT6.features {
+        ArchFeatures::ArmCm(f) => {
+            assert_eq!(
+                f.caps,
+                CAP_ETH
+                    | CAP_DCMI
+                    | CAP_CAN
+                    | CAP_RNG
+                    | CAP_OTG_HS
+                    | CAP_TIM15_17
+                    | CAP_LSE
+                    | CAP_CSS
+            );
+            assert_eq!(f.caps & CAP_FSMC, 0, "H7 has no mapped FSMC/FMC");
+        }
+        _ => panic!("expected arm-cm"),
+    }
+    match crate::profiles::PROFILE_STM32WB55RGV6.features {
+        ArchFeatures::ArmCm(f) => {
+            assert_eq!(f.caps, CAP_RNG | CAP_LSE | CAP_CSS | CAP_TIM15_17)
+        }
+        _ => panic!("expected arm-cm"),
+    }
+}
+
+#[test]
+fn stm32f0_vtor_is_raz_wi_and_vectors_stay_at_flash_base() {
+    // F0 (Cortex-M0): SCB.VTOR is RAZ/WI and exception vectors remain at 0x0800_0000
+    let mut f0 = stm32f0();
+    assert_eq!(f0.bus_read32(0xE000_ED08), 0);
+    f0.bus_write32(0xE000_ED08, 0x0800_1000);
+    assert_eq!(f0.bus_read32(0xE000_ED08), 0);
+    assert_eq!(f0.periph.scb.vtor, 0x0800_0000);
+    f0.flash[0..4].copy_from_slice(&0x2000_1FF0u32.to_le_bytes());
+    f0.flash[15 * 4..15 * 4 + 4].copy_from_slice(&0x0800_0201u32.to_le_bytes());
+    f0.flash[0x1000 + 15 * 4..0x1000 + 15 * 4 + 4].copy_from_slice(&0x0800_1201u32.to_le_bytes());
+    f0.regs.set_sp(0x2000_1FF0);
+    f0.periph.scb.pend_systick();
+    assert!(crate::thumb::check_and_enter_exception(&mut f0));
+    assert_eq!(f0.regs.pc(), 0x0800_0200);
+
+    // C0/G0 (Cortex-M0+): SCB.VTOR is writable and redirects exception vectors
+    for profile in [
+        &crate::profiles::PROFILE_STM32C031C6T6,
+        &crate::profiles::PROFILE_STM32G071RBT6,
+    ] {
+        let mut m = ArmCmMcu::with_profile(profile);
+        assert_eq!(m.bus_read32(0xE000_ED08), 0x0800_0000);
+        m.bus_write32(0xE000_ED08, 0x0800_1000);
+        assert_eq!(m.bus_read32(0xE000_ED08), 0x0800_1000);
+        m.flash[15 * 4..15 * 4 + 4].copy_from_slice(&0x0800_0201u32.to_le_bytes());
+        m.flash[0x1000 + 15 * 4..0x1000 + 15 * 4 + 4]
+            .copy_from_slice(&0x0800_1201u32.to_le_bytes());
+        m.regs.set_sp(0x2000_2000);
+        m.periph.scb.pend_systick();
+        assert!(crate::thumb::check_and_enter_exception(&mut m));
+        assert_eq!(m.regs.pc(), 0x0800_1200, "{}", profile.id);
+    }
+}
+
+#[test]
+fn all_stm32_profiles_caps_fpu_and_mmio_consistency() {
+    use crate::periph::caps::*;
+    for profile in crate::profiles::ARM_CM_PROFILES {
+        let mut mcu = ArmCmMcu::with_profile(profile);
+        let features = match profile.features {
+            ArchFeatures::ArmCm(f) => f,
+            _ => panic!("expected arm-cm"),
+        };
+        assert_eq!(
+            features.has_fpu,
+            mcu.periph.variant.has_fpu(),
+            "{}: has_fpu mismatch",
+            profile.id
+        );
+        assert_eq!(mcu.periph.caps, features.caps, "{}", profile.id);
+        if features.has_fpu {
+            assert_eq!(mcu.bus_read32(0xE000_EF40), 0x1011_0021, "{}", profile.id);
+            assert_eq!(mcu.bus_read32(0xE000_EF44), 0x1100_0011, "{}", profile.id);
+            assert_eq!(mcu.bus_read32(0xE000_EF48), 0x0000_0000, "{}", profile.id);
+            assert_eq!(mcu.bus_read32(0xE000_ED90), 0x0000_0800, "{}", profile.id);
+        } else {
+            assert_eq!(mcu.bus_read32(0xE000_EF40), 0, "{}", profile.id);
+            assert_eq!(mcu.bus_read32(0xE000_ED90), 0, "{}", profile.id);
+        }
+        if profile.id == "stm32h743vit6" {
+            assert_eq!(features.caps & CAP_FSMC, 0);
+            assert_eq!(mcu.bus_read32(0xA000_0000), 0);
+            assert!(!mcu.periph.has_fsmc);
+        }
+    }
+}
+
+#[test]
+fn stm32c031_combined_gpio_exti_adc_usart_tim_dma() {
+    let mut c0 = ArmCmMcu::with_profile(&crate::profiles::PROFILE_STM32C031C6T6);
+    c0.bus_write32(0x5000_0000, 1); // PA0 output
+    c0.bus_write32(0x5000_0014, 1);
+    assert_eq!(c0.bus_read32(0x5000_0010) & 1, 1);
+    // EXTI @ 0x4002_1800 SWIER (Pulse unified register map: 0x00=IMR, 0x10=SWIER, 0x14=PR)
+    c0.bus_write32(0x4002_1800, 1); // IMR
+    c0.bus_write32(0x4002_1810, 1); // SWIER
+    assert_ne!(c0.bus_read32(0x4002_1814) & 1, 0); // PR
+                                                   // ADC1 v2 CHSELR=ch2
+    c0.periph.adc1.set_channel_mv(2, 1650);
+    c0.bus_write32(0x4001_2428, 1 << 2);
+    c0.bus_write32(0x4001_2408, 1 | (1 << 2)); // ADEN | ADSTART
+    let dr = c0.bus_read32(0x4001_2440);
+    assert!((dr as i32 - 2047).abs() <= 2, "unexpected ADC ch2 dr={dr}");
+    // DMA1 M2M
+    c0.bus_write32(0x2000_0100, 0xCAFE_1234);
+    c0.bus_write32(0x4002_000C, 4); // CNDTR1
+    c0.bus_write32(0x4002_0010, 0x2000_0100); // CPAR1
+    c0.bus_write32(0x4002_0014, 0x2000_0200); // CMAR1
+    c0.bus_write32(0x4002_0008, (1 << 14) | (1 << 7) | (1 << 6) | 1); // MEM2MEM|MINC|PINC|EN
+    assert_eq!(c0.bus_read32(0x2000_0200), 0xCAFE_1234);
+    // USART1 v2 TX + TIM3 IRQ16
+    c0.events.clear();
+    c0.bus_write32(0x4001_3828, b'C' as u32);
+    assert!(c0
+        .events
+        .as_slice()
+        .iter()
+        .any(|e| e.kind == EventKind::UartTx && e.value == b'C' as u32));
+    c0.bus_write32(0x4000_042C, 9);
+    c0.bus_write32(0x4000_040C, 1);
+    c0.bus_write32(0x4000_0400, 1);
+    c0.periph.sync_all(20);
+    assert!(c0.periph.nvic.is_pending(16));
+}
+
+#[test]
+fn stm32g071_combined_ucpd_dac_adc_tim15_uart_irq() {
+    use crate::periph::usbpd::{STS_PD_READY, STS_TX_DONE};
+    let mut g0 = ArmCmMcu::with_profile(&crate::profiles::PROFILE_STM32G071RBT6);
+    g0.bus_write32(0x5000_0000, 1);
+    g0.bus_write32(0x5000_0014, 1);
+    assert_eq!(g0.bus_read32(0x5000_0010) & 1, 1);
+    // DAC -> DOR1
+    g0.bus_write32(0x4000_7400, 1);
+    g0.bus_write32(0x4000_7408, 0x0AAA);
+    assert_eq!(g0.bus_read32(0x4000_742C), 0x0AAA);
+    // ADC ch1
+    g0.periph.adc1.set_channel_mv(1, 3300);
+    g0.bus_write32(0x4001_2428, 1 << 1);
+    g0.bus_write32(0x4001_2408, 1 | (1 << 2));
+    assert!(g0.bus_read32(0x4001_2440) >= 4090);
+    // UCPD1 IRQ 8
+    g0.bus_write32(0x4000_A024, STS_PD_READY | STS_TX_DONE);
+    g0.bus_write32(0x4000_A014, 1);
+    assert!(g0.periph.nvic.is_pending(8));
+    // TIM15 IRQ 20
+    g0.bus_write32(0x4001_402C, 9);
+    g0.bus_write32(0x4001_400C, 1);
+    g0.bus_write32(0x4001_4000, 1);
+    g0.periph.sync_all(20);
+    assert!(g0.periph.nvic.is_pending(20));
+    // USART1 TX
+    g0.events.clear();
+    g0.bus_write32(0x4001_3828, b'G' as u32);
+    assert!(g0
+        .events
+        .as_slice()
+        .iter()
+        .any(|e| e.kind == EventKind::UartTx && e.value == b'G' as u32));
+}
+
+#[test]
+fn stm32l476_combined_fpu_sram2_lpuart_can_rng_tim15_mpu() {
+    let mut l4 = ArmCmMcu::with_profile(&crate::profiles::PROFILE_STM32L476RGT6);
+    l4.bus_write32(0xE000_ED88, 0x00F0_0000);
+    assert!(l4.periph.scb.fpu_enabled());
+    // MPU enabled on L4
+    l4.bus_write32(0xE000_ED98, 0);
+    l4.bus_write32(0xE000_ED9C, 0x1000_0000);
+    l4.bus_write32(0xE000_EDA0, (0b011 << 24) | (11 << 1) | 1);
+    l4.bus_write32(0xE000_ED94, (1 << 2) | 1);
+    assert!(l4.periph.mpu.is_enabled());
+    // SRAM2
+    l4.bus_write32(0x1000_0000, 0x55AA_33CC);
+    assert_eq!(l4.bus_read32(0x1000_0000), 0x55AA_33CC);
+    // DWT reachable on L4
+    l4.bus_write32(0xE000_EDFC, 1 << 24);
+    assert_ne!(l4.bus_read32(0xE000_EDFC) & (1 << 24), 0);
+    // CAN1 @ 0x4000_6400 loopback
+    const CAN1: u32 = 0x4000_6400;
+    l4.bus_write32(CAN1 + 0x200, 1);
+    l4.bus_write32(CAN1 + 0x20C, 1);
+    l4.bus_write32(CAN1 + 0x21C, 1);
+    l4.bus_write32(CAN1 + 0x200, 0);
+    l4.bus_write32(CAN1 + 0x00C, 0);
+    l4.bus_write32(CAN1 + 0x1C, 1 << 30); // BTR LBKM
+    l4.bus_write32(CAN1 + 0x184, 2);
+    l4.bus_write32(CAN1 + 0x188, 0xBEEF);
+    l4.bus_write32(CAN1 + 0x180, (0x123 << 21) | 1);
+    assert_eq!(l4.bus_read32(CAN1 + 0x0C) & 3, 1);
+    // RNG + LPUART1 + TIM15 IRQ24 + ADC v2 ch3
+    l4.bus_write32(0x5006_0800, 1 << 2);
+    assert_eq!(l4.bus_read32(0x5006_0804) & 1, 1);
+    l4.periph.adc1.set_channel_mv(3, 1650);
+    l4.bus_write32(0x5004_0028, 1 << 3);
+    l4.bus_write32(0x5004_0008, 1 | (1 << 2));
+    assert!((l4.bus_read32(0x5004_0040) as i32 - 2047).abs() <= 2);
+    l4.events.clear();
+    l4.bus_write32(0x4000_8028, b'L' as u32);
+    assert!(l4
+        .events
+        .as_slice()
+        .iter()
+        .any(|e| e.kind == EventKind::UartTx && e.value == b'L' as u32));
+    l4.bus_write32(0x4001_402C, 9);
+    l4.bus_write32(0x4001_400C, 1);
+    l4.bus_write32(0x4001_4000, 1);
+    l4.periph.sync_all(20);
+    assert!(l4.periph.nvic.is_pending(24));
+}
+
+#[test]
+fn stm32h743_combined_axi_itcm_eth_dcmi_sdio_fdcan_fpu() {
+    let mut h7 = ArmCmMcu::with_profile(&crate::profiles::PROFILE_STM32H743VIT6);
+    assert_eq!(h7.bus_read32(0xE000_EF40), 0x1011_0021);
+    assert_eq!(h7.bus_read32(0xE000_EF48), 0); // MVFR2 = 0 (no FPv5-DP)
+    h7.bus_write32(0xE000_ED88, 0x00F0_0000);
+    assert!(h7.periph.scb.fpu_enabled());
+    // AXI SRAM & ITCM
+    h7.bus_write32(0x2400_0000, 0x1122_3344);
+    assert_eq!(h7.bus_read32(0x2400_0000), 0x1122_3344);
+    h7.bus_write32(0x0000_0000, 0xAABB_CCDD);
+    assert_eq!(h7.bus_read32(0x0000_0000), 0xAABB_CCDD);
+    // ETH MDIO
+    h7.bus_write32(0x4002_8010, (2 << 6) | 1);
+    assert_eq!(h7.bus_read32(0x4002_8014), 0x88E1);
+    // DCMI snapshot capture
+    h7.attach_camera_source(Box::new(pulse_core::camera::ColorBarCamera::new(8, 2)));
+    h7.bus_write32(0x4802_0000, (1 << 14) | (1 << 1) | 1);
+    let _px = h7.bus_read32(0x4802_0028);
+    // SDMMC1 @ 0x5200_7000
+    h7.bus_write32(0x5200_7008, 0);
+    h7.bus_write32(0x5200_700C, 0x0400); // CMD0
+    assert_ne!(h7.bus_read32(0x5200_7034) & (1 << 7), 0); // CMDSENT
+                                                          // FDCAN1 @ 0x4000_A000
+    h7.bus_write32(0x4000_A200, 1);
+    h7.bus_write32(0x4000_A20C, 1);
+    h7.bus_write32(0x4000_A21C, 1);
+    h7.bus_write32(0x4000_A200, 0);
+    h7.bus_write32(0x4000_A01C, 1 << 30);
+    h7.bus_write32(0x4000_A184, 1);
+    h7.bus_write32(0x4000_A188, 0x42);
+    h7.bus_write32(0x4000_A180, (0x321 << 21) | 1);
+    assert_eq!(h7.bus_read32(0x4000_A00C) & 3, 1);
+    // RNG & unmapped FSMC
+    h7.bus_write32(0x4802_1800, 1 << 2);
+    assert_eq!(h7.bus_read32(0x4802_1804) & 1, 1);
+    h7.bus_write32(0xA000_0000, 0xDEAD_BEEF);
+    assert_eq!(h7.bus_read32(0xA000_0000), 0);
+}
+
+#[test]
+fn stm32wb55_combined_ipcc_hsem_usbfs_lpuart_rng_fpu() {
+    let mut wb = ArmCmMcu::with_profile(&crate::profiles::PROFILE_STM32WB55RGV6);
+    wb.bus_write32(0xE000_ED88, 0x00F0_0000);
+    assert!(wb.periph.scb.fpu_enabled());
+    // HSEM lock/unlock IRQ46
+    assert_ne!(wb.bus_read32(0x5800_1480) & (1 << 31), 0);
+    wb.bus_write32(0x5800_1500, 1);
+    wb.bus_write32(0x5800_1400, 4 << 8);
+    assert!(wb.periph.nvic.is_pending(46));
+    // IPCC virtual CPU2 ACK + IRQ44/45
+    wb.bus_write32(0x5800_0C04, 0);
+    wb.bus_write32(0x5800_0C00, 1 | (1 << 16));
+    wb.bus_write32(0x5800_0C08, 1 << 16);
+    assert!(wb.periph.nvic.is_pending(44));
+    assert!(wb.periph.nvic.is_pending(45));
+    // USB FS device @ 0x4000_6800 + virtual host pump path
+    wb.attach_usb_host(Box::new(pulse_core::VirtualUsbHost::new_cdc_acm(
+        1, 1, true,
+    )));
+    wb.bus_write32(0x4000_6840, 0x8000); // CTRM=1, FRES=0
+    assert_ne!(wb.bus_read32(0x4000_6800) & 0x8000, 0); // CTR_RX SETUP received on EP0
+                                                        // TIM16 IRQ 25 & TIM17 IRQ 26 (fits within irq_count=63)
+    wb.bus_write32(0x4001_442C, 9);
+    wb.bus_write32(0x4001_440C, 1);
+    wb.bus_write32(0x4001_4400, 1);
+    wb.bus_write32(0x4001_482C, 9);
+    wb.bus_write32(0x4001_480C, 1);
+    wb.bus_write32(0x4001_4800, 1);
+    wb.periph.sync_all(20);
+    assert!(wb.periph.nvic.is_pending(25));
+    assert!(wb.periph.nvic.is_pending(26));
+    // RNG & LPUART1
+    wb.bus_write32(0x5800_1000, 1 << 2);
+    assert_eq!(wb.bus_read32(0x5800_1004) & 1, 1);
+    wb.events.clear();
+    wb.bus_write32(0x4000_8028, b'W' as u32);
+    assert!(wb
+        .events
+        .as_slice()
+        .iter()
+        .any(|e| e.kind == EventKind::UartTx && e.value == b'W' as u32));
 }
 
 #[test]

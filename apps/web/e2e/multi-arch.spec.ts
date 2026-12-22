@@ -63,4 +63,49 @@ test.describe("Multi-architecture switching & execution", () => {
 
     guard.assertNoErrors();
   });
+
+  test("switches to STM32H743VIT6 and verifies single-precision FPU label & peripherals tab", async ({
+    page,
+  }) => {
+    const guard = attachErrorGuards(page);
+    await waitForSimReady(page);
+
+    await page.locator("header.top-toolbar .btn-mcu").click();
+    const dialog = page.getByRole("dialog", { name: "选择目标 MCU" });
+    await expect(dialog).toBeVisible();
+
+    await dialog.locator('input[placeholder*="搜索型号"]').fill("STM32H743");
+    await dialog.locator("button", { hasText: "STM32H743VIT6" }).first().click();
+    await expect(dialog).toContainText("单精度 FPU (FPv4-SP 兼容");
+    await expect(dialog).toContainText("AXI SRAM");
+    await dialog.getByRole("button", { name: /应用 STM32H743VIT6/ }).click();
+
+    await expect(dialog).toBeHidden();
+    const statusBar = page.locator("footer.status-bar");
+    await expect(statusBar).toContainText("STM32H743VIT6");
+    await expect(page.locator(".pane-right .tab-btn", { hasText: "外设后端" })).toBeVisible();
+
+    guard.assertNoErrors();
+  });
+
+  test("switches to STM32C031C6T6 and STM32WB55RGV6 via MCU picker modal", async ({ page }) => {
+    const guard = attachErrorGuards(page);
+    await waitForSimReady(page);
+
+    for (const [query, label] of [
+      ["STM32C031", "STM32C031C6T6"],
+      ["STM32WB55", "STM32WB55RGV6"],
+    ]) {
+      await page.locator("header.top-toolbar .btn-mcu").click();
+      const dialog = page.getByRole("dialog", { name: "选择目标 MCU" });
+      await expect(dialog).toBeVisible();
+      await dialog.locator('input[placeholder*="搜索型号"]').fill(query);
+      await dialog.locator("button", { hasText: label }).first().click();
+      await dialog.getByRole("button", { name: new RegExp(`应用 ${label}`) }).click();
+      await expect(dialog).toBeHidden();
+      await expect(page.locator("footer.status-bar")).toContainText(label);
+    }
+
+    guard.assertNoErrors();
+  });
 });

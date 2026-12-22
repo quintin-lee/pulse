@@ -2,9 +2,9 @@
 
 [![Rust](https://img.shields.io/badge/language-Rust-orange.svg)](https://www.rust-lang.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-461%20passed-brightgreen.svg)](.)
+[![Tests](https://img.shields.io/badge/tests-606%20passed-brightgreen.svg)](.)
 
-Pulse 是用 Rust 编写的 **核心零外部依赖**、**WASM/`no_std` 友好** 的多架构微控制器仿真平台，支持 **8051/STC**（14 款型号循环准确内核）、**STM32 ARM Cortex-M0/M3/M4F**（含 FPv4-SP 单精度 FPU 与 `FPCCR.LSPACT` 惰性压栈）、**ESP32-C3**（RV32IMC），以及桌面端通过 **Espressif QEMU 桥接** 运行的 **经典 ESP32 / ESP32-S3**（含 OpenETH + 虚拟 Wi-Fi）。提供 2D/3D 虚拟开发板、**图形化积木编程与少儿互动课堂**（零依赖 8051 离线直译 + 32 位浏览器直跑 + 8 关自动批改闯关课）、ELF32/DWARF 与 SDCC `.cdb` 源码级调试、调用栈与局部变量查看、本地 GDB RSP Server、32 位 SVD 外设寄存器视图及 `s51` 差分测试。
+Pulse 是用 Rust 编写的 **核心零外部依赖**、**WASM/`no_std` 友好** 的多架构微控制器仿真平台，支持 **8051/STC**（14 款型号循环准确内核）、**STM32 ARM Cortex-M0/M0+/M3/M4F/M7F**（11 款型号，含 ARMv6-M 32 位白名单、F0 VTOR RAZ/WI、SVC/UsageFault/嵌套异常活动态、FPv4-SP 单精度 FPU 与 `FPCCR.LSPACT` 惰性压栈；H743 定位为单精度 FPU FPv4-SP 兼容，不含 FPv5-DP 双精度）、**ESP32-C3**（RV32IMC），以及桌面端通过 **Espressif QEMU 桥接** 运行的 **经典 ESP32 / ESP32-S3**（含 OpenETH + 虚拟 Wi-Fi）。提供 2D/3D 虚拟开发板、**图形化积木编程与少儿互动课堂**（零依赖 8051 离线直译 + 32 位浏览器直跑 + 8 关自动批改闯关课）、ELF32/DWARF 与 SDCC `.cdb` 源码级调试、调用栈与局部变量查看、本地 GDB RSP Server、32 位 SVD 外设寄存器视图及 `s51` 差分测试。
 
 CI 工作流（`.github/workflows/ci.yml`）自动执行 Rust 测试/Clippy、`cargo-tarpaulin` 覆盖率门禁、Web TypeScript 构建、Playwright E2E 浏览器测试与 SDCC + ucsim 差分测试。
 
@@ -15,11 +15,11 @@ Pulse/
 ├── crates/
 │   ├── pulse-core/         # 多架构公共抽象层 (McuCore / SimSession / Wire v2 / EventScheduler / I2C Bus)
 │   ├── pulse-mcs51/        # MCS-51 (8051/8052/STC89/STC90/STC12/STC15/STC8, 14 款型号) 循环准确内核
-│   ├── pulse-arm-cm/       # ARM Cortex-M0/M3/M4F (STM32F030/F103/F407, 含 FPv4-SP FPU + LSPACT) 内核
+│   ├── pulse-arm-cm/       # ARM Cortex-M0/M0+/M3/M4F/M7F (STM32 C0/F0/G0/F1/F4/L4/H7/WB 11 款) 内核
 │   ├── pulse-riscv/        # RISC-V RV32IMC (ESP32-C3 + 最小 HAL 外设) 内核
 │   ├── pulse-debug/        # ELF32 / DWARF v2-v5 (.debug_line/.debug_info/.debug_abbrev) 与调用栈/局部变量
 │   ├── pulse-qemu-bridge/  # 桌面端 ESP32/ESP32-S3/ESP32-C3 QEMU、应用内下载引导与虚拟 Wi-Fi 桥接
-│   ├── pulse-sim/       # 统一 Simulator 门面与 20 款 MCU 档案注册表（零外部依赖）
+│   ├── pulse-sim/       # 统一 Simulator 门面与 28 款 MCU 档案注册表（零外部依赖）
 │   ├── pulse-gdb/          # 共享零依赖 GDB RSP Server
 │   ├── pulse-mcp/          # 零依赖 MCP Server（AI Agent 嵌入式仿真调试闭环）
 │   ├── pulse-ffi/          # 零依赖 C-ABI 动态库（include/pulse_ffi.h）
@@ -46,15 +46,15 @@ Pulse/
 | 特性 | 说明 |
 |------|------|
 | **零外部依赖** | 核心仿真/调试 crate（`pulse-core` / `pulse-mcs51` / `pulse-arm-cm` / `pulse-riscv` / `pulse-debug` / `pulse-sim`）无外部依赖，WASM/`no_std` 友好 |
-| **多架构 20 款芯片** | 内置 14 款 MCS-51（AT89/STC89/STC90/STC12/STC15/STC8）、3 款 STM32（F030/F103/F407）、ESP32-C3 及 QEMU 托管 ESP32/ESP32-S3 |
+| **多架构 28 款芯片** | 内置 14 款 MCS-51（AT89/STC89/STC90/STC12/STC15/STC8）、11 款 STM32（C031/F030/G071/F103C8/F103ZE/F401/F411/F407/L476/H743/WB55）、ESP32-C3 及 QEMU 托管 ESP32/ESP32-S3 |
 | **循环准确 8051** | 255 条操作码 const generics 单态化、惰性定时器、4 级中断、8052 Timer 2、Timer 0 Mode 3、UART 全模式（64B RX FIFO）、看门狗与核心总线器件 |
-| **STM32 Cortex-M4F** | Thumb-1/Thumb-2、NVIC、`BASEPRI`/`BASEPRI_MAX`、FPv4-SP 单精度 FPU + `FPCCR.LSPACT` 惰性压栈、128KB SRAM + 64KB CCM RAM、GPIOA–I/EXTI/TIM1–17/USART1–6/I2C1–3/SPI1–3/ADC1–3/DAC/CAN1–2/USB/SDIO/ETH/DCMI/DMA1–2/FSMC/RNG/CRC/PWR/BKP/FLASH/RTC/IWDG/WWDG/DBGMCU |
+| **STM32 Cortex-M0/M0+/M3/M4F/M7F** | ARMv6-M 32 位白名单、F0 VTOR RAZ/WI 与 M0+ 可写 VTOR、Thumb-1/Thumb-2、NVIC、`BASEPRI`/`BASEPRI_MAX`、SVC 屏蔽/优先级升级、嵌套异常活动态（`IABR`/`SHCSR`/`RETTOBASE`）、UsageFault 升级、单精度 FPU（FPv4-SP + `LSPACT`；H743 定位为 FPv4-SP 兼容单精度，不含 FPv5-DP）、`caps` 能力门控及全家族外设（含 C0/G0 IOPORT+UCPD1、L4 SRAM2/LPUART1、H7 AXI/ITCM/ETH/DCMI、WB55 IPCC/HSEM 虚拟 CPU2 BLE 桩） |
 | **ESP32-C3 & QEMU Wi-Fi** | 纯 Rust RV32IMC（SYSTIMER/TIMG0/UART0/USB-JTAG/I2C0/SPI2/LEDC/ADC）浏览器直跑；桌面端支持 QEMU Xtensa/RISC-V 下载引导与虚拟 Wi-Fi/SLiRP NAT |
 | **多格式 CLI** | `pulse-cli` 支持 `diff`（s51 差分）、`run`、`disasm`（含 ELF 函数标签与源码注释）、`debug`（多架构交互式调试器 REPL）与 `mcus`（筛选/JSON/详情） |
 | **Wire v2 协议** | 全架构统一 32B+TLV+12B（Wire v2 `"P2"`）零 JSON 二进制帧，WASM 与 Tauri 共用解码 |
 | **源码调试与调用栈** | 解析 SDCC `.cdb` 与 ELF32/DWARF v2–v5，支持 PC↔C 源码双向定位、步入/步过/跳出、多架构 Call Stack 与局部变量查看 |
 | **GDB RSP 与 SVD 视图** | 桌面端内置本地 GDB RSP Server（支持 Z2–Z4 硬件观察点）与 32 位 SVD 外设位域无副作用面板 |
-| **2D/3D 虚拟开发板** | 20 套预设板卡、23 种可交互 2D/3D 外设（含按需懒加载 Three.js 场景与可视化板卡编辑器）、28 个内置示例固件与 8 通道逻辑分析仪 |
+| **2D/3D 虚拟开发板** | 25 套预设板卡（含 `nucleo-c031c6`/`nucleo-g071rb`/`nucleo-l476rg`/`stm32h743-lab`/`p-nucleo-wb55`）、23 种可交互 2D/3D 外设（含按需懒加载 Three.js 场景、可视化板卡编辑器与 STM32 外设后端面板）、28 个内置示例固件与 8 通道逻辑分析仪 |
 | **图形化积木与少儿课堂** | 零依赖 8051 离线直译（16 位有符号整数/慢动作追踪）与 32 位浏览器直跑、多架构 C 生成（21 套模板）、少儿课堂模式（亮色/大字号）、8 关自动批改闯关课、离线二维码分享与多作品草稿本 |
 | **插件式外设系统** | 运行时加载自定义外设无需重编核心：原生 C-ABI v1 动态库（`.so`/`.dylib`/`.dll`）+ 全端声明式 JSON（I2C/引脚）+ Web ESM JS 2D 外设模块（详见 [docs/plugins.md](docs/plugins.md)） |
 
@@ -86,7 +86,7 @@ rustup target add wasm32-unknown-unknown
 ### 1. 运行核心库与前端单元测试
 
 ```bash
-./scripts/test.sh all    # 全部 Rust 工作空间 (323) 与 Web Vitest (138) 测试
+./scripts/test.sh all    # 全部 Rust 工作空间 (443) 与 Web Vitest (163) 测试
 ./scripts/verify.sh      # 按 Git 改动范围智能执行格式化、检查与对应测试
 cargo test --workspace   # 原生 Cargo 全量 Rust 测试
 ./scripts/coverage.sh    # cargo-tarpaulin 覆盖率报告与门禁（配置见 tarpaulin.toml）

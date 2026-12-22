@@ -297,7 +297,7 @@ pub static PROFILE_STM32H743VIT6: McuProfile = McuProfile {
     arch: McuArch::ArmCortexM,
     runtime_engine: RuntimeEngine::RustNative,
     family: "STM32H7",
-    description: "ARM Cortex-M7F (480MHz, 2MB Flash @ 0x08000000, 128KB DTCM @ 0x20000000, 512KB AXI SRAM @ 0x24000000, 64KB ITCM @ 0x00000000, AHB4 GPIOA-I @ 0x58020000, FDCAN1-2, ETH, DCMI, RNG, QSPI, SDMMC1, USB-OTG-FS/HS, TIM1·5·8·15-17, DMA1-2, DMAMUX, LSE/CSS)",
+    description: "ARM Cortex-M7F (480MHz, 2MB Flash @ 0x08000000, 128KB DTCM @ 0x20000000, 512KB AXI SRAM @ 0x24000000, 64KB ITCM @ 0x00000000, AHB4 GPIOA-I @ 0x58020000, 单精度 FPU (FPv4-SP 兼容，不含 FPv5-DP 双精度), FDCAN1-2, ETH, DCMI, RNG, QSPI, SDMMC1, USB-OTG-FS/HS, TIM1·5·8·15-17, DMA1-2, DMAMUX, LSE/CSS)",
     default_clock_hz: 480_000_000,
     clock_mode: ClockMode::T1,
     flash_base: 0x0800_0000,
@@ -320,7 +320,6 @@ pub static PROFILE_STM32H743VIT6: McuProfile = McuProfile {
             | CAP_CAN
             | CAP_RNG
             | CAP_OTG_HS
-            | CAP_FSMC
             | CAP_TIM15_17
             | CAP_LSE
             | CAP_CSS,

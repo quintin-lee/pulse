@@ -254,6 +254,16 @@ pub struct Scb {
 }
 
 impl Scb {
+    pub const SHCSR_MEMFAULTACT: u32 = 1 << 0;
+    pub const SHCSR_BUSFAULTACT: u32 = 1 << 1;
+    pub const SHCSR_USGFAULTACT: u32 = 1 << 3;
+    pub const SHCSR_SVCALLACT: u32 = 1 << 7;
+    pub const SHCSR_PENDSVACT: u32 = 1 << 10;
+    pub const SHCSR_SYSTICKACT: u32 = 1 << 11;
+    pub const SHCSR_MEMFAULTENA: u32 = 1 << 16;
+    pub const SHCSR_BUSFAULTENA: u32 = 1 << 17;
+    pub const SHCSR_USGFAULTENA: u32 = 1 << 18;
+
     pub fn new(flash_base: u32, variant: Stm32Variant) -> Self {
         let cpuid = match variant {
             Stm32Variant::F0 => 0x410C_C200,                    // Cortex-M0 r0p0
@@ -304,8 +314,10 @@ impl Scb {
             0x04 => self.fpccr,
             0x08 => self.fpcar,
             0x0C => self.fpdscr,
-            0x10 => 0x1011_0021, // MVFR0: FPv4-SP single-precision + sqrt + divide
+            // F4/L4/H7/WB 均暴露单精度 FPv4-SP 兼容寄存器签名（不支持 FPv5-DP 双精度）
+            0x10 => 0x1011_0021, // MVFR0: FPv4-SP single-precision + sqrt + divide (DP=0)
             0x14 => 0x1100_0011, // MVFR1: FtZ, DNaN, FP fused MAC, HPFP
+            0x18 => 0x0000_0000, // MVFR2: no FPv5-DP / rounding extensions
             _ => 0,
         }
     }
@@ -338,11 +350,53 @@ impl Scb {
         self.icsr = (self.icsr & !0x1FF) | ((exc as u32) & 0x1FF);
     }
 
+    pub fn set_rettobase(&mut self, rettobase: bool) {
+        if rettobase {
+            self.icsr |= 1 << 11;
+        } else {
+            self.icsr &= !(1 << 11);
+        }
+    }
+
+    fn system_exc_active_bit(exc: u16) -> u32 {
+        match exc {
+            4 => Self::SHCSR_MEMFAULTACT,
+            5 => Self::SHCSR_BUSFAULTACT,
+            6 => Self::SHCSR_USGFAULTACT,
+            11 => Self::SHCSR_SVCALLACT,
+            14 => Self::SHCSR_PENDSVACT,
+            15 => Self::SHCSR_SYSTICKACT,
+            _ => 0,
+        }
+    }
+
+    pub fn set_system_exc_active(&mut self, exc: u16, active: bool) {
+        let bit = Self::system_exc_active_bit(exc);
+        if bit != 0 {
+            if active {
+                self.shcsr |= bit;
+            } else {
+                self.shcsr &= !bit;
+            }
+        }
+    }
+
+    pub fn is_system_exc_active(&self, exc: u16) -> bool {
+        let bit = Self::system_exc_active_bit(exc);
+        bit != 0 && (self.shcsr & bit) != 0
+    }
+
     pub fn read32(&self, off: u32) -> u32 {
         match off {
             0x00 => self.cpuid,
             0x04 => self.icsr,
-            0x08 => self.vtor,
+            0x08 => {
+                if self.variant.has_vtor() {
+                    self.vtor
+                } else {
+                    0
+                }
+            }
             0x0C => 0xFA05_0000 | (self.aircr & 0xFFFF),
             0x10 => self.scr,
             0x14 => self.ccr,
@@ -385,7 +439,8 @@ impl Scb {
                 }
             }
             0x10 => self.scr = val & 0x1E,
-            0x18 => self.shpr1 = val,
+            0x14 => self.ccr = val & 0x0000_0319,
+            0x18 => self.shpr1 = val & 0x00F0_F0F0,
             0x1C => self.shpr2 = val & 0xF000_0000,
             0x20 => self.shpr3 = val & 0xF0F0_0000,
             0x24 => self.shcsr = val & 0x0007_FFFF,
@@ -695,11 +750,11 @@ impl Mpu {
 
     #[inline(always)]
     pub fn is_enabled(&self) -> bool {
-        self.variant == Stm32Variant::F4 && (self.ctrl & 1) != 0
+        self.variant.has_mpu() && (self.ctrl & 1) != 0
     }
 
     pub fn read32(&self, off: u32) -> u32 {
-        if self.variant != Stm32Variant::F4 {
+        if !self.variant.has_mpu() {
             return 0;
         }
         match off {
@@ -716,7 +771,7 @@ impl Mpu {
     }
 
     pub fn write32(&mut self, off: u32, val: u32) {
-        if self.variant != Stm32Variant::F4 {
+        if !self.variant.has_mpu() {
             return;
         }
         match off {
