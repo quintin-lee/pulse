@@ -339,6 +339,16 @@ option:checked {
   background: var(--accent-hover);
 }
 
+.btn-secondary {
+  background: rgba(59, 130, 246, 0.14);
+  border-color: rgba(59, 130, 246, 0.4);
+  color: var(--text-primary);
+}
+.btn-secondary:hover:not(:disabled) {
+  background: rgba(59, 130, 246, 0.24);
+  border-color: rgba(59, 130, 246, 0.6);
+}
+
 .btn-success {
   background: #16a34a;
 }

@@ -548,7 +548,7 @@ export default function TopToolbar({
         </button>
         <button
           type="button"
-          className="btn btn-primary"
+          className="btn btn-secondary"
           onClick={onStep}
           disabled={!backendReady || running}
           title={cdbLoaded ? "源码步过 (F10)" : "单条指令步进 (F10)"}
