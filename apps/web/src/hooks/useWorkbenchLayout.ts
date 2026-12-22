@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import type { LoadedBoard } from "../board/loader";
 import { adjustSplitRatio } from "./focusTrapUtils";
 import { clampZoom, stepZoom } from "./interactionUtils";
+import { COMPACT_VIEWPORT_QUERY, type CompactPane } from "./responsiveView";
 import {
   BOTTOM_RATIO,
   FIT_SCALE,
@@ -135,6 +136,20 @@ export function useWorkbenchLayout({
   );
   const [draggingSplit, setDraggingSplit] = useState<"v" | "h" | null>(null);
   const [focusMode, setFocusMode] = useState(false);
+  const [isCompactViewport, setIsCompactViewport] = useState<boolean>(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return false;
+    return window.matchMedia(COMPACT_VIEWPORT_QUERY).matches;
+  });
+  const [compactPane, setCompactPane] = useState<CompactPane>("board");
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return;
+    const mq = window.matchMedia(COMPACT_VIEWPORT_QUERY);
+    const onChange = () => setIsCompactViewport(mq.matches);
+    onChange();
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
 
   const [zoomMode, setZoomMode] = useState<ZoomMode>(() =>
     readStoredEnum(STORAGE_KEYS.boardZoom, ZOOM_MODES, "fit"),
@@ -283,8 +298,9 @@ export function useWorkbenchLayout({
     (tab: RightTab) => {
       setRightTab(tab);
       if (tab === "uart") setUnreadUart(0);
+      if (isCompactViewport) setCompactPane("panel");
     },
-    [setRightTab],
+    [setRightTab, isCompactViewport],
   );
 
   const handleUartTxBytes = useCallback(
@@ -472,6 +488,9 @@ export function useWorkbenchLayout({
     setDraggingSplit,
     focusMode,
     toggleFocusMode,
+    isCompactViewport,
+    compactPane,
+    setCompactPane,
     zoomMode,
     changeZoomMode,
     zoomIn,

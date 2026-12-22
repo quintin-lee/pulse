@@ -385,4 +385,30 @@ test.describe("UI optimization regressions", () => {
 
     guard.assertNoErrors();
   });
+
+  test("toggles single-pane board and panel view on tablet/small screens", async ({ page }) => {
+    const guard = attachErrorGuards(page);
+    await page.setViewportSize({ width: 768, height: 1024 });
+    await waitForSimReady(page);
+
+    const switcher = page.getByRole("tablist", { name: "视图切换" });
+    await expect(switcher).toBeVisible();
+    await expect(page.locator(".pane-left")).toBeVisible();
+    await expect(page.locator(".pane-right")).toBeHidden();
+
+    await switcher.getByRole("tab", { name: /面板|积木/ }).click();
+    await expect(page.locator(".pane-left")).toBeHidden();
+    await expect(page.locator(".pane-right")).toBeVisible();
+    const rightBox = await page.locator(".pane-right").boundingBox();
+    expect(rightBox?.width ?? 0).toBeGreaterThan(700);
+
+    // Landscape compact viewport stays clean without horizontal overflow
+    await page.setViewportSize({ width: 820, height: 600 });
+    await expect(switcher).toBeVisible();
+    await switcher.getByRole("tab", { name: "开发板" }).click();
+    await expect(page.locator(".pane-left")).toBeVisible();
+    await expect(page.locator(".pane-right")).toBeHidden();
+
+    guard.assertNoErrors();
+  });
 });

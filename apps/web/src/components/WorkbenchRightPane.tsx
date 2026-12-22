@@ -31,6 +31,8 @@ interface Props {
   rightTab: RightTab;
   rightRatio: number;
   unreadUart: number;
+  fullWidth?: boolean;
+  hidden?: boolean;
   firmwareRev: number;
   clockHz: number;
   mcuProfile: McuProfileInfo | null;
@@ -108,6 +110,8 @@ export default function WorkbenchRightPane({
   rightTab,
   rightRatio,
   unreadUart,
+  fullWidth = false,
+  hidden = false,
   firmwareRev,
   clockHz,
   mcuProfile,
@@ -189,7 +193,13 @@ export default function WorkbenchRightPane({
   }));
 
   return (
-    <aside className="pane-right" style={{ width: `${rightRatio * 100}%` }}>
+    <aside
+      className="pane-right"
+      style={{
+        width: fullWidth ? "100%" : `${rightRatio * 100}%`,
+        display: hidden ? "none" : undefined,
+      }}
+    >
       <div className="tab-bar tab-bar-top tab-bar-fill" role="tablist" aria-label="右侧面板">
         {tabItems.map((tab, idx) => (
           <button

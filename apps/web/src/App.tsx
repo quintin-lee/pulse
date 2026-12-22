@@ -55,6 +55,7 @@ import { useSimRuntime } from "./hooks/useSimRuntime";
 import { formatNotificationTime, getToastStyle, useToast } from "./hooks/useToast";
 import { deriveFeedbackBanner, type FeedbackBannerActionId } from "./hooks/feedbackBanner";
 import { pickRecommendedExamples } from "./hooks/emptyStageExamples";
+import { getCompactPanelLabel, resolveCompactPaneVisibility } from "./hooks/responsiveView";
 import { buildRightTabItems, resolveAltTabTarget } from "./hooks/rightTabs";
 import { useWorkbenchLayout, type BottomTab } from "./hooks/useWorkbenchLayout";
 
@@ -1268,6 +1269,12 @@ export default function App() {
     layout.uiMode === "kids" ||
     layout.focusMode ||
     (embedCfg.enabled && embedCfg.hideDebug);
+  const compactVisibility = resolveCompactPaneVisibility(
+    layout.isCompactViewport,
+    layout.compactPane,
+    hideRightDebugPane,
+  );
+  const activeRightTabLabel = rightTabItems.find((t) => t.id === layout.rightTab)?.label;
 
   /** 空固件时自动收起底部抽屉；首次载入固件后自动展开 */
   const prevHasFirmwareRef = useRef(false);
@@ -1427,12 +1434,34 @@ export default function App() {
       )}
 
       <main
-        className="workspace-main"
+        className={`workspace-main${layout.isCompactViewport ? " is-compact" : ""}`}
         onDragEnter={fw.handleDragEnter}
         onDragOver={fw.handleDragOver}
         onDragLeave={fw.handleDragLeave}
         onDrop={fw.handleDrop}
       >
+        {compactVisibility.showSwitcher && (
+          <div className="compact-pane-switcher" role="tablist" aria-label="视图切换">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={layout.compactPane === "board"}
+              className={`compact-pane-btn${layout.compactPane === "board" ? " active" : ""}`}
+              onClick={() => layout.setCompactPane("board")}
+            >
+              开发板
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={layout.compactPane === "panel"}
+              className={`compact-pane-btn${layout.compactPane === "panel" ? " active" : ""}`}
+              onClick={() => layout.setCompactPane("panel")}
+            >
+              {getCompactPanelLabel(layout.uiMode, activeRightTabLabel)}
+            </button>
+          </div>
+        )}
         {fw.dragActive && (
           <div
             style={{
@@ -1456,7 +1485,11 @@ export default function App() {
         )}
 
         {/* 左侧主区：自适应缩放的虚拟开发板舞台 + 底部可缩放抽屉 */}
-        <section className="pane-left" ref={paneLeftRef}>
+        <section
+          className="pane-left"
+          ref={paneLeftRef}
+          style={{ display: compactVisibility.showLeft ? undefined : "none" }}
+        >
           <div className="board-stage-wrap">
             <div
               className="board-stage"
@@ -1685,7 +1718,7 @@ export default function App() {
         </section>
 
         {/* 左右分栏拖拽条 */}
-        {!hideRightDebugPane && (
+        {!hideRightDebugPane && !layout.isCompactViewport && (
           <div
             className={`split-handle-v${layout.draggingSplit === "v" ? " dragging" : ""}`}
             role="separator"
@@ -1723,6 +1756,8 @@ export default function App() {
           uiMode={layout.uiMode}
           rightTab={layout.rightTab}
           rightRatio={layout.rightRatio}
+          fullWidth={layout.isCompactViewport}
+          hidden={!compactVisibility.showRight}
           unreadUart={layout.unreadUart}
           firmwareRev={firmwareRev}
           clockHz={clockHz}
