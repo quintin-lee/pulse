@@ -38,6 +38,7 @@ mod cmd_mcus;
 mod cmd_run;
 mod eth_bridge;
 mod s51_runner;
+mod sd_storage;
 mod trace;
 mod uart_bridge;
 mod vcd;

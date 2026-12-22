@@ -1030,6 +1030,13 @@ impl ArmCmMcu {
         self.refresh_scheduler();
     }
 
+    pub fn attach_block_storage(
+        &mut self,
+        storage: Box<dyn pulse_core::ext_bus::BlockStorageBackend>,
+    ) {
+        self.periph.sdio.attach_backend(storage);
+    }
+
     fn process_eth_tx_ring(&mut self) {
         if (self.periph.eth.dmaomr & (1 << 13)) == 0 || (self.periph.eth.maccr & (1 << 3)) == 0 {
             return;
@@ -2344,6 +2351,14 @@ impl McuCore for ArmCmMcu {
         Ok(())
     }
 
+    fn attach_block_storage(
+        &mut self,
+        storage: Box<dyn pulse_core::ext_bus::BlockStorageBackend>,
+    ) -> Result<(), String> {
+        ArmCmMcu::attach_block_storage(self, storage);
+        Ok(())
+    }
+
     fn clear_plugins(&mut self) {
         self.periph.i2c1.bus.clear_plugins();
         self.periph.spi_plugins.clear();
@@ -2351,6 +2366,7 @@ impl McuCore for ArmCmMcu {
         self.periph.can_plugins.clear();
         self.periph.pin32_plugins.clear();
         self.periph.eth_backend = None;
+        self.periph.sdio.detach_backend();
     }
 
     fn loaded_plugins(&self) -> Vec<pulse_core::plugin::PluginSlotSummary> {
@@ -2405,6 +2421,14 @@ impl McuCore for ArmCmMcu {
                 kind: "eth".into(),
                 transport: "runtime".into(),
                 detail: b.state_summary(),
+            });
+        }
+        if let Some(name) = self.periph.sdio.backend_name() {
+            out.push(pulse_core::plugin::PluginSlotSummary {
+                id: name.to_string(),
+                kind: "sdio".into(),
+                transport: "runtime".into(),
+                detail: self.periph.sdio.backend_summary(),
             });
         }
         out

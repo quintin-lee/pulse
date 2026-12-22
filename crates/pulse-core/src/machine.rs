@@ -2,7 +2,7 @@ use crate::arch::{McuProfile, PinLevel};
 use crate::bus::{BusPeripheral, BusSystem};
 use crate::debug_map::{DebugMap, SourceLoc, SourceStepMode};
 use crate::display::{SpiTftBinding, TftDirtyRect};
-use crate::ext_bus::{CanNode, EthBackend, PinDevice32, SpiSlave, UartDevice};
+use crate::ext_bus::{BlockStorageBackend, CanNode, EthBackend, PinDevice32, SpiSlave, UartDevice};
 use crate::firmware::{FirmwareError, FirmwareImage, HexError};
 use crate::i2c_bus::I2cSlave;
 use crate::plugin::PluginSlotSummary;
@@ -255,6 +255,17 @@ pub trait McuCore: Send {
     fn attach_eth_backend(&mut self, _backend: Box<dyn EthBackend>) -> Result<(), String> {
         Err(format!(
             "当前架构 {} 不支持以太网后端插件",
+            self.profile().arch.as_str()
+        ))
+    }
+
+    /// 运行时挂载 SDIO 块存储后端（持久化磁盘镜像等）
+    fn attach_block_storage(
+        &mut self,
+        _storage: Box<dyn BlockStorageBackend>,
+    ) -> Result<(), String> {
+        Err(format!(
+            "当前架构 {} 不支持 SDIO 块存储后端",
             self.profile().arch.as_str()
         ))
     }

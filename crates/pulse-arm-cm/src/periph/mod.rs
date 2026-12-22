@@ -45,7 +45,7 @@ use pulse_core::events::EventV2Buffer;
 pub use pwr_bkp::{Bkp, FlashCtrl, FlashOp, FsmcCtrl, LowPowerMode, Pwr};
 pub use rcc::{ClockTree, Rcc};
 pub use rtc_wdt::{Iwdg, Stm32Rtc};
-pub use sdio::Sdio;
+pub use sdio::{sd_crc7, SdCardState, Sdio};
 pub use timer::BasicTimer;
 pub use usart::Usart;
 pub use usb::{UsbFsDev, UsbOtg};

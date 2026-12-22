@@ -461,6 +461,13 @@ impl Simulator {
         self.core.attach_eth_backend(backend)
     }
 
+    pub fn attach_block_storage(
+        &mut self,
+        storage: Box<dyn pulse_core::ext_bus::BlockStorageBackend>,
+    ) -> Result<(), String> {
+        self.core.attach_block_storage(storage)
+    }
+
     /// 从原生动态库（`.so` / `.dylib` / `.dll`）运行时加载 C-ABI v1/v2 外设插件
     pub fn load_native_plugin(&mut self, path: &str, spec: &str) -> Result<String, String> {
         let loaded =

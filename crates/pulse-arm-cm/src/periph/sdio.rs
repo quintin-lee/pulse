@@ -1,5 +1,7 @@
 use std::collections::VecDeque;
 
+use pulse_core::ext_bus::BlockStorageBackend;
+
 use super::Nvic;
 
 const STA_CMDREND: u32 = 1 << 6;
@@ -18,16 +20,45 @@ const STA_FIFO_DYNAMIC: u32 =
 const DEFAULT_CARD_BYTES: usize = 64 * 1024;
 const MAX_CARD_BYTES: usize = 16 * 1024 * 1024;
 
+/// 计算 SD 命令/响应/CID/CSD 的 7-bit CRC（多项式 `x^7 + x^3 + 1`，返回 bits `[6:0]`）
+pub fn sd_crc7(bytes: &[u8]) -> u8 {
+    let mut crc = 0u8;
+    for &byte in bytes {
+        for bit in (0..8).rev() {
+            let in_bit = (byte >> bit) & 1;
+            let feedback = ((crc >> 6) & 1) ^ in_bit;
+            crc = (crc << 1) & 0x7F;
+            if feedback != 0 {
+                crc ^= 0x09;
+            }
+        }
+    }
+    crc & 0x7F
+}
+
+/// SD 2.0 卡状态机当前状态（对应 R1 `CURRENT_STATE` 字段 `[12:9]`）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum SdCardState {
+    Idle = 0,
+    Ready = 1,
+    Ident = 2,
+    Stby = 3,
+    Tran = 4,
+    Data = 5,
+    Rcv = 6,
+    Prg = 7,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SdioXfer {
     Read { lba: u32, total_bytes: usize },
     Write { lba: u32, total_bytes: usize },
 }
 
-/// STM32F1/F4 SDIO 控制器 + 内置虚拟 SDHC 卡
+/// STM32F1/F4 SDIO 控制器 + 内置虚拟 SDHC 卡（支持外部 `BlockStorageBackend`）
 /// - F4: `0x4001_2C00..=0x4001_2CFF` (IRQ 49)
 /// - F1: `0x4001_8000..=0x4001_80FF` (IRQ 49)
-#[derive(Debug, Clone)]
 pub struct Sdio {
     pub irq_num: u8,
     pub power: u32,
@@ -42,12 +73,29 @@ pub struct Sdio {
     pub dcount: u32,
     pub sta: u32,
     pub mask: u32,
+    pub card_state: SdCardState,
+    pub bus_width_4bit: bool,
+    pub rca: u16,
     app_cmd: bool,
     block_len: u32,
     card: Vec<u8>,
+    backend: Option<Box<dyn BlockStorageBackend>>,
     rx_fifo: VecDeque<u32>,
     tx_fifo: VecDeque<u32>,
     pending_xfer: Option<SdioXfer>,
+}
+
+impl std::fmt::Debug for Sdio {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Sdio")
+            .field("irq_num", &self.irq_num)
+            .field("card_state", &self.card_state)
+            .field("bus_width_4bit", &self.bus_width_4bit)
+            .field("rca", &self.rca)
+            .field("capacity_bytes", &self.capacity_bytes())
+            .field("backend", &self.backend.as_ref().map(|b| b.name()))
+            .finish()
+    }
 }
 
 impl Default for Sdio {
@@ -72,16 +120,20 @@ impl Sdio {
             dcount: 0,
             sta: 0,
             mask: 0,
+            card_state: SdCardState::Idle,
+            bus_width_4bit: false,
+            rca: 1,
             app_cmd: false,
             block_len: 512,
             card: vec![0u8; DEFAULT_CARD_BYTES],
+            backend: None,
             rx_fifo: VecDeque::new(),
             tx_fifo: VecDeque::new(),
             pending_xfer: None,
         }
     }
 
-    /// 软复位：重置控制器寄存器与 FIFO，但保留已插入的虚拟 SD 卡内容
+    /// 软复位：重置控制器寄存器与 FIFO，但保留已插入的虚拟 SD 卡内容及外部块后端
     pub fn reset(&mut self) {
         self.power = 0;
         self.clkcr = 0;
@@ -95,11 +147,33 @@ impl Sdio {
         self.dcount = 0;
         self.sta = 0;
         self.mask = 0;
+        self.card_state = SdCardState::Idle;
+        self.bus_width_4bit = false;
+        self.rca = 1;
         self.app_cmd = false;
         self.block_len = 512;
         self.rx_fifo.clear();
         self.tx_fifo.clear();
         self.pending_xfer = None;
+    }
+
+    pub fn attach_backend(&mut self, backend: Box<dyn BlockStorageBackend>) {
+        self.backend = Some(backend);
+    }
+
+    pub fn detach_backend(&mut self) {
+        self.backend = None;
+    }
+
+    pub fn backend_name(&self) -> Option<&str> {
+        self.backend.as_ref().map(|b| b.name())
+    }
+
+    pub fn backend_summary(&self) -> String {
+        self.backend
+            .as_ref()
+            .map(|b| b.state_summary())
+            .unwrap_or_default()
     }
 
     pub fn attach_card_image(&mut self, data: Vec<u8>) {
@@ -111,11 +185,13 @@ impl Sdio {
     }
 
     pub fn capacity_bytes(&self) -> usize {
-        self.card.len()
+        self.backend
+            .as_ref()
+            .map_or(self.card.len(), |b| b.capacity_bytes())
     }
 
     pub fn sector_count(&self) -> u32 {
-        (self.card.len() / 512) as u32
+        (self.capacity_bytes() / 512) as u32
     }
 
     /// 导入 SD 卡镜像：向上按 512B 扇区补齐并钳位至 [64KB, 16MB]
@@ -181,6 +257,62 @@ impl Sdio {
         }
     }
 
+    fn r1_status(&self) -> u32 {
+        ((self.card_state as u32) << 9) | (1 << 8) | if self.app_cmd { 1 << 5 } else { 0 }
+    }
+
+    fn build_cid_resp() -> [u32; 4] {
+        // Synthetic 128-bit CID ("PLUSD01") with valid CRC7 + end bit
+        let mut bytes = [0u8; 16];
+        bytes[0] = 0x00; // MID
+        bytes[1] = b'P';
+        bytes[2] = b'L';
+        bytes[3] = b'U';
+        bytes[4] = b'S';
+        bytes[5] = b'D';
+        bytes[6] = b'0';
+        bytes[7] = b'1';
+        bytes[8] = 0x10; // PRV
+        bytes[9..13].copy_from_slice(&0x0000_0001u32.to_be_bytes()); // PSN
+        bytes[13] = 0x01;
+        bytes[14] = 0x9A; // MDT
+        bytes[15] = (sd_crc7(&bytes[..15]) << 1) | 1;
+        [
+            u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
+            u32::from_be_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]),
+            u32::from_be_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]),
+            u32::from_be_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]),
+        ]
+    }
+
+    fn build_csd_v2_resp(capacity_bytes: usize) -> [u32; 4] {
+        // CSD v2.0: C_SIZE encodes capacity in 512KB units minus 1 (22-bit field)
+        let c_size = ((capacity_bytes / (512 * 1024)).saturating_sub(1) as u32).min(0x3F_FFFF);
+        let mut bytes = [0u8; 16];
+        bytes[0] = 0x40; // CSD_STRUCTURE = 1 (v2.0)
+        bytes[1] = 0x0E; // TAAC
+        bytes[2] = 0x00; // NSAC
+        bytes[3] = 0x32; // TRAN_SPEED (25MHz)
+        bytes[4] = 0x5B; // CCC[11:4]
+        bytes[5] = 0x59; // CCC[3:0] | READ_BL_LEN=9 (512B)
+        bytes[6] = 0x00;
+        bytes[7] = ((c_size >> 16) & 0x3F) as u8;
+        bytes[8] = ((c_size >> 8) & 0xFF) as u8;
+        bytes[9] = (c_size & 0xFF) as u8;
+        bytes[10] = 0x7F;
+        bytes[11] = 0x80;
+        bytes[12] = 0x0A;
+        bytes[13] = 0x40;
+        bytes[14] = 0x00;
+        bytes[15] = (sd_crc7(&bytes[..15]) << 1) | 1;
+        [
+            u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
+            u32::from_be_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]),
+            u32::from_be_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]),
+            u32::from_be_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]),
+        ]
+    }
+
     fn start_read_if_ready(&mut self) {
         let Some(SdioXfer::Read { lba, total_bytes }) = self.pending_xfer else {
             return;
@@ -190,18 +322,46 @@ impl Sdio {
         }
         let len = total_bytes.max(self.current_xfer_len()).max(4);
         let aligned_len = (len + 3) & !3;
-        let offset = (lba as usize).saturating_mul(self.block_len as usize);
         self.rx_fifo.clear();
-        for pos in (0..aligned_len).step_by(4) {
-            let mut b = [0u8; 4];
-            for (k, slot) in b.iter_mut().enumerate() {
-                if pos + k < len {
-                    *slot = self.card.get(offset + pos + k).copied().unwrap_or(0);
-                }
+        if let Some(backend) = self.backend.as_mut() {
+            let block_sz = (self.block_len as usize).max(512);
+            let num_blocks = len.div_ceil(block_sz);
+            let mut raw = vec![0u8; num_blocks * block_sz];
+            let base_lba = if self.block_len == 512 {
+                lba
+            } else {
+                ((lba as usize).saturating_mul(self.block_len as usize) / 512) as u32
+            };
+            for i in 0..num_blocks {
+                let start = i * 512;
+                let _ = backend.read_block(
+                    base_lba.saturating_add(i as u32),
+                    &mut raw[start..start + 512],
+                );
             }
-            self.rx_fifo.push_back(u32::from_le_bytes(b));
+            for pos in (0..aligned_len).step_by(4) {
+                let mut b = [0u8; 4];
+                for (k, slot) in b.iter_mut().enumerate() {
+                    if pos + k < len {
+                        *slot = raw.get(pos + k).copied().unwrap_or(0);
+                    }
+                }
+                self.rx_fifo.push_back(u32::from_le_bytes(b));
+            }
+        } else {
+            let offset = (lba as usize).saturating_mul(self.block_len as usize);
+            for pos in (0..aligned_len).step_by(4) {
+                let mut b = [0u8; 4];
+                for (k, slot) in b.iter_mut().enumerate() {
+                    if pos + k < len {
+                        *slot = self.card.get(offset + pos + k).copied().unwrap_or(0);
+                    }
+                }
+                self.rx_fifo.push_back(u32::from_le_bytes(b));
+            }
         }
         self.dcount = len as u32;
+        self.card_state = SdCardState::Data;
         self.pending_xfer = None;
     }
 
@@ -234,23 +394,54 @@ impl Sdio {
         if self.tx_fifo.len() * 4 < target_len {
             return;
         }
-        let offset = (lba as usize).saturating_mul(self.block_len as usize);
-        let end = offset.saturating_add(target_len);
-        if end > self.card.len() && end <= MAX_CARD_BYTES {
-            self.card.resize(end, 0);
-        }
-        let mut written = 0usize;
-        while let Some(word) = self.tx_fifo.pop_front() {
-            let bytes = word.to_le_bytes();
-            for b in bytes {
-                if written < target_len && offset + written < self.card.len() {
-                    self.card[offset + written] = b;
+        if let Some(backend) = self.backend.as_mut() {
+            let mut data = Vec::with_capacity(target_len);
+            while let Some(word) = self.tx_fifo.pop_front() {
+                for b in word.to_le_bytes() {
+                    if data.len() < target_len {
+                        data.push(b);
+                    }
                 }
-                written += 1;
+            }
+            let base_lba = if self.block_len == 512 {
+                lba
+            } else {
+                ((lba as usize).saturating_mul(self.block_len as usize) / 512) as u32
+            };
+            let mut sec_idx = 0u32;
+            for chunk in data.chunks(512) {
+                let cur_lba = base_lba.saturating_add(sec_idx);
+                if chunk.len() == 512 {
+                    let _ = backend.write_block(cur_lba, chunk);
+                } else {
+                    let mut sector = [0u8; 512];
+                    let _ = backend.read_block(cur_lba, &mut sector);
+                    sector[..chunk.len()].copy_from_slice(chunk);
+                    let _ = backend.write_block(cur_lba, &sector);
+                }
+                sec_idx = sec_idx.saturating_add(1);
+            }
+            backend.flush();
+        } else {
+            let offset = (lba as usize).saturating_mul(self.block_len as usize);
+            let end = offset.saturating_add(target_len);
+            if end > self.card.len() && end <= MAX_CARD_BYTES {
+                self.card.resize(end, 0);
+            }
+            let mut written = 0usize;
+            while let Some(word) = self.tx_fifo.pop_front() {
+                let bytes = word.to_le_bytes();
+                for b in bytes {
+                    if written < target_len && offset + written < self.card.len() {
+                        self.card[offset + written] = b;
+                    }
+                    written += 1;
+                }
             }
         }
         self.dcount = 0;
         self.dctrl &= !1;
+        self.card_state = SdCardState::Tran;
         self.pending_xfer = None;
         self.sta |= STA_DATAEND | STA_DBCKEND;
         self.update_irq(nvic);
@@ -264,9 +455,28 @@ impl Sdio {
         if self.app_cmd {
             self.app_cmd = false;
             match idx {
-                41 => self.resp[0] = 0xC0FF_8000, // Ready + SDHC CCS=1
-                6 | 51 => self.resp[0] = 0x0000_0920,
-                _ => self.resp[0] = 0x0000_0920,
+                41 => {
+                    if self.card_state == SdCardState::Idle {
+                        self.card_state = SdCardState::Ready;
+                    }
+                    self.resp[0] = 0xC0FF_8000; // Ready + SDHC CCS=1
+                }
+                6 => {
+                    self.bus_width_4bit = (self.arg & 0x03) == 2;
+                    self.resp[0] = self.r1_status();
+                }
+                51 => {
+                    // SEND_SCR: 8-byte SCR indicating SD_SPEC=2.0 and 1/4-bit bus support
+                    self.resp[0] = self.r1_status();
+                    self.rx_fifo.clear();
+                    self.rx_fifo
+                        .push_back(u32::from_le_bytes([0x02, 0x35, 0x00, 0x00]));
+                    self.rx_fifo.push_back(0);
+                    if (self.dctrl & 1) != 0 {
+                        self.dcount = 8;
+                    }
+                }
+                _ => self.resp[0] = self.r1_status(),
             }
             self.sta |= STA_CMDREND;
             self.update_irq(nvic);
@@ -276,22 +486,31 @@ impl Sdio {
         match idx {
             0 => {
                 self.app_cmd = false;
+                self.card_state = SdCardState::Idle;
+                self.bus_width_4bit = false;
                 self.pending_xfer = None;
                 self.rx_fifo.clear();
                 self.tx_fifo.clear();
                 self.sta |= STA_CMDSENT;
             }
             2 => {
-                // Synthetic 128-bit CID ("PLUSD")
-                self.resp = [0x0050_4C55, 0x5344_3031, 0x1000_0001, 0x0000_0001];
+                self.card_state = SdCardState::Ident;
+                self.resp = Self::build_cid_resp();
                 self.sta |= STA_CMDREND;
             }
             3 => {
-                self.resp[0] = 0x0001_0000; // RCA = 1
+                self.card_state = SdCardState::Stby;
+                self.resp[0] = ((self.rca as u32) << 16) | (self.r1_status() & 0xFFFF);
                 self.sta |= STA_CMDREND;
             }
             7 => {
-                self.resp[0] = 0x0000_0700;
+                let target_rca = (self.arg >> 16) as u16;
+                if target_rca == self.rca {
+                    self.card_state = SdCardState::Tran;
+                } else if target_rca == 0 {
+                    self.card_state = SdCardState::Stby;
+                }
+                self.resp[0] = self.r1_status();
                 self.sta |= STA_CMDREND;
             }
             8 => {
@@ -299,14 +518,7 @@ impl Sdio {
                 self.sta |= STA_CMDREND;
             }
             9 => {
-                // CSD v2.0 encoding capacity in 512KB units
-                let c_size = (self.card.len() / (512 * 1024)).saturating_sub(1) as u32;
-                self.resp = [
-                    0x400E_0032,
-                    0x5B59_0000 | ((c_size >> 16) & 0x3F),
-                    ((c_size & 0xFFFF) << 16) | 0x7F80,
-                    0x0A40_0001,
-                ];
+                self.resp = Self::build_csd_v2_resp(self.capacity_bytes());
                 self.sta |= STA_CMDREND;
             }
             12 => {
@@ -314,16 +526,17 @@ impl Sdio {
                 self.rx_fifo.clear();
                 self.tx_fifo.clear();
                 self.dctrl &= !1;
-                self.resp[0] = 0x0000_0900;
+                self.card_state = SdCardState::Tran;
+                self.resp[0] = self.r1_status();
                 self.sta |= STA_CMDREND;
             }
             13 => {
-                self.resp[0] = 0x0000_0900; // READY_FOR_DATA | TRAN
+                self.resp[0] = self.r1_status();
                 self.sta |= STA_CMDREND;
             }
             16 => {
                 self.block_len = self.arg.clamp(1, 2048);
-                self.resp[0] = 0x0000_0900;
+                self.resp[0] = self.r1_status();
                 self.sta |= STA_CMDREND;
             }
             17 | 18 => {
@@ -332,7 +545,7 @@ impl Sdio {
                     lba: self.arg,
                     total_bytes: len,
                 });
-                self.resp[0] = 0x0000_0900;
+                self.resp[0] = self.r1_status();
                 self.sta |= STA_CMDREND;
                 self.start_read_if_ready();
             }
@@ -342,17 +555,18 @@ impl Sdio {
                     lba: self.arg,
                     total_bytes: len,
                 });
-                self.resp[0] = 0x0000_0900;
+                self.card_state = SdCardState::Rcv;
+                self.resp[0] = self.r1_status();
                 self.sta |= STA_CMDREND;
                 self.arm_write_if_ready();
             }
             55 => {
                 self.app_cmd = true;
-                self.resp[0] = 0x0000_0120;
+                self.resp[0] = self.r1_status();
                 self.sta |= STA_CMDREND;
             }
             _ => {
-                self.resp[0] = 0x0000_0900;
+                self.resp[0] = self.r1_status();
                 if wait_resp != 0 {
                     self.sta |= STA_CMDREND;
                 } else {
@@ -393,6 +607,7 @@ impl Sdio {
             if self.rx_fifo.is_empty() && (self.dctrl & 1) != 0 {
                 self.dcount = 0;
                 self.dctrl &= !1;
+                self.card_state = SdCardState::Tran;
                 self.sta |= STA_DATAEND | STA_DBCKEND;
                 self.update_irq(nvic);
             }

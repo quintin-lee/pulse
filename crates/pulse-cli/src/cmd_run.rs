@@ -13,6 +13,7 @@ use pulse_sim::{EventKind, McuArch, McuProfile, Simulator};
 
 use crate::can_bridge::{parse_can_udp_spec, CanBridgeNode};
 use crate::eth_bridge::{parse_eth_udp_spec, EthUdpBridge};
+use crate::sd_storage::FileBlockStorage;
 use crate::uart_bridge::UartBridge;
 use crate::vcd::VcdRecorder;
 use crate::{
@@ -358,6 +359,7 @@ pub(crate) struct RunConfig {
     pub can_udp: Option<String>,
     pub eth_lan: bool,
     pub eth_udp: Option<String>,
+    pub sd_image: Option<PathBuf>,
     pub vcd_path: Option<PathBuf>,
     pub vcd_pins: Option<Vec<String>>,
     pub base_addr: Option<u32>,
@@ -390,6 +392,7 @@ impl Default for RunConfig {
             can_udp: None,
             eth_lan: false,
             eth_udp: None,
+            sd_image: None,
             vcd_path: None,
             vcd_pins: None,
             base_addr: None,
@@ -526,6 +529,13 @@ pub(crate) fn parse_run_args(args: &[String]) -> Result<RunConfig, String> {
                         .clone(),
                 );
             }
+            "--sd-image" => {
+                i += 1;
+                cfg.sd_image = Some(PathBuf::from(
+                    args.get(i)
+                        .ok_or_else(|| "Missing value for --sd-image".to_string())?,
+                ));
+            }
             "--vcd" => {
                 i += 1;
                 cfg.vcd_path = Some(PathBuf::from(
@@ -660,7 +670,7 @@ pub(crate) fn parse_run_args(args: &[String]) -> Result<RunConfig, String> {
     }
 
     cfg.firmware = firmware.ok_or_else(|| {
-        "Usage: pulse-cli run <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--max-cycles N] [--max-ms MS] [--uart-rx \"...\"] [--uart-tcp HOST:PORT] [--uart-pty] [--can-if IFACE] [--can-udp BIND[,PEER]] [--eth-lan] [--eth-udp BIND[,PEER]] [--vcd OUT.vcd] [--vcd-pins P1,P2,...] [--base-addr HEX] [--tft CTRL] [--tft-pins SPI:DC[:CS[:RST[:BL]]]] [--screenshot OUT.ppm] [--expect-screenshot GOLDEN.ppm] [--screenshot-tolerance N] [--plugin PATH[:SPEC]] [--semihosting] [--rtt] [--expect-uart STR] [--expect-semihost STR] [--fail-on-fault] [--exit-on-timeout CODE] [--format text|json|junit]".to_string()
+        "Usage: pulse-cli run <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--max-cycles N] [--max-ms MS] [--uart-rx \"...\"] [--uart-tcp HOST:PORT] [--uart-pty] [--can-if IFACE] [--can-udp BIND[,PEER]] [--eth-lan] [--eth-udp BIND[,PEER]] [--sd-image PATH] [--vcd OUT.vcd] [--vcd-pins P1,P2,...] [--base-addr HEX] [--tft CTRL] [--tft-pins SPI:DC[:CS[:RST[:BL]]]] [--screenshot OUT.ppm] [--expect-screenshot GOLDEN.ppm] [--screenshot-tolerance N] [--plugin PATH[:SPEC]] [--semihosting] [--rtt] [--expect-uart STR] [--expect-semihost STR] [--fail-on-fault] [--exit-on-timeout CODE] [--format text|json|junit]".to_string()
     })?;
 
     Ok(cfg)
@@ -899,6 +909,10 @@ pub(crate) fn run_headless(
         sim.attach_eth_backend(Box::new(bridge))?;
     } else if cfg.eth_lan {
         sim.attach_eth_backend(Box::new(pulse_sim::VirtualLanResponder::new_default()))?;
+    }
+    if let Some(sd_path) = cfg.sd_image.as_deref() {
+        let storage = FileBlockStorage::open_or_create(sd_path, 1024 * 1024)?;
+        sim.attach_block_storage(Box::new(storage))?;
     }
     let mut loaded_plugins = Vec::new();
     for raw_plugin in &cfg.plugins {

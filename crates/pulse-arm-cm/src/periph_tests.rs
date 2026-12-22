@@ -432,7 +432,7 @@ fn sdio_virtual_sdhc_init_write_read_and_irq() {
         send_cmd(mcu, 2, 0, 3);
         assert_eq!(mcu.bus_read32(base + 0x14), 0x0050_4C55);
         send_cmd(mcu, 3, 0, 1);
-        assert_eq!(mcu.bus_read32(base + 0x14), 0x0001_0000);
+        assert_eq!(mcu.bus_read32(base + 0x14), 0x0001_0700);
         send_cmd(mcu, 9, 0x0001_0000, 3);
         assert_eq!(mcu.bus_read32(base + 0x14), 0x400E_0032);
         send_cmd(mcu, 7, 0x0001_0000, 1);
@@ -3162,4 +3162,139 @@ fn eth_virtual_lan_backend_arp_and_icmp_via_dma_rings() {
         *slot = f4.bus_read8(RX_BUF + 42 + i as u32);
     }
     assert_eq!(&back, b"ABCD");
+}
+
+#[test]
+fn sdio_sdhc_state_machine_crc7_and_block_backend() {
+    use crate::periph::{sd_crc7, SdCardState};
+    struct MemBlockStore {
+        data: Vec<u8>,
+        flushed: usize,
+    }
+    impl pulse_core::ext_bus::BlockStorageBackend for MemBlockStore {
+        fn name(&self) -> &str {
+            "mem-sdhc"
+        }
+        fn capacity_bytes(&self) -> usize {
+            self.data.len()
+        }
+        fn read_block(&mut self, lba: u32, buf: &mut [u8]) -> bool {
+            let off = (lba as usize) * 512;
+            let len = buf.len().min(512);
+            if off + len > self.data.len() {
+                return false;
+            }
+            buf[..len].copy_from_slice(&self.data[off..off + len]);
+            true
+        }
+        fn write_block(&mut self, lba: u32, data: &[u8]) -> bool {
+            let off = (lba as usize) * 512;
+            let len = data.len().min(512);
+            if off + len > self.data.len() {
+                return false;
+            }
+            self.data[off..off + len].copy_from_slice(&data[..len]);
+            true
+        }
+        fn flush(&mut self) {
+            self.flushed += 1;
+        }
+    }
+
+    // Standard SD spec CMD0 CRC7 vector: [0x40,0,0,0,0] -> 0x4A (byte 0x95)
+    assert_eq!(sd_crc7(&[0x40, 0x00, 0x00, 0x00, 0x00]), 0x4A);
+
+    const SDIO: u32 = 0x4001_2C00;
+    let mut f4 = stm32f4();
+    let mut store = MemBlockStore {
+        data: vec![0u8; 4 * 1024 * 1024], // 4MB -> CSD v2.0 C_SIZE = 7
+        flushed: 0,
+    };
+    store.data[512..516].copy_from_slice(&0x1234_5678u32.to_le_bytes());
+    f4.attach_block_storage(Box::new(store));
+
+    let send_cmd = |m: &mut ArmCmMcu, idx: u32, arg: u32| {
+        m.bus_write32(SDIO + 0x08, arg);
+        m.bus_write32(SDIO + 0x0C, (1 << 10) | (1 << 6) | idx);
+    };
+
+    send_cmd(&mut f4, 0, 0);
+    assert_eq!(f4.periph.sdio.card_state, SdCardState::Idle);
+    send_cmd(&mut f4, 8, 0x1AA);
+    assert_eq!(f4.bus_read32(SDIO + 0x14), 0x1AA);
+    send_cmd(&mut f4, 55, 0);
+    send_cmd(&mut f4, 41, 0x4010_0000);
+    assert_eq!(f4.periph.sdio.card_state, SdCardState::Ready);
+    assert_eq!(f4.bus_read32(SDIO + 0x14), 0xC0FF_8000);
+    send_cmd(&mut f4, 2, 0);
+    assert_eq!(f4.periph.sdio.card_state, SdCardState::Ident);
+    let cid = [
+        f4.bus_read32(SDIO + 0x14),
+        f4.bus_read32(SDIO + 0x18),
+        f4.bus_read32(SDIO + 0x1C),
+        f4.bus_read32(SDIO + 0x20),
+    ];
+    let mut cid_bytes = [0u8; 16];
+    for (i, w) in cid.iter().enumerate() {
+        cid_bytes[i * 4..i * 4 + 4].copy_from_slice(&w.to_be_bytes());
+    }
+    assert_eq!(cid_bytes[15], (sd_crc7(&cid_bytes[..15]) << 1) | 1);
+    send_cmd(&mut f4, 3, 0);
+    assert_eq!(f4.periph.sdio.card_state, SdCardState::Stby);
+    assert_eq!(f4.bus_read32(SDIO + 0x14) >> 16, 1);
+
+    // CSD v2.0 encodes 4MB (C_SIZE = 7) with valid CRC7
+    send_cmd(&mut f4, 9, 1 << 16);
+    let csd = [
+        f4.bus_read32(SDIO + 0x14),
+        f4.bus_read32(SDIO + 0x18),
+        f4.bus_read32(SDIO + 0x1C),
+        f4.bus_read32(SDIO + 0x20),
+    ];
+    let mut csd_bytes = [0u8; 16];
+    for (i, w) in csd.iter().enumerate() {
+        csd_bytes[i * 4..i * 4 + 4].copy_from_slice(&w.to_be_bytes());
+    }
+    assert_eq!(csd_bytes[0], 0x40);
+    assert_eq!(csd_bytes[9], 7); // 4MB / 512KB - 1
+    assert_eq!(csd_bytes[15], (sd_crc7(&csd_bytes[..15]) << 1) | 1);
+
+    send_cmd(&mut f4, 7, 1 << 16);
+    assert_eq!(f4.periph.sdio.card_state, SdCardState::Tran);
+    send_cmd(&mut f4, 55, 1 << 16);
+    send_cmd(&mut f4, 6, 2); // 4-bit mode
+    assert!(f4.periph.sdio.bus_width_4bit);
+    send_cmd(&mut f4, 55, 1 << 16);
+    f4.bus_write32(SDIO + 0x28, 8);
+    f4.bus_write32(SDIO + 0x2C, (1 << 1) | 1);
+    send_cmd(&mut f4, 51, 0);
+    assert_eq!(
+        f4.bus_read32(SDIO + 0x80),
+        u32::from_le_bytes([0x02, 0x35, 0x00, 0x00])
+    );
+    assert_eq!(f4.bus_read32(SDIO + 0x80), 0);
+
+    // Block read LBA 1 from backend
+    f4.bus_write32(SDIO + 0x28, 512);
+    f4.bus_write32(SDIO + 0x2C, (1 << 1) | 1);
+    send_cmd(&mut f4, 17, 1);
+    assert_eq!(f4.bus_read32(SDIO + 0x80), 0x1234_5678);
+    for _ in 1..128 {
+        let _ = f4.bus_read32(SDIO + 0x80);
+    }
+    assert_eq!(f4.periph.sdio.card_state, SdCardState::Tran);
+
+    // Block write LBA 2 and read back
+    f4.bus_write32(SDIO + 0x28, 512);
+    f4.bus_write32(SDIO + 0x2C, 1);
+    send_cmd(&mut f4, 24, 2);
+    for i in 0..128u32 {
+        f4.bus_write32(SDIO + 0x80, 0xBEEF_0000 | i);
+    }
+    assert_eq!(f4.periph.sdio.card_state, SdCardState::Tran);
+    f4.bus_write32(SDIO + 0x28, 512);
+    f4.bus_write32(SDIO + 0x2C, (1 << 1) | 1);
+    send_cmd(&mut f4, 17, 2);
+    assert_eq!(f4.bus_read32(SDIO + 0x80), 0xBEEF_0000);
+    assert_eq!(f4.bus_read32(SDIO + 0x80), 0xBEEF_0001);
 }

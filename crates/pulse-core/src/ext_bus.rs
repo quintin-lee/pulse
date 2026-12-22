@@ -81,6 +81,18 @@ pub trait EthBackend: Send {
     }
 }
 
+/// 块存储后端接口（供 SDIO / 宿主机磁盘镜像持久化挂载）
+pub trait BlockStorageBackend: Send {
+    fn name(&self) -> &str;
+    fn capacity_bytes(&self) -> usize;
+    fn read_block(&mut self, lba: u32, buf: &mut [u8]) -> bool;
+    fn write_block(&mut self, lba: u32, data: &[u8]) -> bool;
+    fn flush(&mut self) {}
+    fn state_summary(&self) -> String {
+        String::new()
+    }
+}
+
 // ───────────────────── 声明式 SPI 从机（W25Qxx Flash / Regmap） ─────────────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
