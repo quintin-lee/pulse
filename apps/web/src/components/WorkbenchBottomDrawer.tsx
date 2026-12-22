@@ -1,6 +1,8 @@
+import { useRef } from "preact/hooks";
 import type { CpuSnapshot, McuProfileInfo, SimulatorBackend } from "../backend/index";
 import type { BoardConfig } from "../board/schema";
 import type { LogicCaptureBuffer } from "../devices/logicCapture";
+import { resolveTabListNavIndex } from "../hooks/focusTrapUtils";
 import { DRAWER_COLLAPSED_H } from "../hooks/storage";
 import type { CompileLogState } from "../hooks/useDebuggerState";
 import type { BottomTab } from "../hooks/useWorkbenchLayout";
@@ -71,6 +73,12 @@ export default function WorkbenchBottomDrawer({
   onJumpToSource,
   onTriggerPause,
 }: Props) {
+  const tabBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const bottomTabs: Array<{ id: BottomTab; label: string }> = [
+    { id: "disasm", label: "反汇编" },
+    { id: "logic", label: "逻辑分析仪" },
+    ...(showBuildTab ? [{ id: "build" as const, label: "编译输出" }] : []),
+  ];
   return (
     <div
       className={`bottom-drawer${bottomCollapsed ? "" : " expanded"}`}
@@ -79,21 +87,32 @@ export default function WorkbenchBottomDrawer({
       }}
     >
       <div className="bottom-drawer-header">
-        <div className="tab-bar">
-          {(
-            [
-              { id: "disasm", label: "反汇编" },
-              { id: "logic", label: "逻辑分析仪" },
-              ...(showBuildTab ? [{ id: "build", label: "编译输出" }] : []),
-            ] as Array<{ id: BottomTab; label: string }>
-          ).map((tab) => (
+        <div className="tab-bar" role="tablist" aria-label="底部调试抽屉">
+          {bottomTabs.map((tab, idx) => (
             <button
+              ref={(el) => {
+                tabBtnRefs.current[idx] = el;
+              }}
               key={tab.id}
               type="button"
+              role="tab"
+              aria-selected={activeBottomTab === tab.id && !bottomCollapsed}
+              tabIndex={activeBottomTab === tab.id ? 0 : -1}
               className={`tab-btn${activeBottomTab === tab.id && !bottomCollapsed ? " active" : ""}`}
               onClick={() => {
                 onSetBottomTab(tab.id);
                 if (bottomCollapsed) onToggleBottomCollapsed();
+              }}
+              onKeyDown={(e) => {
+                const nextIdx = resolveTabListNavIndex(bottomTabs.length, idx, e.key);
+                if (nextIdx === null) return;
+                e.preventDefault();
+                const nextTab = bottomTabs[nextIdx];
+                if (nextTab) {
+                  onSetBottomTab(nextTab.id);
+                  if (bottomCollapsed) onToggleBottomCollapsed();
+                  tabBtnRefs.current[nextIdx]?.focus();
+                }
               }}
             >
               <span>{tab.label}</span>

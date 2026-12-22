@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
   isTauriEnv,
   type McuProfileInfo,
   type SimulatorBackend,
 } from "../backend/index";
 import { ARM_CAP, formatMemorySize } from "../backend/mcu";
+import { useDialogFocusTrap } from "../hooks/useDialogFocusTrap";
 import { useQemuRuntime } from "../hooks/useQemuRuntime";
 import DarkSelect from "./DarkSelect";
 import { IconCheck, IconChip, IconClose, IconSearch } from "./Icons";
@@ -43,7 +44,9 @@ export default function McuPickerModal({
   const [previewId, setPreviewId] = useState<string>(currentProfile?.id ?? "");
   const [selectedClockHz, setSelectedClockHz] = useState<number>(currentClockHz);
   const [showVariants, setShowVariants] = useState(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const desktopMode = isTauriEnv();
+  useDialogFocusTrap(open, dialogRef, onClose);
 
   useEffect(() => {
     if (!open) return;
@@ -53,15 +56,6 @@ export default function McuPickerModal({
     setQuery("");
     setShowVariants(Boolean(initId && !FLAGSHIP_MCU_IDS.has(initId)));
   }, [open, currentProfile, currentClockHz, profiles]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -155,7 +149,14 @@ export default function McuPickerModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="modal-card" role="dialog" aria-modal="true" aria-label="选择目标 MCU">
+      <div
+        ref={dialogRef}
+        tabIndex={-1}
+        className="modal-card"
+        role="dialog"
+        aria-modal="true"
+        aria-label="选择目标 MCU"
+      >
         {/* Header */}
         <div
           style={{

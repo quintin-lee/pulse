@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { setProgramBlocksLocked } from "../blocks/treeOps";
 import type { BlockProgram } from "../blocks/types";
+import { useDialogFocusTrap } from "../hooks/useDialogFocusTrap";
 import {
   buildShareUrl,
   encodeSharePayload,
@@ -28,6 +29,8 @@ export default function ShareModal({
   const [shareUrl, setShareUrl] = useState("");
   const [generating, setGenerating] = useState(false);
   const [copied, setCopied] = useState(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useDialogFocusTrap(open, dialogRef, onClose);
 
   const shareProgram = useMemo(
     () => (lockBlocks ? setProgramBlocksLocked(program, true) : program),
@@ -59,15 +62,6 @@ export default function ShareModal({
     };
   }, [open, boardId, openInKids, shareProgram]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
-
   const qrResult: QrRenderResult | null = useMemo(() => {
     if (!open || !shareUrl) return null;
     return renderQrSvg(shareUrl, 212);
@@ -88,6 +82,8 @@ export default function ShareModal({
 
   return (
     <div
+      ref={dialogRef}
+      tabIndex={-1}
       className="modal-backdrop"
       role="dialog"
       aria-modal="true"

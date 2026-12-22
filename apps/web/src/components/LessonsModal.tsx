@@ -1,4 +1,5 @@
-import { useEffect } from "preact/hooks";
+import { useRef } from "preact/hooks";
+import { useDialogFocusTrap } from "../hooks/useDialogFocusTrap";
 import type { LessonDef } from "../lessons/catalog";
 
 interface LessonsModalProps {
@@ -18,14 +19,8 @@ export default function LessonsModal({
   onSelectLesson,
   onClose,
 }: LessonsModalProps) {
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useDialogFocusTrap(open, dialogRef, onClose);
 
   if (!open) return null;
 
@@ -34,6 +29,8 @@ export default function LessonsModal({
 
   return (
     <div
+      ref={dialogRef}
+      tabIndex={-1}
       className="modal-backdrop"
       role="dialog"
       aria-modal="true"

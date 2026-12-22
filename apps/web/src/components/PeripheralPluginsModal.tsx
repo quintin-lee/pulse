@@ -1,5 +1,6 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import type { SimulatorBackend } from "../backend";
+import { useDialogFocusTrap } from "../hooks/useDialogFocusTrap";
 import {
   loadPeripheralPluginFromJsSource,
   loadPeripheralPluginFromJson,
@@ -25,6 +26,8 @@ export default function PeripheralPluginsModal({ open, onClose, backend, onNotif
   const [nativeSpec, setNativeSpec] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useDialogFocusTrap(open, dialogRef, onClose);
 
   useEffect(() => {
     if (!open) return;
@@ -141,6 +144,11 @@ export default function PeripheralPluginsModal({ open, onClose, backend, onNotif
       }}
     >
       <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="外设插件管理"
+        tabIndex={-1}
         style={{
           width: "min(760px, 96vw)",
           maxHeight: "88vh",

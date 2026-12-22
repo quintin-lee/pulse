@@ -1,5 +1,5 @@
 import type { ComponentType } from "preact";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import type { CpuSnapshot, McuProfileInfo, SimulatorBackend } from "../backend/index";
 import type { BoardBlockContext } from "../blocks/boardContext";
 import type { BlockDraftStore } from "../blocks/draftStore";
@@ -7,6 +7,7 @@ import type { LessonCheckResult, LessonDef } from "../lessons/catalog";
 import type { BlockProgram, GeneratedCResult } from "../blocks/types";
 import type { BoardConfig } from "../board/schema";
 import type { SdccDiagnostic } from "./cSyntax";
+import { resolveTabListNavIndex } from "../hooks/focusTrapUtils";
 import type { UiMode } from "../hooks/storage";
 import type { SourceFileItem } from "../hooks/useDebuggerState";
 import { buildRightTabItems } from "../hooks/rightTabs";
@@ -165,6 +166,7 @@ export default function WorkbenchRightPane({
 }: Props) {
   const [BlocksPanelComp, setBlocksPanelComp] =
     useState<ComponentType<BlocksWorkspacePanelProps> | null>(null);
+  const tabBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   useEffect(() => {
     if (rightTab !== "blocks" || BlocksPanelComp) return;
@@ -185,14 +187,30 @@ export default function WorkbenchRightPane({
 
   return (
     <aside className="pane-right" style={{ width: `${rightRatio * 100}%` }}>
-      <div className="tab-bar tab-bar-top tab-bar-fill">
-        {tabItems.map((tab) => (
+      <div className="tab-bar tab-bar-top tab-bar-fill" role="tablist" aria-label="右侧面板">
+        {tabItems.map((tab, idx) => (
           <button
+            ref={(el) => {
+              tabBtnRefs.current[idx] = el;
+            }}
             key={tab.id}
             type="button"
+            role="tab"
+            aria-selected={rightTab === tab.id}
+            tabIndex={rightTab === tab.id ? 0 : -1}
             className={`tab-btn${rightTab === tab.id ? " active" : ""}`}
             title={`${tab.label} (${tab.shortcut})`}
             onClick={() => onSelectRightTab(tab.id)}
+            onKeyDown={(e) => {
+              const nextIdx = resolveTabListNavIndex(tabItems.length, idx, e.key);
+              if (nextIdx === null) return;
+              e.preventDefault();
+              const nextTab = tabItems[nextIdx];
+              if (nextTab) {
+                onSelectRightTab(nextTab.id);
+                tabBtnRefs.current[nextIdx]?.focus();
+              }
+            }}
           >
             <span>{tab.label}</span>
             {"dot" in tab && tab.dot && (

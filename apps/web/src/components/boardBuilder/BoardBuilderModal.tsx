@@ -9,6 +9,7 @@ import { getArchPinChoices } from "../../board/pinCatalog";
 import { subscribePeripheralPlugins } from "../../board/pluginSystem";
 import { BOARD_PRESETS } from "../../board/presets";
 import { validateBoardConfig, type BoardConfig, type DeviceConfig } from "../../board/schema";
+import { useDialogFocusTrap } from "../../hooks/useDialogFocusTrap";
 import DarkSelect from "../DarkSelect";
 import { IconBoard, IconCheck, IconClose } from "../Icons";
 import { BoardSystemEditor } from "./BoardSystemEditor";
@@ -43,6 +44,8 @@ export default function BoardBuilderModal({
   onApply,
   onOpenPlugins,
 }: BoardBuilderModalProps) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useDialogFocusTrap(open, dialogRef, onClose, { handleEscape: false });
   const [draft, setDraft] = useState<BoardConfig>(() =>
     structuredClone(initialConfig ?? FALLBACK_BOARD),
   );
@@ -443,6 +446,8 @@ export default function BoardBuilderModal({
       }}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         className="modal-card"
         style={{ width: "min(1120px, 96vw)", maxHeight: "92vh", display: "flex", flexDirection: "column" }}
         role="dialog"

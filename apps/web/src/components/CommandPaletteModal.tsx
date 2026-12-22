@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
   buildShortcutCheatSheet,
   filterPaletteCommands,
   type PaletteCommand,
 } from "../hooks/interactionUtils";
+import { useDialogFocusTrap } from "../hooks/useDialogFocusTrap";
 import { IconSearch } from "./Icons";
 
 export type CommandPaletteMode = "commands" | "shortcuts";
@@ -35,34 +36,24 @@ export default function CommandPaletteModal({
   const filtered = useMemo(() => filterPaletteCommands(commands, query), [commands, query]);
   const shortcuts = useMemo(() => buildShortcutCheatSheet(rightTabCount), [rightTabCount]);
 
-  useEffect(() => {
-    if (!open) return;
+  useDialogFocusTrap(open, cardRef, onClose, {
+    initialFocusRef: initialMode === "commands" ? inputRef : undefined,
+    handleEscape: true,
+  });
+
+  useLayoutEffect(() => {
+    if (!open) {
+      setQuery("");
+      return;
+    }
     setMode(initialMode);
-    setQuery("");
     const firstEnabled = commandsRef.current.findIndex((c) => !c.disabled);
     setActiveIdx(firstEnabled >= 0 ? firstEnabled : 0);
-    const focusTarget = () => {
-      if (initialMode === "commands") inputRef.current?.focus();
-      else cardRef.current?.focus();
-    };
-    focusTarget();
-    requestAnimationFrame(focusTarget);
+    if (initialMode === "commands") inputRef.current?.focus();
+    else cardRef.current?.focus();
   }, [open, initialMode]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onWinKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onWinKeyDown);
-    return () => window.removeEventListener("keydown", onWinKeyDown);
-  }, [open, onClose]);
-
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open || mode !== "commands") return;
     const firstEnabled = filtered.findIndex((c) => !c.disabled);
     setActiveIdx(firstEnabled >= 0 ? firstEnabled : 0);

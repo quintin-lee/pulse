@@ -291,4 +291,55 @@ test.describe("UI optimization regressions", () => {
 
     guard.assertNoErrors();
   });
+
+  test("supports modal focus restore, tablist keyboard nav and keyboard splitters", async ({
+    page,
+  }) => {
+    const guard = attachErrorGuards(page);
+    await waitForSimReady(page);
+
+    // Modal focus trap & restore on Esc
+    const mcuBtn = page.locator("header.top-toolbar .btn-mcu");
+    await mcuBtn.click();
+    const mcuDialog = page.getByRole("dialog", { name: "选择目标 MCU" });
+    await expect(mcuDialog).toBeVisible();
+    await expect
+      .poll(() =>
+        mcuDialog.evaluate((el) => el.contains(document.activeElement)),
+      )
+      .toBe(true);
+    await page.keyboard.press("Escape");
+    await expect(mcuDialog).toBeHidden();
+    await expect(mcuBtn).toBeFocused();
+
+    // PeripheralPluginsModal exposes dialog role and restores focus
+    await page.keyboard.press("Control+k");
+    const palette = page.getByRole("dialog", { name: "命令面板" });
+    await palette.locator("input").fill("管理外设插件");
+    await palette.locator("input").press("Enter");
+    const pluginsDialog = page.getByRole("dialog", { name: "外设插件管理" });
+    await expect(pluginsDialog).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(pluginsDialog).toBeHidden();
+
+    // Right pane tablist supports ArrowRight navigation
+    const regsTab = page.locator(".pane-right").getByRole("tab", { name: "寄存器" });
+    await regsTab.focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(page.locator(".pane-right").getByRole("tab", { name: "内存" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+
+    // Vertical split handle adjusts ratio with ArrowLeft
+    const sep = page.getByRole("separator", { name: "调整右侧检查面板宽度" });
+    const beforeVal = Number((await sep.getAttribute("aria-valuenow")) ?? "0");
+    await sep.focus();
+    await page.keyboard.press("ArrowLeft");
+    await expect
+      .poll(async () => Number((await sep.getAttribute("aria-valuenow")) ?? "0"))
+      .toBeGreaterThan(beforeVal);
+
+    guard.assertNoErrors();
+  });
 });

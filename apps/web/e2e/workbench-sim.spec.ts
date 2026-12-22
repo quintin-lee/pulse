@@ -19,7 +19,7 @@ test.describe("Workbench & 8051 simulation", () => {
     await expect(statusBar).toContainText("AT89C51");
 
     const rightPane = page.locator(".pane-right");
-    await expect(rightPane.getByRole("button", { name: "寄存器" })).toBeVisible();
+    await expect(rightPane.getByRole("tab", { name: "寄存器" })).toBeVisible();
     await expect(rightPane).toContainText("内存查看器");
 
     guard.assertNoErrors();

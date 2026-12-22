@@ -34,7 +34,7 @@ import {
 } from "./lessons/catalog";
 import { cloneBlockProgram } from "./blocks/treeOps";
 import { EXAMPLE_FIRMWARE } from "./examples/firmware";
-import { STORAGE_KEYS, resolveEmbedConfig } from "./hooks/storage";
+import { BOTTOM_RATIO, RIGHT_RATIO, STORAGE_KEYS, resolveEmbedConfig } from "./hooks/storage";
 import type { PaletteCommand } from "./hooks/interactionUtils";
 import Board3DCanvas from "./components/Board3DCanvas";
 import type { BoardBuilderModalProps } from "./components/boardBuilder/BoardBuilderModal";
@@ -1624,9 +1624,28 @@ export default function App() {
           {!hideBottomDrawer && !layout.bottomCollapsed && (
             <div
               className={`split-handle-h${layout.draggingSplit === "h" ? " dragging" : ""}`}
+              role="separator"
+              aria-orientation="horizontal"
+              aria-label="调整底部抽屉高度"
+              aria-valuemin={Math.round(BOTTOM_RATIO.min * 100)}
+              aria-valuemax={Math.round(BOTTOM_RATIO.max * 100)}
+              aria-valuenow={Math.round(layout.bottomRatio * 100)}
+              tabIndex={0}
               onPointerDown={() => layout.setDraggingSplit("h")}
               onDblClick={layout.resetBottomRatio}
-              title="上下拖拽调整底部面板高度，双击复位默认"
+              onKeyDown={(e) => {
+                if (e.key === "ArrowUp") {
+                  e.preventDefault();
+                  layout.nudgeBottomRatio(0.03);
+                } else if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  layout.nudgeBottomRatio(-0.03);
+                } else if (e.key === "Home" || e.key === "Enter") {
+                  e.preventDefault();
+                  layout.resetBottomRatio();
+                }
+              }}
+              title="上下拖拽或方向键调整底部面板高度，双击或 Home 复位默认"
             />
           )}
 
@@ -1669,9 +1688,28 @@ export default function App() {
         {!hideRightDebugPane && (
           <div
             className={`split-handle-v${layout.draggingSplit === "v" ? " dragging" : ""}`}
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="调整右侧检查面板宽度"
+            aria-valuemin={Math.round(RIGHT_RATIO.min * 100)}
+            aria-valuemax={Math.round(RIGHT_RATIO.max * 100)}
+            aria-valuenow={Math.round(layout.rightRatio * 100)}
+            tabIndex={0}
             onPointerDown={() => layout.setDraggingSplit("v")}
             onDblClick={layout.resetRightRatio}
-            title="左右拖拽调整检查面板宽度，双击复位默认"
+            onKeyDown={(e) => {
+              if (e.key === "ArrowLeft") {
+                e.preventDefault();
+                layout.nudgeRightRatio(0.03);
+              } else if (e.key === "ArrowRight") {
+                e.preventDefault();
+                layout.nudgeRightRatio(-0.03);
+              } else if (e.key === "Home" || e.key === "Enter") {
+                e.preventDefault();
+                layout.resetRightRatio();
+              }
+            }}
+            title="左右拖拽或方向键调整检查面板宽度，双击或 Home 复位默认"
           />
         )}
 

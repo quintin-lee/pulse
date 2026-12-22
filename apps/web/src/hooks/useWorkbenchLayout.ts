@@ -1,6 +1,7 @@
 import type { RefObject } from "preact";
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import type { LoadedBoard } from "../board/loader";
+import { adjustSplitRatio } from "./focusTrapUtils";
 import { clampZoom, stepZoom } from "./interactionUtils";
 import {
   BOTTOM_RATIO,
@@ -350,9 +351,25 @@ export function useWorkbenchLayout({
     writeStored(STORAGE_KEYS.rightRatio, RIGHT_RATIO.def.toFixed(4));
   }, []);
 
+  const nudgeRightRatio = useCallback((delta: number) => {
+    setRightRatio((cur) => {
+      const next = adjustSplitRatio(cur, RIGHT_RATIO.min, RIGHT_RATIO.max, delta);
+      writeStored(STORAGE_KEYS.rightRatio, next.toFixed(4));
+      return next;
+    });
+  }, []);
+
   const resetBottomRatio = useCallback(() => {
     setBottomRatio(BOTTOM_RATIO.def);
     writeStored(STORAGE_KEYS.bottomRatio, BOTTOM_RATIO.def.toFixed(4));
+  }, []);
+
+  const nudgeBottomRatio = useCallback((delta: number) => {
+    setBottomRatio((cur) => {
+      const next = adjustSplitRatio(cur, BOTTOM_RATIO.min, BOTTOM_RATIO.max, delta);
+      writeStored(STORAGE_KEYS.bottomRatio, next.toFixed(4));
+      return next;
+    });
   }, []);
 
   const toggleFocusMode = useCallback(() => {
@@ -437,10 +454,12 @@ export function useWorkbenchLayout({
     handleUartTxBytes,
     rightRatio,
     resetRightRatio,
+    nudgeRightRatio,
     blocksWideMode,
     toggleBlocksWideMode,
     bottomRatio,
     resetBottomRatio,
+    nudgeBottomRatio,
     bottomCollapsed,
     bottomTab,
     setBottomTab,
