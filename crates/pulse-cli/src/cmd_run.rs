@@ -360,6 +360,7 @@ pub(crate) struct RunConfig {
     pub eth_lan: bool,
     pub eth_udp: Option<String>,
     pub sd_image: Option<PathBuf>,
+    pub usb_host: Option<String>,
     pub vcd_path: Option<PathBuf>,
     pub vcd_pins: Option<Vec<String>>,
     pub base_addr: Option<u32>,
@@ -393,6 +394,7 @@ impl Default for RunConfig {
             eth_lan: false,
             eth_udp: None,
             sd_image: None,
+            usb_host: None,
             vcd_path: None,
             vcd_pins: None,
             base_addr: None,
@@ -536,6 +538,14 @@ pub(crate) fn parse_run_args(args: &[String]) -> Result<RunConfig, String> {
                         .ok_or_else(|| "Missing value for --sd-image".to_string())?,
                 ));
             }
+            "--usb-host" => {
+                i += 1;
+                cfg.usb_host = Some(
+                    args.get(i)
+                        .ok_or_else(|| "Missing value for --usb-host".to_string())?
+                        .clone(),
+                );
+            }
             "--vcd" => {
                 i += 1;
                 cfg.vcd_path = Some(PathBuf::from(
@@ -670,7 +680,7 @@ pub(crate) fn parse_run_args(args: &[String]) -> Result<RunConfig, String> {
     }
 
     cfg.firmware = firmware.ok_or_else(|| {
-        "Usage: pulse-cli run <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--max-cycles N] [--max-ms MS] [--uart-rx \"...\"] [--uart-tcp HOST:PORT] [--uart-pty] [--can-if IFACE] [--can-udp BIND[,PEER]] [--eth-lan] [--eth-udp BIND[,PEER]] [--sd-image PATH] [--vcd OUT.vcd] [--vcd-pins P1,P2,...] [--base-addr HEX] [--tft CTRL] [--tft-pins SPI:DC[:CS[:RST[:BL]]]] [--screenshot OUT.ppm] [--expect-screenshot GOLDEN.ppm] [--screenshot-tolerance N] [--plugin PATH[:SPEC]] [--semihosting] [--rtt] [--expect-uart STR] [--expect-semihost STR] [--fail-on-fault] [--exit-on-timeout CODE] [--format text|json|junit]".to_string()
+        "Usage: pulse-cli run <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--max-cycles N] [--max-ms MS] [--uart-rx \"...\"] [--uart-tcp HOST:PORT] [--uart-pty] [--can-if IFACE] [--can-udp BIND[,PEER]] [--eth-lan] [--eth-udp BIND[,PEER]] [--sd-image PATH] [--usb-host cdc|hid|msc] [--vcd OUT.vcd] [--vcd-pins P1,P2,...] [--base-addr HEX] [--tft CTRL] [--tft-pins SPI:DC[:CS[:RST[:BL]]]] [--screenshot OUT.ppm] [--expect-screenshot GOLDEN.ppm] [--screenshot-tolerance N] [--plugin PATH[:SPEC]] [--semihosting] [--rtt] [--expect-uart STR] [--expect-semihost STR] [--fail-on-fault] [--exit-on-timeout CODE] [--format text|json|junit]".to_string()
     })?;
 
     Ok(cfg)
@@ -913,6 +923,19 @@ pub(crate) fn run_headless(
     if let Some(sd_path) = cfg.sd_image.as_deref() {
         let storage = FileBlockStorage::open_or_create(sd_path, 1024 * 1024)?;
         sim.attach_block_storage(Box::new(storage))?;
+    }
+    if let Some(usb_mode) = cfg.usb_host.as_deref() {
+        let host = match usb_mode.to_ascii_lowercase().as_str() {
+            "cdc" | "cdc-acm" => pulse_sim::VirtualUsbHost::new_cdc_acm(1, 1, true),
+            "hid" => pulse_sim::VirtualUsbHost::new_hid(1, 1),
+            "msc" | "msc-bot" => pulse_sim::VirtualUsbHost::new_msc_bot(1, 1),
+            other => {
+                return Err(format!(
+                    "Invalid --usb-host '{other}': expected cdc, hid, or msc"
+                ));
+            }
+        };
+        sim.attach_usb_host(Box::new(host))?;
     }
     let mut loaded_plugins = Vec::new();
     for raw_plugin in &cfg.plugins {

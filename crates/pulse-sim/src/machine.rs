@@ -468,6 +468,13 @@ impl Simulator {
         self.core.attach_block_storage(storage)
     }
 
+    pub fn attach_usb_host(
+        &mut self,
+        host: Box<dyn pulse_core::ext_bus::UsbHostBackend>,
+    ) -> Result<(), String> {
+        self.core.attach_usb_host(host)
+    }
+
     /// 从原生动态库（`.so` / `.dylib` / `.dll`）运行时加载 C-ABI v1/v2 外设插件
     pub fn load_native_plugin(&mut self, path: &str, spec: &str) -> Result<String, String> {
         let loaded =

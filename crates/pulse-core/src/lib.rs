@@ -14,6 +14,7 @@ pub mod plugin;
 pub mod rtt;
 pub mod scheduler;
 pub mod semihost;
+pub mod usb_host;
 pub mod wire;
 
 pub use arch::{
@@ -28,7 +29,8 @@ pub use eth_lan::VirtualLanResponder;
 pub use events::{EventKind, EventV2, EventV2Buffer};
 pub use ext_bus::{
     BlockStorageBackend, CanBusFrame, CanNode, DeclarativeCanNode, DeclarativeSpiSlave,
-    DeclarativeUartDevice, EthBackend, PinDevice32, SpiSlave, UartDevice,
+    DeclarativeUartDevice, EthBackend, PinDevice32, SpiSlave, UartDevice, UsbHostBackend,
+    UsbHostPacket,
 };
 pub use firmware::{
     load_intel_hex, load_intel_hex_into_region, FirmwareError, FirmwareImage, HexError,
@@ -42,4 +44,5 @@ pub use plugin::{
 pub use rtt::RttMonitor;
 pub use scheduler::EventScheduler;
 pub use semihost::{handle_semihost_call, SemihostState};
+pub use usb_host::{UsbEnumStage, UsbHostClass, VirtualUsbHost};
 pub use wire::{decode_wire_v2, is_wire_v2, TlvType, WireV2Builder, WireV2Decoded, WireV2Header};

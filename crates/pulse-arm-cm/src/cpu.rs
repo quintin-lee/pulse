@@ -1037,6 +1037,11 @@ impl ArmCmMcu {
         self.periph.sdio.attach_backend(storage);
     }
 
+    pub fn attach_usb_host(&mut self, host: Box<dyn pulse_core::ext_bus::UsbHostBackend>) {
+        self.periph.usb_host_backend = Some(host);
+        self.refresh_scheduler();
+    }
+
     fn process_eth_tx_ring(&mut self) {
         if (self.periph.eth.dmaomr & (1 << 13)) == 0 || (self.periph.eth.maccr & (1 << 3)) == 0 {
             return;
@@ -2359,6 +2364,14 @@ impl McuCore for ArmCmMcu {
         Ok(())
     }
 
+    fn attach_usb_host(
+        &mut self,
+        host: Box<dyn pulse_core::ext_bus::UsbHostBackend>,
+    ) -> Result<(), String> {
+        ArmCmMcu::attach_usb_host(self, host);
+        Ok(())
+    }
+
     fn clear_plugins(&mut self) {
         self.periph.i2c1.bus.clear_plugins();
         self.periph.spi_plugins.clear();
@@ -2367,6 +2380,7 @@ impl McuCore for ArmCmMcu {
         self.periph.pin32_plugins.clear();
         self.periph.eth_backend = None;
         self.periph.sdio.detach_backend();
+        self.periph.usb_host_backend = None;
     }
 
     fn loaded_plugins(&self) -> Vec<pulse_core::plugin::PluginSlotSummary> {
@@ -2429,6 +2443,14 @@ impl McuCore for ArmCmMcu {
                 kind: "sdio".into(),
                 transport: "runtime".into(),
                 detail: self.periph.sdio.backend_summary(),
+            });
+        }
+        if let Some(u) = &self.periph.usb_host_backend {
+            out.push(pulse_core::plugin::PluginSlotSummary {
+                id: u.name().to_string(),
+                kind: "usb".into(),
+                transport: "runtime".into(),
+                detail: u.state_summary(),
             });
         }
         out

@@ -198,6 +198,7 @@ pub struct Stm32Peripherals {
     pub can_plugins: Vec<Box<dyn pulse_core::ext_bus::CanNode>>,
     pub pin32_plugins: Vec<Box<dyn pulse_core::ext_bus::PinDevice32>>,
     pub eth_backend: Option<Box<dyn pulse_core::ext_bus::EthBackend>>,
+    pub usb_host_backend: Option<Box<dyn pulse_core::ext_bus::UsbHostBackend>>,
 }
 
 impl std::fmt::Debug for Stm32Peripherals {
@@ -210,6 +211,10 @@ impl std::fmt::Debug for Stm32Peripherals {
             .field("can_plugins", &self.can_plugins.len())
             .field("pin32_plugins", &self.pin32_plugins.len())
             .field("eth_backend", &self.eth_backend.as_ref().map(|b| b.name()))
+            .field(
+                "usb_host_backend",
+                &self.usb_host_backend.as_ref().map(|b| b.name()),
+            )
             .finish()
     }
 }
@@ -463,6 +468,7 @@ impl Stm32Peripherals {
             can_plugins: Vec::new(),
             pin32_plugins: Vec::new(),
             eth_backend: None,
+            usb_host_backend: None,
         }
     }
 
@@ -564,6 +570,9 @@ impl Stm32Peripherals {
         }
         if let Some(b) = &mut self.eth_backend {
             b.reset_protocol();
+        }
+        if let Some(u) = &mut self.usb_host_backend {
+            u.reset();
         }
     }
 
@@ -711,6 +720,49 @@ impl Stm32Peripherals {
         if let Some(b) = self.eth_backend.as_mut() {
             while let Some(frame) = b.poll_rx_frame() {
                 self.eth.inject_rx_frame(frame);
+            }
+        }
+        self.pump_usb_host();
+    }
+
+    /// 推送设备 IN 端点数据到虚拟 USB 主机，并在 RX 空闲时注入下一包 SETUP/OUT 数据
+    pub fn pump_usb_host(&mut self) {
+        let Some(host) = self.usb_host_backend.as_mut() else {
+            return;
+        };
+        if self.variant == Stm32Variant::F1 {
+            while let Some((ep, pkt)) = self.usb_fs.tx_packets.pop_front() {
+                host.on_device_tx(ep, &pkt);
+            }
+            if (self.usb_fs.cntr & 1) == 0 && (self.usb_fs.epr[0] & 0x8000) == 0 {
+                if let Some(pkt) = host.poll_host_rx() {
+                    let ep_idx = (pkt.ep as usize).min(7);
+                    if (self.usb_fs.epr[ep_idx] & 0x8000) == 0 {
+                        self.usb_fs
+                            .inject_rx(pkt.ep, pkt.setup, &pkt.data, &mut self.nvic);
+                    }
+                }
+            }
+        } else {
+            while let Some((ep, pkt)) = self.usb_otg_fs.tx_packets.pop_front() {
+                host.on_device_tx(ep, &pkt);
+            }
+            while let Some((ep, pkt)) = self.usb_otg_hs.tx_packets.pop_front() {
+                host.on_device_tx(ep, &pkt);
+            }
+            let use_fs = (self.usb_otg_fs.gahbcfg & 1) != 0
+                || (self.usb_otg_fs.gccfg & (1 << 16)) != 0
+                || (self.usb_otg_hs.gahbcfg & 1) == 0;
+            let otg = if use_fs {
+                &mut self.usb_otg_fs
+            } else {
+                &mut self.usb_otg_hs
+            };
+            if (otg.gintsts & (1 << 4)) == 0 {
+                if let Some(pkt) = host.poll_host_rx() {
+                    let pktsts = if pkt.setup { 6 } else { 2 };
+                    otg.inject_rx_packet(pkt.ep, pktsts, &pkt.data, &mut self.nvic);
+                }
             }
         }
     }
@@ -999,7 +1051,7 @@ impl Stm32Peripherals {
             d = d.min(self.adc2.next_deadline());
             d = d.min(self.adc3.next_deadline());
         }
-        if self.eth_backend.is_some() {
+        if self.eth_backend.is_some() || self.usb_host_backend.is_some() {
             d = d.min(now.saturating_add(10_000));
         }
         d
@@ -2078,10 +2130,19 @@ impl Stm32Peripherals {
                 }
             }
             PeriphTarget::Sdio => self.sdio.write32(off, val, &mut self.nvic),
-            PeriphTarget::UsbFs => self.usb_fs.write32(off, val, &mut self.nvic),
+            PeriphTarget::UsbFs => {
+                self.usb_fs.write32(off, val, &mut self.nvic);
+                self.pump_usb_host();
+            }
             PeriphTarget::UsbFsPma => self.usb_fs.write_pma32(off, val),
-            PeriphTarget::UsbOtg(0) => self.usb_otg_fs.write32(off, val, &mut self.nvic),
-            PeriphTarget::UsbOtg(_) => self.usb_otg_hs.write32(off, val, &mut self.nvic),
+            PeriphTarget::UsbOtg(0) => {
+                self.usb_otg_fs.write32(off, val, &mut self.nvic);
+                self.pump_usb_host();
+            }
+            PeriphTarget::UsbOtg(_) => {
+                self.usb_otg_hs.write32(off, val, &mut self.nvic);
+                self.pump_usb_host();
+            }
             PeriphTarget::Eth => self.eth.write32(off, val, &mut self.nvic),
             PeriphTarget::Dcmi => self.dcmi.write32(off, val, &mut self.nvic),
             PeriphTarget::UsbPd => self.usbpd.write32_with_irq(off, val, &mut self.nvic),

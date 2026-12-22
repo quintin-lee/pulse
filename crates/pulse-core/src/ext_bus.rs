@@ -93,6 +93,25 @@ pub trait BlockStorageBackend: Send {
     }
 }
 
+/// 虚拟 USB 主机下发给设备端点的包（SETUP / OUT 数据）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsbHostPacket {
+    pub ep: u8,
+    pub setup: bool,
+    pub data: Vec<u8>,
+}
+
+/// USB 主机后端接口（用于标准枚举、CDC-ACM、HID 与 MSC BOT 协议交互）
+pub trait UsbHostBackend: Send {
+    fn name(&self) -> &str;
+    fn reset(&mut self) {}
+    fn on_device_tx(&mut self, ep: u8, data: &[u8]);
+    fn poll_host_rx(&mut self) -> Option<UsbHostPacket>;
+    fn state_summary(&self) -> String {
+        String::new()
+    }
+}
+
 // ───────────────────── 声明式 SPI 从机（W25Qxx Flash / Regmap） ─────────────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

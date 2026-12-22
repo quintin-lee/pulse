@@ -3298,3 +3298,140 @@ fn sdio_sdhc_state_machine_crc7_and_block_backend() {
     assert_eq!(f4.bus_read32(SDIO + 0x80), 0xBEEF_0000);
     assert_eq!(f4.bus_read32(SDIO + 0x80), 0xBEEF_0001);
 }
+
+#[test]
+fn usb_otg_virtual_host_enumerates_and_echoes_cdc() {
+    const OTG_FS: u32 = 0x5000_0000;
+    let mut f4 = stm32f4();
+    f4.attach_usb_host(Box::new(pulse_core::VirtualUsbHost::new_cdc_acm(
+        1, 1, true,
+    )));
+
+    // Enable OTG FS global IRQ & RXFLVL mask -> triggers initial GET_DESCRIPTOR(DEVICE)
+    f4.bus_write32(OTG_FS + 0x018, (1 << 4) | (1 << 18) | (1 << 19));
+    f4.bus_write32(OTG_FS + 0x008, 1); // GAHBCFG.GINT
+
+    let drain_rx = |m: &mut ArmCmMcu| -> (u32, Vec<u8>) {
+        let sts = m.bus_read32(OTG_FS + 0x020);
+        let bcnt = ((sts >> 4) & 0x7FF) as usize;
+        let mut out = Vec::with_capacity(bcnt);
+        for _ in 0..bcnt.div_ceil(4) {
+            out.extend_from_slice(&m.bus_read32(OTG_FS + 0x1000).to_le_bytes());
+        }
+        out.truncate(bcnt);
+        (sts, out)
+    };
+    let send_in = |m: &mut ArmCmMcu, ep: u32, data: &[u8]| {
+        m.bus_write32(OTG_FS + 0x900 + ep * 0x20 + 0x10, data.len() as u32);
+        m.bus_write32(OTG_FS + 0x900 + ep * 0x20, 1 << 31); // EPENA
+        for chunk in data.chunks(4) {
+            let mut b = [0u8; 4];
+            b[..chunk.len()].copy_from_slice(chunk);
+            m.bus_write32(OTG_FS + 0x1000 + ep * 0x1000, u32::from_le_bytes(b));
+        }
+    };
+
+    // 1. GET_DESCRIPTOR(DEVICE)
+    let (sts, pkt) = drain_rx(&mut f4);
+    assert_eq!((sts >> 17) & 0xF, 6); // SETUP
+    assert_eq!(pkt[1], 0x06);
+    assert_eq!(pkt[3], 0x01);
+    send_in(&mut f4, 0, &[18, 1, 0, 2, 2, 0, 0, 64]);
+
+    // 2. SET_ADDRESS(1)
+    let (_, pkt) = drain_rx(&mut f4);
+    assert_eq!(pkt[1], 0x05);
+    send_in(&mut f4, 0, &[]); // ZLP
+
+    // 3. GET_DESCRIPTOR(CONFIG)
+    let (_, pkt) = drain_rx(&mut f4);
+    assert_eq!(pkt[1], 0x06);
+    assert_eq!(pkt[3], 0x02);
+    send_in(&mut f4, 0, &[9, 2, 9, 0, 1, 1, 0, 0x80, 50]);
+
+    // 4. SET_CONFIGURATION(1)
+    let (_, pkt) = drain_rx(&mut f4);
+    assert_eq!(pkt[1], 0x09);
+    assert_eq!(pkt[2], 1);
+    send_in(&mut f4, 0, &[]); // ZLP
+
+    // 5. Bulk CDC IN "PING" -> echoed back on EP1 OUT
+    send_in(&mut f4, 1, b"PING");
+    let (sts, echo) = drain_rx(&mut f4);
+    assert_eq!(sts & 0xF, 1);
+    assert_eq!((sts >> 17) & 0xF, 2); // OUT data
+    assert_eq!(echo, b"PING");
+}
+
+#[test]
+fn usb_fs_dev_virtual_host_enumerates_and_echoes_cdc() {
+    const USB: u32 = 0x4000_5C00;
+    const PMA: u32 = 0x4000_6000;
+    let mut f1 = stm32f1();
+    f1.attach_usb_host(Box::new(pulse_core::VirtualUsbHost::new_cdc_acm(
+        1, 1, true,
+    )));
+
+    // Set BTABLE = 0, EP0 tx@0x40 rx@0x80, EP1 tx@0xC0 rx@0x100
+    let write_pma_u16 = |m: &mut ArmCmMcu, byte_off: u32, v: u16| {
+        m.bus_write32(PMA + byte_off * 2, v as u32);
+    };
+    write_pma_u16(&mut f1, 0, 0x40); // EP0 ADDR_TX
+    write_pma_u16(&mut f1, 4, 0x80); // EP0 ADDR_RX
+    write_pma_u16(&mut f1, 8, 0xC0); // EP1 ADDR_TX
+    write_pma_u16(&mut f1, 12, 0x100); // EP1 ADDR_RX
+
+    let read_pma_rx = |m: &mut ArmCmMcu, ep: u32| -> Vec<u8> {
+        let addr = m.periph.usb_fs.pma[(ep * 8 + 4) as usize] as usize
+            | ((m.periph.usb_fs.pma[(ep * 8 + 5) as usize] as usize) << 8);
+        let cnt = (m.periph.usb_fs.pma[(ep * 8 + 6) as usize] as usize
+            | ((m.periph.usb_fs.pma[(ep * 8 + 7) as usize] as usize) << 8))
+            & 0x3FF;
+        m.periph.usb_fs.pma[addr..addr + cnt].to_vec()
+    };
+    let clear_ctr_rx = |m: &mut ArmCmMcu, ep: u32| {
+        // rc_w0 for CTR_RX (bit 15): write 0 to bit 15, 1 to bit 7, 0 to toggles
+        let cur = m.bus_read32(USB + ep * 4) & 0x070F;
+        m.bus_write32(USB + ep * 4, cur | 0x0080);
+    };
+    let send_ep_tx = |m: &mut ArmCmMcu, ep: u32, data: &[u8]| {
+        let addr = m.periph.usb_fs.pma[(ep * 8) as usize] as usize
+            | ((m.periph.usb_fs.pma[(ep * 8 + 1) as usize] as usize) << 8);
+        m.periph.usb_fs.pma[addr..addr + data.len()].copy_from_slice(data);
+        write_pma_u16(m, ep * 8 + 2, data.len() as u16);
+        // Toggle STAT_TX from current to VALID (0b11)
+        let raw = m.bus_read32(USB + ep * 4);
+        let cur_stat = (raw >> 4) & 0x3;
+        let tog = (cur_stat ^ 0x3) << 4;
+        m.bus_write32(USB + ep * 4, (raw & 0x070F) | 0x8080 | tog);
+    };
+
+    // Release FRES -> pump_usb_host delivers GET_DESCRIPTOR(DEVICE) on EP0
+    f1.bus_write32(USB + 0x40, 0x8000); // CTRM=1, FRES=0
+    assert_ne!(f1.bus_read32(USB) & 0x8000, 0); // CTR_RX
+    assert_ne!(f1.bus_read32(USB) & (1 << 11), 0); // SETUP
+    let pkt = read_pma_rx(&mut f1, 0);
+    assert_eq!(pkt[1], 0x06);
+    clear_ctr_rx(&mut f1, 0);
+    send_ep_tx(&mut f1, 0, &[18, 1, 0, 2, 2, 0, 0, 64]);
+
+    // SET_ADDRESS
+    assert_eq!(read_pma_rx(&mut f1, 0)[1], 0x05);
+    clear_ctr_rx(&mut f1, 0);
+    send_ep_tx(&mut f1, 0, &[]);
+
+    // GET_DESCRIPTOR(CONFIG)
+    assert_eq!(read_pma_rx(&mut f1, 0)[3], 0x02);
+    clear_ctr_rx(&mut f1, 0);
+    send_ep_tx(&mut f1, 0, &[9, 2, 9, 0, 1, 1, 0, 0x80, 50]);
+
+    // SET_CONFIGURATION
+    assert_eq!(read_pma_rx(&mut f1, 0)[1], 0x09);
+    clear_ctr_rx(&mut f1, 0);
+    send_ep_tx(&mut f1, 0, &[]);
+
+    // Bulk EP1 IN -> echoed back on EP1 OUT
+    send_ep_tx(&mut f1, 1, b"ECHO!");
+    assert_ne!(f1.bus_read32(USB + 4) & 0x8000, 0);
+    assert_eq!(read_pma_rx(&mut f1, 1), b"ECHO!");
+}
