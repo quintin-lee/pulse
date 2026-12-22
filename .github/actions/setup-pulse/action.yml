@@ -1,0 +1,25 @@
+name: Setup Pulse CLI
+description: Build and cache pulse-cli for headless firmware CI testing
+inputs:
+  ref:
+    description: Git ref or path containing Pulse workspace
+    required: false
+    default: .
+runs:
+  using: composite
+  steps:
+    - name: Cache Cargo artifacts for pulse-cli
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cargo/bin/
+          ~/.cargo/registry/index/
+          ~/.cargo/registry/cache/
+          ~/.cargo/git/db/
+          ${{ inputs.ref }}/target/release/pulse-cli
+        key: ${{ runner.os }}-pulse-cli-${{ hashFiles(format('{0}/Cargo.lock', inputs.ref)) }}
+    - name: Build pulse-cli (release)
+      shell: bash
+      run: |
+        cargo build --release --manifest-path "${{ inputs.ref }}/Cargo.toml" -p pulse-cli
+        echo "$(cd "${{ inputs.ref }}/target/release" && pwd)" >> "$GITHUB_PATH"

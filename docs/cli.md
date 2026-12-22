@@ -85,6 +85,16 @@ cargo run -p pulse-cli -- run <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--max-cycl
 | `--tft-pins SPEC` | 覆盖 SPI TFT 控制引脚映射（`dc=..[,cs=..][,rst=..][,bl=..]`） | 按架构/控制器默认 |
 | `--screenshot OUT.ppm` | 结束运行后将 TFT 帧缓冲导出为 PPM 图像 | 无 |
 | `--plugin PATH[:SPEC]` | 运行时加载外设插件（可重复传入；`.json` 为声明式清单，其余为原生 C-ABI v1 `.so`/`.dylib`/`.dll` 动态库；`debug` REPL 内亦支持 `plugin list\|load\|clear`） | 无 |
+| `--semihosting` | 启用 ARM (`BKPT #0xAB`) / RISC-V (`EBREAK` 魔数序列) Semihosting 捕获与退出码透传 | 关闭 |
+| `--rtt` | 自动定位 `_SEGGER_RTT` 并每帧排空 Up Buffer 0 输出 | 关闭 |
+| `--max-ms MS` | 按芯片默认主频与时钟分频换算最大仿真时长（毫秒），覆盖 `--max-cycles` | 无 |
+| `--expect-uart STR` | 断言 UART TX 包含子串（可重复，未命中返回退出码 `1`） | 无 |
+| `--expect-semihost STR` | 断言 Semihosting + RTT 合并输出包含子串（可重复） | 无 |
+| `--fail-on-fault` | 发生 HardFault / 非法指令等 Fault 时返回非零退出码 | 关闭 |
+| `--exit-on-timeout CODE` | 耗尽周期/时间预算仍未停机时返回指定退出码 | 无 |
+| `--expect-screenshot GOLDEN.ppm` | 将当前 TFT 帧缓冲与 P6 PPM 基准图逐像素比对 | 无 |
+| `--screenshot-tolerance N` | 截图比对的单通道像素容差 | `0` |
+| `--format text\|json\|junit` | 输出格式（`json` / `junit` 适用于 CI 报告汇总） | `text` |
 
 ### 行为
 

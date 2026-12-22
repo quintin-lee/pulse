@@ -1,15 +1,20 @@
 use std::cmp;
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::process;
 
 use pulse_sim::display::{SpiTftBinding, TftController};
 use pulse_sim::memory::{
     ACC, B, DPH, DPL, IE, IP, IPH, PCON, PSW, SP, WDT_CONTR_STC12, WDT_CONTR_STC89,
 };
+use pulse_sim::rtt::RttMonitor;
 use pulse_sim::wire_v2::{decode_wire_v2, TlvType};
 use pulse_sim::{EventKind, McuArch, McuProfile, Simulator};
 
-use crate::{compile_with_sdcc, load_firmware_into_sim, parse_hex_u32, resolve_profile_or_exit};
+use crate::{
+    compile_with_sdcc, load_cli_plugin_arg, load_firmware_into_sim, parse_hex_u32,
+    resolve_profile_or_exit,
+};
 
 pub(crate) fn is_halt_spin_loop(sim: &Simulator, arch: McuArch) -> bool {
     let pc = sim.pc();
@@ -329,186 +334,542 @@ pub(crate) fn format_frame_state(frame: &[u8], profile: &McuProfile) -> Option<V
     Some(lines)
 }
 
-pub(crate) fn cmd_run(args: &[String]) {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OutputFormat {
+    Text,
+    Json,
+    Junit,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct RunConfig {
+    pub firmware: String,
+    pub mcu_id: Option<String>,
+    pub max_cycles: u64,
+    pub max_ms: Option<f64>,
+    pub uart_rx: Option<String>,
+    pub base_addr: Option<u32>,
+    pub tft_spec: Option<String>,
+    pub tft_pins: Option<String>,
+    pub screenshot_path: Option<PathBuf>,
+    pub expect_screenshot: Option<PathBuf>,
+    pub screenshot_tolerance: u8,
+    pub plugins: Vec<String>,
+    pub semihosting: bool,
+    pub rtt: bool,
+    pub expect_uart: Vec<String>,
+    pub expect_semihost: Vec<String>,
+    pub fail_on_fault: bool,
+    pub exit_on_timeout: Option<i32>,
+    pub format: OutputFormat,
+}
+
+impl Default for RunConfig {
+    fn default() -> Self {
+        Self {
+            firmware: String::new(),
+            mcu_id: None,
+            max_cycles: 10_000_000,
+            max_ms: None,
+            uart_rx: None,
+            base_addr: None,
+            tft_spec: None,
+            tft_pins: None,
+            screenshot_path: None,
+            expect_screenshot: None,
+            screenshot_tolerance: 0,
+            plugins: Vec::new(),
+            semihosting: false,
+            rtt: false,
+            expect_uart: Vec::new(),
+            expect_semihost: Vec::new(),
+            fail_on_fault: false,
+            exit_on_timeout: None,
+            format: OutputFormat::Text,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct AssertionResult {
+    pub name: String,
+    pub passed: bool,
+    pub message: String,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct RunReport {
+    pub mcu_name: String,
+    pub mcu_id: String,
+    pub clock_mode: String,
+    pub loaded_bytes: usize,
+    pub cycles: u64,
+    pub elapsed_sim_ms: f64,
+    pub elapsed_wall_ms: u128,
+    pub exit_reason: String,
+    pub exit_code: i32,
+    pub tx_bytes: Vec<u8>,
+    pub semihost_bytes: Vec<u8>,
+    pub rtt_bytes: Vec<u8>,
+    pub pin_changes: usize,
+    pub i2c_events: usize,
+    pub spi_events: usize,
+    pub pwm_events: usize,
+    pub fault_events: usize,
+    pub final_pc: u32,
+    pub last_frame: Vec<u8>,
+    pub loaded_plugins: Vec<String>,
+    pub screenshot_saved: Option<(PathBuf, u16, u16, usize)>,
+    pub assertions: Vec<AssertionResult>,
+}
+
+pub(crate) fn parse_run_args(args: &[String]) -> Result<RunConfig, String> {
+    let mut cfg = RunConfig::default();
     let mut firmware: Option<String> = None;
-    let mut mcu_id: Option<String> = None;
-    let mut max_cycles: u64 = 10_000_000;
-    let mut uart_rx: Option<String> = None;
-    let mut base_addr: Option<u32> = None;
-    let mut tft_spec: Option<String> = None;
-    let mut tft_pins: Option<String> = None;
-    let mut screenshot_path: Option<PathBuf> = None;
-    let mut plugins: Vec<String> = Vec::new();
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--mcu" => {
                 i += 1;
-                let Some(raw) = args.get(i) else {
-                    eprintln!("Missing value for --mcu");
-                    process::exit(1);
-                };
-                mcu_id = Some(raw.clone());
+                cfg.mcu_id = Some(
+                    args.get(i)
+                        .ok_or_else(|| "Missing value for --mcu".to_string())?
+                        .clone(),
+                );
             }
             "--max-cycles" => {
                 i += 1;
-                let Some(raw) = args.get(i) else {
-                    eprintln!("Missing value for --max-cycles");
-                    process::exit(1);
-                };
-                match raw.parse::<u64>() {
-                    Ok(v) => max_cycles = v,
-                    Err(_) => {
-                        eprintln!("Invalid --max-cycles: {raw}");
-                        process::exit(1);
-                    }
+                let raw = args
+                    .get(i)
+                    .ok_or_else(|| "Missing value for --max-cycles".to_string())?;
+                cfg.max_cycles = raw
+                    .parse::<u64>()
+                    .map_err(|_| format!("Invalid --max-cycles: {raw}"))?;
+            }
+            "--max-ms" => {
+                i += 1;
+                let raw = args
+                    .get(i)
+                    .ok_or_else(|| "Missing value for --max-ms".to_string())?;
+                let ms: f64 = raw
+                    .parse::<f64>()
+                    .map_err(|_| format!("Invalid --max-ms: {raw}"))?;
+                if !ms.is_finite() || ms < 0.0 {
+                    return Err(format!("Invalid --max-ms: {raw}"));
                 }
+                cfg.max_ms = Some(ms);
             }
             "--uart-rx" => {
                 i += 1;
-                let Some(raw) = args.get(i) else {
-                    eprintln!("Missing value for --uart-rx");
-                    process::exit(1);
-                };
-                uart_rx = Some(raw.clone());
+                cfg.uart_rx = Some(
+                    args.get(i)
+                        .ok_or_else(|| "Missing value for --uart-rx".to_string())?
+                        .clone(),
+                );
             }
             "--base-addr" => {
                 i += 1;
-                let Some(raw) = args.get(i) else {
-                    eprintln!("Missing value for --base-addr");
-                    process::exit(1);
-                };
-                match parse_hex_u32(raw) {
-                    Ok(v) => base_addr = Some(v),
-                    Err(e) => {
-                        eprintln!("{e}");
-                        process::exit(1);
-                    }
-                }
+                let raw = args
+                    .get(i)
+                    .ok_or_else(|| "Missing value for --base-addr".to_string())?;
+                cfg.base_addr = Some(parse_hex_u32(raw)?);
             }
             "--tft" => {
                 i += 1;
-                let Some(raw) = args.get(i) else {
-                    eprintln!("Missing value for --tft");
-                    process::exit(1);
-                };
-                tft_spec = Some(raw.clone());
+                cfg.tft_spec = Some(
+                    args.get(i)
+                        .ok_or_else(|| "Missing value for --tft".to_string())?
+                        .clone(),
+                );
             }
             "--tft-pins" => {
                 i += 1;
-                let Some(raw) = args.get(i) else {
-                    eprintln!("Missing value for --tft-pins");
-                    process::exit(1);
-                };
-                tft_pins = Some(raw.clone());
+                cfg.tft_pins = Some(
+                    args.get(i)
+                        .ok_or_else(|| "Missing value for --tft-pins".to_string())?
+                        .clone(),
+                );
             }
             "--screenshot" => {
                 i += 1;
-                let Some(raw) = args.get(i) else {
-                    eprintln!("Missing value for --screenshot");
-                    process::exit(1);
-                };
-                screenshot_path = Some(PathBuf::from(raw));
+                cfg.screenshot_path =
+                    Some(PathBuf::from(args.get(i).ok_or_else(|| {
+                        "Missing value for --screenshot".to_string()
+                    })?));
+            }
+            "--expect-screenshot" => {
+                i += 1;
+                cfg.expect_screenshot =
+                    Some(PathBuf::from(args.get(i).ok_or_else(|| {
+                        "Missing value for --expect-screenshot".to_string()
+                    })?));
+            }
+            "--screenshot-tolerance" => {
+                i += 1;
+                let raw = args
+                    .get(i)
+                    .ok_or_else(|| "Missing value for --screenshot-tolerance".to_string())?;
+                cfg.screenshot_tolerance = raw
+                    .parse::<u8>()
+                    .map_err(|_| format!("Invalid --screenshot-tolerance: {raw}"))?;
             }
             "--plugin" => {
                 i += 1;
-                let Some(raw) = args.get(i) else {
-                    eprintln!("Missing value for --plugin");
-                    process::exit(1);
+                cfg.plugins.push(
+                    args.get(i)
+                        .ok_or_else(|| "Missing value for --plugin".to_string())?
+                        .clone(),
+                );
+            }
+            "--semihosting" => {
+                cfg.semihosting = true;
+            }
+            "--rtt" => {
+                cfg.rtt = true;
+            }
+            "--expect-uart" => {
+                i += 1;
+                cfg.expect_uart.push(
+                    args.get(i)
+                        .ok_or_else(|| "Missing value for --expect-uart".to_string())?
+                        .clone(),
+                );
+            }
+            "--expect-semihost" => {
+                i += 1;
+                cfg.expect_semihost.push(
+                    args.get(i)
+                        .ok_or_else(|| "Missing value for --expect-semihost".to_string())?
+                        .clone(),
+                );
+            }
+            "--fail-on-fault" => {
+                cfg.fail_on_fault = true;
+            }
+            "--exit-on-timeout" => {
+                i += 1;
+                let raw = args
+                    .get(i)
+                    .ok_or_else(|| "Missing value for --exit-on-timeout".to_string())?;
+                cfg.exit_on_timeout = Some(
+                    raw.parse::<i32>()
+                        .map_err(|_| format!("Invalid --exit-on-timeout: {raw}"))?,
+                );
+            }
+            "--format" => {
+                i += 1;
+                let raw = args
+                    .get(i)
+                    .ok_or_else(|| "Missing value for --format".to_string())?;
+                cfg.format = match raw.to_ascii_lowercase().as_str() {
+                    "text" => OutputFormat::Text,
+                    "json" => OutputFormat::Json,
+                    "junit" => OutputFormat::Junit,
+                    _ => {
+                        return Err(format!(
+                            "Invalid --format: {raw} (expected text|json|junit)"
+                        ))
+                    }
                 };
-                plugins.push(raw.clone());
             }
             s if s.starts_with('-') => {
-                eprintln!("Unknown flag: {s}");
-                process::exit(1);
+                return Err(format!("Unknown flag: {s}"));
             }
             s => {
                 if firmware.is_none() {
                     firmware = Some(s.to_string());
                 } else {
-                    eprintln!("Unexpected argument: {s}");
-                    process::exit(1);
+                    return Err(format!("Unexpected argument: {s}"));
                 }
             }
         }
         i += 1;
     }
 
-    let fw_path = match firmware {
-        Some(p) => p,
-        None => {
-            eprintln!(
-                "Usage: pulse-cli run <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--max-cycles N] [--uart-rx \"...\"] [--base-addr HEX] [--tft CTRL] [--tft-pins SPI:DC[:CS[:RST[:BL]]]] [--screenshot OUT.ppm]"
-            );
-            process::exit(1);
-        }
-    };
+    cfg.firmware = firmware.ok_or_else(|| {
+        "Usage: pulse-cli run <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--max-cycles N] [--max-ms MS] [--uart-rx \"...\"] [--base-addr HEX] [--tft CTRL] [--tft-pins SPI:DC[:CS[:RST[:BL]]]] [--screenshot OUT.ppm] [--expect-screenshot GOLDEN.ppm] [--screenshot-tolerance N] [--plugin PATH[:SPEC]] [--semihosting] [--rtt] [--expect-uart STR] [--expect-semihost STR] [--fail-on-fault] [--exit-on-timeout CODE] [--format text|json|junit]".to_string()
+    })?;
 
-    let profile = resolve_profile_or_exit(mcu_id.as_deref());
-    let input_path = PathBuf::from(&fw_path);
+    Ok(cfg)
+}
+
+fn parse_ppm_p6(bytes: &[u8]) -> Result<(u16, u16, Vec<u8>), String> {
+    let mut pos = 0usize;
+    let mut tokens: Vec<&str> = Vec::with_capacity(4);
+    while tokens.len() < 4 {
+        while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+        if pos < bytes.len() && bytes[pos] == b'#' {
+            while pos < bytes.len() && bytes[pos] != b'\n' {
+                pos += 1;
+            }
+            continue;
+        }
+        if pos >= bytes.len() {
+            return Err("Invalid PPM header: unexpected EOF".into());
+        }
+        let start = pos;
+        while pos < bytes.len() && !bytes[pos].is_ascii_whitespace() && bytes[pos] != b'#' {
+            pos += 1;
+        }
+        let tok = std::str::from_utf8(&bytes[start..pos])
+            .map_err(|_| "Invalid PPM header: non-UTF8 token".to_string())?;
+        tokens.push(tok);
+    }
+    if tokens[0] != "P6" {
+        return Err(format!(
+            "Unsupported PPM magic '{}' (expected P6)",
+            tokens[0]
+        ));
+    }
+    let w: u16 = tokens[1]
+        .parse()
+        .map_err(|_| format!("Invalid PPM width: {}", tokens[1]))?;
+    let h: u16 = tokens[2]
+        .parse()
+        .map_err(|_| format!("Invalid PPM height: {}", tokens[2]))?;
+    let maxval: u32 = tokens[3]
+        .parse()
+        .map_err(|_| format!("Invalid PPM maxval: {}", tokens[3]))?;
+    if maxval != 255 {
+        return Err(format!("Unsupported PPM maxval {maxval} (expected 255)"));
+    }
+    if pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+        pos += 1;
+    }
+    let expected = (w as usize) * (h as usize) * 3;
+    if bytes.len() - pos < expected {
+        return Err(format!(
+            "Truncated PPM data: expected {expected} bytes, got {}",
+            bytes.len() - pos
+        ));
+    }
+    Ok((w, h, bytes[pos..pos + expected].to_vec()))
+}
+
+fn compare_rgba_to_ppm_rgb(
+    w: u16,
+    h: u16,
+    fb_rgba: &[u8],
+    golden_path: &Path,
+    tolerance: u8,
+) -> Result<(usize, usize), String> {
+    let raw = fs::read(golden_path)
+        .map_err(|e| format!("Failed reading golden PPM {}: {e}", golden_path.display()))?;
+    let (gw, gh, golden_rgb) = parse_ppm_p6(&raw)?;
+    if gw != w || gh != h {
+        return Err(format!(
+            "Screenshot size mismatch: actual {w}x{h}, golden {gw}x{gh}"
+        ));
+    }
+    let total = (w as usize) * (h as usize);
+    let mut diff_pixels = 0usize;
+    for idx in 0..total {
+        let r0 = fb_rgba[idx * 4];
+        let g0 = fb_rgba[idx * 4 + 1];
+        let b0 = fb_rgba[idx * 4 + 2];
+        let r1 = golden_rgb[idx * 3];
+        let g1 = golden_rgb[idx * 3 + 1];
+        let b1 = golden_rgb[idx * 3 + 2];
+        if r0.abs_diff(r1) > tolerance || g0.abs_diff(g1) > tolerance || b0.abs_diff(b1) > tolerance
+        {
+            diff_pixels += 1;
+        }
+    }
+    Ok((diff_pixels, total))
+}
+
+fn escape_json_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn escape_xml_attr(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn format_json_report(report: &RunReport) -> String {
+    let uart_str = String::from_utf8_lossy(&report.tx_bytes);
+    let semi_str = String::from_utf8_lossy(&report.semihost_bytes);
+    let rtt_str = String::from_utf8_lossy(&report.rtt_bytes);
+    let assertions_json: Vec<String> = report
+        .assertions
+        .iter()
+        .map(|a| {
+            format!(
+                "{{\"name\":\"{}\",\"passed\":{},\"message\":\"{}\"}}",
+                escape_json_str(&a.name),
+                a.passed,
+                escape_json_str(&a.message)
+            )
+        })
+        .collect();
+    format!(
+        "{{\"mcu\":\"{}\",\"mcu_name\":\"{}\",\"clock_mode\":\"{}\",\"loaded_bytes\":{},\"cycles\":{},\"elapsed_sim_ms\":{:.3},\"elapsed_wall_ms\":{},\"exit_reason\":\"{}\",\"exit_code\":{},\"final_pc\":\"0x{:08X}\",\"uart_tx\":\"{}\",\"semihost_out\":\"{}\",\"rtt_out\":\"{}\",\"events\":{{\"pin_change\":{},\"i2c_tx\":{},\"spi_xfer\":{},\"pwm_duty\":{},\"fault\":{}}},\"assertions\":[{}]}}",
+        escape_json_str(&report.mcu_id),
+        escape_json_str(&report.mcu_name),
+        escape_json_str(&report.clock_mode),
+        report.loaded_bytes,
+        report.cycles,
+        report.elapsed_sim_ms,
+        report.elapsed_wall_ms,
+        escape_json_str(&report.exit_reason),
+        report.exit_code,
+        report.final_pc,
+        escape_json_str(&uart_str),
+        escape_json_str(&semi_str),
+        escape_json_str(&rtt_str),
+        report.pin_changes,
+        report.i2c_events,
+        report.spi_events,
+        report.pwm_events,
+        report.fault_events,
+        assertions_json.join(",")
+    )
+}
+
+fn format_junit_report(report: &RunReport) -> String {
+    let cases = if report.assertions.is_empty() {
+        vec![AssertionResult {
+            name: format!("{}:execution", report.mcu_id),
+            passed: report.exit_code == 0,
+            message: format!(
+                "exit_reason={} exit_code={}",
+                report.exit_reason, report.exit_code
+            ),
+        }]
+    } else {
+        report.assertions.clone()
+    };
+    let failures = cases.iter().filter(|c| !c.passed).count();
+    let time_s = (report.elapsed_wall_ms as f64) / 1000.0;
+    let mut xml = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuite name=\"pulse.{}\" tests=\"{}\" failures=\"{}\" time=\"{:.3}\">\n",
+        escape_xml_attr(&report.mcu_id),
+        cases.len(),
+        failures,
+        time_s
+    );
+    for c in &cases {
+        let name = escape_xml_attr(&c.name);
+        let cls = escape_xml_attr(&format!("pulse.{}", report.mcu_id));
+        if c.passed {
+            xml.push_str(&format!(
+                "  <testcase classname=\"{cls}\" name=\"{name}\" />\n"
+            ));
+        } else {
+            let msg = escape_xml_attr(&c.message);
+            xml.push_str(&format!(
+                "  <testcase classname=\"{cls}\" name=\"{name}\"><failure message=\"{msg}\">{msg}</failure></testcase>\n"
+            ));
+        }
+    }
+    xml.push_str("</testsuite>");
+    xml
+}
+
+pub(crate) fn run_headless(
+    cfg: &RunConfig,
+    profile: &'static McuProfile,
+) -> Result<RunReport, String> {
+    let input_path = PathBuf::from(&cfg.firmware);
     let resolved_path = if profile.arch == McuArch::Mcs51
         && input_path
             .extension()
             .and_then(|e| e.to_str())
             .is_some_and(|e| e.eq_ignore_ascii_case("c"))
     {
-        match compile_with_sdcc(&input_path) {
-            Ok(p) => p,
-            Err(e) => {
-                eprintln!("Error: {e}");
-                process::exit(1);
-            }
-        }
+        compile_with_sdcc(&input_path)?
     } else {
         input_path
     };
 
     let mut sim = Simulator::with_profile(profile);
-    for raw_plugin in &plugins {
-        match crate::load_cli_plugin_arg(&mut sim, raw_plugin) {
-            Ok(summary) => eprintln!("Loaded plugin: {summary}"),
-            Err(e) => {
-                eprintln!("Error loading plugin '{raw_plugin}': {e}");
-                process::exit(1);
-            }
-        }
+    let mut loaded_plugins = Vec::new();
+    for raw_plugin in &cfg.plugins {
+        let summary = load_cli_plugin_arg(&mut sim, raw_plugin)?;
+        loaded_plugins.push(summary);
     }
-    let mut tft_dims: Option<(u16, u16)> = None;
-    if let Some(spec) = tft_spec.as_deref() {
-        match build_cli_tft_binding(spec, profile.arch, tft_pins.as_deref()) {
-            Ok(binding) => {
-                let w = binding.display.width();
-                let h = binding.display.height();
-                sim.attach_tft(binding);
-                tft_dims = Some((w, h));
-            }
-            Err(e) => {
-                eprintln!("Error: {e}");
-                process::exit(1);
-            }
-        }
-    }
-    let loaded = match load_firmware_into_sim(&mut sim, &resolved_path, profile, base_addr) {
-        Ok(n) => n,
-        Err(e) => {
-            eprintln!("Error: {e}");
-            process::exit(1);
-        }
-    };
 
-    if let Some(rx_str) = uart_rx.as_deref() {
+    let mut tft_dims: Option<(u16, u16)> = None;
+    if let Some(spec) = cfg.tft_spec.as_deref() {
+        let binding = build_cli_tft_binding(spec, profile.arch, cfg.tft_pins.as_deref())?;
+        let w = binding.display.width();
+        let h = binding.display.height();
+        sim.attach_tft(binding);
+        tft_dims = Some((w, h));
+    }
+
+    let loaded = load_firmware_into_sim(&mut sim, &resolved_path, profile, cfg.base_addr)?;
+
+    if cfg.semihosting {
+        sim.set_semihosting(true);
+    }
+
+    if let Some(rx_str) = cfg.uart_rx.as_deref() {
         sim.uart_rx_bytes(rx_str.as_bytes());
     }
 
+    let mut rtt_mon = if cfg.rtt {
+        let sym_addr = sim
+            .debug_map()
+            .globals
+            .iter()
+            .find(|g| g.name == "_SEGGER_RTT")
+            .map(|g| g.addr);
+        Some(match sym_addr {
+            Some(addr) => RttMonitor::at_address(addr),
+            None => RttMonitor::new(profile.ram_base, profile.iram_size as u32),
+        })
+    } else {
+        None
+    };
+
+    let cycles_per_sec = (profile.default_clock_hz.max(1) as f64)
+        / (profile.clock_mode.cycles_per_machine().max(1) as f64);
+    let max_cycles = if let Some(ms) = cfg.max_ms {
+        ((cycles_per_sec * ms) / 1000.0).ceil() as u64
+    } else {
+        cfg.max_cycles
+    };
+
     let start = std::time::Instant::now();
     let mut tx_bytes: Vec<u8> = Vec::new();
+    let mut semihost_bytes: Vec<u8> = Vec::new();
+    let mut rtt_bytes: Vec<u8> = Vec::new();
     let mut pin_changes = 0usize;
     let mut i2c_events = 0usize;
     let mut spi_events = 0usize;
     let mut pwm_events = 0usize;
     let mut fault_events = 0usize;
     let mut last_frame = Vec::new();
+    let mut exit_reason = "timeout".to_string();
+    let mut semihost_exit_code: Option<i32> = None;
+    let mut last_status = 0u8;
 
     let mut cycles_executed = 0u64;
     let frame_budget: u64 = 100_000;
@@ -519,6 +880,7 @@ pub(crate) fn cmd_run(args: &[String]) {
         }
         let budget = cmp::min(frame_budget, remaining);
         let status = sim.run_frame(budget);
+        last_status = status;
         let frame = sim.take_frame();
         if let Ok(dec) = decode_wire_v2(&frame) {
             for ev in &dec.events {
@@ -533,10 +895,46 @@ pub(crate) fn cmd_run(args: &[String]) {
                 }
             }
         }
+        if cfg.semihosting {
+            semihost_bytes.extend_from_slice(&sim.take_semihost_output());
+        }
+        if let Some(mon) = rtt_mon.as_mut() {
+            let mut pending_writes: Vec<(u32, u32)> = Vec::new();
+            let chunk = mon.poll_up0(
+                &|addr, len| sim.read_memory(2, addr, len),
+                &mut |addr, val| {
+                    pending_writes.push((addr, val));
+                },
+            );
+            for (addr, val) in pending_writes {
+                for (i, b) in val.to_le_bytes().into_iter().enumerate() {
+                    sim.write_register_or_mem(2, addr.wrapping_add(i as u32), b as u32);
+                }
+            }
+            rtt_bytes.extend_from_slice(&chunk);
+        }
         last_frame = frame;
         cycles_executed += budget;
 
-        if status != 0 || is_halt_spin_loop(&sim, profile.arch) {
+        if status == 4 {
+            semihost_exit_code = sim.semihost_exit_code();
+            exit_reason = format!("semihost_exit({})", semihost_exit_code.unwrap_or(0));
+            break;
+        }
+        if status == 2 {
+            exit_reason = "fault".to_string();
+            break;
+        }
+        if status == 1 {
+            exit_reason = "breakpoint".to_string();
+            break;
+        }
+        if status == 3 {
+            exit_reason = "halted".to_string();
+            break;
+        }
+        if is_halt_spin_loop(&sim, profile.arch) {
+            exit_reason = "spin_loop".to_string();
             break;
         }
     }
@@ -546,67 +944,263 @@ pub(crate) fn cmd_run(args: &[String]) {
     }
     let elapsed = start.elapsed();
 
-    if !tx_bytes.is_empty() {
-        outln!("UART TX ({} bytes):", tx_bytes.len());
-        outln!("{}", String::from_utf8_lossy(&tx_bytes));
-    } else {
-        outln!("UART TX: (no data)");
-    }
+    let mut screenshot_saved = None;
+    let mut assertions = Vec::new();
+    let mut exit_code = 0i32;
 
-    outln!();
-    outln!("=== Final State ===");
-    if let Some(lines) = format_frame_state(&last_frame, profile) {
-        for line in lines {
-            outln!("{line}");
+    if let Some(code) = semihost_exit_code {
+        if code != 0 {
+            exit_code = code;
         }
-    } else {
-        outln!("PC={:08X}", sim.pc());
+    } else if exit_reason == "timeout" {
+        if let Some(code) = cfg.exit_on_timeout {
+            exit_code = code;
+            assertions.push(AssertionResult {
+                name: "timeout".into(),
+                passed: code == 0,
+                message: format!("Reached cycle/time limit without halting (exit {code})"),
+            });
+        }
     }
 
-    if pin_changes > 0 || i2c_events > 0 || spi_events > 0 || pwm_events > 0 || fault_events > 0 {
-        outln!();
-        outln!(
-            "Events: PinChange={pin_changes}, I2cTx={i2c_events}, SpiXfer={spi_events}, PwmDuty={pwm_events}, Fault={fault_events}"
-        );
+    if cfg.fail_on_fault {
+        let ok = last_status != 2 && fault_events == 0;
+        if !ok && exit_code == 0 {
+            exit_code = 1;
+        }
+        assertions.push(AssertionResult {
+            name: "no_fault".into(),
+            passed: ok,
+            message: if ok {
+                "No faults detected".into()
+            } else {
+                format!("Fault detected (status={last_status}, fault_events={fault_events})")
+            },
+        });
     }
 
-    if let Some(out_path) = screenshot_path.as_deref() {
+    let uart_text = String::from_utf8_lossy(&tx_bytes);
+    for needle in &cfg.expect_uart {
+        let ok = uart_text.contains(needle.as_str());
+        if !ok && exit_code == 0 {
+            exit_code = 1;
+        }
+        assertions.push(AssertionResult {
+            name: format!("expect_uart:{needle}"),
+            passed: ok,
+            message: if ok {
+                format!("UART TX contains '{needle}'")
+            } else {
+                format!("UART TX missing expected substring '{needle}'")
+            },
+        });
+    }
+
+    let mut combined_debug = semihost_bytes.clone();
+    combined_debug.extend_from_slice(&rtt_bytes);
+    let combined_text = String::from_utf8_lossy(&combined_debug);
+    for needle in &cfg.expect_semihost {
+        let ok = combined_text.contains(needle.as_str());
+        if !ok && exit_code == 0 {
+            exit_code = 1;
+        }
+        assertions.push(AssertionResult {
+            name: format!("expect_semihost:{needle}"),
+            passed: ok,
+            message: if ok {
+                format!("Semihost/RTT output contains '{needle}'")
+            } else {
+                format!("Semihost/RTT output missing expected substring '{needle}'")
+            },
+        });
+    }
+
+    if let Some(out_path) = cfg.screenshot_path.as_deref() {
         match (tft_dims, sim.tft_render_rgba()) {
             (Some((w, h)), Some(fb)) => {
-                if let Err(e) = write_ppm_rgb(out_path, w, h, &fb) {
-                    eprintln!("Error: {e}");
-                    process::exit(1);
-                }
+                write_ppm_rgb(out_path, w, h, &fb)?;
                 let non_black = fb
                     .as_chunks::<4>()
                     .0
                     .iter()
                     .filter(|px| px[0] != 0 || px[1] != 0 || px[2] != 0)
                     .count();
-                outln!(
-                    "TFT Screenshot: {} ({}x{}, {} non-black pixels)",
-                    out_path.display(),
-                    w,
-                    h,
-                    non_black
-                );
+                screenshot_saved = Some((out_path.to_path_buf(), w, h, non_black));
             }
             _ => {
-                eprintln!("Error: --screenshot requires --tft <st7789|ili9341|st7735|gc9a01>");
-                process::exit(1);
+                return Err("--screenshot requires --tft <st7789|ili9341|st7735|gc9a01>".into());
             }
         }
     }
 
-    outln!();
-    outln!(
-        "MCU: {} ({}, {}) · Loaded {loaded} bytes, executed {} cycles in {} ms",
-        profile.name,
-        profile.id,
-        profile.clock_mode.as_str(),
-        sim.total_cycles(),
-        elapsed.as_millis()
-    );
+    if let Some(golden_path) = cfg.expect_screenshot.as_deref() {
+        match (tft_dims, sim.tft_render_rgba()) {
+            (Some((w, h)), Some(fb)) => {
+                let (diff_px, total_px) =
+                    compare_rgba_to_ppm_rgb(w, h, &fb, golden_path, cfg.screenshot_tolerance)?;
+                let ok = diff_px == 0;
+                if !ok && exit_code == 0 {
+                    exit_code = 1;
+                }
+                assertions.push(AssertionResult {
+                    name: format!("expect_screenshot:{}", golden_path.display()),
+                    passed: ok,
+                    message: if ok {
+                        format!(
+                            "Screenshot matches golden ({total_px} pixels, tol={})",
+                            cfg.screenshot_tolerance
+                        )
+                    } else {
+                        format!(
+                            "Screenshot differs by {diff_px}/{total_px} pixels (tol={})",
+                            cfg.screenshot_tolerance
+                        )
+                    },
+                });
+            }
+            _ => {
+                return Err(
+                    "--expect-screenshot requires --tft <st7789|ili9341|st7735|gc9a01>".into(),
+                );
+            }
+        }
+    }
+
+    let total_cycles = sim.total_cycles();
+    Ok(RunReport {
+        mcu_name: profile.name.to_string(),
+        mcu_id: profile.id.to_string(),
+        clock_mode: profile.clock_mode.as_str().to_string(),
+        loaded_bytes: loaded,
+        cycles: total_cycles,
+        elapsed_sim_ms: (total_cycles as f64) * 1000.0 / cycles_per_sec,
+        elapsed_wall_ms: elapsed.as_millis(),
+        exit_reason,
+        exit_code,
+        tx_bytes,
+        semihost_bytes,
+        rtt_bytes,
+        pin_changes,
+        i2c_events,
+        spi_events,
+        pwm_events,
+        fault_events,
+        final_pc: sim.pc(),
+        last_frame,
+        loaded_plugins,
+        screenshot_saved,
+        assertions,
+    })
+}
+
+pub(crate) fn cmd_run(args: &[String]) {
+    let cfg = match parse_run_args(args) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{e}");
+            process::exit(1);
+        }
+    };
+    let profile = resolve_profile_or_exit(cfg.mcu_id.as_deref());
+    let report = match run_headless(&cfg, profile) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("Error: {e}");
+            process::exit(1);
+        }
+    };
+
+    for summary in &report.loaded_plugins {
+        eprintln!("Loaded plugin: {summary}");
+    }
+
+    match cfg.format {
+        OutputFormat::Json => {
+            outln!("{}", format_json_report(&report));
+        }
+        OutputFormat::Junit => {
+            outln!("{}", format_junit_report(&report));
+        }
+        OutputFormat::Text => {
+            if !report.tx_bytes.is_empty() {
+                outln!("UART TX ({} bytes):", report.tx_bytes.len());
+                outln!("{}", String::from_utf8_lossy(&report.tx_bytes));
+            } else {
+                outln!("UART TX: (no data)");
+            }
+
+            if !report.semihost_bytes.is_empty() {
+                outln!();
+                outln!("Semihosting ({} bytes):", report.semihost_bytes.len());
+                outln!("{}", String::from_utf8_lossy(&report.semihost_bytes));
+            }
+            if !report.rtt_bytes.is_empty() {
+                outln!();
+                outln!("RTT Up0 ({} bytes):", report.rtt_bytes.len());
+                outln!("{}", String::from_utf8_lossy(&report.rtt_bytes));
+            }
+
+            outln!();
+            outln!("=== Final State ===");
+            if let Some(lines) = format_frame_state(&report.last_frame, profile) {
+                for line in lines {
+                    outln!("{line}");
+                }
+            } else {
+                outln!("PC={:08X}", report.final_pc);
+            }
+
+            if report.pin_changes > 0
+                || report.i2c_events > 0
+                || report.spi_events > 0
+                || report.pwm_events > 0
+                || report.fault_events > 0
+            {
+                outln!();
+                outln!(
+                    "Events: PinChange={}, I2cTx={}, SpiXfer={}, PwmDuty={}, Fault={}",
+                    report.pin_changes,
+                    report.i2c_events,
+                    report.spi_events,
+                    report.pwm_events,
+                    report.fault_events
+                );
+            }
+
+            if let Some((path, w, h, non_black)) = &report.screenshot_saved {
+                outln!(
+                    "TFT Screenshot: {} ({w}x{h}, {non_black} non-black pixels)",
+                    path.display()
+                );
+            }
+
+            if !report.assertions.is_empty() {
+                outln!();
+                outln!("=== Assertions ===");
+                for a in &report.assertions {
+                    let tag = if a.passed { "PASS" } else { "FAIL" };
+                    outln!("[{tag}] {}: {}", a.name, a.message);
+                }
+            }
+
+            outln!();
+            outln!(
+                "MCU: {} ({}, {}) · Loaded {} bytes, executed {} cycles ({:.3} ms sim) in {} ms · Exit: {}",
+                report.mcu_name,
+                report.mcu_id,
+                report.clock_mode,
+                report.loaded_bytes,
+                report.cycles,
+                report.elapsed_sim_ms,
+                report.elapsed_wall_ms,
+                report.exit_reason
+            );
+        }
+    }
+
+    if report.exit_code != 0 {
+        process::exit(report.exit_code);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -647,5 +1241,107 @@ mod tests {
         assert!(lines[0].contains("A=12"));
         assert!(lines[1].contains("DPTR=5678"));
         assert!(lines.iter().any(|l| l.starts_with("P0=AA  latch=55")));
+    }
+
+    #[test]
+    fn semihost_exit_and_assertions_json_junit() {
+        use super::{
+            format_json_report, format_junit_report, run_headless, OutputFormat, RunConfig,
+        };
+        use pulse_sim::find_mcu_profile;
+        use std::path::PathBuf;
+
+        // Build ARM-CM binary calling SYS_WRITE0("PASS\0") then SYS_EXIT_EXTENDED(0 or 5)
+        let build_fw = |code: u32| -> PathBuf {
+            let mut bin = vec![0xFFu8; 0x130];
+            bin[0..4].copy_from_slice(&0x2000_2000u32.to_le_bytes());
+            bin[4..8].copy_from_slice(&0x0800_0101u32.to_le_bytes());
+            bin[0x100..0x102].copy_from_slice(&0x4903u16.to_le_bytes()); // LDR R1, [PC, #12] -> 0x110
+            bin[0x102..0x104].copy_from_slice(&0x2004u16.to_le_bytes()); // MOVS R0, #4 (SYS_WRITE0)
+            bin[0x104..0x106].copy_from_slice(&0xBEABu16.to_le_bytes()); // BKPT #0xAB
+            bin[0x106..0x108].copy_from_slice(&0x4903u16.to_le_bytes()); // LDR R1, [PC, #12] -> 0x114
+            bin[0x108..0x10A].copy_from_slice(&0x2020u16.to_le_bytes()); // MOVS R0, #0x20 (SYS_EXIT_EXTENDED)
+            bin[0x10A..0x10C].copy_from_slice(&0xBEABu16.to_le_bytes()); // BKPT #0xAB
+            bin[0x110..0x114].copy_from_slice(&0x0800_0120u32.to_le_bytes());
+            bin[0x114..0x118].copy_from_slice(&0x0800_0118u32.to_le_bytes());
+            bin[0x118..0x11C].copy_from_slice(&0x20026u32.to_le_bytes());
+            bin[0x11C..0x120].copy_from_slice(&code.to_le_bytes());
+            bin[0x120..0x125].copy_from_slice(b"PASS\0");
+            let path = std::env::temp_dir().join(format!(
+                "pulse_cli_semi_{}_{}.bin",
+                std::process::id(),
+                code
+            ));
+            std::fs::write(&path, &bin).unwrap();
+            path
+        };
+
+        let prof = find_mcu_profile("stm32f103c8t6").unwrap();
+        let fw_ok = build_fw(0);
+        let cfg_ok = RunConfig {
+            firmware: fw_ok.to_string_lossy().into_owned(),
+            max_cycles: 500,
+            semihosting: true,
+            expect_semihost: vec!["PASS".into()],
+            fail_on_fault: true,
+            format: OutputFormat::Json,
+            ..Default::default()
+        };
+        let rep = run_headless(&cfg_ok, prof).unwrap();
+        assert_eq!(rep.exit_code, 0);
+        assert_eq!(rep.exit_reason, "semihost_exit(0)");
+        let json = format_json_report(&rep);
+        assert!(json.contains("\"semihost_out\":\"PASS\""));
+        assert!(json.contains("\"passed\":true"));
+        let junit = format_junit_report(&rep);
+        assert!(junit.contains("<testsuite"));
+        assert!(junit.contains("failures=\"0\""));
+
+        // Missing expectation fails with exit 1 & JUnit <failure>
+        let mut cfg_fail = cfg_ok.clone();
+        cfg_fail.expect_uart = vec!["NOPE".into()];
+        let rep_fail = run_headless(&cfg_fail, prof).unwrap();
+        assert_eq!(rep_fail.exit_code, 1);
+        assert!(format_junit_report(&rep_fail).contains("<failure"));
+
+        // Non-zero semihost exit code propagates
+        let fw_5 = build_fw(5);
+        let cfg_5 = RunConfig {
+            firmware: fw_5.to_string_lossy().into_owned(),
+            max_cycles: 500,
+            semihosting: true,
+            ..Default::default()
+        };
+        let rep_5 = run_headless(&cfg_5, prof).unwrap();
+        assert_eq!(rep_5.exit_code, 5);
+        let _ = std::fs::remove_file(fw_ok);
+        let _ = std::fs::remove_file(fw_5);
+    }
+
+    #[test]
+    fn ppm_golden_comparison_respects_tolerance() {
+        use super::compare_rgba_to_ppm_rgb;
+        let path = std::env::temp_dir().join(format!("pulse_golden_{}.ppm", std::process::id()));
+        // 2x1 P6 image: red (255,0,0) and blue (0,0,255)
+        let mut ppm = b"P6\n# test\n2 1\n255\n".to_vec();
+        ppm.extend_from_slice(&[255, 0, 0, 0, 0, 255]);
+        std::fs::write(&path, &ppm).unwrap();
+
+        let exact = [255u8, 0, 0, 255, 0, 0, 255, 255];
+        assert_eq!(
+            compare_rgba_to_ppm_rgb(2, 1, &exact, &path, 0).unwrap(),
+            (0, 2)
+        );
+
+        let slightly_off = [250u8, 0, 0, 255, 0, 0, 255, 255];
+        assert_eq!(
+            compare_rgba_to_ppm_rgb(2, 1, &slightly_off, &path, 2).unwrap(),
+            (1, 2)
+        );
+        assert_eq!(
+            compare_rgba_to_ppm_rgb(2, 1, &slightly_off, &path, 5).unwrap(),
+            (0, 2)
+        );
+        let _ = std::fs::remove_file(path);
     }
 }
