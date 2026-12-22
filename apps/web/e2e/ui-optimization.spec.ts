@@ -23,4 +23,30 @@ test.describe("UI optimization regressions", () => {
 
     guard.assertNoErrors();
   });
+
+  test("keeps text labels and moves low-frequency actions into labeled overflow at 1024px", async ({
+    page,
+  }) => {
+    const guard = attachErrorGuards(page);
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await waitForSimReady(page);
+
+    const toolbar = page.locator("header.top-toolbar");
+    await expect(toolbar.locator("button", { hasText: "运行" })).toBeVisible();
+    await expect(toolbar.getByRole("button", { name: /更多/ })).toBeVisible();
+
+    // Low-frequency actions are no longer icon-only standalone buttons.
+    await expect(toolbar.locator("button", { hasText: "加载固件" })).toHaveCount(0);
+    await toolbar.getByRole("button", { name: /更多/ }).click();
+    await expect(page.getByRole("menuitem", { name: /加载固件/ })).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: /编辑板卡/ })).toBeVisible();
+
+    // Every visible icon button still has an accessible name.
+    const unnamed = await toolbar.locator("button:visible").evaluateAll((buttons) =>
+      buttons.filter((b) => !(b.getAttribute("aria-label") || b.textContent?.trim())).length,
+    );
+    expect(unnamed).toBe(0);
+
+    guard.assertNoErrors();
+  });
 });

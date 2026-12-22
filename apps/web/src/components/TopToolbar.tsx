@@ -254,31 +254,37 @@ export default function TopToolbar({
                 })),
               ]}
             />
-            <button
-              type="button"
-              className="btn btn-purple"
-              onClick={onOpenFirmware}
-              disabled={!backendReady}
-              title={
-                desktopMode
-                  ? "打开本地 .hex/.ihx/.elf/.bin 固件（.hex/.ihx 开启变更热重载）"
-                  : "选择本地 .hex/.ihx/.elf/.bin/.cdb/.c/.json 文件"
-              }
-            >
-              <IconFolder size={13} />
-              <span className="btn-label">加载固件</span>
-            </button>
-            {desktopMode && (
-              <button
-                type="button"
-                className="btn btn-sky"
-                onClick={onCompileC}
-                disabled={!backendReady || compiling}
-                title={`调用本地 ${activeToolchainLabel(mcuProfile)} 编译 .c 并自动加载`}
-              >
-                <IconCompile size={13} />
-                <span className="btn-label">{compiling ? "编译中…" : "编译 .c"}</span>
-              </button>
+            {!compact && (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-purple"
+                  onClick={onOpenFirmware}
+                  disabled={!backendReady}
+                  aria-label="加载固件"
+                  title={
+                    desktopMode
+                      ? "打开本地 .hex/.ihx/.elf/.bin 固件（.hex/.ihx 开启变更热重载）"
+                      : "选择本地 .hex/.ihx/.elf/.bin/.cdb/.c/.json 文件"
+                  }
+                >
+                  <IconFolder size={13} />
+                  <span className="btn-label">加载固件</span>
+                </button>
+                {desktopMode && (
+                  <button
+                    type="button"
+                    className="btn btn-sky"
+                    onClick={onCompileC}
+                    disabled={!backendReady || compiling}
+                    aria-label={compiling ? "编译中…" : "编译 .c"}
+                    title={`调用本地 ${activeToolchainLabel(mcuProfile)} 编译 .c 并自动加载`}
+                  >
+                    <IconCompile size={13} />
+                    <span className="btn-label">{compiling ? "编译中…" : "编译 .c"}</span>
+                  </button>
+                )}
+              </>
             )}
           </div>
 
@@ -308,12 +314,13 @@ export default function TopToolbar({
             };
           })}
         />
-        {!isKids && (
+        {!isKids && !compact && (
           <button
             type="button"
             className="btn btn-ghost"
             onClick={onOpenBoardBuilder}
             disabled={!backendReady}
+            aria-label="编辑板卡"
             title="可视化拖拽编排外设、编辑引脚映射与导入导出 board.json"
           >
             <IconSliders size={13} />
@@ -372,16 +379,98 @@ export default function TopToolbar({
             <button
               type="button"
               className="btn btn-ghost"
+              aria-label="更多"
               aria-haspopup="menu"
               aria-expanded={moreOpen}
               onClick={() => setMoreOpen((v) => !v)}
-              title="工程导入导出、显示主题、重置布局与命令面板"
+              title="更多操作：加载固件、工程导入导出、显示主题、重置布局与命令面板"
             >
               <span className="btn-label">更多</span>
               <IconChevronDown size={12} />
             </button>
             {moreOpen && (
               <div className="toolbar-menu-popover" role="menu">
+                {compact && (
+                  <>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="toolbar-menu-item"
+                      disabled={!backendReady}
+                      onClick={() => {
+                        setMoreOpen(false);
+                        onOpenFirmware();
+                      }}
+                    >
+                      <IconFolder size={13} />
+                      <span>加载固件</span>
+                    </button>
+                    {desktopMode && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="toolbar-menu-item"
+                        disabled={!backendReady || compiling}
+                        onClick={() => {
+                          setMoreOpen(false);
+                          onCompileC();
+                        }}
+                      >
+                        <IconCompile size={13} />
+                        <span>{compiling ? "编译中…" : "编译 .c"}</span>
+                      </button>
+                    )}
+                    {!isKids && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="toolbar-menu-item"
+                        disabled={!backendReady}
+                        onClick={() => {
+                          setMoreOpen(false);
+                          onOpenBoardBuilder();
+                        }}
+                      >
+                        <IconSliders size={13} />
+                        <span>编辑板卡</span>
+                      </button>
+                    )}
+                    <div className="toolbar-menu-sep" />
+                  </>
+                )}
+                {tight && !isKids && (
+                  <>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="toolbar-menu-item"
+                      disabled={!backendReady}
+                      onClick={() => {
+                        setMoreOpen(false);
+                        onOpenMcuPicker();
+                      }}
+                    >
+                      <IconChip size={13} />
+                      <span>选择 MCU{mcuProfile ? `（${mcuProfile.name}）` : ""}</span>
+                    </button>
+                    <div className="toolbar-menu-row">
+                      <span>系统晶振</span>
+                      <DarkSelect
+                        value={String(clockHz)}
+                        onChange={(v) => {
+                          const hz = Number(v);
+                          if (Number.isFinite(hz) && hz > 0) onClockHzChange(hz);
+                        }}
+                        disabled={!backendReady}
+                        width={124}
+                        menuAlign="right"
+                        title="在线调整系统晶振频率"
+                        options={clockOptions}
+                      />
+                    </div>
+                    <div className="toolbar-menu-sep" />
+                  </>
+                )}
                 {onToggleUiMode && (
                   <button
                     type="button"
@@ -490,13 +579,14 @@ export default function TopToolbar({
             )}
           </div>
         )}
-        {!isKids && (
+        {!isKids && !tight && (
           <>
             <button
               type="button"
               className="btn btn-mcu"
               onClick={onOpenMcuPicker}
               disabled={!backendReady}
+              aria-label={mcuProfile ? `选择 MCU：${mcuProfile.name}` : "选择 MCU"}
               title={`${mcuProfile ? `${mcuProfile.name} · ` : ""}打开 MCU 型号与硬件规格选择面板（保留当前固件）`}
             >
               <IconChip size={13} />
@@ -541,6 +631,8 @@ export default function TopToolbar({
           className={`btn ${running ? "btn-danger" : "btn-success"}`}
           onClick={running ? onPause : onPlay}
           disabled={!backendReady}
+          aria-label={running ? "暂停 (F5)" : "运行 (F5)"}
+          aria-keyshortcuts="F5"
           title={running ? "暂停仿真 (F5)" : "开始运行 (F5)"}
         >
           {running ? <IconPause size={12} /> : <IconPlay size={12} />}
@@ -551,6 +643,8 @@ export default function TopToolbar({
           className="btn btn-secondary"
           onClick={onStep}
           disabled={!backendReady || running}
+          aria-label="单步 (F10)"
+          aria-keyshortcuts="F10"
           title={cdbLoaded ? "源码步过 (F10)" : "单条指令步进 (F10)"}
         >
           <IconStep size={12} />
@@ -561,6 +655,8 @@ export default function TopToolbar({
           className="btn btn-ghost"
           onClick={onReset}
           disabled={!backendReady}
+          aria-label="复位 (Shift+F5)"
+          aria-keyshortcuts="Shift+F5"
           title="复位 MCU 与外设 (Shift+F5)"
         >
           <IconReset size={12} />

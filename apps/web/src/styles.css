@@ -279,15 +279,22 @@ option:checked {
   flex-shrink: 0;
 }
 
-/* 窄屏紧凑模式：按钮仅保留图标（文字移至 title 提示），保证工具栏单行 */
-.top-toolbar.compact .btn-label {
-  display: none;
-}
+/* 窄屏紧凑模式：保留文字标签，低频动作收进带标签的“更多”菜单 */
 .top-toolbar.compact .btn {
   padding: 6px 9px;
 }
 .top-toolbar.compact .btn-mcu {
   padding: 5px 8px;
+}
+
+.toolbar-menu-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  font-size: 12px;
+  color: var(--text-secondary);
 }
 
 .toolbar-divider {
