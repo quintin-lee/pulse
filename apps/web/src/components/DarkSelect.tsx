@@ -41,7 +41,6 @@ export default function DarkSelect({
   menuAlign = "left",
 }: Props) {
   const [open, setOpen] = useState(false);
-  const [hoveredTrigger, setHoveredTrigger] = useState(false);
   const [activeIdx, setActiveIdx] = useState<number>(-1);
   const [searchQuery, setSearchQuery] = useState("");
   const rootRef = useRef<HTMLDivElement>(null);
@@ -148,135 +147,51 @@ export default function DarkSelect({
     }
   };
 
-  const triggerBg = hoveredTrigger && !disabled ? "#1e293b" : compact ? "#1e293b" : "#161b22";
-
   return (
-    <div
-      ref={rootRef}
-      style={{
-        position: "relative",
-        display: "inline-block",
-        width,
-        minWidth,
-      }}
-    >
+    <div ref={rootRef} className="dark-select" style={{ width, minWidth }}>
       <button
         type="button"
         disabled={disabled}
         title={title ?? selectedOpt?.title}
         aria-haspopup="listbox"
         aria-expanded={open}
+        className={`dark-select-trigger${compact ? " is-compact" : ""}${open ? " is-open" : ""}${isPlaceholder ? " is-placeholder" : ""}`}
         onClick={() => !disabled && setOpen((v) => !v)}
         onKeyDown={handleKeyDown}
-        onMouseEnter={() => setHoveredTrigger(true)}
-        onMouseLeave={() => setHoveredTrigger(false)}
-        style={{
-          width: "100%",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: compact ? 4 : 8,
-          padding: compact ? "3px 6px" : "6px 10px",
-          borderRadius: compact ? 4 : 6,
-          border: `1px solid ${open ? "#3b82f6" : "#334155"}`,
-          background: triggerBg,
-          color: disabled ? "#475569" : isPlaceholder ? "#94a3b8" : "#e2e8f0",
-          opacity: disabled ? 0.6 : 1,
-          fontSize: compact ? 11 : 13,
-          fontFamily: "inherit",
-          lineHeight: 1.35,
-          cursor: disabled ? "not-allowed" : "pointer",
-          textAlign: "left",
-        }}
       >
-        <span
-          style={{
-            flex: 1,
-            minWidth: 0,
-            overflow: "hidden",
-            textOverflow: "ellipsis",
-            whiteSpace: "nowrap",
-          }}
-        >
+        <span className="dark-select-value">
           {selectedOpt ? selectedOpt.label : placeholder}
         </span>
-        <span
-          style={{
-            flexShrink: 0,
-            fontSize: compact ? 9 : 10,
-            color: "#94a3b8",
-            transform: open ? "rotate(180deg)" : "none",
-            transition: "transform 0.12s ease",
-          }}
-        >
-          ▾
-        </span>
+        <span className={`dark-select-caret${open ? " is-open" : ""}`}>▾</span>
       </button>
 
       {open && (
         <div
           role="listbox"
+          className="dark-select-menu"
           style={{
-            position: "absolute",
             ...(menuPlacement === "top"
               ? { bottom: "calc(100% + 4px)" }
               : { top: "calc(100% + 4px)" }),
             ...(menuAlign === "right" ? { right: 0 } : { left: 0 }),
-            zIndex: 1000,
-            minWidth: "100%",
-            width: "max-content",
-            maxWidth: 380,
-            maxHeight: 400,
-            overflowY: "auto",
-            background: "#111827",
-            border: "1px solid #334155",
-            borderRadius: 6,
-            boxShadow: "0 10px 28px rgba(0, 0, 0, 0.55)",
-            padding: 4,
-            display: "flex",
-            flexDirection: "column",
-            gap: 2,
           }}
         >
           {searchable && (
-            <div
-              style={{
-                position: "sticky",
-                top: -4,
-                zIndex: 2,
-                background: "#111827",
-                padding: "2px 2px 4px",
-                borderBottom: "1px solid #1e293b",
-                marginBottom: 2,
-              }}
-            >
+            <div className="dark-select-search-wrap">
               <input
                 ref={searchRef}
                 type="text"
                 value={searchQuery}
                 placeholder={searchPlaceholder}
+                className="dark-select-search"
                 onInput={(e) => setSearchQuery((e.currentTarget as HTMLInputElement).value)}
                 onKeyDown={handleKeyDown}
-                style={{
-                  width: "100%",
-                  boxSizing: "border-box",
-                  padding: "5px 8px",
-                  borderRadius: 4,
-                  border: "1px solid #334155",
-                  background: "#090c11",
-                  color: "#e2e8f0",
-                  fontSize: 12,
-                  fontFamily: "inherit",
-                  outline: "none",
-                }}
               />
             </div>
           )}
 
           {visibleOptions.length === 0 ? (
-            <div style={{ padding: "10px 8px", fontSize: 12, color: "#64748b", textAlign: "center" }}>
-              无匹配项
-            </div>
+            <div className="dark-select-empty">无匹配项</div>
           ) : (
             visibleOptions.map((opt, idx) => {
               const isSelected = opt.value === value;
@@ -289,16 +204,7 @@ export default function DarkSelect({
                   {showGroupHeader && (
                     <div
                       key={`grp-${opt.group}-${idx}`}
-                      style={{
-                        padding: "4px 8px 2px",
-                        marginTop: idx > 0 ? 4 : 0,
-                        borderTop: idx > 0 ? "1px solid #1e293b" : "none",
-                        fontSize: 12,
-                        fontWeight: 600,
-                        color: "#38bdf8",
-                        letterSpacing: 0.4,
-                        userSelect: "none",
-                      }}
+                      className={`dark-select-group${idx > 0 ? " has-sep" : ""}`}
                     >
                       {opt.group}
                     </div>
@@ -314,59 +220,21 @@ export default function DarkSelect({
                     aria-disabled={opt.disabled || undefined}
                     disabled={opt.disabled}
                     title={opt.title}
+                    className={`dark-select-option${compact ? " is-compact" : ""}${isSelected ? " is-selected" : ""}${isActive && !opt.disabled ? " is-active" : ""}`}
                     onMouseEnter={() => {
                       if (!opt.disabled) setActiveIdx(idx);
                     }}
                     onClick={() => commit(opt)}
-                    style={{
-                      width: "100%",
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: 8,
-                      padding: compact ? "4px 8px" : "6px 10px",
-                      border: "none",
-                      borderRadius: 4,
-                      background: isSelected
-                        ? "rgba(59, 130, 246, 0.22)"
-                        : isActive && !opt.disabled
-                          ? "#1e293b"
-                          : "transparent",
-                      color: opt.disabled
-                        ? "#475569"
-                        : isSelected
-                          ? "#93c5fd"
-                          : isActive
-                            ? "#f8fafc"
-                            : "#cbd5e1",
-                      fontSize: compact ? 11 : 13,
-                      fontFamily: "inherit",
-                      textAlign: "left",
-                      cursor: opt.disabled ? "not-allowed" : "pointer",
-                    }}
                   >
                     <span style={{ display: "flex", flexDirection: "column", minWidth: 0, flex: 1 }}>
                       <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                         {opt.label}
                       </span>
                       {opt.subtitle && (
-                        <span
-                          style={{
-                            fontSize: 12,
-                            color: "#64748b",
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                            whiteSpace: "nowrap",
-                            marginTop: 1,
-                          }}
-                        >
-                          {opt.subtitle}
-                        </span>
+                        <span className="dark-select-option-sub">{opt.subtitle}</span>
                       )}
                     </span>
-                    {isSelected && (
-                      <span style={{ flexShrink: 0, fontSize: 12, color: "#60a5fa" }}>✓</span>
-                    )}
+                    {isSelected && <span className="dark-select-check">✓</span>}
                   </button>
                 </>
               );

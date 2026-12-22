@@ -1616,23 +1616,7 @@ export default function App() {
           </div>
         )}
         {fw.dragActive && (
-          <div
-            style={{
-              position: "absolute",
-              inset: 12,
-              zIndex: 900,
-              border: "2px dashed var(--accent)",
-              borderRadius: 10,
-              background: "rgba(11, 14, 20, 0.86)",
-              color: "#60a5fa",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              fontSize: 15,
-              fontWeight: 600,
-              pointerEvents: "none",
-            }}
-          >
+          <div className="workspace-drop-overlay">
             松手以导入 .pulseproj / .pulseblocks.json / board.json / .ioc / .hex / .ihx / .elf / .bin / .cdb / .c
           </div>
         )}

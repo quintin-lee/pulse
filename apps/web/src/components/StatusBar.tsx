@@ -56,12 +56,12 @@ export default function StatusBar({
   const isSleeping = snapshot?.status === 3 && !running;
   const isQemuDown = snapshot?.status === 4 && !running;
   const dotColor = running
-    ? "#22c55e"
+    ? "var(--success)"
     : isBpHit || isFault || isQemuDown
-      ? "#ef4444"
+      ? "var(--danger)"
       : isSleeping
-        ? "#38bdf8"
-        : "#f59e0b";
+        ? "var(--cyan)"
+        : "var(--warning)";
   const stateLabel = running
     ? "运行中"
     : isBpHit
@@ -217,14 +217,8 @@ export default function StatusBar({
             <span>周期 {totalCycles.toLocaleString()}</span>
             {!running && stepDeltaCycles > 0 && (
               <span
+                className="status-delta-pill"
                 title="上次单步推进消耗的机器周期与等效真实时间"
-                style={{
-                  padding: "1px 6px",
-                  borderRadius: 4,
-                  background: "rgba(34, 197, 94, 0.14)",
-                  color: "#4ade80",
-                  border: "1px solid rgba(34, 197, 94, 0.3)",
-                }}
               >
                 +{stepDeltaCycles} cyc ({deltaStr})
               </span>
@@ -233,18 +227,9 @@ export default function StatusBar({
             <span>{fps} FPS</span>
             <button
               type="button"
+              className="status-mcu-btn"
               onClick={onOpenMcuPicker}
               title="点击切换 MCU 型号与查看芯片规格"
-              style={{
-                padding: "1px 7px",
-                borderRadius: 4,
-                background: "var(--bg-elevated)",
-                border: "1px solid var(--border-subtle)",
-                color: "var(--text-primary)",
-                fontSize: 12,
-                fontFamily: "var(--font-sans)",
-                cursor: "pointer",
-              }}
             >
               {mcuProfile
                 ? `${mcuProfile.name} (${formatMemorySize(mcuProfile.romSize)}) · ${formatClockMHz(clockHz)}${mcuProfile.arch === "mcs51" ? ` ${cyclesPerMachine}T` : ""} · ${speed}x`
@@ -253,22 +238,13 @@ export default function StatusBar({
             {desktopMode && mcuProfile?.runtimeEngine !== "qemu" && onToggleGdbServer && (
               <button
                 type="button"
+                className={`status-gdb-btn${gdbStatus?.running ? " is-running" : ""}`}
                 onClick={onToggleGdbServer}
                 title={
                   gdbStatus?.running
                     ? `点击停止 GDB RSP Server (${gdbStatus.address}) · VS Code / gdb-multiarch 可执行 target remote ${gdbStatus.address}`
                     : "点击在 127.0.0.1:3333 启动本地 GDB RSP Server（供 VS Code / CLion / gdb-multiarch 接入）"
                 }
-                style={{
-                  padding: "1px 7px",
-                  borderRadius: 4,
-                  background: gdbStatus?.running ? "rgba(34,197,94,0.18)" : "var(--bg-elevated)",
-                  border: `1px solid ${gdbStatus?.running ? "rgba(34,197,94,0.5)" : "var(--border-subtle)"}`,
-                  color: gdbStatus?.running ? "#4ade80" : "var(--text-muted)",
-                  fontSize: 12,
-                  fontFamily: "var(--font-mono)",
-                  cursor: "pointer",
-                }}
               >
                 {gdbStatus?.running ? `GDB :${gdbStatus.port}` : "GDB off"}
               </button>
@@ -276,31 +252,14 @@ export default function StatusBar({
             {onOpenCommandPalette && (
               <button
                 type="button"
-                className="status-pill-btn"
+                className="status-pill-btn status-kbd-btn"
                 onClick={onOpenCommandPalette}
                 title="打开命令面板与快捷键速查 (Ctrl+K / ?)"
-                style={{
-                  padding: "1px 6px",
-                  borderRadius: 4,
-                  background: "var(--bg-elevated)",
-                  border: "1px solid var(--border-subtle)",
-                  color: "var(--text-secondary)",
-                  fontSize: 12,
-                  fontFamily: "var(--font-mono)",
-                }}
               >
                 Ctrl+K
               </button>
             )}
-            <span
-              style={{
-                padding: "1px 6px",
-                borderRadius: 4,
-                background: desktopMode ? "rgba(14,165,233,0.14)" : "rgba(139,92,246,0.14)",
-                color: desktopMode ? "#38bdf8" : "#c084fc",
-                fontFamily: "var(--font-sans)",
-              }}
-            >
+            <span className={`status-runtime-badge${desktopMode ? " is-desktop" : ""}`}>
               {desktopMode ? "Tauri" : "WASM"}
             </span>
           </>

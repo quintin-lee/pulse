@@ -223,12 +223,12 @@ export default function TopToolbar({
   const compact = density !== "normal";
   const tight = density === "tight";
 
-  const modeColor =
+  const clockModeClass =
     mcuProfile?.clockMode === "1T"
-      ? "#38bdf8"
+      ? ""
       : mcuProfile?.clockMode === "6T"
-      ? "#f59e0b"
-      : "#94a3b8";
+        ? " is-6t"
+        : " is-12t";
 
   return (
     <header className={`top-toolbar${compact ? " compact" : ""}`}>
@@ -594,16 +594,7 @@ export default function TopToolbar({
               <IconChip size={13} />
               {!tight && <span>{mcuProfile ? mcuProfile.name : "选择 MCU"}</span>}
               {mcuProfile && mcuProfile.arch === "mcs51" && (
-                <span
-                  style={{
-                    padding: "1px 5px",
-                    borderRadius: 4,
-                    fontSize: 12,
-                    fontWeight: 600,
-                    background: "rgba(56, 189, 248, 0.14)",
-                    color: modeColor,
-                  }}
-                >
+                <span className={`toolbar-clock-mode${clockModeClass}`}>
                   {mcuProfile.clockMode}
                 </span>
               )}

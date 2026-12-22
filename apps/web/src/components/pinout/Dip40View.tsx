@@ -163,8 +163,8 @@ export default function Dip40View({
 
         <div
           style={{
-            background: "linear-gradient(180deg, #1a2230 0%, #11161f 100%)",
-            border: "1px solid #334155",
+            background: "linear-gradient(180deg, var(--bg-elevated) 0%, var(--bg-surface) 100%)",
+            border: "1px solid var(--border-strong)",
             borderRadius: 6,
             position: "relative",
             display: "flex",

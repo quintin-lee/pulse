@@ -316,8 +316,8 @@ export default function UartPanel({ backend, snapshot, clockHz, mcuProfile, onTx
           onClick={() => setView("text")}
           style={{
             padding: "2px 8px", fontSize: 12,
-            background: view === "text" ? "#3b82f6" : "#334155",
-            color: view === "text" ? "#fff" : "#94a3b8",
+            background: view === "text" ? "var(--accent)" : "var(--bg-elevated)",
+            color: view === "text" ? "#fff" : "var(--text-secondary)",
             border: "none", borderRadius: 4, cursor: "pointer",
           }}
         >
@@ -327,8 +327,8 @@ export default function UartPanel({ backend, snapshot, clockHz, mcuProfile, onTx
           onClick={() => setView("hex")}
           style={{
             padding: "2px 8px", fontSize: 12,
-            background: view === "hex" ? "#3b82f6" : "#334155",
-            color: view === "hex" ? "#fff" : "#94a3b8",
+            background: view === "hex" ? "var(--accent)" : "var(--bg-elevated)",
+            color: view === "hex" ? "#fff" : "var(--text-secondary)",
             border: "none", borderRadius: 4, cursor: "pointer",
           }}
         >

@@ -275,8 +275,8 @@ export default function MemoryPanel({
             style={{
               padding: "3px 8px",
               fontSize: 12,
-              background: space === sp ? "#3b82f6" : "#334155",
-              color: space === sp ? "#fff" : "#94a3b8",
+              background: space === sp ? "var(--accent)" : "var(--bg-elevated)",
+              color: space === sp ? "#fff" : "var(--text-secondary)",
               border: "none",
               borderRadius: 4,
               cursor: "pointer",
@@ -452,8 +452,8 @@ export default function MemoryPanel({
                       }}
                       style={{
                         width: 22, padding: "0 1px",
-                        background: "#1e293b", border: "1px solid #ef4444",
-                        borderRadius: 2, color: "#ef4444",
+                        background: "var(--bg-elevated)", border: "1px solid var(--danger)",
+                        borderRadius: 2, color: "var(--danger)",
                         fontSize: 12, fontFamily: "inherit", textAlign: "center",
                       }}
                     />

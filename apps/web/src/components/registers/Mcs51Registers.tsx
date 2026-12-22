@@ -181,8 +181,8 @@ export default function Mcs51Registers({
                   padding: "4px 0",
                   borderRadius: 4,
                   fontSize: 12,
-                  background: b.on ? "rgba(59,130,246,0.25)" : "#161b22",
-                  color: b.on ? "#60a5fa" : "#64748b",
+                  background: b.on ? "var(--tone-info-bg)" : "var(--bg-panel)",
+                  color: b.on ? "var(--tone-info-text)" : "var(--text-muted)",
                   cursor: clickable ? "pointer" : "default",
                   userSelect: "none",
                 }}
@@ -212,8 +212,8 @@ export default function Mcs51Registers({
                   padding: "4px 6px",
                   borderRadius: 4,
                   fontSize: 12,
-                  background: "#161b22",
-                  border: changed.has(key) ? "1px solid #facc15" : "1px solid #334155",
+                  background: "var(--bg-panel)",
+                  border: changed.has(key) ? "1px solid var(--warning)" : "1px solid var(--border-strong)",
                   cursor: running ? "default" : "pointer",
                 }}
               >
@@ -232,8 +232,8 @@ export default function Mcs51Registers({
             const pinKey = `P${p}P`;
             const latKey = `P${p}L`;
             return (
-              <div key={p} style={{ background: "#161b22", borderRadius: 6, padding: 8, fontSize: 12 }}>
-                <div style={{ color: "#38bdf8", fontWeight: 600, marginBottom: 4 }}>P{p}</div>
+              <div key={p} style={{ background: "var(--bg-panel)", border: "1px solid var(--border-subtle)", borderRadius: 6, padding: 8, fontSize: 12 }}>
+                <div style={{ color: "var(--cyan)", fontWeight: 600, marginBottom: 4 }}>P{p}</div>
                 <div style={{ display: "flex", justifyContent: "space-between" }}>
                   <span style={{ color: "#94a3b8", width: 42 }}>Pin</span>
                   <span style={{ color: "#e2e8f0" }}>

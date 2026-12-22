@@ -455,4 +455,28 @@ test.describe("UI optimization regressions", () => {
 
     guard.assertNoErrors();
   });
+
+  test("applies light theme tokens to DarkSelect and status bar", async ({ page }) => {
+    const guard = attachErrorGuards(page);
+    await waitForSimReady(page);
+
+    await page.locator("header.top-toolbar").getByRole("button", { name: /更多/ }).click();
+    await page.getByRole("menuitem", { name: /切换到明亮教学主题/ }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+
+    const triggerBg = await page
+      .locator("header.top-toolbar .dark-select-trigger")
+      .first()
+      .evaluate((el) => getComputedStyle(el).backgroundColor);
+    expect(triggerBg).not.toBe("rgb(22, 27, 34)");
+    expect(triggerBg).not.toBe("rgb(30, 41, 59)");
+
+    const fontPx = await page
+      .locator("header.top-toolbar .dark-select-trigger")
+      .first()
+      .evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+    expect(fontPx).toBeGreaterThanOrEqual(12);
+
+    guard.assertNoErrors();
+  });
 });

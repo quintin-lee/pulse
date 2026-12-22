@@ -134,7 +134,7 @@ export default function WorkbenchBottomDrawer({
                 style={{
                   fontFamily: "var(--font-mono)",
                   fontSize: 12,
-                  color: jumpAddr !== null ? "#fbbf24" : "var(--text-secondary)",
+                  color: jumpAddr !== null ? "var(--tone-warning-text)" : "var(--text-secondary)",
                 }}
               >
                 {jumpAddr !== null ? `查看 0x${activePcHex}` : `PC 0x${activePcHex}`}
@@ -144,8 +144,8 @@ export default function WorkbenchBottomDrawer({
                   style={{
                     padding: "0 6px",
                     borderRadius: 9,
-                    background: "rgba(239,68,68,0.18)",
-                    color: "#f87171",
+                    background: "var(--tone-danger-bg)",
+                    color: "var(--tone-danger-text)",
                     fontSize: 12,
                   }}
                 >
@@ -176,7 +176,7 @@ export default function WorkbenchBottomDrawer({
             <strong
               style={{
                 fontSize: 12,
-                color: compileLog.ok ? "#fbbf24" : "#f87171",
+                color: compileLog.ok ? "var(--tone-warning-text)" : "var(--tone-danger-text)",
                 whiteSpace: "nowrap",
                 overflow: "hidden",
                 textOverflow: "ellipsis",

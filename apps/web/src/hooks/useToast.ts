@@ -77,15 +77,31 @@ export function formatNotificationTime(timestamp: number): string {
 
 export function getToastStyle(kind: ToastKind): ToastStyle {
   if (kind === "success") {
-    return { bg: "rgba(22, 163, 74, 0.22)", border: "#22c55e", color: "#bbf7d0" };
+    return {
+      bg: "var(--tone-success-bg)",
+      border: "var(--tone-success-border)",
+      color: "var(--tone-success-text)",
+    };
   }
   if (kind === "warning") {
-    return { bg: "rgba(245, 158, 11, 0.22)", border: "#f59e0b", color: "#fde68a" };
+    return {
+      bg: "var(--tone-warning-bg)",
+      border: "var(--tone-warning-border)",
+      color: "var(--tone-warning-text)",
+    };
   }
   if (kind === "error") {
-    return { bg: "rgba(220, 38, 38, 0.24)", border: "#ef4444", color: "#fecaca" };
+    return {
+      bg: "var(--tone-danger-bg)",
+      border: "var(--tone-danger-border)",
+      color: "var(--tone-danger-text)",
+    };
   }
-  return { bg: "rgba(59, 130, 246, 0.2)", border: "#3b82f6", color: "#bfdbfe" };
+  return {
+    bg: "var(--tone-info-bg)",
+    border: "var(--tone-info-border)",
+    color: "var(--tone-info-text)",
+  };
 }
 
 function toastDuration(kind: ToastKind, hasAction = false): number {

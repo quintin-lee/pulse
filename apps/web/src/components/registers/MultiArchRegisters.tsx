@@ -85,9 +85,9 @@ export default function MultiArchRegisters({
                           fontSize: 12,
                           padding: "2px 0",
                           borderRadius: 2,
-                          background: high ? "rgba(34,197,94,0.22)" : "#1e293b",
-                          color: high ? "#4ade80" : "#64748b",
-                          borderBottom: `2px solid ${isOut ? "#38bdf8" : "#475569"}`,
+                          background: high ? "var(--tone-success-bg)" : "var(--bg-elevated)",
+                          color: high ? "var(--tone-success-text)" : "var(--text-muted)",
+                          borderBottom: `2px solid ${isOut ? "var(--cyan)" : "var(--border-strong)"}`,
                         }}
                       >
                         {bit}
@@ -230,9 +230,9 @@ export default function MultiArchRegisters({
                     textAlign: "center",
                     padding: "4px 2px",
                     borderRadius: 4,
-                    background: f.on ? "rgba(59,130,246,0.22)" : "#0b0d11",
-                    color: f.on ? "#60a5fa" : "#475569",
-                    border: `1px solid ${f.on ? "#3b82f6" : "#1e293b"}`,
+                    background: f.on ? "var(--tone-info-bg)" : "var(--bg-inset)",
+                    color: f.on ? "var(--tone-info-text)" : "var(--text-muted)",
+                    border: `1px solid ${f.on ? "var(--accent)" : "var(--border-subtle)"}`,
                     fontSize: 12,
                     fontWeight: 600,
                   }}
@@ -274,9 +274,9 @@ export default function MultiArchRegisters({
                       padding: "1px 6px",
                       fontSize: 12,
                       borderRadius: 3,
-                      border: "1px solid #334155",
-                      background: "#1e293b",
-                      color: "#94a3b8",
+                      border: "1px solid var(--border-strong)",
+                      background: "var(--bg-elevated)",
+                      color: "var(--text-secondary)",
                       cursor: "pointer",
                       fontFamily: "inherit",
                     }}
@@ -290,9 +290,9 @@ export default function MultiArchRegisters({
                       padding: "1px 6px",
                       fontSize: 12,
                       borderRadius: 3,
-                      border: "1px solid #334155",
-                      background: "#1e293b",
-                      color: "#94a3b8",
+                      border: "1px solid var(--border-strong)",
+                      background: "var(--bg-elevated)",
+                      color: "var(--text-secondary)",
                       cursor: "pointer",
                       fontFamily: "inherit",
                     }}

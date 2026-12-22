@@ -148,9 +148,9 @@ export default function PinoutPanel({
                     fontSize: 12,
                     fontFamily: "inherit",
                     cursor: "pointer",
-                    background: active ? "rgba(59,130,246,0.18)" : "var(--bg-elevated)",
+                    background: active ? "var(--tone-info-bg)" : "var(--bg-elevated)",
                     border: `1px solid ${active ? dev.color : "var(--border-subtle)"}`,
-                    color: active ? "#fff" : "var(--text-primary)",
+                    color: active ? "var(--text-on-accent)" : "var(--text-primary)",
                   }}
                 >
                   <span style={{ width: 7, height: 7, borderRadius: "50%", background: dev.color }} />
