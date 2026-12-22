@@ -11,6 +11,7 @@ mod dma;
 mod eth;
 mod exti;
 mod gpio;
+pub mod pinmap;
 mod pwr_bkp;
 pub mod rcc;
 mod rtc_wdt;
@@ -602,7 +603,63 @@ impl Stm32Peripherals {
             }
         }
         self.route_timer_events(now);
+        self.sync_timer_pwm_pins(Some((events, now.saturating_sub(frame_start) as u32)));
         self.poll_can_plugins();
+    }
+
+    /// 按引脚复用映射表将定时器输出比较/PWM 电平驱动至对应 GPIO AF 引脚，并更新 `pin_drive_mask`
+    pub fn sync_timer_pwm_pins(&mut self, mut events: Option<(&mut EventV2Buffer, u32)>) {
+        let variant = self.variant;
+        let gpio = &mut self.gpio;
+        let mut active_mask = [0u16; 9];
+        let mut sync_one = |tim: &mut BasicTimer| {
+            let mut new_mask = 0u8;
+            for ch in 0..(tim.max_channels as usize) {
+                let pins = pinmap::timer_channel_pins(variant, tim.channel, ch);
+                for m in pins {
+                    let bank_idx = m.bank as usize;
+                    if bank_idx >= gpio.len() || bank_idx >= active_mask.len() {
+                        continue;
+                    }
+                    if gpio[bank_idx].is_af_output(m.bit, m.af) {
+                        new_mask |= 1u8 << ch;
+                        if let Some(level) = tim.channel_output_level(ch) {
+                            active_mask[bank_idx] |= 1u16 << m.bit;
+                            let ev = events.as_mut().map(|(e, o)| (&mut **e, *o));
+                            gpio[bank_idx].set_af_output(m.bit, level, ev);
+                        }
+                    }
+                }
+            }
+            tim.pin_drive_mask = new_mask;
+        };
+        sync_one(&mut self.tim1);
+        for t in &mut self.tim {
+            sync_one(t);
+        }
+        sync_one(&mut self.tim5);
+        sync_one(&mut self.tim8);
+        sync_one(&mut self.tim15);
+        sync_one(&mut self.tim16);
+        sync_one(&mut self.tim17);
+        if variant == Stm32Variant::F0 {
+            for t in &mut self.tim_ext {
+                sync_one(t);
+            }
+        }
+        // 仅清除本轮未被任何匹配定时器通道驱动的 AF 输出位，避免复用引脚互相覆盖
+        for (bank_idx, bank) in gpio.iter_mut().enumerate() {
+            let keep = active_mask.get(bank_idx).copied().unwrap_or(0);
+            let stale = bank.af_driven & !keep;
+            if stale != 0 {
+                for bit in 0..16u8 {
+                    if (stale & (1u16 << bit)) != 0 {
+                        let ev = events.as_mut().map(|(e, o)| (&mut **e, *o));
+                        bank.clear_af_output(bit, ev);
+                    }
+                }
+            }
+        }
     }
 
     /// 收集定时器 TRGO 与 DMA 更新请求，并按 RM0090/RM0008 ITR 映射驱动从定时器
@@ -1391,7 +1448,16 @@ impl Stm32Peripherals {
                     .write32(off, val, self.core_debug.trcena(), events, cycle_offset)
             }
             PeriphTarget::FpuSysReg => self.scb.write_fpu_sysreg(off, val),
-            PeriphTarget::Gpio(bank) => self.gpio[bank].write32(off, val, events, cycle_offset),
+            PeriphTarget::Gpio(bank) => {
+                self.gpio[bank].write32(off, val, events, cycle_offset);
+                if matches!(
+                    (self.variant, off),
+                    (Stm32Variant::F0 | Stm32Variant::F4, 0x00 | 0x20 | 0x24)
+                        | (Stm32Variant::F1, 0x00 | 0x04)
+                ) {
+                    self.sync_timer_pwm_pins(Some((events, cycle_offset)));
+                }
+            }
             PeriphTarget::Rcc => self.apply_rcc_write(off, val),
             PeriphTarget::Flash => self.flash.write32(off, val, &mut self.nvic),
             PeriphTarget::Pwr => self.pwr.write32(off, val),
@@ -1408,16 +1474,19 @@ impl Stm32Peripherals {
             PeriphTarget::Tim(i) => {
                 self.tim[i].write32(off, val, now, &mut self.nvic, events, cycle_offset);
                 self.route_timer_events(now);
+                self.sync_timer_pwm_pins(Some((events, cycle_offset)));
             }
             PeriphTarget::Tim1 => {
                 self.tim1
                     .write32(off, val, now, &mut self.nvic, events, cycle_offset);
                 self.route_timer_events(now);
+                self.sync_timer_pwm_pins(Some((events, cycle_offset)));
             }
             PeriphTarget::Tim5 => {
                 self.tim5
                     .write32(off, val, now, &mut self.nvic, events, cycle_offset);
                 self.route_timer_events(now);
+                self.sync_timer_pwm_pins(Some((events, cycle_offset)));
             }
             PeriphTarget::Tim6 => {
                 self.tim6
@@ -1433,6 +1502,7 @@ impl Stm32Peripherals {
                 self.tim8
                     .write32(off, val, now, &mut self.nvic, events, cycle_offset);
                 self.route_timer_events(now);
+                self.sync_timer_pwm_pins(Some((events, cycle_offset)));
             }
             PeriphTarget::Tim12 => {
                 self.tim12
@@ -1450,20 +1520,26 @@ impl Stm32Peripherals {
                 self.tim15
                     .write32(off, val, now, &mut self.nvic, events, cycle_offset);
                 self.route_timer_events(now);
+                self.sync_timer_pwm_pins(Some((events, cycle_offset)));
             }
             PeriphTarget::Tim16 => {
                 self.tim16
                     .write32(off, val, now, &mut self.nvic, events, cycle_offset);
                 self.route_timer_events(now);
+                self.sync_timer_pwm_pins(Some((events, cycle_offset)));
             }
             PeriphTarget::Tim17 => {
                 self.tim17
                     .write32(off, val, now, &mut self.nvic, events, cycle_offset);
                 self.route_timer_events(now);
+                self.sync_timer_pwm_pins(Some((events, cycle_offset)));
             }
             PeriphTarget::TimExt(i) => {
                 self.tim_ext[i].write32(off, val, now, &mut self.nvic, events, cycle_offset);
                 self.route_timer_events(now);
+                if self.variant == Stm32Variant::F0 {
+                    self.sync_timer_pwm_pins(Some((events, cycle_offset)));
+                }
             }
             PeriphTarget::Rtc => self.rtc.write32(off, val, now),
             PeriphTarget::Iwdg => self.iwdg.write32(off, val, now),

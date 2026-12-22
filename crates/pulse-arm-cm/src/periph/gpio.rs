@@ -23,6 +23,8 @@ pub struct GpioBank {
     pub lckr: u32,
     pub external_driven: u16,
     pub external_val: u16,
+    pub af_driven: u16,
+    pub af_val: u16,
     pub last_pins: u16,
 }
 
@@ -49,7 +51,72 @@ impl GpioBank {
             lckr: 0,
             external_driven: 0,
             external_val: 0,
+            af_driven: 0,
+            af_val: 0,
             last_pins: 0,
+        }
+    }
+
+    pub fn is_af_output(&self, bit: u8, expected_af: u8) -> bool {
+        if bit >= 16 {
+            return false;
+        }
+        match self.variant {
+            Stm32Variant::F0 | Stm32Variant::F4 => {
+                let mode = (self.moder >> ((bit as u32) * 2)) & 0x03;
+                if mode != 2 {
+                    return false;
+                }
+                let af = if bit < 8 {
+                    (self.afrl >> ((bit as u32) * 4)) & 0x0F
+                } else {
+                    (self.afrh >> (((bit - 8) as u32) * 4)) & 0x0F
+                };
+                af == expected_af as u32
+            }
+            Stm32Variant::F1 => {
+                let (mode, cnf) = self.f1_mode_cnf(bit as u32);
+                mode != 0 && (cnf & 2) != 0
+            }
+        }
+    }
+
+    pub fn set_af_output(
+        &mut self,
+        bit: u8,
+        high: bool,
+        events: Option<(&mut EventV2Buffer, u32)>,
+    ) {
+        if bit >= 16 {
+            return;
+        }
+        let m = 1u16 << bit;
+        self.af_driven |= m;
+        if high {
+            self.af_val |= m;
+        } else {
+            self.af_val &= !m;
+        }
+        if let Some((ev, off)) = events {
+            self.emit_pin_diff(ev, off);
+        } else {
+            self.last_pins = self.compute_pins();
+        }
+    }
+
+    pub fn clear_af_output(&mut self, bit: u8, events: Option<(&mut EventV2Buffer, u32)>) {
+        if bit >= 16 {
+            return;
+        }
+        let m = 1u16 << bit;
+        if (self.af_driven & m) == 0 {
+            return;
+        }
+        self.af_driven &= !m;
+        if let Some((ev, off)) = events {
+            self.emit_pin_diff(ev, off);
+        } else {
+            self.last_pins = self.compute_pins();
         }
     }
 
@@ -101,17 +168,22 @@ impl GpioBank {
                     let pupd = (self.pupdr >> (bit * 2)) & 0x03;
                     match mode {
                         1 | 2 => {
+                            let eff_out = if mode == 2 && (self.af_driven & bit_mask) != 0 {
+                                (self.af_val & bit_mask) != 0
+                            } else {
+                                out_bit
+                            };
                             let open_drain = ((self.otyper as u16) & bit_mask) != 0;
-                            if open_drain && out_bit {
+                            if open_drain && eff_out {
                                 if ext_driven {
                                     ext_high
                                 } else {
                                     pupd == 1
                                 }
-                            } else if open_drain && !out_bit {
+                            } else if open_drain && !eff_out {
                                 false
                             } else {
-                                out_bit
+                                eff_out
                             }
                         }
                         _ => {
@@ -126,14 +198,19 @@ impl GpioBank {
                 Stm32Variant::F1 => {
                     let (mode, cnf) = self.f1_mode_cnf(bit);
                     if mode != 0 {
-                        // Output: cnf bit0 == 1 means open-drain
-                        let open_drain = (cnf & 1) != 0;
-                        if open_drain && out_bit {
-                            !ext_driven || ext_high
-                        } else if open_drain && !out_bit {
-                            false
+                        let eff_out = if (cnf & 2) != 0 && (self.af_driven & bit_mask) != 0 {
+                            (self.af_val & bit_mask) != 0
                         } else {
                             out_bit
+                        };
+                        // Output: cnf bit0 == 1 means open-drain
+                        let open_drain = (cnf & 1) != 0;
+                        if open_drain && eff_out {
+                            !ext_driven || ext_high
+                        } else if open_drain && !eff_out {
+                            false
+                        } else {
+                            eff_out
                         }
                     } else if ext_driven {
                         ext_high

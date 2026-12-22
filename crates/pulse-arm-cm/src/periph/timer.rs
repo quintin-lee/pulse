@@ -33,6 +33,8 @@ pub struct BasicTimer {
     rep_left: u32,
     pub trgo_pulses: u32,
     pub dma_up_requests: u32,
+    pub oc_toggle_state: [bool; 4],
+    pub pin_drive_mask: u8,
 }
 
 impl BasicTimer {
@@ -66,6 +68,8 @@ impl BasicTimer {
             rep_left: 0,
             trgo_pulses: 0,
             dma_up_requests: 0,
+            oc_toggle_state: [false; 4],
+            pin_drive_mask: 0,
         }
     }
 
@@ -137,6 +141,53 @@ impl BasicTimer {
         !self.has_bdtr || (self.bdtr & (1 << 15)) != 0
     }
 
+    fn oc_mode(&self, ch: usize) -> u32 {
+        match ch {
+            0 => (self.ccmr1 >> 4) & 0x07,
+            1 => (self.ccmr1 >> 12) & 0x07,
+            2 => (self.ccmr2 >> 4) & 0x07,
+            3 => (self.ccmr2 >> 12) & 0x07,
+            _ => 0,
+        }
+    }
+
+    /// 计算输出比较/PWM 通道当前的引脚逻辑电平（输入捕获/未使能/MOE=0 时返回 None）
+    pub fn channel_output_level(&self, ch: usize) -> Option<bool> {
+        if ch >= self.max_channels as usize
+            || (self.ccer & (1 << (ch * 4))) == 0
+            || self.cc_input_mode(ch)
+            || !self.moe_active()
+        {
+            return None;
+        }
+        let ccr = self.mask_val(self.ccr[ch]);
+        let cnt = self.mask_val(self.cnt);
+        let raw = match self.oc_mode(ch) {
+            3 => self.oc_toggle_state[ch],
+            4 => false, // Force inactive
+            5 => true,  // Force active
+            6 => {
+                // PWM mode 1
+                if self.down_counting() {
+                    cnt <= ccr
+                } else {
+                    cnt < ccr
+                }
+            }
+            7 => {
+                // PWM mode 2
+                if self.down_counting() {
+                    cnt > ccr
+                } else {
+                    cnt >= ccr
+                }
+            }
+            _ => return None,
+        };
+        let inverted = (self.ccer & (1 << (ch * 4 + 1))) != 0;
+        Some(if inverted { !raw } else { raw })
+    }
+
     fn check_compare_matches(&mut self, prev: u64, ticks: u64, period: u64, nvic: &mut Nvic) {
         for ch in 0..(self.max_channels as usize) {
             let cc_en = (self.ccer & (1 << (ch * 4))) != 0;
@@ -166,6 +217,9 @@ impl BasicTimer {
                 dist > 0 && dist <= ticks
             };
             if hit {
+                if self.oc_mode(ch) == 3 {
+                    self.oc_toggle_state[ch] = !self.oc_toggle_state[ch];
+                }
                 self.sr |= 1 << (ch + 1);
                 if cc_ie {
                     nvic.pend(self.irq_num);
@@ -456,7 +510,10 @@ impl BasicTimer {
             period.saturating_sub(cur).max(1)
         };
         for ch in 0..(self.max_channels as usize) {
-            if (self.dier & (1 << (ch + 1))) != 0 {
+            let ie = (self.dier & (1 << (ch + 1))) != 0;
+            let pin_wake =
+                (self.pin_drive_mask & (1 << ch)) != 0 && (self.ccer & (1 << (ch * 4))) != 0;
+            if ie || pin_wake {
                 let ccr = self.mask_val(self.ccr[ch]) as u64;
                 if ccr < period {
                     let dist = if self.down_counting() {

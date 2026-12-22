@@ -2599,6 +2599,79 @@ fn cycle_accurate_usart_spi_i2c_adc_timing() {
 }
 
 #[test]
+fn pwm_drives_real_gpio_af_pin_levels() {
+    let mut f4 = stm32f4();
+    const GPIOA: u32 = 0x4002_0000;
+    const TIM3: u32 = 0x4000_0400;
+    const TIM1: u32 = 0x4001_0000;
+
+    // PA6 配置为 AF2 (TIM3_CH1)
+    let moder = f4.bus_read32(GPIOA);
+    f4.bus_write32(GPIOA, (moder & !(3 << 12)) | (2 << 12));
+    f4.bus_write32(GPIOA + 0x20, 2 << 24); // AFRL pin 6 = AF2
+
+    // TIM3 CH1: PWM1 (OC1M=6), ARR=99, CCR1=30
+    f4.bus_write32(TIM3 + 0x2C, 99);
+    f4.bus_write32(TIM3 + 0x18, 6 << 4); // CCMR1 OC1M=PWM1
+    f4.bus_write32(TIM3 + 0x20, 1); // CCER.CC1E
+    f4.events.clear();
+    f4.bus_write32(TIM3 + 0x34, 30); // CCR1 = 30 -> 仍上报 PwmDuty
+    assert!(f4
+        .events
+        .as_slice()
+        .iter()
+        .any(|e| e.kind == EventKind::PwmDuty && e.channel == 3));
+    f4.bus_write32(TIM3, 1); // CEN=1
+
+    // cnt=10 < 30 -> PA6 High
+    f4.events.clear();
+    f4.periph.sync_all_with_events(10, &mut f4.events, 0);
+    assert_ne!(f4.bus_read32(GPIOA + 0x10) & (1 << 6), 0);
+
+    // cnt=50 >= 30 -> PA6 Low + PinChange
+    f4.events.clear();
+    f4.periph.sync_all_with_events(50, &mut f4.events, 0);
+    assert_eq!(f4.bus_read32(GPIOA + 0x10) & (1 << 6), 0);
+    assert!(f4
+        .events
+        .as_slice()
+        .iter()
+        .any(|e| e.kind == EventKind::PinChange
+            && e.channel == 0
+            && e.pin_or_sub == 6
+            && e.value == 0));
+
+    // wrap to cnt=10 < 30 -> PA6 High + PinChange
+    f4.events.clear();
+    f4.periph.sync_all_with_events(110, &mut f4.events, 0);
+    assert_ne!(f4.bus_read32(GPIOA + 0x10) & (1 << 6), 0);
+    assert!(f4
+        .events
+        .as_slice()
+        .iter()
+        .any(|e| e.kind == EventKind::PinChange
+            && e.channel == 0
+            && e.pin_or_sub == 6
+            && e.value == 1));
+
+    // CC1P=1 极性反转 -> PA6 Low
+    f4.bus_write32(TIM3 + 0x20, 1 | (1 << 1));
+    assert_eq!(f4.bus_read32(GPIOA + 0x10) & (1 << 6), 0);
+
+    // TIM1 CH1 on PA8 (AF1)：MOE=0 不驱动，MOE=1 驱动高电平
+    let moder = f4.bus_read32(GPIOA);
+    f4.bus_write32(GPIOA, (moder & !(3 << 16)) | (2 << 16));
+    f4.bus_write32(GPIOA + 0x24, 1); // AFRH pin 8 = AF1
+    f4.bus_write32(TIM1 + 0x2C, 99);
+    f4.bus_write32(TIM1 + 0x34, 50);
+    f4.bus_write32(TIM1 + 0x18, 6 << 4);
+    f4.bus_write32(TIM1 + 0x20, 1); // CC1E
+    assert_eq!(f4.bus_read32(GPIOA + 0x10) & (1 << 8), 0); // MOE=0
+    f4.bus_write32(TIM1 + 0x44, 1 << 15); // MOE=1
+    assert_ne!(f4.bus_read32(GPIOA + 0x10) & (1 << 8), 0); // cnt=0 < 50 -> High
+}
+
+#[test]
 fn f4_virtual_superset_spi45_i2c45_usbpd() {
     for profile in [
         &crate::profiles::PROFILE_STM32F401CCU6,

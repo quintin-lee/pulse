@@ -363,6 +363,7 @@ graph TB
 
 **性能与休眠快进保障：**
 - `EventScheduler` 维护所有定时器、UART 波特率、SPI/I2C/ADC 周期级完成点与 PWM 边沿的最近唤醒点 `next_event_cycle`；
+- **PWM 真实引脚电平驱动**：`periph/pinmap.rs` 维护 F0/F1/F4 `TIMx CH1..4` 到 GPIO 复用引脚的映射表；当引脚配置为匹配 AF 输出时，定时器比较/更新事件按 `OCxM`（PWM1/2、Toggle、Force）、`CCxP` 与 `BDTR.MOE` 通过 `GpioBank::af_driven/af_val` 覆写层驱动真实 `IDR` 电平并产生 `EventKind::PinChange`（同时保留 `EventKind::PwmDuty` 供前端积木与可视化兼容）。`pin_drive_mask` 确保仅在实际连接了 AF 引脚的通道上提前唤醒比较边沿。
 - `ArmCmMcu::set_cycle_accurate_timing(bool)`（默认 `false` 保持即时收发/转换兼容）：开启后，`USART`（按 `pclk`/`BRR`/字长/停止位延迟 `TXE`/`TC`/`UartTx` 与 1 帧静默 `IDLE`）、`SPI`（按 `BR` 分频与 8/16 位宽维护 `BSY`→`RXNE|TXE`）、`I2C`（按 `CCR`/`TIMINGR` 分阶段推进 `SB`→`ADDR`/`AF`→`TXE|BTF`）与 `ADC`（按 `SMPR` 采样周期 + 分辨率转换周期 × 预分频延迟置位 `EOC`/AWD/DMA）全部挂入惰性事件调度器，无逐周期轮询开销。当 `BRR=0` 或 `CCR/TIMINGR=0` 时自动退化为即时模式。
 - 当固件执行 `WFI` / `WFE` 时，CPU **SHOULD** 直接将 `total_cycles` 快进至 `min(next_event_cycle, frame_budget_end)`，使 RTOS Idle 任务与延时循环在 60Hz 下近乎零 CPU 消耗。
 
