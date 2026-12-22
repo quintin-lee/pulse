@@ -669,11 +669,6 @@ describe("multi-arch block C codegen and templates", () => {
   });
 
   it("generates authentic GPIO bases for STM32C0/G0/L4/H7/WB presets", () => {
-    const prog: BlockProgram = {
-      version: 1,
-      setup: [],
-      loop: [{ id: "led1", type: "led_set", deviceId: "led", index: 0, on: true }],
-    };
     const cases: Array<[string, string, string]> = [
       ["nucleo-c031c6", "C0", "0x50000000UL"],
       ["nucleo-g071rb", "G0", "0x50000000UL"],
@@ -684,8 +679,23 @@ describe("multi-arch block C codegen and templates", () => {
     for (const [presetId, fam, expectedBase] of cases) {
       const ctx = extractBoardBlockContext(BOARD_PRESETS[presetId], null);
       expect(ctx.stm32Family).toBe(fam);
+      const prog: BlockProgram = {
+        schema: BLOCK_PROGRAM_SCHEMA,
+        name: "STM32 Modern GPIO",
+        setup: [],
+        loop: [
+          {
+            id: "led1",
+            type: "led_array_bit",
+            deviceId: ctx.ledArrays[0]?.id ?? "led",
+            index: 0,
+            on: true,
+          },
+        ],
+      };
       const res = generateBlockC(prog, ctx);
       expect(res.code).toContain(expectedBase);
+      expect(res.blockIdToLine.get("led1")).toBeGreaterThan(0);
     }
   });
 });
