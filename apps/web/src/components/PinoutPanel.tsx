@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { CpuSnapshot, McuProfileInfo, SimulatorBackend } from "../backend/index";
 import { formatMemorySize } from "../backend/mcu";
 import { buildMultiArchPins } from "../board/pinCatalog";
@@ -19,6 +19,7 @@ interface Props {
   onOpenMcuPicker: () => void;
   onSnapshotRefresh?: (snap: CpuSnapshot) => void;
   onHighlightDevice?: (deviceId: string | null) => void;
+  locateDeviceReq?: { deviceId: string; seq: number } | null;
 }
 
 export default function PinoutPanel({
@@ -31,9 +32,24 @@ export default function PinoutPanel({
   onOpenMcuPicker,
   onSnapshotRefresh,
   onHighlightDevice,
+  locateDeviceReq = null,
 }: Props) {
   const [hoveredDeviceId, setHoveredDeviceId] = useState<string | null>(null);
   const [lockedDeviceId, setLockedDeviceId] = useState<string | null>(null);
+  const deviceChipListRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!locateDeviceReq) return;
+    setLockedDeviceId(locateDeviceReq.deviceId);
+    requestAnimationFrame(() => {
+      const btn = deviceChipListRef.current?.querySelector(
+        `[data-pinout-device="${locateDeviceReq.deviceId}"]`,
+      );
+      if (btn instanceof HTMLElement) {
+        btn.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      }
+    });
+  }, [locateDeviceReq]);
 
   const isMultiArch = Boolean(mcuProfile && mcuProfile.arch !== "mcs51");
   const pinMap = useMemo(() => extractBoardPinMap(boardConfig), [boardConfig]);
@@ -110,13 +126,14 @@ export default function PinoutPanel({
           <div style={{ fontSize: 12, color: "var(--text-muted)", marginBottom: 6 }}>
             当前板卡外设连线（悬停或点击高亮对应引脚）
           </div>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
+          <div ref={deviceChipListRef} style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
             {pinMap.devices.map((dev) => {
               const active = activeDeviceId === dev.deviceId;
               return (
                 <button
                   key={dev.deviceId}
                   type="button"
+                  data-pinout-device={dev.deviceId}
                   onMouseEnter={() => setHoveredDeviceId(dev.deviceId)}
                   onMouseLeave={() => setHoveredDeviceId(null)}
                   onClick={() =>

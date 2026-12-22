@@ -55,6 +55,14 @@ import { useSimRuntime } from "./hooks/useSimRuntime";
 import { formatNotificationTime, getToastStyle, useToast } from "./hooks/useToast";
 import { deriveFeedbackBanner, type FeedbackBannerActionId } from "./hooks/feedbackBanner";
 import { pickRecommendedExamples } from "./hooks/emptyStageExamples";
+import {
+  clampContextMenuPos,
+  hitTestBoardDevice,
+  programReferencesDevice,
+  resolveDeviceContextInfo,
+  type BoardPinTarget,
+  type DeviceContextInfo,
+} from "./hooks/boardContextMenu";
 import { getCompactPanelLabel, resolveCompactPaneVisibility } from "./hooks/responsiveView";
 import { buildRightTabItems, resolveAltTabTarget } from "./hooks/rightTabs";
 import { useWorkbenchLayout, type BottomTab } from "./hooks/useWorkbenchLayout";
@@ -65,6 +73,7 @@ export default function App() {
   const simRef = useRef<SimulatorBackend | null>(null);
   const boardRef = useRef<LoadedBoard | null>(null);
   const stageRef = useRef<HTMLDivElement>(null);
+  const boardStageWrapRef = useRef<HTMLDivElement>(null);
   const paneLeftRef = useRef<HTMLElement>(null);
   const logicCaptureRef = useRef(new LogicCaptureBuffer());
   const prevStepCyclesRef = useRef<number | null>(null);
@@ -92,6 +101,16 @@ export default function App() {
   const notifPanelRef = useRef<HTMLElement>(null);
   const [dismissedBannerKey, setDismissedBannerKey] = useState<string | null>(null);
   const [highlightedDeviceId, setHighlightedDeviceId] = useState<string | null>(null);
+  const [locateDeviceReq, setLocateDeviceReq] = useState<{ deviceId: string; seq: number } | null>(
+    null,
+  );
+  const [stageFullscreen, setStageFullscreen] = useState(false);
+  const [boardContextMenu, setBoardContextMenu] = useState<{
+    x: number;
+    y: number;
+    info: DeviceContextInfo;
+  } | null>(null);
+  const contextMenuRef = useRef<HTMLDivElement>(null);
   const [slowTrace, setSlowTrace] = useState(false);
   const [slowTraceMs, setSlowTraceMs] = useState(450);
   const slowTraceBusyRef = useRef(false);
@@ -588,7 +607,141 @@ export default function App() {
       label: fromTrace ? `▶ 正在执行 · ${desc.label}` : `${desc.label} (${dev.id})`,
       color: fromTrace ? "#f59e0b" : desc.color,
     });
-  }, [highlightedDeviceId, traceDeviceId, activeBoardConfig, boardRev]);
+    if (fromTrace) return;
+    const stage = stageRef.current;
+    if (stage && (stage.scrollWidth > stage.clientWidth || stage.scrollHeight > stage.clientHeight)) {
+      const centerX = (dev.x + size.w / 2) * layout.boardScale;
+      const centerY = (dev.y + size.h / 2) * layout.boardScale;
+      const prefersReduced =
+        typeof window !== "undefined" &&
+        window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+      stage.scrollTo({
+        left: Math.max(0, centerX - stage.clientWidth / 2),
+        top: Math.max(0, centerY - stage.clientHeight / 2),
+        behavior: prefersReduced ? "auto" : "smooth",
+      });
+    }
+  }, [highlightedDeviceId, traceDeviceId, activeBoardConfig, boardRev, layout.boardScale]);
+
+  useEffect(() => {
+    const onFsChange = () => {
+      const el = boardStageWrapRef.current;
+      if (document.fullscreenElement) {
+        setStageFullscreen(document.fullscreenElement === el);
+      } else {
+        setStageFullscreen(false);
+      }
+    };
+    document.addEventListener("fullscreenchange", onFsChange);
+    return () => document.removeEventListener("fullscreenchange", onFsChange);
+  }, []);
+
+  useEffect(() => {
+    if (!stageFullscreen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (document.fullscreenElement) {
+          void document.exitFullscreen?.().catch(() => setStageFullscreen(false));
+        } else {
+          setStageFullscreen(false);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [stageFullscreen]);
+
+  const toggleStageFullscreen = useCallback(() => {
+    const el = boardStageWrapRef.current;
+    if (!el) return;
+    if (document.fullscreenElement) {
+      void document.exitFullscreen?.().catch(() => setStageFullscreen(false));
+      return;
+    }
+    if (stageFullscreen) {
+      setStageFullscreen(false);
+      return;
+    }
+    if (typeof el.requestFullscreen === "function") {
+      void el
+        .requestFullscreen()
+        .then(() => setStageFullscreen(true))
+        .catch(() => setStageFullscreen(true));
+    } else {
+      setStageFullscreen(true);
+    }
+  }, [stageFullscreen]);
+
+  useEffect(() => {
+    if (!boardContextMenu) return;
+    const close = () => setBoardContextMenu(null);
+    const onDown = (e: PointerEvent) => {
+      if (contextMenuRef.current && contextMenuRef.current.contains(e.target as Node)) return;
+      close();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
+    document.addEventListener("pointerdown", onDown);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("scroll", close, true);
+    return () => {
+      document.removeEventListener("pointerdown", onDown);
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("scroll", close, true);
+    };
+  }, [boardContextMenu]);
+
+  const handleCanvasContextMenu = (e: MouseEvent) => {
+    const canvas = canvasRef.current;
+    const board = boardRef.current;
+    if (!canvas || !board || !activeBoardConfig) return;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const { width, height } = board.renderer.logicalSize;
+    const lx = ((e.clientX - rect.left) / rect.width) * width;
+    const ly = ((e.clientY - rect.top) / rect.height) * height;
+    const dev = hitTestBoardDevice(activeBoardConfig, lx, ly);
+    if (!dev) {
+      setBoardContextMenu(null);
+      return;
+    }
+    e.preventDefault();
+    const info = resolveDeviceContextInfo(activeBoardConfig, mcuProfile, dev);
+    const pos = clampContextMenuPos(
+      e.clientX,
+      e.clientY,
+      248,
+      260,
+      window.innerWidth || 1024,
+      window.innerHeight || 768,
+    );
+    setHighlightedDeviceId(dev.id);
+    setBoardContextMenu({ x: pos.x, y: pos.y, info });
+  };
+
+  const handleInjectPinLevel = (target: BoardPinTarget, level: 0 | 1) => {
+    if (!backend || running) return;
+    const portSfr = [0x80, 0x90, 0xa0, 0xb0] as const;
+    if (target.kind === "mcs51") {
+      const curLatch = lastSnapshot?.latches[target.port] ?? 0xff;
+      const mask = 1 << target.bit;
+      const nextVal = level ? curLatch | mask : curLatch & ~mask;
+      backend.writeRegisterOrMem(1, portSfr[target.port], nextVal);
+      backend.setPinInput(target.port * 8 + target.bit, level, 0);
+    } else {
+      backend.setPinInput(target.pinId, level, 0);
+    }
+    void backend
+      .fetchSnapshot()
+      .then((snap) => {
+        handleManualSnapshotRefresh(snap);
+        boardRef.current?.renderer.renderOnly();
+        pushToast("info", `已注入 ${target.pinName} = ${level}`);
+      })
+      .catch(() => {});
+    setBoardContextMenu(null);
+  };
 
   const startWebRunner32 = (
     prog: BlockProgram,
@@ -1490,7 +1643,10 @@ export default function App() {
           ref={paneLeftRef}
           style={{ display: compactVisibility.showLeft ? undefined : "none" }}
         >
-          <div className="board-stage-wrap">
+          <div
+            ref={boardStageWrapRef}
+            className={`board-stage-wrap${stageFullscreen ? " is-stage-fullscreen" : ""}`}
+          >
             <div
               className="board-stage"
               ref={stageRef}
@@ -1503,7 +1659,11 @@ export default function App() {
               }}
             >
               <div className="board-canvas-frame">
-                <canvas ref={canvasRef} className="board-canvas" />
+                <canvas
+                  ref={canvasRef}
+                  className="board-canvas"
+                  onContextMenu={handleCanvasContextMenu}
+                />
               </div>
             </div>
             {layout.viewMode === "3d" && (
@@ -1565,6 +1725,16 @@ export default function App() {
                     <span className="zoom-divider" />
                   </>
                 )}
+                <button
+                  type="button"
+                  className={`zoom-btn${stageFullscreen ? " active" : ""}`}
+                  aria-pressed={stageFullscreen}
+                  onClick={toggleStageFullscreen}
+                  title={stageFullscreen ? "退出全屏演示 (Esc)" : "全屏演示开发板"}
+                >
+                  {stageFullscreen ? "退出全屏" : "全屏"}
+                </button>
+                <span className="zoom-divider" />
                 <button
                   type="button"
                   className={`zoom-btn${layout.viewMode === "2d" ? " active" : ""}`}
@@ -1791,6 +1961,7 @@ export default function App() {
           onSlowTraceMsChange={setSlowTraceMs}
           onOpenBlocksAsCSource={handleOpenBlocksAsCSource}
           onHighlightDevice={setHighlightedDeviceId}
+          locateDeviceReq={locateDeviceReq}
           draftStore={draftStore}
           onSelectDraft={(id) => {
             stopWebRunner();
@@ -2014,6 +2185,96 @@ export default function App() {
             pushToast("success", `已应用自定义板卡: ${cfg.name}`);
           }}
         />
+      )}
+
+      {boardContextMenu && (
+        <div
+          ref={contextMenuRef}
+          className="board-context-menu"
+          role="menu"
+          aria-label="器件上下文菜单"
+          style={{ left: boardContextMenu.x, top: boardContextMenu.y }}
+        >
+          <div className="board-context-head">
+            <span
+              className="board-context-dot"
+              style={{ background: boardContextMenu.info.color }}
+            />
+            <strong>{boardContextMenu.info.label}</strong>
+            <span className="board-context-id">({boardContextMenu.info.deviceId})</span>
+          </div>
+          <button
+            type="button"
+            role="menuitem"
+            className="board-context-item"
+            onClick={() => {
+              const id = boardContextMenu.info.deviceId;
+              setBoardContextMenu(null);
+              if (layout.focusMode) layout.toggleFocusMode();
+              layout.selectRightTab("pinout");
+              setLocateDeviceReq((r) => ({ deviceId: id, seq: (r?.seq ?? 0) + 1 }));
+            }}
+          >
+            在引脚图中定位
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="board-context-item"
+            onClick={() => {
+              const tab = boardContextMenu.info.inspectTab;
+              setBoardContextMenu(null);
+              if (layout.focusMode) layout.toggleFocusMode();
+              layout.selectRightTab(tab);
+            }}
+          >
+            {boardContextMenu.info.inspectTab === "stm32-io"
+              ? "查看关联外设后端"
+              : "查看关联寄存器"}
+          </button>
+          {programReferencesDevice(blockProgram, boardContextMenu.info.deviceId) && (
+            <button
+              type="button"
+              role="menuitem"
+              className="board-context-item"
+              onClick={() => {
+                setBoardContextMenu(null);
+                if (layout.focusMode) layout.toggleFocusMode();
+                layout.selectRightTab("blocks");
+              }}
+            >
+              定位相关积木
+            </button>
+          )}
+          {boardContextMenu.info.pinTargets.length > 0 && (
+            <div className="board-context-pins">
+              <div className="board-context-pin-title">
+                引脚电平注入{running ? "（暂停后可用）" : ""}
+              </div>
+              {boardContextMenu.info.pinTargets.map((pt) => (
+                <div key={pt.pinName} className="board-context-pin-row">
+                  <span className="board-context-pin-name">{pt.pinName}</span>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    disabled={running}
+                    onClick={() => handleInjectPinLevel(pt, 1)}
+                  >
+                    注入高 (1)
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    disabled={running}
+                    onClick={() => handleInjectPinLevel(pt, 0)}
+                  >
+                    注入低 (0)
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       )}
 
       {toasts.length > 0 && (

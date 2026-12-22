@@ -73,6 +73,7 @@ interface Props {
   onSlowTraceMsChange?: (ms: number) => void;
   onOpenBlocksAsCSource: (generated: GeneratedCResult) => void;
   onHighlightDevice?: (deviceId: string | null) => void;
+  locateDeviceReq?: { deviceId: string; seq: number } | null;
   draftStore?: BlockDraftStore;
   onSelectDraft?: (id: string) => void;
   onCreateDraft?: (name: string) => void;
@@ -144,6 +145,7 @@ export default function WorkbenchRightPane({
   onSlowTraceMsChange,
   onOpenBlocksAsCSource,
   onHighlightDevice,
+  locateDeviceReq = null,
   draftStore,
   onSelectDraft,
   onCreateDraft,
@@ -298,6 +300,7 @@ export default function WorkbenchRightPane({
               onOpenMcuPicker={onOpenMcuPicker}
               onSnapshotRefresh={onManualSnapshotRefresh}
               onHighlightDevice={onHighlightDevice}
+              locateDeviceReq={locateDeviceReq}
             />
           )}
         </div>

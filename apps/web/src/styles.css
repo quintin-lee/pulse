@@ -3059,3 +3059,93 @@ option:checked {
     flex: 1;
   }
 }
+
+/* Fullscreen board presentation & canvas context menu */
+.board-stage-wrap.is-stage-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  background: var(--bg-app);
+}
+
+.board-context-menu {
+  position: fixed;
+  z-index: 1250;
+  min-width: 244px;
+  max-width: 290px;
+  padding: 6px;
+  border-radius: 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+}
+
+.board-context-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px 6px;
+  border-bottom: 1px solid var(--border-subtle);
+  margin-bottom: 2px;
+}
+
+.board-context-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.board-context-id {
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+}
+
+.board-context-item {
+  width: 100%;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.board-context-item:hover {
+  background: var(--bg-elevated);
+}
+
+.board-context-pins {
+  margin-top: 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.board-context-pin-title {
+  padding: 0 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.board-context-pin-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 4px;
+}
+
+.board-context-pin-name {
+  flex: 1;
+  font-family: var(--font-mono);
+  color: var(--cyan);
+}

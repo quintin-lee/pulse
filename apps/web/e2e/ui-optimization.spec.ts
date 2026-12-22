@@ -411,4 +411,48 @@ test.describe("UI optimization regressions", () => {
 
     guard.assertNoErrors();
   });
+
+  test("opens board context menu, locates device in pinout, injects pin and toggles fullscreen", async ({
+    page,
+  }) => {
+    const guard = attachErrorGuards(page);
+    await waitForSimReady(page);
+
+    const canvas = page.locator(".pane-left canvas.board-canvas");
+    const box = await canvas.boundingBox();
+    expect(box).not.toBeNull();
+    // On default minimal-led board, LED array covers (16, 16) in logical 560x108 coordinates.
+    await canvas.click({
+      button: "right",
+      position: { x: Math.round(box!.width * 0.25), y: Math.round(box!.height * 0.5) },
+    });
+
+    const menu = page.getByRole("menu", { name: "器件上下文菜单" });
+    await expect(menu).toBeVisible();
+    await expect(menu).toContainText("(led)");
+
+    await menu.getByRole("button", { name: "注入低 (0)" }).first().click();
+    await expect(menu).toBeHidden();
+
+    // Right-click again and locate in Pinout tab
+    await canvas.click({
+      button: "right",
+      position: { x: Math.round(box!.width * 0.25), y: Math.round(box!.height * 0.5) },
+    });
+    await expect(menu).toBeVisible();
+    await menu.getByRole("menuitem", { name: "在引脚图中定位" }).click();
+    await expect(page.locator(".pane-right").getByRole("tab", { name: "芯片引脚" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+
+    // Fullscreen toggle uses aria-pressed and CSS fallback class
+    const fsBtn = page.locator(".zoom-control button", { hasText: /全屏/ });
+    await fsBtn.click();
+    await expect(fsBtn).toHaveAttribute("aria-pressed", "true");
+    await page.keyboard.press("Escape");
+    await expect(fsBtn).toHaveAttribute("aria-pressed", "false");
+
+    guard.assertNoErrors();
+  });
 });
