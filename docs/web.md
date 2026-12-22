@@ -312,7 +312,7 @@ export interface VirtualDevice {
 1. 在挂载时**仅创建一次**后端（`useEffect(..., [])`），板卡 / 后端实例存放在 `ref` 中，帧回调始终读取最新板卡，切换板卡或 MCU 型号不会重建 Worker。
 2. **顶部工具栏 (`TopToolbar.tsx`)**：分为三组——「示例固件 / 加载固件 / 桌面端编译 .c」、「板卡预设 / 编辑板卡 / MCU 型号弹窗按钮 / 晶振频率下拉」、「运行 / 暂停 / 单步 / 复位 / 全局倍速下拉（`0.1x..5x`）」。按 `matchMedia` 分三档密度保持单行：`≤ 1380px` 进入 compact（按钮仅图标，文字保留在 `title` 提示中），`≤ 1100px` 进入 tight（进一步收窄下拉框，MCU 按钮只保留 1T/6T/12T 标签）。
 3. **左侧主视口与底部抽屉**：上方在 PCB 网格舞台中**居中**展示虚拟开发板画布（支持 `board.json` / `.hex` / `.ihx` / `.cdb` / `.c` 全窗口拖放导入），右下角缩放控件可在 **适应**（`ResizeObserver` 随舞台尺寸自动缩放，范围 50%–200%）与 **1:1** 间切换并持久化。缩放由 `BoardRenderer.setDisplayScale()` 按 `dpr × scale` 重建后备缓冲，放大后依然清晰；外设绘制与点击命中仍使用 `board.json` 逻辑坐标。下方底部抽屉支持上下拖拽调高和一键收起/展开，标签为 **反汇编** ⇄ **逻辑分析仪** ⇄ **编译输出**（桌面端常驻；Web 端仅在有日志时出现；SDCC 编译失败时自动展开并切换到该标签）。
-4. **右侧多标签检查区**：包含 **寄存器**（含 32 位 SVD 外设视图）、**芯片引脚**、**源码**（含 Watch、Call Stack 与局部变量）、**串口**、**网络**（虚拟 Wi-Fi 与本机端口转发）、**说明** 六个标签页，切页时保持组件挂载，以保留串口日志、Watch、内存页码和引脚选中状态。右侧区和底部抽屉共用同一套下划线式标签栏样式（`.tab-bar` / `.tab-btn`）。
+4. **右侧多标签检查区**：包含 **寄存器**（含 32 位 SVD 外设视图）、**内存**（独立 Hex 查看器）、**芯片引脚**、**积木**、**源码**（含 Watch、Call Stack 与局部变量）、**串口**、可选 **网络**（虚拟 Wi-Fi 与本机端口转发）/ **外设后端**（STM32）、**说明**，按实际标签顺序自动绑定 `Alt+1..N` 快捷键，切页时保持组件挂载，以保留串口日志、Watch、内存页码和引脚选中状态。右侧区和底部抽屉共用同一套下划线式标签栏样式（`.tab-bar` / `.tab-btn`）。
 5. **分栏比例自适应**：右侧宽度和底部抽屉高度都按比例保存到 `localStorage`（`pulse.layout.rightRatio` 范围 0.2–0.6，默认 0.32；`pulse.layout.bottomRatio` 范围 0.12–0.7，默认 0.3），窗口缩放时按比例跟随。另由 CSS 的 `min-width` / `max-width` / `max-height` 兜底，保证右侧区不窄于 340px、左侧保留至少 380px、板卡舞台至少 140px。
 6. **底部状态栏 (`StatusBar.tsx`)**：常驻显示运行状态指示点、最近事件文本、当前 `PC`、累计周期、**单步周期与微秒增量（`+N cyc (X μs)`）**、等效真实时间、实时 FPS、快捷 MCU 规格按钮及当前后端类型（Tauri / WASM），关键操作与异常通过右下角 Toast 自动提醒。
 
@@ -348,13 +348,15 @@ export interface VirtualDevice {
 
 右侧 **寄存器** 标签页的实时监视与位域解码面板，每帧由 `onFrame` 回调驱动 `lastSnapshot` 状态更新。
 
+各分组（核心寄存器、PSW、寄存器组、端口、核心 SFR、SFR 位域解码器）均支持点击标题折叠/展开，其中 **SFR 位域解码器默认收起**，单击核心 SFR 后展开即可查看位域。
+
 **监视项**（变化时黄闪高亮）：
 - **核心寄存器**：PC、ACC(A)、B、SP、DPTR（DPH:DPL 拼接，暂停态双击可直接写入 16 位地址）
 - **PSW 位拆解**：CY / AC / F0 / RS1 / RS0 / OV / – / P（8 格彩色方块；暂停态点击可翻转可写控制位）
 - **寄存器组**：当前组 R0–R7（IRAM `bank*8..bank*8+7`，bank = `(PSW>>3)&3`）
 - **端口**：按当前 `mcuProfile.portCount` 渲染 P0–P3 Pin / Latch 双行，8 位二进制 + 十六进制
 - **核心 SFR**：根据当前 `mcuProfile.sfrs` 动态筛选监视（如 AT89C51 自动隐藏 Timer 2 SFR，STC89/STC12 自动展示 `AUXR`、`AUXR1`、`IPH`、`WDT_CONTR` 等），双击可修改十六进制值
-- **SFR 位域解码器 (`backend/sfrBits.ts`)**：单击核心 SFR 或在解码器标签栏选择 `TMOD` / `TCON` / `IE` / `IP` / `IPH` / `SCON` / `PCON` / `T2CON` / `AUXR` / `AUXR1` / `WDT_CONTR`（含 `WDT_F` 复位标志） / `PSW`，展示 8 位逐位功能网格与人类可读配置摘要（如 Timer 工作方式、1T/12T 状态、4 级优先级扩展、UART 模式、看门狗分频与标志），暂停态直接点击可写位即可翻转寄存器对应比特。
+- **SFR 位域解码器 (`backend/sfrBits.ts`)**：默认折叠的分组，展开后单击核心 SFR 或在解码器标签栏选择 `TMOD` / `TCON` / `IE` / `IP` / `IPH` / `SCON` / `PCON` / `T2CON` / `AUXR` / `AUXR1` / `WDT_CONTR`（含 `WDT_F` 复位标志） / `PSW`，展示 8 位逐位功能网格与人类可读配置摘要（如 Timer 工作方式、1T/12T 状态、4 级优先级扩展、UART 模式、看门狗分频与标志），暂停态直接点击可写位即可翻转寄存器对应比特。
 - **中断活动掩码**：bit0=INT0, bit1=INT1, bit2=T0, bit3=T1, bit4=UART
 - **32 位架构视图（ARM Cortex-M / RISC-V RV32 / Xtensa）**：
   - 展示 `R0–R15` / `MSP` / `PSP` / `xPSR` / `PRIMASK` / `BASEPRI` / `FAULTMASK` / `CONTROL`（均支持暂停态双击改值）、`N/Z/C/V` 标志，以及 RISC-V `x0–x31` / `pc`（支持双击改值）/ `mstatus` / `mcause` / `mepc` 与 Xtensa `A0–A15` / `PC` / `PS` / `SAR`。
@@ -394,7 +396,7 @@ export interface VirtualDevice {
 
 ## 5.7 内存查看器 (`components/MemoryPanel.tsx`)
 
-右侧 **寄存器/内存** 标签页中位于 RegisterPanel 下方的内存查看面板，支持 4 个内存空间的实时监视与暂停态编辑。
+右侧独立的 **内存** 标签页中的内存查看面板，支持 4 个内存空间的实时监视与暂停态编辑。
 
 - **空间 Tab 切换**（容量标签随 `mcuProfile` 动态更新；32 位架构切为 `SRAM` / `Flash`，STM32F407 额外提供 `CCM (64KB)` `@ 0x10000000` Tab，并支持写 SRAM 与 CCM RAM）：
 | Tab | 大小 | 数据来源 | 说明 |

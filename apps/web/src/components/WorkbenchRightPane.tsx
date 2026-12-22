@@ -217,6 +217,7 @@ export default function WorkbenchRightPane({
             gap: 14,
           }}
         >
+          <h2 className="panel-heading">寄存器</h2>
           {backend && (
             <RegisterPanel
               backend={backend}
@@ -226,19 +227,26 @@ export default function WorkbenchRightPane({
               onSnapshotRefresh={onManualSnapshotRefresh}
             />
           )}
-          <div style={{ borderTop: "1px solid var(--border-subtle)", paddingTop: 12 }}>
-            <h2 style={{ fontSize: 14, margin: "0 0 8px", color: "var(--cyan)" }}>内存查看器</h2>
-            {backend && (
-              <MemoryPanel
-                backend={backend}
-                snapshot={lastSnapshot}
-                running={running}
-                mcuProfile={mcuProfile}
-                revision={firmwareRev}
-                onSnapshotRefresh={onManualSnapshotRefresh}
-              />
-            )}
-          </div>
+        </div>
+
+        <div
+          style={{
+            display: rightTab === "memory" ? "flex" : "none",
+            flexDirection: "column",
+            gap: 14,
+          }}
+        >
+          <h2 className="panel-heading">内存查看器</h2>
+          {backend && (
+            <MemoryPanel
+              backend={backend}
+              snapshot={lastSnapshot}
+              running={running}
+              mcuProfile={mcuProfile}
+              revision={firmwareRev}
+              onSnapshotRefresh={onManualSnapshotRefresh}
+            />
+          )}
         </div>
 
         <div
@@ -441,7 +449,10 @@ export default function WorkbenchRightPane({
               <strong>MCU 与晶振配置：</strong> 点击顶部芯片按钮（或底栏型号标签）打开 MCU 规格弹窗，默认展示 6 款推荐主力芯片，其余变体折叠在“更多兼容型号”中；支持搜索全部型号与在线调整晶振频率
             </li>
             <li>
-              <strong>SFR 位域解码：</strong> 在“寄存器”标签页单击核心 SFR（如 TMOD、IE、SCON、T2CON、AUXR、WDT_CONTR），可查看每位功能及配置摘要，暂停态可直接点击翻转位
+              <strong>SFR 位域解码：</strong> “寄存器”标签页中的各分组可折叠，位域解码器默认收起；单击核心 SFR（如 TMOD、IE、SCON、T2CON、AUXR、WDT_CONTR）后展开即可查看每位功能及配置摘要，暂停态可直接点击翻转位
+            </li>
+            <li>
+              <strong>内存查看器：</strong> 右侧“内存”标签页独立查看 IRAM / SFR / XRAM / CCM / ROM 十六进制数据，支持分页、跳转与暂停态改值
             </li>
             <li>
               <strong>芯片引脚与连线：</strong> 在“芯片引脚”标签页查看实时引脚电平与板卡外设连线映射（8051 DIP-40 / STM32 / ESP32），支持悬停外设高亮引脚与 2D 器件，并在暂停态翻转输出位

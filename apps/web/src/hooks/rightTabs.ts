@@ -46,8 +46,14 @@ const PRO_BASE_TABS: ReadonlyArray<Omit<RightTabItem, "shortcut">> = [
   {
     id: "regs",
     label: "寄存器",
-    paletteLabel: "切换到寄存器与内存",
-    keywords: "register sfr memory",
+    paletteLabel: "切换到寄存器面板",
+    keywords: "register sfr",
+  },
+  {
+    id: "memory",
+    label: "内存",
+    paletteLabel: "切换到内存查看器",
+    keywords: "memory xram iram sfr rom hex",
   },
   {
     id: "pinout",

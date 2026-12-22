@@ -10,6 +10,7 @@ describe("right tab shortcut model", () => {
     });
     expect(items.map((t) => t.id)).toEqual([
       "regs",
+      "memory",
       "pinout",
       "blocks",
       "source",
@@ -27,9 +28,10 @@ describe("right tab shortcut model", () => {
       "Alt+6",
       "Alt+7",
       "Alt+8",
+      "Alt+9",
     ]);
-    expect(resolveAltTabTarget(items, "8")?.id).toBe("help");
-    expect(resolveAltTabTarget(items, "9")).toBeNull();
+    expect(resolveAltTabTarget(items, "9")?.id).toBe("help");
+    expect(resolveAltTabTarget(items, "10")).toBeNull();
     expect(resolveAltTabTarget(items, "0")).toBeNull();
   });
 

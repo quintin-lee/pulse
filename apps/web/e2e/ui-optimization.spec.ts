@@ -137,15 +137,44 @@ test.describe("UI optimization regressions", () => {
     const palette = page.getByRole("dialog", { name: "命令面板" });
     await palette.locator("input").fill("使用说明");
     await expect(palette.locator(".cmd-palette-item", { hasText: "查看使用说明" })).toContainText(
-      "Alt+6",
+      "Alt+7",
     );
-    await expect(palette.locator(".cmd-palette-footer")).toContainText("Alt+1..6");
+    await expect(palette.locator(".cmd-palette-footer")).toContainText("Alt+1..7");
     await page.keyboard.press("Escape");
     await expect(palette).toBeHidden();
 
-    await page.keyboard.press("Alt+6");
+    await page.keyboard.press("Alt+7");
     await expect(page.locator(".pane-right .tab-btn", { hasText: "说明" })).toHaveClass(/active/);
-    await expect(page.locator(".pane-right")).toContainText("Alt+1..6");
+    await expect(page.locator(".pane-right")).toContainText("Alt+1..7");
+
+    guard.assertNoErrors();
+  });
+
+  test("splits memory into its own tab and collapses the SFR decoder by default", async ({
+    page,
+  }) => {
+    const guard = attachErrorGuards(page);
+    await waitForSimReady(page);
+
+    const rightPane = page.locator(".pane-right");
+    const regsTab = rightPane.locator(".tab-btn", { hasText: "寄存器" });
+    const memoryTab = rightPane.locator(".tab-btn", { hasText: "内存" });
+    await expect(memoryTab).toBeVisible();
+
+    await regsTab.click();
+    await expect(rightPane.getByRole("heading", { name: "寄存器" })).toBeVisible();
+    await expect(rightPane.getByRole("heading", { name: "内存查看器" })).toBeHidden();
+
+    await memoryTab.click();
+    await expect(rightPane.getByRole("heading", { name: "内存查看器" })).toBeVisible();
+    await expect(rightPane.getByRole("heading", { name: "寄存器" })).toBeHidden();
+
+    await regsTab.click();
+    const decoder = rightPane.getByRole("button", { name: /SFR 位域解码器/ });
+    await expect(decoder).toHaveAttribute("aria-expanded", "false");
+    await decoder.click();
+    await expect(decoder).toHaveAttribute("aria-expanded", "true");
+    await expect(rightPane.locator(".reg-section-body", { hasText: "位" }).first()).toBeVisible();
 
     guard.assertNoErrors();
   });

@@ -1,6 +1,7 @@
 import type { ComponentChildren } from "preact";
 import type { CpuSnapshot, McuProfileInfo, SimulatorBackend } from "../../backend/index";
 import { getSfrBitSchema } from "../../backend/sfrBits";
+import CollapsibleSection from "./CollapsibleSection";
 import { SFR, bits8, hex, type RegEditHandler, type SfrWatchItem } from "./shared";
 
 interface Props {
@@ -81,20 +82,17 @@ export default function Mcs51Registers({
       {/* ===== 累计周期 / 等效时间 ===== */}
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, fontSize: 12 }}>
         <div style={{ background: "var(--bg-surface)", border: "1px solid var(--border-subtle)", borderRadius: 6, padding: "6px 10px" }}>
-          <div style={{ color: "var(--text-muted)", fontSize: 10 }}>累计周期</div>
+          <div style={{ color: "var(--text-muted)", fontSize: 12 }}>累计周期</div>
           <div style={{ color: "var(--text-primary)", fontWeight: 600 }}>{totalCycles.toLocaleString()}</div>
         </div>
         <div style={{ background: "var(--bg-surface)", border: "1px solid var(--border-subtle)", borderRadius: 6, padding: "6px 10px" }}>
-          <div style={{ color: "var(--text-muted)", fontSize: 10 }}>等效真实时间</div>
+          <div style={{ color: "var(--text-muted)", fontSize: 12 }}>等效真实时间</div>
           <div style={{ color: "var(--text-primary)", fontWeight: 600 }}>{equivStr}</div>
         </div>
       </div>
 
       {/* ===== 核心寄存器 ===== */}
-      <div>
-        <div style={{ fontSize: 12, color: "#64748b", marginBottom: 6, textTransform: "uppercase", letterSpacing: 1 }}>
-          核心寄存器（暂停态双击改值）
-        </div>
+      <CollapsibleSection title="核心寄存器（暂停态双击改值）">
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6, fontSize: 13 }}>
           <div
             onDblClick={() => startEdit("PC", (v) => backend.writeRegisterOrMem(3, 0, v), 0xffff)}
@@ -166,13 +164,10 @@ export default function Mcs51Registers({
             </span>
           </div>
         </div>
-      </div>
+      </CollapsibleSection>
 
       {/* ===== PSW 位拆解 ===== */}
-      <div>
-        <div style={{ fontSize: 12, color: "#64748b", marginBottom: 6, textTransform: "uppercase", letterSpacing: 1 }}>
-          PSW {regFlash("PSW", hex(psw))} · 组{rs}
-        </div>
+      <CollapsibleSection title={<>PSW {regFlash("PSW", hex(psw))} · 组{rs}</>}>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(8, 1fr)", gap: 3 }}>
           {pswBits.map((b) => {
             const clickable = !running && b.mask !== null;
@@ -198,13 +193,12 @@ export default function Mcs51Registers({
             );
           })}
         </div>
-      </div>
+      </CollapsibleSection>
 
       {/* ===== 当前寄存器组 R0..R7 ===== */}
-      <div>
-        <div style={{ fontSize: 12, color: "#64748b", marginBottom: 6, textTransform: "uppercase", letterSpacing: 1 }}>
-          寄存器组 {rs} (R0–R7 @ 0x{rs === 0 ? "00" : rs === 1 ? "08" : rs === 2 ? "10" : "18"})
-        </div>
+      <CollapsibleSection
+        title={`寄存器组 ${rs} (R0–R7 @ 0x${rs === 0 ? "00" : rs === 1 ? "08" : rs === 2 ? "10" : "18"})`}
+      >
         <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 5 }}>
           {Array.from({ length: 8 }, (_, i) => {
             const v = snapshot.iram[rs * 8 + i];
@@ -229,13 +223,10 @@ export default function Mcs51Registers({
             );
           })}
         </div>
-      </div>
+      </CollapsibleSection>
 
       {/* ===== 端口 Pin / Latch ===== */}
-      <div>
-        <div style={{ fontSize: 12, color: "#64748b", marginBottom: 6, textTransform: "uppercase", letterSpacing: 1 }}>
-          端口 Pin / Latch
-        </div>
+      <CollapsibleSection title="端口 Pin / Latch">
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
           {Array.from({ length: portCount }, (_, p) => {
             const pinKey = `P${p}P`;
@@ -259,13 +250,10 @@ export default function Mcs51Registers({
             );
           })}
         </div>
-      </div>
+      </CollapsibleSection>
 
       {/* ===== 核心 SFR ===== */}
-      <div>
-        <div style={{ fontSize: 12, color: "var(--text-muted)", marginBottom: 6, textTransform: "uppercase", letterSpacing: 1 }}>
-          核心 SFR（单击解码位域 · 暂停态双击改值）
-        </div>
+      <CollapsibleSection title="核心 SFR（单击解码位域 · 暂停态双击改值）">
         <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 5 }}>
           {sfrWatch.map((w) => {
             const decodable = decodableSfrs.includes(w.name);
@@ -316,21 +304,16 @@ export default function Mcs51Registers({
             );
           })}
         </div>
-      </div>
+      </CollapsibleSection>
 
       {/* ===== SFR 位域解码器 ===== */}
       {activeSchema && (
-        <div
-          style={{
-            padding: "9px 10px",
-            borderRadius: 6,
-            background: "var(--bg-surface)",
-            border: "1px solid var(--border-subtle)",
-            display: "flex",
-            flexDirection: "column",
-            gap: 8,
-          }}
+        <CollapsibleSection
+          defaultOpen={false}
+          title={`SFR 位域解码器 · ${activeSchema.name}`}
+          meta={`${hex(activeSchema.addr)} · ${activeSchema.title}`}
         >
+        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
           <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
             {decodableSfrs.map((name) => {
               const active = name === activeSchema.name;
@@ -399,6 +382,7 @@ export default function Mcs51Registers({
             {activeSchema.decodeSummary(activeSfrVal, mcuProfile)}
           </div>
         </div>
+        </CollapsibleSection>
       )}
 
       {editModal}
