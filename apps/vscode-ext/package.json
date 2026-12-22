@@ -1,0 +1,74 @@
+{
+  "name": "pulse-vscode",
+  "displayName": "Pulse Embedded Simulator",
+  "description": "Zero-hardware multi-arch MCU simulation and GDB debugging (8051/STC, STM32, ESP32-C3) powered by pulse-cli.",
+  "version": "0.1.0",
+  "publisher": "pulse",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Debuggers",
+    "Other"
+  ],
+  "main": "./out/extension.js",
+  "activationEvents": [
+    "workspaceContains:platformio.ini",
+    "workspaceContains:Cargo.toml",
+    "workspaceContains:CMakeLists.txt",
+    "workspaceContains:*.ioc",
+    "workspaceContains:*.uvprojx",
+    "workspaceContains:board.json",
+    "workspaceContains:diagram.json"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "pulse.startGdb",
+        "title": "Pulse: Start GDB Server"
+      },
+      {
+        "command": "pulse.stopGdb",
+        "title": "Pulse: Stop GDB Server"
+      },
+      {
+        "command": "pulse.runHeadless",
+        "title": "Pulse: Run Firmware Headless"
+      },
+      {
+        "command": "pulse.openBoardPanel",
+        "title": "Pulse: Open Virtual Board Panel"
+      },
+      {
+        "command": "pulse.generateLaunchConfig",
+        "title": "Pulse: Generate VS Code Debug Config (cortex-debug)"
+      }
+    ],
+    "configuration": {
+      "title": "Pulse Simulator",
+      "properties": {
+        "pulse.cliPath": {
+          "type": "string",
+          "default": "pulse-cli",
+          "description": "Path to the pulse-cli executable."
+        },
+        "pulse.gdbPort": {
+          "type": "number",
+          "default": 3333,
+          "description": "TCP port for the local Pulse GDB RSP server."
+        },
+        "pulse.defaultMcu": {
+          "type": "string",
+          "default": "",
+          "description": "Override auto-detected MCU model ID (e.g. stm32f407zet6, esp32-c3, stc89c52rc)."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --test src/discovery.test.mjs"
+  }
+}

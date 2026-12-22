@@ -4,6 +4,7 @@ node_modules/
 
 apps/dist/
 apps/*/dist/
+apps/vscode-ext/out/
 apps/web/src/wasm/
 .pulse-build/
 local/

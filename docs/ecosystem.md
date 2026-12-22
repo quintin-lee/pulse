@@ -69,3 +69,8 @@ steps:
 ```
 
 配合 `--tft <ctrl> --expect-screenshot golden.ppm --screenshot-tolerance 2` 可直接完成彩屏 UI 视觉回归测试。
+
+## 7. AI Agent MCP Server (`pulse-mcp`) 与 VS Code 扩展
+
+- **`pulse-mcp`**：零外部依赖的 stdio JSON-RPC 2.0 MCP Server，完整工具清单与客户端配置见 [`docs/mcp.md`](./mcp.md)。
+- **VS Code 扩展（`apps/vscode-ext/`）**：自动识别 `platformio.ini`、`Cargo.toml`、`*.ioc`、`CMakeLists.txt`、`*.uvprojx`、`board.json`、`diagram.json`，一键启停 `pulse-cli gdb` 并生成 `cortex-debug` 配置。
