@@ -650,14 +650,14 @@ export default function App() {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         if (document.fullscreenElement) {
-          void document.exitFullscreen?.().catch(() => setStageFullscreen(false));
+          void document.exitFullscreen?.().finally(() => setStageFullscreen(false));
         } else {
           setStageFullscreen(false);
         }
       }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
   }, [stageFullscreen]);
 
   useEffect(() => {

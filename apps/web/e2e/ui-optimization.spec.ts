@@ -479,4 +479,82 @@ test.describe("UI optimization regressions", () => {
 
     guard.assertNoErrors();
   });
+
+  test("applies light theme tokens to UART, disasm and memory panels without #0b0d11", async ({
+    page,
+  }) => {
+    const guard = attachErrorGuards(page);
+    await waitForSimReady(page);
+
+    await page.locator("header.top-toolbar").getByRole("button", { name: /更多/ }).click();
+    await page.getByRole("menuitem", { name: /切换到明亮教学主题/ }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+
+    await page.locator(".pane-right").getByRole("tab", { name: "串口" }).click();
+    await page.locator(".pane-right").getByRole("tab", { name: "内存" }).click();
+    await page.locator(".bottom-drawer").getByRole("tab", { name: "反汇编" }).click();
+
+    const hasHardcodedDark = await page.evaluate(() => {
+      const els = Array.from(
+        document.querySelectorAll(".pane-right div, .bottom-drawer div, .pane-right input, .bottom-drawer input"),
+      );
+      return els.some((el) => getComputedStyle(el).backgroundColor === "rgb(11, 13, 17)");
+    });
+    expect(hasHardcodedDark).toBe(false);
+
+    guard.assertNoErrors();
+  });
+
+  test("shows floating simulation controls in fullscreen stage mode", async ({ page }) => {
+    const guard = attachErrorGuards(page);
+    await waitForSimReady(page);
+
+    await page.locator(".zoom-control button", { hasText: /全屏/ }).click();
+    const fsToolbar = page.getByRole("toolbar", { name: "全屏仿真控制" });
+    await expect(fsToolbar).toBeVisible();
+    await fsToolbar.getByRole("button", { name: "运行" }).click();
+    await expect(fsToolbar.getByRole("button", { name: "暂停" })).toBeVisible();
+    await fsToolbar.getByRole("button", { name: "暂停" }).click();
+    await fsToolbar.getByRole("button", { name: "退出全屏" }).click();
+    await expect(fsToolbar).toBeHidden();
+
+    guard.assertNoErrors();
+  });
+
+  test("collapses and expands the blocks palette", async ({ page }) => {
+    const guard = attachErrorGuards(page);
+    await waitForSimReady(page);
+
+    await page.locator(".pane-right").getByRole("tab", { name: "积木" }).click();
+    const toggleBtn = page.locator(".blocks-shell").getByRole("button", { name: "收起积木库" });
+    await expect(toggleBtn).toBeVisible();
+    await toggleBtn.click();
+    await expect(page.locator(".blocks-body")).toHaveClass(/palette-collapsed/);
+    await expect(page.locator(".blocks-palette")).toBeHidden();
+
+    await page.locator(".blocks-shell").getByRole("button", { name: "展开积木库" }).click();
+    await expect(page.locator(".blocks-palette")).toBeVisible();
+
+    guard.assertNoErrors();
+  });
+
+  test("guards dirty board builder close with inline discard confirmation", async ({ page }) => {
+    const guard = attachErrorGuards(page);
+    await waitForSimReady(page);
+
+    await page.locator("header.top-toolbar").getByRole("button", { name: "编辑板卡" }).click();
+    const dialog = page.getByRole("dialog", { name: "可视化板卡编辑器" });
+    await expect(dialog).toBeVisible();
+
+    await dialog.getByRole("button", { name: "居中", exact: true }).click();
+    await dialog.getByRole("button", { name: "取消" }).click();
+    await expect(dialog).toContainText("存在未应用的板卡修改");
+    await dialog.getByRole("button", { name: "继续编辑" }).click();
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole("button", { name: "取消" }).click();
+    await dialog.getByRole("button", { name: "确认放弃" }).click();
+    await expect(dialog).toBeHidden();
+
+    guard.assertNoErrors();
+  });
 });
