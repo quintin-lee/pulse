@@ -2423,6 +2423,66 @@ fn dma1_p2p_stream_chaining() {
 }
 
 #[test]
+fn dma1_p2p_multi_hop_dag_and_cycle_guard() {
+    let mut f4 = stm32f4();
+    const DMA1: u32 = 0x4002_6000;
+    const SRC: u32 = 0x2000_0000;
+    const BUF1: u32 = 0x2000_0100;
+    const BUF2: u32 = 0x2000_0200;
+    const BUF3: u32 = 0x2000_0300;
+    f4.bus_write32(SRC, 0xCAFE_BABE);
+    f4.bus_write32(SRC + 4, 0x0123_4567);
+
+    let cfg = (2u32 << 6) | (1 << 9) | (1 << 10) | (2 << 11) | (2 << 13); // M2M|PINC|MINC|word
+                                                                          // stream1: BUF1 -> BUF2, TCIE=1 (静默，不挂 IRQ12)
+    f4.bus_write32(DMA1 + 0x2C, 2);
+    f4.bus_write32(DMA1 + 0x30, BUF1);
+    f4.bus_write32(DMA1 + 0x34, BUF2);
+    f4.bus_write32(DMA1 + 0x28, cfg | (1 << 4));
+    // stream2: BUF2 -> BUF3, TCIE=1 (NOTIFY_IRQ bit5=1，允许挂 IRQ13)
+    f4.bus_write32(DMA1 + 0x44, 2);
+    f4.bus_write32(DMA1 + 0x48, BUF2);
+    f4.bus_write32(DMA1 + 0x4C, BUF3);
+    f4.bus_write32(DMA1 + 0x40, cfg | (1 << 4));
+
+    // P2P 链: stream0 -> stream1 (quiet) -> stream2 (NOTIFY_IRQ)
+    f4.bus_write32(DMA1 + 0xD0, 1 | (1 << 4));
+    f4.bus_write32(DMA1 + 0xD4, 2 | (1 << 4) | (1 << 5));
+
+    // 启动 stream0: SRC -> BUF1
+    f4.bus_write32(DMA1 + 0x14, 2);
+    f4.bus_write32(DMA1 + 0x18, SRC);
+    f4.bus_write32(DMA1 + 0x1C, BUF1);
+    f4.bus_write32(DMA1 + 0x10, cfg | 1);
+
+    assert_eq!(f4.bus_read32(BUF1), 0xCAFE_BABE);
+    assert_eq!(f4.bus_read32(BUF2), 0xCAFE_BABE);
+    assert_eq!(f4.bus_read32(BUF3), 0xCAFE_BABE);
+    assert_eq!(f4.bus_read32(BUF3 + 4), 0x0123_4567);
+    assert_eq!(f4.periph.dma1_f4.p2p_last_hops, 2);
+    assert!(!f4.periph.dma1_f4.p2p_cycle_aborted);
+    assert!(!f4.periph.nvic.is_pending(12)); // stream1 quiet
+    assert!(f4.periph.nvic.is_pending(13)); // stream2 NOTIFY_IRQ
+
+    // 成环防护：stream0 (CIRC=1) -> stream1 -> stream0
+    let mut f4c = stm32f4();
+    f4c.bus_write32(SRC, 0xAAAA_5555);
+    f4c.bus_write32(DMA1 + 0x2C, 1);
+    f4c.bus_write32(DMA1 + 0x30, BUF1);
+    f4c.bus_write32(DMA1 + 0x34, BUF2);
+    f4c.bus_write32(DMA1 + 0x28, cfg);
+    f4c.bus_write32(DMA1 + 0xD0, 1 | (1 << 4));
+    f4c.bus_write32(DMA1 + 0xD4, (1 << 4)); // 指向 stream0
+    f4c.bus_write32(DMA1 + 0x14, 1);
+    f4c.bus_write32(DMA1 + 0x18, SRC);
+    f4c.bus_write32(DMA1 + 0x1C, BUF1);
+    f4c.bus_write32(DMA1 + 0x10, cfg | (1 << 8) | 1); // CIRC=1 | EN=1
+    assert!(f4c.periph.dma1_f4.p2p_cycle_aborted);
+    assert_eq!(f4c.periph.dma1_f4.p2p_last_hops, 1);
+    assert_eq!(f4c.bus_read32(BUF2), 0xAAAA_5555);
+}
+
+#[test]
 fn f4_virtual_superset_spi45_i2c45_usbpd() {
     for profile in [
         &crate::profiles::PROFILE_STM32F401CCU6,

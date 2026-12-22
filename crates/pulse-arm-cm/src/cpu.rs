@@ -1278,6 +1278,14 @@ impl ArmCmMcu {
     }
 
     fn execute_dma_stream(&mut self, st: usize, is_dma1: bool) {
+        if is_dma1 {
+            self.periph.dma1_f4.p2p_last_hops = 0;
+            self.periph.dma1_f4.p2p_cycle_aborted = false;
+        }
+        self.execute_dma_stream_chained(st, is_dma1, 0, 0);
+    }
+
+    fn execute_dma_stream_chained(&mut self, st: usize, is_dma1: bool, visited_mask: u8, hops: u8) {
         let prev_bypass = self.bypass_mpu;
         self.bypass_mpu = true;
         let stream = if is_dma1 {
@@ -1337,11 +1345,8 @@ impl ArmCmMcu {
                 mar = mar.wrapping_add(msize);
             }
         }
-        // P2P 守卫须在 complete_stream 清除 p2p_quiet 之前读取（单跳：目标流自身不再级联），
-        // 且在 dma 可变借用建立之前读取以避免 E0502
-        let p2p_allowed = is_dma1
-            && self.periph.caps & crate::periph::caps::CAP_P2P != 0
-            && self.periph.dma1_f4.p2p_quiet.is_none();
+        let visited = visited_mask | (1u8 << (st & 7));
+        let p2p_allowed = is_dma1 && (self.periph.caps & crate::periph::caps::CAP_P2P != 0);
         let dma = if is_dma1 {
             &mut self.periph.dma1_f4
         } else {
@@ -1351,15 +1356,28 @@ impl ArmCmMcu {
             dma.streams[st].ndtr = 0;
         }
         dma.complete_stream(st, &mut self.periph.nvic);
-        // P2P：流 i TC → 自动启动链接的目标流 t（单跳；目标流不挂 HT/TC 中断）
-        let p2p_target = if p2p_allowed {
-            dma.p2p_link(st).filter(|&t| dma.streams[t].ndtr > 0)
+        // P2P：流 i TC → 自动启动链接的目标流 t（多跳 DAG，最长 8 流，visited 掩码防环）
+        let p2p_next = if p2p_allowed {
+            match dma.p2p_link_info(st) {
+                Some(link) => {
+                    if (visited & (1u8 << link.target)) != 0 || hops >= 7 {
+                        dma.p2p_cycle_aborted = true;
+                        None
+                    } else if dma.streams[link.target].ndtr > 0 {
+                        dma.p2p_last_hops = hops + 1;
+                        Some(link)
+                    } else {
+                        None
+                    }
+                }
+                None => None,
+            }
         } else {
             None
         };
-        if let Some(t) = p2p_target {
-            self.periph.dma1_f4.p2p_quiet = Some(t);
-            self.execute_dma_stream(t, true);
+        if let Some(link) = p2p_next {
+            self.periph.dma1_f4.p2p_quiet = if link.quiet { Some(link.target) } else { None };
+            self.execute_dma_stream_chained(link.target, true, visited, hops + 1);
         }
         self.bypass_mpu = prev_bypass;
     }

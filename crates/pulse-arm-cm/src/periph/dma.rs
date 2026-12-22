@@ -291,6 +291,13 @@ impl Default for Dma2Stream {
 }
 
 /// STM32F407 DMA1/DMA2 控制器 (DMA1: 0x4002_6000, DMA2: 0x4002_6400，8 Stream)
+/// DMA1 P2P 链接描述符（p2pmd[i]：bits[3:0]=目标流，bit4=EN，bit5=NOTIFY_IRQ）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct P2pLink {
+    pub target: usize,
+    pub quiet: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct Dma2 {
     pub is_dma1: bool,
@@ -298,10 +305,15 @@ pub struct Dma2 {
     pub hisr: u32,
     pub streams: [Dma2Stream; 8],
     /// P2P 链接表（仅 is_dma1 有效；虚拟偏移 0xD0..0xEF）：
-    /// p2pmd[i] bits[3:0]=目标流号、bit4=EN。流 i TC 且 EN=1 且目标≠i → 自动启动目标流（单跳）
+    /// p2pmd[i] bits[3:0]=目标流号、bit4=EN、bit5=NOTIFY_IRQ（0=目标流静默，1=允许目标流 HT/TC 中断）。
+    /// 流 i TC 且 EN=1 且目标≠i → 自动启动目标流（多跳 DAG，最长 8 流，visited 掩码防环）。
     pub p2pmd: [u32; 8],
-    /// P2P 静默流：该流完成时不挂 HT/TC 中断（并兼作单跳级联守卫）
+    /// P2P 静默流：该流完成时不挂 HT/TC 中断
     pub p2p_quiet: Option<usize>,
+    /// 最近一次 P2P 链式执行实际发生的跳数（诊断用）
+    pub p2p_last_hops: u8,
+    /// 最近一次 P2P 链式执行是否因成环或超过上限而中止（诊断用）
+    pub p2p_cycle_aborted: bool,
     pending_stream: Option<usize>,
 }
 
@@ -328,6 +340,8 @@ impl Dma2 {
             streams: [Dma2Stream::new(); 8],
             p2pmd: [0; 8],
             p2p_quiet: None,
+            p2p_last_hops: 0,
+            p2p_cycle_aborted: false,
             pending_stream: None,
         }
     }
@@ -427,8 +441,8 @@ impl Dma2 {
         self.pending_stream.take()
     }
 
-    /// 流 st 的 P2P 链接目标（EN=1 且 t≠st 且 t<8 时返回 Some(t)）
-    pub fn p2p_link(&self, st: usize) -> Option<usize> {
+    /// 流 st 的 P2P 链接详情（EN=1 且 t≠st 且 t<8 时返回 Some(P2pLink)）
+    pub fn p2p_link_info(&self, st: usize) -> Option<P2pLink> {
         if st >= 8 {
             return None;
         }
@@ -438,10 +452,18 @@ impl Dma2 {
         }
         let t = (v & 0x0F) as usize;
         if t != st && t < 8 {
-            Some(t)
+            Some(P2pLink {
+                target: t,
+                quiet: (v & (1 << 5)) == 0,
+            })
         } else {
             None
         }
+    }
+
+    /// 流 st 的 P2P 链接目标（EN=1 且 t≠st 且 t<8 时返回 Some(t)）
+    pub fn p2p_link(&self, st: usize) -> Option<usize> {
+        self.p2p_link_info(st).map(|l| l.target)
     }
 
     pub fn find_matching_stream(&self, req: DmaRequest) -> Option<usize> {

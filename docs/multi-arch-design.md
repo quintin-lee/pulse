@@ -353,7 +353,7 @@ graph TB
 - **TIM15/16/17**：全部 F4 profile 可用（IRQ76/74/75——项目虚拟映射空闲槽；73 已被 I2C3_ER 占用且虚拟 I2C4/5 复用该错误向量，29/30/31 已被 TIM3/TIM4/I2C1_EV 占用），地址 0x4000_6C00/6D00/6E00（项目虚拟映射空闲槽）；支持通道数限制（TIM15 为 2 通道、TIM16/17 为 1 通道）、`BDTR`（`MOE`/`AOE`/`BKE`/`DTG` 死区与刹车）、`RCR` 重复计数器、`DIER.UDE` DMA 更新请求路由，以及 TIM15 `TRGO`/从模式 `ITR0..3`（F0 `tim_ext[1..=3]` 同步升级）。
 - **LSE/CSS**（F1/F4，F030 排除）：BDCR.LSEON 写 1 自动置位 LSERDY（沿用 RCC 自动置位就绪标志原则）；LSEDRIVE/LSECS/RTCSEL 保存不推导时钟。CSS 位为项目虚拟布局（CSSD=CR bit20、CSSM=CR bits[22:21]、NSSI=CR bit23 仅 F1）；`ArmCmMcu::simulate_hse_loss()` 为唯一触发路径：清 HSE 位、锁存 CSSD/NSSI、SWS 回退 HSI 并重推时钟树；CSSI 仅 F401/F411 pending（IRQ2），F407（slot2=TSC）与 F1 仅锁存。
 - **ETH 虚拟 PHY**：完整 MII 寄存器组（PHY_BSCR=0x3140、BMSR=0x782D、PHYID1/2=0x88E1/0x5112（Marvell 88E1112）、ANAR=0x01E1、ANLPAR=0x0330、ANER=0x0001、其余 0），MDIO 读写路径不变。
-- **P2P DMA**（仅 F407）：`p2pmd[i]` bits[3:0]=目标流号、bit4=EN；流 i TC 且 EN=1 且目标≠i → 自动启动目标流（要求目标已配置 ndtr>0），目标流不挂 HT/TC 中断。虚拟偏移 0x4002_60D0..0x4002_60EF（RM0090 无 P2PMD 寄存器）；单跳限制（目标流不再级联）；不限制真实流/通道组合。
+- **P2P DMA**（仅 F407）：`p2pmd[i]` bits[3:0]=目标流号、bit4=EN、bit5=NOTIFY_IRQ（0=目标流静默不挂 HT/TC 中断，1=允许挂起）；流 i TC 且 EN=1 且目标≠i → 自动启动目标流（要求目标已配置 ndtr>0）。虚拟偏移 0x4002_60D0..0x4002_60EF（RM0090 无 P2PMD 寄存器）；支持多跳 DAG 级联（最长 8 流，`visited` 掩码防环并置位 `p2p_cycle_aborted`）；不限制真实流/通道组合。
 - **虚拟超集（非真实硅片外设）**：SPI4/5（0x4001_4C00/5000）、I2C4/5（0x4001_5400/5800）、USB-PD（0x5005_0400，F469 基址）挂载于全部 F4 profile，作为跨型号仿真超集；SPI4/5 复用 SPI3 IRQ51、I2C4/5 复用 I2C3 IRQ72；不接 DMA 请求；USB-PD 分配空闲虚拟向量 IRQ82（`IMR@0x24` 默认 0 保持旧轮询兼容），补齐 `ICR@0x28`（W1C）、`TX_FIFO@0x2C`、`RX_FIFO@0x30` 及 `STS_VBUS_CHG`/`STS_PD_READY`/`STS_RX_NE`/`STS_TX_DONE`/`STS_HRST_RX` 状态与中断、`set_vbus_with_irq`/`inject_rx_msg`/`inject_hard_reset` 钩子。
 
 **ESP32-C3 内核（`crates/pulse-riscv`）：**
