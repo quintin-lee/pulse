@@ -20,11 +20,19 @@ Pulse/
 │   ├── pulse-debug/        # ELF32 / DWARF v2-v5 (.debug_line/.debug_info/.debug_abbrev) 与调用栈/局部变量
 │   ├── pulse-qemu-bridge/  # 桌面端 ESP32/ESP32-S3/ESP32-C3 QEMU、应用内下载引导与虚拟 Wi-Fi 桥接
 │   ├── pulse-sim/       # 统一 Simulator 门面与 20 款 MCU 档案注册表（零外部依赖）
-│   ├── pulse-wasm/       # WASM 绑定层
-│   └── pulse-cli/        # 多架构无头运行、ELF/HEX/BIN 反汇编、mcus 查询与 8051 差分测试工具
+│   ├── pulse-gdb/          # 共享零依赖 GDB RSP Server
+│   ├── pulse-mcp/          # 零依赖 MCP Server（AI Agent 嵌入式仿真调试闭环）
+│   ├── pulse-ffi/          # 零依赖 C-ABI 动态库（include/pulse_ffi.h）
+│   ├── pulse-wasm/         # WASM 绑定层
+│   └── pulse-cli/          # 多架构无头运行、ELF/HEX/BIN 反汇编、GDB/UART/CAN 桥接、VCD 与差分测试工具
 ├── apps/
 │   ├── desktop/src-tauri/  # Tauri v2 桌面应用后端（多工具链编译、热重载、GDB RSP、QEMU 托管与打包配置）
-│   └── web/                # Vite + Preact + TypeScript + Three.js 共享 Web/桌面前端
+│   ├── vscode-ext/         # 轻量零依赖 VS Code 扩展（工程发现、一键 GDB 与 cortex-debug 配置）
+│   └── web/                # Vite + Preact + TypeScript + Three.js 共享 Web/桌面前端（支持 ?embed=1 嵌入模式）
+├── packages/
+│   ├── sim-wasm/           # 独立 @pulse/sim-wasm TypeScript/Node/Browser SDK
+│   ├── pulse-py/           # Python ctypes SIL 测试 SDK（基于 pulse-ffi）
+│   └── pulse-embed/        # 零依赖 <pulse-embed> Web Component
 ├── scripts/                # Agent/本地低噪声构建、检查、Lint、测试、格式化与打包脚本
 ├── tests/
 │   └── firmware/           # SDCC C 验证用例

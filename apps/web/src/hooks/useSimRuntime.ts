@@ -16,7 +16,13 @@ import type { BoardConfig } from "../board/schema";
 import { formatClockMHz } from "../components/TopToolbar";
 import type { WifiEventLogItem } from "../components/WifiNetworkPanel";
 import type { LogicCaptureBuffer } from "../devices/logicCapture";
-import { STORAGE_KEYS, readStoredNumber, resolveInitialUiMode, writeStored } from "./storage";
+import {
+  STORAGE_KEYS,
+  readStoredNumber,
+  resolveEmbedConfig,
+  resolveInitialUiMode,
+  writeStored,
+} from "./storage";
 import type { ToastKind } from "./useToast";
 import type { BottomTab } from "./useWorkbenchLayout";
 
@@ -46,6 +52,7 @@ interface UseSimRuntimeParams {
   resetSourceDebugState: () => void;
   setJumpAddrBoth: (addr: number | null) => void;
   refreshDesktopDebugInfo: (sim: SimulatorBackend) => Promise<boolean>;
+  onUartTxBytes?: (bytes: number[]) => void;
   pushToast: (kind: ToastKind, text: string) => void;
 }
 
@@ -73,6 +80,7 @@ export function useSimRuntime({
   resetSourceDebugState,
   setJumpAddrBoth,
   refreshDesktopDebugInfo,
+  onUartTxBytes,
   pushToast,
 }: UseSimRuntimeParams) {
   const boardInitRef = useRef(false);
@@ -80,6 +88,8 @@ export function useSimRuntime({
   const frameCountRef = useRef(0);
   const runningRef = useRef(running);
   runningRef.current = running;
+  const onUartTxBytesRef = useRef(onUartTxBytes);
+  onUartTxBytesRef.current = onUartTxBytes;
   const lastUiSnapTsRef = useRef(0);
 
   const [backend, setBackend] = useState<SimulatorBackend | null>(null);
@@ -468,11 +478,14 @@ export function useSimRuntime({
           boardInitRef.current = true;
           let initialPresetId = PRESET_IDS[0];
           try {
+            const embedCfg = resolveEmbedConfig(window.location.search);
             const initialMode = resolveInitialUiMode(
               window.location.search,
               window.localStorage.getItem(STORAGE_KEYS.uiMode),
             );
-            if (initialMode === "kids" && BOARD_PRESETS["kids-starter-board"]) {
+            if (embedCfg.board && BOARD_PRESETS[embedCfg.board]) {
+              initialPresetId = embedCfg.board;
+            } else if (initialMode === "kids" && BOARD_PRESETS["kids-starter-board"]) {
               initialPresetId = "kids-starter-board";
             }
           } catch {
@@ -517,6 +530,17 @@ export function useSimRuntime({
         setLastSnapshot(payload.snapshot);
       }
       const newWifi = payload.events.filter((ev) => ev.kind === EventKind.WifiEvent);
+      if (onUartTxBytesRef.current) {
+        const txBytes: number[] = [];
+        for (const ev of payload.events) {
+          if (ev.kind === EventKind.UartTx) {
+            txBytes.push(ev.value & 0xff);
+          }
+        }
+        if (txBytes.length > 0) {
+          onUartTxBytesRef.current(txBytes);
+        }
+      }
       if (newWifi.length > 0) {
         setWifiEvents((prev) => {
           const added = newWifi.map((ev, idx) => {

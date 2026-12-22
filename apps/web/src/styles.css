@@ -237,6 +237,41 @@ option:checked {
   flex-shrink: 0;
 }
 
+.embed-toolbar {
+  min-height: 38px;
+  padding: 4px 10px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.embed-toolbar-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.embed-toolbar-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  text-align: center;
+}
+
+.embed-open-full {
+  text-decoration: none;
+  flex-shrink: 0;
+}
+
 .toolbar-group {
   display: flex;
   align-items: center;

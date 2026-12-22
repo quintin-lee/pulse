@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseCdbMaps, resolveInitialUiMode } from "./storage";
+import { parseCdbMaps, resolveEmbedConfig, resolveInitialUiMode } from "./storage";
 
 describe("parseCdbMaps", () => {
   it("parses SDCC L:C$ records and retains the lowest ROM address per source line", () => {
@@ -39,5 +39,64 @@ describe("resolveInitialUiMode", () => {
     expect(resolveInitialUiMode("?mode=unknown", "kids")).toBe("kids");
     expect(resolveInitialUiMode("?mode=unknown", "weird")).toBe("pro");
     expect(resolveInitialUiMode("", null)).toBe("pro");
+  });
+});
+
+describe("resolveEmbedConfig", () => {
+  it("disables embed features when ?embed is absent or false", () => {
+    expect(resolveEmbedConfig("")).toEqual({
+      enabled: false,
+      board: undefined,
+      example: undefined,
+      autorun: false,
+      hideDebug: false,
+      hideToolbar: false,
+    });
+    expect(resolveEmbedConfig("?embed=0&hideDebug=1&hideToolbar=1")).toEqual({
+      enabled: false,
+      board: undefined,
+      example: undefined,
+      autorun: false,
+      hideDebug: false,
+      hideToolbar: false,
+    });
+  });
+
+  it("parses compact embed defaults and explicit overrides", () => {
+    expect(resolveEmbedConfig("?embed=1")).toEqual({
+      enabled: true,
+      board: undefined,
+      example: undefined,
+      autorun: false,
+      hideDebug: true,
+      hideToolbar: false,
+    });
+    expect(
+      resolveEmbedConfig(
+        "?embed=true&board=stm32f407-explorer&example=blink-led&autorun=1&hideDebug=0&hideToolbar=1",
+      ),
+    ).toEqual({
+      enabled: true,
+      board: "stm32f407-explorer",
+      example: "blink-led",
+      autorun: true,
+      hideDebug: false,
+      hideToolbar: true,
+    });
+  });
+
+  it("trims empty board/example params and handles malformed input", () => {
+    expect(resolveEmbedConfig("?embed=1&board=%20%20&example=")).toEqual({
+      enabled: true,
+      board: undefined,
+      example: undefined,
+      autorun: false,
+      hideDebug: true,
+      hideToolbar: false,
+    });
+    expect(resolveEmbedConfig("?embed=1&hideDebug=false")).toMatchObject({
+      enabled: true,
+      hideDebug: false,
+    });
   });
 });

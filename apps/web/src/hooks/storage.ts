@@ -20,6 +20,51 @@ export const STORAGE_KEYS = {
 export type UiMode = "pro" | "kids";
 export type UiTheme = "dark" | "light";
 
+export interface EmbedConfig {
+  enabled: boolean;
+  board?: string;
+  example?: string;
+  autorun: boolean;
+  hideDebug: boolean;
+  hideToolbar: boolean;
+}
+
+function parseBoolParam(raw: string | null): boolean | null {
+  if (raw === null) return null;
+  const v = raw.trim().toLowerCase();
+  if (v === "1" || v === "true") return true;
+  if (v === "0" || v === "false") return false;
+  return null;
+}
+
+/** 解析 ?embed=1 嵌入模式查询参数 */
+export function resolveEmbedConfig(search: string): EmbedConfig {
+  try {
+    const params = new URLSearchParams(search);
+    const enabled = parseBoolParam(params.get("embed")) === true;
+    const board = params.get("board")?.trim() || undefined;
+    const example = params.get("example")?.trim() || undefined;
+    const autorun = parseBoolParam(params.get("autorun")) === true;
+    const hideDebugParam = parseBoolParam(params.get("hideDebug"));
+    const hideToolbarParam = parseBoolParam(params.get("hideToolbar"));
+    return {
+      enabled,
+      board,
+      example,
+      autorun,
+      hideDebug: enabled ? hideDebugParam !== false : false,
+      hideToolbar: enabled ? hideToolbarParam === true : false,
+    };
+  } catch {
+    return {
+      enabled: false,
+      autorun: false,
+      hideDebug: false,
+      hideToolbar: false,
+    };
+  }
+}
+
 /** 解析初始界面模式：URL ?mode=kids|classroom|pro|expert 优先于本地存储，默认回退 pro */
 export function resolveInitialUiMode(search: string, stored: string | null): UiMode {
   try {

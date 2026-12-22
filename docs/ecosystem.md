@@ -85,3 +85,9 @@ pulse-cli gdb fw.elf --mcu stm32f407zet6 --can-if vcan0
 pulse-cli run node_a.elf --mcu stm32f407zet6 --can-udp 127.0.0.1:9001,127.0.0.1:9002
 pulse-cli run node_b.elf --mcu stm32f407zet6 --can-udp 127.0.0.1:9002,127.0.0.1:9001
 ```
+
+## 9. SDK 与 Web 嵌入（`@pulse/sim-wasm`、`pulse-py`、`<pulse-embed>`）
+
+- **`packages/sim-wasm/`（`@pulse/sim-wasm`）**：独立 TypeScript/Node/Browser WASM SDK，内置 Wire v2 `"P2"` 解码器、Semihosting 与彩屏 RGBA 帧接口。
+- **`crates/pulse-ffi/` + `packages/pulse-py/`**：零外部依赖 C-ABI 动态库（`pulse_ffi.h`）与 Python `ctypes` SIL/pytest 自动化测试 SDK。
+- **`packages/pulse-embed/`（`<pulse-embed>`）**：零依赖 Web Component 与 `buildEmbedUrl` 工具，配合 Web 工作台 `?embed=1` 精简模式和 `postMessage` 协议即可嵌入文档、课程与博客。

@@ -64,3 +64,7 @@ Pulse 提供面向少儿编程和课堂投影场景的**精简教学模式**，�
 | 第 6 关 | 数码管计分器 | 进阶 | `kids-starter-board` | 变量累加并在数码管递增显示 |
 | 第 7 关 | 温度报警器 | 挑战 | `kids-starter-board` | 24℃ 亮绿灯安静、35℃ 亮红灯报警 |
 | 第 8 关 | 电子骰子 | 挑战 | `kids-starter-board` | 随机摇出 1~6 点并显示在数码管 |
+
+## 8. 课件嵌入（`?embed=1` 与 `<pulse-embed>`）
+
+教师或教材作者可通过 `?embed=1&mode=kids&board=kids-starter-board&example=blink-led&autorun=1` 直接将可交互开发板嵌入 LMS、在线讲义或静态博客，并使用 [`packages/pulse-embed/`](../packages/pulse-embed/) 提供的 `<pulse-embed>` 标签与 `pulse-ready` / `pulse-uart` / `pulse-state` 事件联动判题或展示提示。

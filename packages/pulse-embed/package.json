@@ -1,0 +1,22 @@
+{
+  "name": "@pulse/embed",
+  "version": "0.1.0",
+  "description": "Zero-dependency <pulse-embed> Web Component and URL builder for embedding Pulse MCU simulations.",
+  "type": "module",
+  "main": "./src/index.js",
+  "types": "./src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "import": "./src/index.js"
+    }
+  },
+  "files": [
+    "src",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test src/embed.test.mjs"
+  },
+  "license": "MIT"
+}

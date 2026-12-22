@@ -34,7 +34,7 @@ import {
 } from "./lessons/catalog";
 import { cloneBlockProgram } from "./blocks/treeOps";
 import { EXAMPLE_FIRMWARE } from "./examples/firmware";
-import { STORAGE_KEYS } from "./hooks/storage";
+import { STORAGE_KEYS, resolveEmbedConfig } from "./hooks/storage";
 import type { PaletteCommand } from "./hooks/interactionUtils";
 import Board3DCanvas from "./components/Board3DCanvas";
 import type { BoardBuilderModalProps } from "./components/boardBuilder/BoardBuilderModal";
@@ -142,7 +142,50 @@ export default function App() {
   }, [boardBuilderOpen, BoardBuilderComp]);
 
   const desktopMode = isTauriEnv();
+  const embedCfg = useMemo(
+    () => resolveEmbedConfig(typeof window !== "undefined" ? window.location.search : ""),
+    [],
+  );
+  const fullWorkbenchUrl = useMemo(() => {
+    if (typeof window === "undefined") return "/";
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete("embed");
+      url.searchParams.delete("hideDebug");
+      url.searchParams.delete("hideToolbar");
+      return url.toString();
+    } catch {
+      return window.location.pathname;
+    }
+  }, []);
+  const postEmbedEvent = useCallback(
+    (type: "ready" | "uartTx" | "runState", payload: Record<string, unknown>) => {
+      if (!embedCfg.enabled || typeof window === "undefined" || window.parent === window) return;
+      try {
+        window.parent.postMessage({ source: "pulse-embed", type, payload }, "*");
+      } catch {
+        // 忽略受限 iframe 通信错误
+      }
+    },
+    [embedCfg.enabled],
+  );
+  const handleEmbedUartTxBytes = useCallback(
+    (bytes: number[]) => {
+      if (!embedCfg.enabled || bytes.length === 0) return;
+      const text = bytes.map((b) => String.fromCharCode(b)).join("");
+      postEmbedEvent("uartTx", { bytes, text });
+    },
+    [embedCfg.enabled, postEmbedEvent],
+  );
   const { toasts, pushToast, dismissToast, pauseToast, resumeToast } = useToast();
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    document.documentElement.dataset.embed = embedCfg.enabled ? "true" : "false";
+    return () => {
+      delete document.documentElement.dataset.embed;
+    };
+  }, [embedCfg.enabled]);
 
   const layout = useWorkbenchLayout({
     stageRef,
@@ -185,6 +228,7 @@ export default function App() {
     resetSourceDebugState: dbg.resetSourceDebugState,
     setJumpAddrBoth: dbg.setJumpAddrBoth,
     refreshDesktopDebugInfo: dbg.refreshDesktopDebugInfo,
+    onUartTxBytes: embedCfg.enabled ? handleEmbedUartTxBytes : undefined,
     pushToast,
   });
 
@@ -993,50 +1037,210 @@ export default function App() {
     }
   }, [activeLesson, blockProgram, pushToast]);
 
+  const embedBootedRef = useRef(false);
+  useEffect(() => {
+    if (!embedCfg.enabled || !backend || !activeBoardConfig || embedBootedRef.current) return;
+    embedBootedRef.current = true;
+    void (async () => {
+      if (embedCfg.example) {
+        await fw.loadExample(embedCfg.example);
+      }
+      if (embedCfg.autorun) {
+        handlePlay();
+      }
+      postEmbedEvent("ready", {
+        boardId: presetId,
+        mcu: mcuProfile?.id ?? null,
+      });
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [embedCfg.enabled, embedCfg.example, embedCfg.autorun, backend, activeBoardConfig]);
+
+  useEffect(() => {
+    if (!embedCfg.enabled || !backend) return;
+    postEmbedEvent("runState", {
+      running,
+      pc: lastSnapshot?.pc ?? 0,
+      cycles: Number(lastSnapshot?.totalCycles ?? 0),
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [embedCfg.enabled, backend, running, postEmbedEvent]);
+
+  useEffect(() => {
+    if (!embedCfg.enabled) return;
+    const onMessage = (e: MessageEvent) => {
+      const data = e.data as
+        | { source?: unknown; type?: unknown; payload?: Record<string, unknown> }
+        | null
+        | undefined;
+      if (!data || typeof data !== "object" || data.source !== "pulse-embed-host") return;
+      const payload = data.payload ?? {};
+      switch (data.type) {
+        case "run":
+          handlePlay();
+          break;
+        case "pause":
+          handlePause();
+          break;
+        case "reset":
+          handleReset();
+          break;
+        case "sendUart": {
+          const sim = simRef.current;
+          if (!sim) break;
+          if (typeof payload.text === "string") {
+            sim.sendUartText(payload.text);
+          } else if (Array.isArray(payload.bytes)) {
+            const nums = payload.bytes
+              .filter((v): v is number => typeof v === "number")
+              .map((v) => v & 0xff);
+            sim.sendUartBytes(new Uint8Array(nums));
+          }
+          break;
+        }
+        case "loadHex": {
+          const sim = simRef.current;
+          if (!sim || typeof payload.hex !== "string") break;
+          const hexText = payload.hex;
+          const autorun = payload.autorun === true;
+          void sim
+            .loadFirmware({ kind: "bytes", format: "ihx", data: hexText })
+            .then(() => {
+              boardRef.current?.renderer.reset();
+              boardRef.current?.syncInputs();
+              logicCaptureRef.current.reset();
+              bumpLogicRev();
+              bumpFirmwareRev();
+              if (autorun) handlePlay();
+            })
+            .catch((err) => {
+              pushToast("error", `嵌入加载 HEX 失败: ${String(err)}`);
+            });
+          break;
+        }
+        case "loadBoard": {
+          if (typeof payload.boardId === "string" && payload.boardId in BOARD_PRESETS) {
+            void loadBoard(payload.boardId);
+          }
+          break;
+        }
+        case "loadExample": {
+          if (typeof payload.exampleId === "string" && payload.exampleId.trim()) {
+            void fw.loadExample(payload.exampleId.trim());
+          }
+          break;
+        }
+        default:
+          break;
+      }
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [
+    embedCfg.enabled,
+    handlePlay,
+    handlePause,
+    handleReset,
+    loadBoard,
+    fw,
+    bumpLogicRev,
+    bumpFirmwareRev,
+    pushToast,
+  ]);
+
+  const showEmbedToolbar = embedCfg.enabled && !embedCfg.hideToolbar;
+  const hideRightDebugPane = embedCfg.enabled && embedCfg.hideDebug;
+  const hideBottomDrawer =
+    layout.uiMode === "kids" || (embedCfg.enabled && embedCfg.hideDebug);
+
   return (
-    <div className="app-shell">
-      <TopToolbar
-        backendReady={backend !== null}
-        desktopMode={desktopMode}
-        compiling={dbg.compiling}
-        running={running}
-        exampleId={fw.exampleId}
-        presetId={presetId}
-        mcuProfile={mcuProfile}
-        clockHz={clockHz}
-        speed={speed}
-        cdbLoaded={dbg.cdbLoaded}
-        uiMode={layout.uiMode}
-        theme={layout.theme}
-        largeFont={layout.largeFont}
-        onToggleUiMode={layout.toggleUiMode}
-        onToggleTheme={layout.toggleTheme}
-        onToggleLargeFont={layout.toggleLargeFont}
-        onOpenLessons={() => setLessonsModalOpen(true)}
-        lessonProgress={{
-          done: LESSONS_CATALOG.filter((l) => completedLessons.has(l.id)).length,
-          total: LESSONS_CATALOG.length,
-        }}
-        onSelectExample={(v) => {
-          if (v) void fw.loadExample(v);
-          else fw.setExampleId("");
-        }}
-        onOpenFirmware={() => void fw.handleOpenFirmwareClick()}
-        onCompileC={() => void fw.handleCompileCClick()}
-        onSelectBoard={(id) => void loadBoard(id)}
-        onOpenBoardBuilder={() => setBoardBuilderOpen(true)}
-        onOpenMcuPicker={() => setMcuModalOpen(true)}
-        onExportProject={handleExportProject}
-        onImportProject={() => projectInputRef.current?.click()}
-        onResetLayout={layout.resetLayout}
-        onOpenCommandPalette={() => setCommandPaletteOpen(true)}
-        onClockHzChange={handleClockHzChange}
-        onPlay={handlePlay}
-        onPause={handlePause}
-        onStep={() => handleStep(dbg.cdbLoaded)}
-        onReset={handleReset}
-        onSpeedChange={handleSpeedChange}
-      />
+    <div className={`app-shell${embedCfg.enabled ? " is-embed" : ""}`}>
+      {embedCfg.enabled ? (
+        showEmbedToolbar && (
+          <header className="embed-toolbar">
+            <div className="embed-toolbar-group">
+              <button
+                type="button"
+                className={`btn btn-sm ${running ? "btn-warning" : "btn-primary"}`}
+                disabled={backend === null}
+                onClick={running ? handlePause : handlePlay}
+              >
+                {running ? "暂停" : "运行"}
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                disabled={backend === null || running}
+                onClick={() => handleStep(dbg.cdbLoaded)}
+              >
+                单步
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                disabled={backend === null}
+                onClick={handleReset}
+              >
+                复位
+              </button>
+            </div>
+            <div className="embed-toolbar-title" title={status}>
+              {activeBoardConfig?.name ?? mcuProfile?.name ?? "Pulse Simulator"}
+            </div>
+            <a
+              className="btn btn-sm btn-ghost embed-open-full"
+              href={fullWorkbenchUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              完整工作台 ↗
+            </a>
+          </header>
+        )
+      ) : (
+        <TopToolbar
+          backendReady={backend !== null}
+          desktopMode={desktopMode}
+          compiling={dbg.compiling}
+          running={running}
+          exampleId={fw.exampleId}
+          presetId={presetId}
+          mcuProfile={mcuProfile}
+          clockHz={clockHz}
+          speed={speed}
+          cdbLoaded={dbg.cdbLoaded}
+          uiMode={layout.uiMode}
+          theme={layout.theme}
+          largeFont={layout.largeFont}
+          onToggleUiMode={layout.toggleUiMode}
+          onToggleTheme={layout.toggleTheme}
+          onToggleLargeFont={layout.toggleLargeFont}
+          onOpenLessons={() => setLessonsModalOpen(true)}
+          lessonProgress={{
+            done: LESSONS_CATALOG.filter((l) => completedLessons.has(l.id)).length,
+            total: LESSONS_CATALOG.length,
+          }}
+          onSelectExample={(v) => {
+            if (v) void fw.loadExample(v);
+            else fw.setExampleId("");
+          }}
+          onOpenFirmware={() => void fw.handleOpenFirmwareClick()}
+          onCompileC={() => void fw.handleCompileCClick()}
+          onSelectBoard={(id) => void loadBoard(id)}
+          onOpenBoardBuilder={() => setBoardBuilderOpen(true)}
+          onOpenMcuPicker={() => setMcuModalOpen(true)}
+          onExportProject={handleExportProject}
+          onImportProject={() => projectInputRef.current?.click()}
+          onResetLayout={layout.resetLayout}
+          onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+          onClockHzChange={handleClockHzChange}
+          onPlay={handlePlay}
+          onPause={handlePause}
+          onStep={() => handleStep(dbg.cdbLoaded)}
+          onReset={handleReset}
+          onSpeedChange={handleSpeedChange}
+        />
+      )}
 
       <input
         ref={projectInputRef}
@@ -1205,7 +1409,7 @@ export default function App() {
             )}
           </div>
 
-          {layout.uiMode !== "kids" && !layout.bottomCollapsed && (
+          {!hideBottomDrawer && !layout.bottomCollapsed && (
             <div
               className={`split-handle-h${layout.draggingSplit === "h" ? " dragging" : ""}`}
               onPointerDown={() => layout.setDraggingSplit("h")}
@@ -1214,7 +1418,7 @@ export default function App() {
             />
           )}
 
-          {layout.uiMode !== "kids" && (
+          {!hideBottomDrawer && (
             <WorkbenchBottomDrawer
               backend={backend}
               lastSnapshot={lastSnapshot}
@@ -1250,15 +1454,18 @@ export default function App() {
         </section>
 
         {/* 左右分栏拖拽条 */}
-        <div
-          className={`split-handle-v${layout.draggingSplit === "v" ? " dragging" : ""}`}
-          onPointerDown={() => layout.setDraggingSplit("v")}
-          onDblClick={layout.resetRightRatio}
-          title="左右拖拽调整检查面板宽度，双击复位默认"
-        />
+        {!hideRightDebugPane && (
+          <div
+            className={`split-handle-v${layout.draggingSplit === "v" ? " dragging" : ""}`}
+            onPointerDown={() => layout.setDraggingSplit("v")}
+            onDblClick={layout.resetRightRatio}
+            title="左右拖拽调整检查面板宽度，双击复位默认"
+          />
+        )}
 
         {/* 右侧检查工作区 */}
-        <WorkbenchRightPane
+        {!hideRightDebugPane && (
+          <WorkbenchRightPane
           backend={backend}
           lastSnapshot={lastSnapshot}
           running={running}
@@ -1357,31 +1564,34 @@ export default function App() {
           onSourceChange={dbg.handleSourceChange}
           onUartTxBytes={layout.handleUartTxBytes}
         />
+        )}
       </main>
 
-      <StatusBar
-        desktopMode={desktopMode}
-        uiMode={layout.uiMode}
-        running={running}
-        status={status}
-        snapshot={lastSnapshot}
-        mcuProfile={mcuProfile}
-        clockHz={clockHz}
-        cyclesPerMachine={cyclesPerMachine}
-        speed={speed}
-        fps={fps}
-        stepDeltaCycles={stepDeltaCycles}
-        gdbStatus={gdbStatus}
-        onToggleGdbServer={desktopMode ? () => void handleToggleGdbServer() : undefined}
-        onToggleUiMode={layout.toggleUiMode}
-        onOpenMcuPicker={() => setMcuModalOpen(true)}
-        onToggleRunPause={running ? handlePause : handlePlay}
-        onJumpToPc={() => {
-          dbg.setJumpAddrBoth(null);
-          layout.openBottomTab("disasm");
-        }}
-        onOpenCommandPalette={() => setCommandPaletteOpen(true)}
-      />
+      {!embedCfg.enabled && (
+        <StatusBar
+          desktopMode={desktopMode}
+          uiMode={layout.uiMode}
+          running={running}
+          status={status}
+          snapshot={lastSnapshot}
+          mcuProfile={mcuProfile}
+          clockHz={clockHz}
+          cyclesPerMachine={cyclesPerMachine}
+          speed={speed}
+          fps={fps}
+          stepDeltaCycles={stepDeltaCycles}
+          gdbStatus={gdbStatus}
+          onToggleGdbServer={desktopMode ? () => void handleToggleGdbServer() : undefined}
+          onToggleUiMode={layout.toggleUiMode}
+          onOpenMcuPicker={() => setMcuModalOpen(true)}
+          onToggleRunPause={running ? handlePause : handlePlay}
+          onJumpToPc={() => {
+            dbg.setJumpAddrBoth(null);
+            layout.openBottomTab("disasm");
+          }}
+          onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+        />
+      )}
 
       <CommandPaletteModal
         open={commandPaletteOpen}
