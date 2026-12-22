@@ -48,7 +48,7 @@ export default function MultiArchRegisters({
     ];
     return (
       <div>
-        <div style={{ fontSize: 12, color: "#64748b", marginBottom: 6, textTransform: "uppercase", letterSpacing: 1 }}>
+        <div style={{ fontSize: 12, color: "var(--text-muted)", marginBottom: 6, textTransform: "uppercase", letterSpacing: 1 }}>
           GPIO 端口状态 (16-bit)
         </div>
         <div style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12 }}>
@@ -59,10 +59,10 @@ export default function MultiArchRegisters({
               ? (armBankNames[b] ?? `BANK${b}`)
               : `GPIO${b * 16}–${Math.min(gpio.pinCount - 1, b * 16 + 15)}`;
             return (
-              <div key={b} style={{ background: "#0b0d11", padding: "6px 8px", borderRadius: 6, border: "1px solid var(--border-subtle)" }}>
+              <div key={b} style={{ background: "var(--bg-inset)", padding: "6px 8px", borderRadius: 6, border: "1px solid var(--border-subtle)" }}>
                 <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
-                  <span style={{ color: "#94a3b8" }}>{bankLabel}</span>
-                  <span style={{ color: "#e2e8f0" }}>IDR={hex(val, 4)} · DIR={hex(dir, 4)}</span>
+                  <span style={{ color: "var(--text-secondary)" }}>{bankLabel}</span>
+                  <span style={{ color: "var(--text-primary)" }}>IDR={hex(val, 4)} · DIR={hex(dir, 4)}</span>
                 </div>
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(16, 1fr)", gap: 2 }}>
                   {Array.from({ length: 16 }, (_, idx) => {
@@ -119,7 +119,7 @@ export default function MultiArchRegisters({
       {arm && (
         <>
           <div>
-            <div style={{ fontSize: 12, color: "#64748b", marginBottom: 6, textTransform: "uppercase", letterSpacing: 1 }}>
+            <div style={{ fontSize: 12, color: "var(--text-muted)", marginBottom: 6, textTransform: "uppercase", letterSpacing: 1 }}>
               ARM Cortex-M 核心寄存器（暂停态双击改值）
             </div>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6, fontSize: 12 }}>
@@ -138,7 +138,7 @@ export default function MultiArchRegisters({
                     }
                     style={{ display: "flex", justifyContent: "space-between", cursor: running ? "default" : "pointer" }}
                   >
-                    <span style={{ color: i >= 13 ? "#38bdf8" : "#94a3b8" }}>{label}</span>
+                    <span style={{ color: i >= 13 ? "var(--cyan)" : "var(--text-secondary)" }}>{label}</span>
                     {regFlash(`R${i}`, hex(v, 8))}
                   </div>
                 );
@@ -148,7 +148,7 @@ export default function MultiArchRegisters({
                 style={{ display: "flex", justifyContent: "space-between", cursor: running ? "default" : "pointer" }}
                 title="双击编辑 MSP"
               >
-                <span style={{ color: "#94a3b8" }}>MSP</span>
+                <span style={{ color: "var(--text-secondary)" }}>MSP</span>
                 {regFlash("MSP", hex(arm.msp >>> 0, 8))}
               </div>
               <div
@@ -156,14 +156,14 @@ export default function MultiArchRegisters({
                 style={{ display: "flex", justifyContent: "space-between", cursor: running ? "default" : "pointer" }}
                 title="双击编辑 PSP"
               >
-                <span style={{ color: "#94a3b8" }}>PSP</span>
+                <span style={{ color: "var(--text-secondary)" }}>PSP</span>
                 {regFlash("PSP", hex(arm.psp >>> 0, 8))}
               </div>
             </div>
           </div>
 
           <div>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 8, fontSize: 12, color: "#64748b", marginBottom: 6 }}>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 8, fontSize: 12, color: "var(--text-muted)", marginBottom: 6 }}>
               <span
                 onDblClick={() => startEdit("xPSR", (nv) => backend.writeRegisterOrMem(0, 16, nv >>> 0), 0xffffffff)}
                 style={{ cursor: running ? "default" : "pointer" }}
@@ -244,10 +244,10 @@ export default function MultiArchRegisters({
           </div>
 
           {armFpu && (
-            <div style={{ background: "#0b0d11", border: "1px solid var(--border-subtle)", borderRadius: 6, padding: "8px 10px" }}>
+            <div style={{ background: "var(--bg-inset)", border: "1px solid var(--border-subtle)", borderRadius: 6, padding: "8px 10px" }}>
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 6, gap: 6 }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                  <span style={{ fontSize: 12, color: "#64748b", textTransform: "uppercase", letterSpacing: 1 }}>
+                  <span style={{ fontSize: 12, color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: 1 }}>
                     FPv4-SP FPU
                   </span>
                   {(armFpu.fpccr & 1) !== 0 && (
@@ -257,9 +257,9 @@ export default function MultiArchRegisters({
                         fontSize: 12,
                         padding: "0 5px",
                         borderRadius: 3,
-                        background: "rgba(245,158,11,0.22)",
-                        color: "#fbbf24",
-                        border: "1px solid rgba(245,158,11,0.5)",
+                        background: "var(--tone-warning-bg)",
+                        color: "var(--tone-warning-text)",
+                        border: "1px solid var(--tone-warning-border)",
                       }}
                     >
                       LSPACT
@@ -302,7 +302,7 @@ export default function MultiArchRegisters({
                 </div>
               </div>
 
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 8, fontSize: 12, color: "#94a3b8", marginBottom: 6 }}>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8, fontSize: 12, color: "var(--text-secondary)", marginBottom: 6 }}>
                 <span
                   onDblClick={() => startEdit("FPSCR", (nv) => backend.writeRegisterOrMem(0, 64, nv >>> 0), 0xffffffff)}
                   style={{ cursor: running ? "default" : "pointer" }}
@@ -315,7 +315,7 @@ export default function MultiArchRegisters({
                 <span>FPCCR={hex(armFpu.fpccr >>> 0, 8)}</span>
               </div>
 
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 4, fontSize: 11 }}>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 4, fontSize: 12 }}>
                 {Array.from({ length: fpuExpanded ? 32 : 16 }, (_, i) => {
                   const bits = (armFpu.s[i] ?? 0) >>> 0;
                   const display = fpuMode === "f32" ? formatF32Bits(bits) : hex(bits, 8);
@@ -332,7 +332,7 @@ export default function MultiArchRegisters({
                       title={`S${i}: ${formatF32Bits(bits)} (${hex(bits, 8)}) · 双击按 Hex 修改`}
                       style={{ display: "flex", justifyContent: "space-between", cursor: running ? "default" : "pointer" }}
                     >
-                      <span style={{ color: "#94a3b8" }}>S{i}</span>
+                      <span style={{ color: "var(--text-secondary)" }}>S{i}</span>
                       {regFlash(`S${i}`, display)}
                     </div>
                   );
@@ -345,7 +345,7 @@ export default function MultiArchRegisters({
 
       {rv && (
         <div>
-          <div style={{ fontSize: 12, color: "#64748b", marginBottom: 6 }}>
+          <div style={{ fontSize: 12, color: "var(--text-muted)", marginBottom: 6 }}>
             RISC-V RV32 寄存器（暂停态双击改值）· mstatus={hex(rv.mstatus >>> 0, 8)} mcause={hex(rv.mcause >>> 0, 8)}
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 4, fontSize: 12 }}>
@@ -353,11 +353,11 @@ export default function MultiArchRegisters({
               onDblClick={() => startEdit("pc", (nv) => backend.writeRegisterOrMem(3, 0, nv >>> 0), 0xffffffff)}
               style={{ display: "flex", justifyContent: "space-between", cursor: running ? "default" : "pointer" }}
             >
-              <span style={{ color: "#38bdf8" }}>pc</span>
+              <span style={{ color: "var(--cyan)" }}>pc</span>
               {regFlash("PC", hex(rv.pc >>> 0, 8))}
             </div>
             <div style={{ display: "flex", justifyContent: "space-between" }}>
-              <span style={{ color: "#94a3b8" }}>mepc</span>
+              <span style={{ color: "var(--text-secondary)" }}>mepc</span>
               {regFlash("mepc", hex(rv.mepc >>> 0, 8))}
             </div>
             {Array.from({ length: 32 }, (_, i) => (
@@ -370,7 +370,7 @@ export default function MultiArchRegisters({
                 }
                 style={{ display: "flex", justifyContent: "space-between", cursor: i > 0 && !running ? "pointer" : "default" }}
               >
-                <span style={{ color: "#94a3b8" }}>x{i}</span>
+                <span style={{ color: "var(--text-secondary)" }}>x{i}</span>
                 {regFlash(`x${i}`, hex((rv.x[i] ?? 0) >>> 0, 8))}
               </div>
             ))}
@@ -380,17 +380,17 @@ export default function MultiArchRegisters({
 
       {xt && (
         <div>
-          <div style={{ fontSize: 12, color: "#64748b", marginBottom: 6 }}>
+          <div style={{ fontSize: 12, color: "var(--text-muted)", marginBottom: 6 }}>
             Xtensa LX6/LX7 寄存器 · PS={hex(xt.ps >>> 0, 8)} SAR={xt.sar}
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 4, fontSize: 12 }}>
             <div style={{ display: "flex", justifyContent: "space-between" }}>
-              <span style={{ color: "#38bdf8" }}>PC</span>
+              <span style={{ color: "var(--cyan)" }}>PC</span>
               {regFlash("PC", hex(xt.pc >>> 0, 8))}
             </div>
             {Array.from({ length: 16 }, (_, i) => (
               <div key={i} style={{ display: "flex", justifyContent: "space-between" }}>
-                <span style={{ color: "#94a3b8" }}>A{i}</span>
+                <span style={{ color: "var(--text-secondary)" }}>A{i}</span>
                 {regFlash(`A${i}`, hex((xt.a[i] ?? 0) >>> 0, 8))}
               </div>
             ))}
@@ -408,10 +408,10 @@ export default function MultiArchRegisters({
       />
       {editModal}
 
-      <div style={{ display: "flex", gap: 16, fontSize: 12, color: "#94a3b8" }}>
+      <div style={{ display: "flex", gap: 16, fontSize: 12, color: "var(--text-secondary)" }}>
         <span>
           状态:{" "}
-          <span style={{ color: snapshot.status === 1 || snapshot.status === 2 || snapshot.status === 4 ? "#ef4444" : snapshot.status === 3 ? "#38bdf8" : "#22c55e" }}>
+          <span style={{ color: snapshot.status === 1 || snapshot.status === 2 || snapshot.status === 4 ? "var(--danger)" : snapshot.status === 3 ? "var(--cyan)" : "var(--success)" }}>
             {snapshot.status === 1
               ? "断点命中"
               : snapshot.status === 2

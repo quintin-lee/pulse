@@ -154,7 +154,7 @@ export default function PeripheralSvdPanel({
         <span
           style={{
             fontSize: 12,
-            color: "#64748b",
+            color: "var(--text-muted)",
             textTransform: "uppercase",
             letterSpacing: 1,
           }}
@@ -180,9 +180,9 @@ export default function PeripheralSvdPanel({
               padding: "2px 8px",
               fontSize: 12,
               borderRadius: 4,
-              border: "1px solid #334155",
-              background: "#0f172a",
-              color: "#94a3b8",
+              border: "1px solid var(--border-subtle)",
+              background: "var(--bg-elevated)",
+              color: "var(--text-secondary)",
               cursor: "pointer",
               fontFamily: "inherit",
             }}
@@ -201,9 +201,9 @@ export default function PeripheralSvdPanel({
                 padding: "2px 8px",
                 fontSize: 12,
                 borderRadius: 4,
-                border: "1px solid #475569",
-                background: "#1e293b",
-                color: "#e2e8f0",
+                border: "1px solid var(--border-strong)",
+                background: "var(--bg-elevated)",
+                color: "var(--text-primary)",
                 cursor: "pointer",
                 fontFamily: "inherit",
               }}
@@ -220,9 +220,9 @@ export default function PeripheralSvdPanel({
               padding: "2px 8px",
               fontSize: 12,
               borderRadius: 4,
-              border: "1px solid #334155",
-              background: "#0f172a",
-              color: "#94a3b8",
+              border: "1px solid var(--border-subtle)",
+              background: "var(--bg-elevated)",
+              color: "var(--text-secondary)",
               cursor: loading ? "wait" : "pointer",
               fontFamily: "inherit",
             }}
@@ -238,9 +238,9 @@ export default function PeripheralSvdPanel({
           style={{
             padding: "4px 8px",
             borderRadius: 4,
-            background: "rgba(239,68,68,0.14)",
-            border: "1px solid rgba(239,68,68,0.4)",
-            color: "#fca5a5",
+            background: "var(--tone-danger-bg)",
+            border: "1px solid var(--tone-danger-border)",
+            color: "var(--tone-danger-text)",
             fontSize: 12,
           }}
         >
@@ -261,9 +261,9 @@ export default function PeripheralSvdPanel({
                 padding: "2px 7px",
                 fontSize: 12,
                 borderRadius: 4,
-                border: `1px solid ${active ? "#38bdf8" : "#1e293b"}`,
-                background: active ? "rgba(56,189,248,0.16)" : "#0b0d11",
-                color: active ? "#38bdf8" : "#94a3b8",
+                border: `1px solid ${active ? "var(--cyan)" : "var(--border-subtle)"}`,
+                background: active ? "var(--tone-cyan-bg)" : "var(--bg-inset)",
+                color: active ? "var(--tone-cyan-text)" : "var(--text-secondary)",
                 fontWeight: active ? 600 : 400,
                 cursor: "pointer",
                 fontFamily: "inherit",
@@ -284,7 +284,7 @@ export default function PeripheralSvdPanel({
             <div
               key={reg.addr}
               style={{
-                background: "#0b0d11",
+                background: "var(--bg-inset)",
                 border: "1px solid var(--border-subtle)",
                 borderRadius: 6,
                 padding: "6px 8px",
@@ -301,8 +301,8 @@ export default function PeripheralSvdPanel({
                 title={reg.desc}
               >
                 <span>
-                  <strong style={{ color: "#e2e8f0" }}>{reg.name}</strong>
-                  <span style={{ color: "#475569", marginLeft: 6 }}>@{hex8(reg.addr)}</span>
+                  <strong style={{ color: "var(--text-primary)" }}>{reg.name}</strong>
+                  <span style={{ color: "var(--text-muted)", marginLeft: 6 }}>@{hex8(reg.addr)}</span>
                 </span>
                 {editingAddr === reg.addr ? (
                   <input
@@ -319,9 +319,9 @@ export default function PeripheralSvdPanel({
                       padding: "0 4px",
                       fontSize: 12,
                       fontFamily: "inherit",
-                      background: "#0f172a",
-                      color: "#38bdf8",
-                      border: "1px solid #38bdf8",
+                      background: "var(--bg-surface)",
+                      color: "var(--cyan)",
+                      border: "1px solid var(--cyan)",
                       borderRadius: 3,
                     }}
                   />
@@ -334,7 +334,7 @@ export default function PeripheralSvdPanel({
                     }}
                     title={running ? undefined : "暂停态双击编辑 32 位寄存器值 (HEX)"}
                     style={{
-                      color: "#38bdf8",
+                      color: "var(--cyan)",
                       fontWeight: 600,
                       cursor: running ? "default" : "pointer",
                     }}
@@ -363,9 +363,9 @@ export default function PeripheralSvdPanel({
                         padding: "1px 5px",
                         borderRadius: 3,
                         fontSize: 12,
-                        background: nonZero ? "rgba(34,197,94,0.16)" : "#111827",
-                        border: `1px solid ${nonZero ? "rgba(34,197,94,0.45)" : "#1e293b"}`,
-                        color: nonZero ? "#4ade80" : "#64748b",
+                        background: nonZero ? "var(--tone-success-bg)" : "var(--bg-elevated)",
+                        border: `1px solid ${nonZero ? "var(--tone-success-border)" : "var(--border-subtle)"}`,
+                        color: nonZero ? "var(--tone-success-text)" : "var(--text-muted)",
                         cursor: toggleable ? "pointer" : "default",
                         userSelect: "none",
                       }}

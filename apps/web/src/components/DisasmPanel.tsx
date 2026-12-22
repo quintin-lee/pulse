@@ -150,7 +150,7 @@ export default function DisasmPanel({
     <div style={{ display: "flex", flexDirection: "column", gap: 6, flex: 1, minHeight: 0, height: "100%" }}>
       {/* 标题 + 断点管理工具栏 */}
       <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-        <span style={{ fontSize: 13, color: "#94a3b8", flex: 1 }}>
+        <span style={{ fontSize: 13, color: "var(--text-secondary)", flex: 1 }}>
           断点: {breakpoints.size}
         </span>
         {jumpAddr !== null && jumpAddr !== undefined && onBackToPc && (
@@ -160,9 +160,9 @@ export default function DisasmPanel({
             style={{
               padding: "3px 8px",
               fontSize: 12,
-              background: "rgba(59,130,246,0.2)",
-              color: "#60a5fa",
-              border: "1px solid #3b82f6",
+              background: "var(--tone-info-bg)",
+              color: "var(--tone-info-text)",
+              border: "1px solid var(--accent)",
               borderRadius: 4,
               cursor: "pointer",
             }}
@@ -179,9 +179,9 @@ export default function DisasmPanel({
             style={{
               padding: "3px 8px",
               fontSize: 12,
-              background: "#334155",
-              color: running ? "#475569" : "#e2e8f0",
-              border: "none",
+              background: "var(--bg-elevated)",
+              color: running ? "var(--text-muted)" : "var(--text-primary)",
+              border: "1px solid var(--border-subtle)",
               borderRadius: 4,
               cursor: running ? "default" : "pointer",
             }}
@@ -196,9 +196,9 @@ export default function DisasmPanel({
           style={{
             padding: "3px 8px",
             fontSize: 12,
-            background: "#334155",
-            color: breakpoints.size > 0 ? "#cbd5e1" : "#475569",
-            border: "none",
+            background: "var(--bg-elevated)",
+            color: breakpoints.size > 0 ? "var(--text-primary)" : "var(--text-muted)",
+            border: "1px solid var(--border-subtle)",
             borderRadius: 4,
             cursor: breakpoints.size > 0 ? "pointer" : "default",
           }}
@@ -214,23 +214,23 @@ export default function DisasmPanel({
           flex: 1,
           minHeight: 0,
           overflowY: "auto",
-          background: "#0b0d11",
-          border: "1px solid #334155",
+          background: "var(--bg-inset)",
+          border: "1px solid var(--border-strong)",
           borderRadius: 6,
-          fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+          fontFamily: "var(--font-mono)",
           fontSize: 12,
         }}
       >
         {loading && rows.length === 0 ? (
-          <div style={{ padding: 12, color: "#475569" }}>正在反汇编…</div>
+          <div style={{ padding: 12, color: "var(--text-muted)" }}>正在反汇编…</div>
         ) : rows.length === 0 ? (
-          <div style={{ padding: 12, color: "#475569" }}>
+          <div style={{ padding: 12, color: "var(--text-muted)" }}>
             暂无指令（请加载固件）
           </div>
         ) : (
           <table style={{ width: "100%", borderCollapse: "collapse" }}>
             <thead>
-              <tr style={{ color: "#475569", fontSize: 11 }}>
+              <tr style={{ color: "var(--text-muted)", fontSize: 11 }}>
                 <th style={{ textAlign: "left", padding: "2px 4px" }}></th>
                 <th style={{ textAlign: "left", padding: "2px 4px" }}>地址</th>
                 <th style={{ textAlign: "left", padding: "2px 4px" }}>机器码</th>
@@ -250,11 +250,11 @@ export default function DisasmPanel({
                     ref={isCenter ? (el) => { pcRef.current = el; } : undefined}
                     style={{
                       background: isPc
-                        ? "rgba(59,130,246,0.2)"
+                        ? "var(--tone-info-bg)"
                         : isJump
-                        ? "rgba(245,158,11,0.16)"
+                        ? "var(--tone-warning-bg)"
                         : "transparent",
-                      borderLeft: hasBp ? "3px solid #ef4444" : "3px solid transparent",
+                      borderLeft: hasBp ? "3px solid var(--danger)" : "3px solid transparent",
                     }}
                   >
                     {/* 断点红点 */}
@@ -269,14 +269,14 @@ export default function DisasmPanel({
                           width: 8,
                           height: 8,
                           borderRadius: "50%",
-                          background: hasBp ? "#ef4444" : "transparent",
-                          border: hasBp ? "none" : "1px solid #475569",
+                          background: hasBp ? "var(--danger)" : "transparent",
+                          border: hasBp ? "none" : "1px solid var(--border-strong)",
                         }}
                       />
                     </td>
                     <td
                       style={{
-                        color: isPc ? "#60a5fa" : isJump ? "#fbbf24" : "#94a3b8",
+                        color: isPc ? "var(--tone-info-text)" : isJump ? "var(--tone-warning-text)" : "var(--text-secondary)",
                         padding: "1px 4px",
                         fontWeight: isPc || isJump ? 600 : 400,
                       }}
@@ -284,18 +284,18 @@ export default function DisasmPanel({
                       {isPc ? "▶ " : ""}
                       {fmtAddr(row.addr, wideAddr)}
                     </td>
-                    <td style={{ color: "#64748b", padding: "1px 4px", letterSpacing: 1 }}>
+                    <td style={{ color: "var(--text-muted)", padding: "1px 4px", letterSpacing: 1 }}>
                       {row.bytes}
                     </td>
                     <td style={{ padding: "1px 4px", whiteSpace: "nowrap" }}>
-                      <span style={{ color: "#c084fc", display: "inline-block", minWidth: 68, paddingRight: 8 }}>
+                      <span style={{ color: "var(--tone-purple-text)", display: "inline-block", minWidth: 68, paddingRight: 8 }}>
                         {row.mnemonic}
                       </span>{" "}
                       {row.hasTarget ? (
                         <>
-                          <span style={{ color: "#94a3b8" }}>{row.operands}</span>{" "}
+                          <span style={{ color: "var(--text-secondary)" }}>{row.operands}</span>{" "}
                           <span
-                            style={{ color: "#38bdf8", cursor: "pointer", textDecoration: "underline" }}
+                            style={{ color: "var(--cyan)", cursor: "pointer", textDecoration: "underline" }}
                             title={`跳转到 0x${fmtAddr(row.target, wideAddr)}`}
                             onClick={() => handleTargetClick(row.target)}
                           >
@@ -303,7 +303,7 @@ export default function DisasmPanel({
                           </span>
                         </>
                       ) : (
-                        <span style={{ color: "#94a3b8" }}>{row.operands}</span>
+                        <span style={{ color: "var(--text-secondary)" }}>{row.operands}</span>
                       )}
                       {srcLoc && onJumpToSource && (
                         <button
@@ -337,7 +337,7 @@ export default function DisasmPanel({
       {/* 地址跳转输入框 */}
       <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
         <JumpInput onJump={onJumpTo} wideAddr={wideAddr} />
-        <span style={{ fontSize: 12, color: "#475569" }}>
+        <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
           F5 运行/暂停 · F10 单步 · Shift+F5 复位
         </span>
       </div>
@@ -359,7 +359,7 @@ function JumpInput({ onJump, wideAddr }: { onJump: (addr: number) => void; wideA
   };
   return (
     <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
-      <span style={{ fontSize: 12, color: "#64748b" }}>跳转:</span>
+      <span style={{ fontSize: 12, color: "var(--text-muted)" }}>跳转:</span>
       <input
         value={text}
         onInput={(e) => setText(e.currentTarget.value)}
@@ -368,25 +368,18 @@ function JumpInput({ onJump, wideAddr }: { onJump: (addr: number) => void; wideA
         style={{
           width: wideAddr ? 110 : 80,
           padding: "3px 6px",
-          background: "#0b0d11",
-          border: "1px solid #334155",
+          background: "var(--bg-inset)",
+          border: "1px solid var(--border-strong)",
           borderRadius: 4,
-          color: "#e2e8f0",
+          color: "var(--text-primary)",
           fontSize: 12,
           fontFamily: "inherit",
         }}
       />
       <button
+        type="button"
+        className="btn btn-primary btn-sm"
         onClick={handleConfirm}
-        style={{
-          padding: "3px 8px",
-          background: "#3b82f6",
-          color: "#fff",
-          border: "none",
-          borderRadius: 4,
-          fontSize: 12,
-          cursor: "pointer",
-        }}
       >
         Go
       </button>

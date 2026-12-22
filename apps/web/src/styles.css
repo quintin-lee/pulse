@@ -43,6 +43,14 @@
   --shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.72);
   --font-sans: ui-sans-serif, system-ui, -apple-system, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --syntax-plain: #cbd5e1;
+  --syntax-comment: #64748b;
+  --syntax-preproc: #c084fc;
+  --syntax-string: #86efac;
+  --syntax-keyword: #60a5fa;
+  --syntax-sfr: #38bdf8;
+  --syntax-number: #fbbf24;
+  --syntax-punct: #94a3b8;
 }
 
 :root[data-theme="light"] {
@@ -88,6 +96,14 @@
   --tone-cyan-text: #0369a1;
   --shadow-popover: 0 10px 24px rgba(15, 23, 42, 0.14);
   --shadow-modal: 0 20px 48px rgba(15, 23, 42, 0.22);
+  --syntax-plain: #1e293b;
+  --syntax-comment: #64748b;
+  --syntax-preproc: #7c3aed;
+  --syntax-string: #15803d;
+  --syntax-keyword: #1d4ed8;
+  --syntax-sfr: #0369a1;
+  --syntax-number: #b45309;
+  --syntax-punct: #475569;
 }
 
 :root[data-theme="light"] ::-webkit-scrollbar-thumb {

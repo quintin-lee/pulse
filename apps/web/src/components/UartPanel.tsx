@@ -334,16 +334,14 @@ export default function UartPanel({ backend, snapshot, clockHz, mcuProfile, onTx
         >
           HEX
         </button>
-        <span style={{ fontSize: 12, color: "#64748b" }}>
+        <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
           TX {txBytes}B · RX {rxBytes}B
         </span>
         <span style={{ marginLeft: "auto" }} />
         <button
+          type="button"
+          className="btn btn-ghost btn-sm"
           onClick={clearAll}
-          style={{
-            padding: "2px 8px", fontSize: 12, background: "#334155",
-            color: "#cbd5e1", border: "none", borderRadius: 4, cursor: "pointer",
-          }}
         >
           清空
         </button>
@@ -351,9 +349,9 @@ export default function UartPanel({ backend, snapshot, clockHz, mcuProfile, onTx
 
       {/* 波特率推断栏 */}
       {baud && (
-        <div style={{ fontSize: 12, color: "#94a3b8" }}>
-          推断波特率：<span style={{ color: "#f59e0b", fontWeight: 600 }}>{baud.label}</span>
-          <span style={{ color: "#475569" }}>（{baud.mode}）</span>
+        <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+          推断波特率：<span style={{ color: "var(--warning)", fontWeight: 600 }}>{baud.label}</span>
+          <span style={{ color: "var(--text-muted)" }}>（{baud.mode}）</span>
         </div>
       )}
 
@@ -364,17 +362,17 @@ export default function UartPanel({ backend, snapshot, clockHz, mcuProfile, onTx
         style={{
           height: 200,
           overflowY: "auto",
-          background: "#0b0d11",
-          border: "1px solid #334155",
+          background: "var(--bg-inset)",
+          border: "1px solid var(--border-strong)",
           borderRadius: 6,
           padding: "4px 8px",
-          fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+          fontFamily: "var(--font-mono)",
           fontSize: 12,
           lineHeight: 1.5,
         }}
       >
         {entries.length === 0 ? (
-          <div style={{ color: "#475569", fontSize: 11 }}>
+          <div style={{ color: "var(--text-muted)", fontSize: 12 }}>
             {view === "hex" ? "等待串口数据（HEX 视图）…" : "等待串口数据（文本视图）…"}
             <br />
             下方输入栏可直接向单片机发送串口数据。
@@ -382,13 +380,13 @@ export default function UartPanel({ backend, snapshot, clockHz, mcuProfile, onTx
         ) : (
           entries.map((entry) =>
             entry.dir === "rx" ? (
-              <div key={entry.id} style={{ color: "#22d3ee" }}>
-                <span style={{ color: "#64748b", marginRight: 4 }}>»</span>
+              <div key={entry.id} style={{ color: "var(--cyan)" }}>
+                <span style={{ color: "var(--text-muted)", marginRight: 4 }}>»</span>
                 {entry.raw && view === "hex" ? `[HEX] ${bytesToHex(entry.raw)}` : entry.text}
               </div>
             ) : (
-              <div key={entry.id} style={{ color: "#e2e8f0", whiteSpace: "pre-wrap", wordBreak: "break-all" }}>
-                <span style={{ color: "#64748b", marginRight: 4 }}>«</span>
+              <div key={entry.id} style={{ color: "var(--text-primary)", whiteSpace: "pre-wrap", wordBreak: "break-all" }}>
+                <span style={{ color: "var(--text-muted)", marginRight: 4 }}>«</span>
                 {entry.raw ? renderTxLine(entry.raw) : ""}
               </div>
             ),
@@ -404,8 +402,8 @@ export default function UartPanel({ backend, snapshot, clockHz, mcuProfile, onTx
           checked={sendHex}
           onChange={(e) => setSendHex(e.currentTarget.checked)}
         />
-        <label htmlFor="uart-send-hex" style={{ fontSize: 12, color: "#94a3b8" }}>
-          HEX 发送模式（输入如 <code style={{ color: "#e2e8f0" }}>0A FF 10</code>）
+        <label htmlFor="uart-send-hex" style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+          HEX 发送模式（输入如 <code style={{ color: "var(--text-primary)" }}>0A FF 10</code>）
         </label>
       </div>
 
@@ -419,12 +417,12 @@ export default function UartPanel({ backend, snapshot, clockHz, mcuProfile, onTx
           style={{
             flex: 1,
             padding: "4px 8px",
-            background: "#0b0d11",
-            border: "1px solid #334155",
+            background: "var(--bg-inset)",
+            border: "1px solid var(--border-strong)",
             borderRadius: 4,
-            color: "#e2e8f0",
+            color: "var(--text-primary)",
             fontSize: 12,
-            fontFamily: sendHex ? "ui-monospace, monospace" : "inherit",
+            fontFamily: sendHex ? "var(--font-mono)" : "inherit",
           }}
         />
         <DarkSelect
@@ -443,16 +441,9 @@ export default function UartPanel({ backend, snapshot, clockHz, mcuProfile, onTx
           ]}
         />
         <button
+          type="button"
+          className="btn btn-success btn-sm"
           onClick={() => (input.trim() !== "" || (!sendHex && newline !== "none")) && doSend(input)}
-          style={{
-            padding: "4px 10px",
-            background: "#22c55e",
-            color: "#fff",
-            border: "none",
-            borderRadius: 4,
-            fontSize: 12,
-            cursor: "pointer",
-          }}
         >
           发送
         </button>

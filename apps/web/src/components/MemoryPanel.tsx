@@ -295,14 +295,14 @@ export default function MemoryPanel({
               onClick={() => setPage((p) => Math.max(0, p - 1))}
               disabled={page === 0}
               style={{
-                padding: "2px 6px", fontSize: 12, background: "#334155",
-                color: page === 0 ? "#475569" : "#cbd5e1",
-                border: "none", borderRadius: 3, cursor: page === 0 ? "default" : "pointer",
+                padding: "2px 6px", fontSize: 12, background: "var(--bg-elevated)",
+                color: page === 0 ? "var(--text-muted)" : "var(--text-primary)",
+                border: "1px solid var(--border-subtle)", borderRadius: 3, cursor: page === 0 ? "default" : "pointer",
               }}
             >
               ◀ 上页
             </button>
-            <span style={{ fontSize: 12, color: "#94a3b8" }}>
+            <span style={{ fontSize: 12, color: "var(--text-secondary)" }}>
               页 {page} / {maxPage}（
               {isMcs51
                 ? `${fmtAddr4(page * PAGE_SIZE)}–${fmtAddr4(page * PAGE_SIZE + 255)}`
@@ -313,9 +313,9 @@ export default function MemoryPanel({
               onClick={() => setPage((p) => Math.min(maxPage, p + 1))}
               disabled={page >= maxPage}
               style={{
-                padding: "2px 6px", fontSize: 12, background: "#334155",
-                color: page >= maxPage ? "#475569" : "#cbd5e1",
-                border: "none", borderRadius: 3, cursor: page >= maxPage ? "default" : "pointer",
+                padding: "2px 6px", fontSize: 12, background: "var(--bg-elevated)",
+                color: page >= maxPage ? "var(--text-muted)" : "var(--text-primary)",
+                border: "1px solid var(--border-subtle)", borderRadius: 3, cursor: page >= maxPage ? "default" : "pointer",
               }}
             >
               下页 ▶
@@ -329,17 +329,15 @@ export default function MemoryPanel({
           onKeyDown={(e) => e.key === "Enter" && handleJump()}
           placeholder={space === "sfr" ? "80–FF" : "hex addr"}
           style={{
-            width: 74, padding: "2px 6px", background: "#0b0d11",
-            border: "1px solid #334155", borderRadius: 3,
-            color: "#e2e8f0", fontSize: 12, fontFamily: "ui-monospace, monospace",
+            width: 74, padding: "2px 6px", background: "var(--bg-inset)",
+            border: "1px solid var(--border-strong)", borderRadius: 3,
+            color: "var(--text-primary)", fontSize: 12, fontFamily: "var(--font-mono)",
           }}
         />
         <button
+          type="button"
+          className="btn btn-primary btn-sm"
           onClick={handleJump}
-          style={{
-            padding: "2px 8px", background: "#3b82f6", color: "#fff",
-            border: "none", borderRadius: 3, fontSize: 12, cursor: "pointer",
-          }}
         >
           Go
         </button>
@@ -347,9 +345,9 @@ export default function MemoryPanel({
 
       {/* IRAM 特殊标记说明 */}
       {space === "iram" && (
-        <div style={{ fontSize: 12, color: "#64748b" }}>
+        <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
           寄存器组 R0-R7 @ {bank * 8}–{bank * 8 + 7}{" "}
-          <span style={{ color: "#f59e0b" }}>SP=0x{spActual.toString(16).padStart(2, "0")}</span>
+          <span style={{ color: "var(--warning)" }}>SP=0x{spActual.toString(16).padStart(2, "0")}</span>
         </div>
       )}
 
@@ -360,9 +358,9 @@ export default function MemoryPanel({
           gridTemplateColumns: `${isMcs51 ? "6ch" : "9ch"} 19ch 8ch`,
           gap: "2px 8px",
           fontSize: 12,
-          color: "#475569",
+          color: "var(--text-muted)",
           padding: "2px 4px",
-          fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+          fontFamily: "var(--font-mono)",
         }}
       >
         <span>ADDR</span>
@@ -377,16 +375,16 @@ export default function MemoryPanel({
           overflowY: "auto",
           overflowX: "auto",
           maxHeight: space === "xram" || space === "ccm" || space === "rom" ? 320 : 400,
-          background: "#0b0d11",
-          border: "1px solid #334155",
+          background: "var(--bg-inset)",
+          border: "1px solid var(--border-strong)",
           borderRadius: 6,
-          fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+          fontFamily: "var(--font-mono)",
           fontSize: 12,
           padding: "4px 0",
         }}
       >
         {loading ? (
-          <div style={{ padding: 8, color: "#475569" }}>正在读取…</div>
+          <div style={{ padding: 8, color: "var(--text-muted)" }}>正在读取…</div>
         ) : rows.map((row) => (
           <div
             key={row.addr}
@@ -400,7 +398,7 @@ export default function MemoryPanel({
             }}
           >
             {/* 地址 */}
-            <span style={{ color: "#64748b" }}>
+            <span style={{ color: "var(--text-muted)" }}>
               {!isMcs51 ? fmtAddr8(row.addr) : space === "xram" || space === "rom" ? fmtAddr6(row.addr) : fmtAddr4(row.addr)}
             </span>
 
@@ -414,24 +412,24 @@ export default function MemoryPanel({
                 const isEditing = editingAddr !== null && cellAddr === editingAddr;
 
                 const bg = isEditing
-                  ? "rgba(239,68,68,0.25)"
+                  ? "var(--tone-danger-bg)"
                   : isSp
-                  ? "rgba(245,158,11,0.25)"
+                  ? "var(--tone-warning-bg)"
                   : isJump
-                  ? "rgba(56,189,248,0.25)"
+                  ? "var(--tone-cyan-bg)"
                   : isR
-                  ? "rgba(59,130,246,0.18)"
+                  ? "var(--tone-info-bg)"
                   : "transparent";
 
                 const color = isEditing
-                  ? "#ef4444"
+                  ? "var(--tone-danger-text)"
                   : isSp
-                  ? "#f59e0b"
+                  ? "var(--tone-warning-text)"
                   : isJump
-                  ? "#38bdf8"
+                  ? "var(--tone-cyan-text)"
                   : isR
-                  ? "#60a5fa"
-                  : "#e2e8f0";
+                  ? "var(--tone-info-text)"
+                  : "var(--text-primary)";
 
                 if (isEditing) {
                   return (
@@ -481,7 +479,7 @@ export default function MemoryPanel({
                       background: bg,
                       color,
                       borderRadius: 2,
-                      outline: isJump ? "1px solid #38bdf8" : undefined,
+                      outline: isJump ? "1px solid var(--cyan)" : undefined,
                       cursor,
                       userSelect: "none",
                     }}
@@ -493,7 +491,7 @@ export default function MemoryPanel({
             </div>
 
             {/* ASCII 列 */}
-            <span style={{ color: "#64748b", whiteSpace: "pre" }}>{row.ascii}</span>
+            <span style={{ color: "var(--text-muted)", whiteSpace: "pre" }}>{row.ascii}</span>
           </div>
         ))}
       </div>
@@ -503,7 +501,7 @@ export default function MemoryPanel({
 
 function PlaceholderPanel({ running }: { running: boolean }) {
   return (
-    <div style={{ fontSize: 12, color: "#475569", padding: 8 }}>
+    <div style={{ fontSize: 12, color: "var(--text-muted)", padding: 8 }}>
       {running ? "运行中 — 内存查看器在暂停后显示" : "等待快照数据…"}
     </div>
   );

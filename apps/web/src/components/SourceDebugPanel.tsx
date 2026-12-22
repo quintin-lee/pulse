@@ -510,8 +510,8 @@ export default function SourceDebugPanel({
           }}
           style={{
             ...btnStyle(false),
-            background: editMode ? "rgba(59,130,246,0.22)" : "var(--bg-elevated)",
-            color: editMode ? "#93c5fd" : "var(--text-primary)",
+            background: editMode ? "var(--tone-info-bg)" : "var(--bg-elevated)",
+            color: editMode ? "var(--tone-info-text)" : "var(--text-primary)",
             border: `1px solid ${editMode ? "var(--accent)" : "var(--border-subtle)"}`,
           }}
           title="在内置编辑器中修改 C 源码"
@@ -581,13 +581,13 @@ export default function SourceDebugPanel({
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 12, color: "var(--text-muted)" }}>
         <span style={{ fontFamily: "var(--font-mono)" }}>
           {cFile || "scratch.c"}
-          {dirty ? <span style={{ color: "#fbbf24", marginLeft: 6 }}>● 未编译修改</span> : null}
+          {dirty ? <span style={{ color: "var(--tone-warning-text)", marginLeft: 6 }}>● 未编译修改</span> : null}
         </span>
         {editMode && desktopMode && <span>快捷键 Ctrl+S 保存并编译</span>}
       </div>
 
       {!cdbLoaded && !editMode && (
-        <div style={{ fontSize: 12, color: "#f59e0b", padding: "4px 6px", background: "rgba(245,158,11,0.08)", borderRadius: 4 }}>
+        <div style={{ fontSize: 12, color: "var(--tone-warning-text)", padding: "4px 6px", background: "var(--tone-warning-bg)", borderRadius: 4 }}>
           尚未加载调试行号映射：行号高亮与源码断点不可用。{desktopMode ? "可点击“编辑 .c”→“保存并编译”生成调试符号。" : "Web 端请拖入配套 .cdb / .elf 文件。"}
         </div>
       )}
@@ -668,13 +668,13 @@ export default function SourceDebugPanel({
                   display: "flex",
                   alignItems: "center",
                   background: hasError
-                    ? "rgba(239,68,68,0.18)"
+                    ? "var(--tone-danger-bg)"
                     : hasWarn
-                    ? "rgba(245,158,11,0.14)"
+                    ? "var(--tone-warning-bg)"
                     : isCur
-                    ? "rgba(59,130,246,0.2)"
+                    ? "var(--tone-info-bg)"
                     : isSel
-                    ? "rgba(148,163,184,0.09)"
+                    ? "var(--bg-elevated)"
                     : "transparent",
                 }}
               >
@@ -689,8 +689,8 @@ export default function SourceDebugPanel({
                     paddingRight: 6,
                     userSelect: "none",
                     cursor: canBp ? "pointer" : "default",
-                    color: hasBp ? "#ef4444" : isCur ? "#38bdf8" : canBp ? "#64748b" : "#334155",
-                    borderLeft: isCur ? "2px solid #38bdf8" : "2px solid transparent",
+                    color: hasBp ? "var(--danger)" : isCur ? "var(--cyan)" : canBp ? "var(--text-secondary)" : "var(--text-muted)",
+                    borderLeft: isCur ? "2px solid var(--cyan)" : "2px solid transparent",
                   }}
                 >
                   {hasBp ? "● " : validLines && canBp ? "· " : ""}

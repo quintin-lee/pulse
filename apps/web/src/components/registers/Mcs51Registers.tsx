@@ -99,7 +99,7 @@ export default function Mcs51Registers({
             style={{ display: "flex", justifyContent: "space-between", cursor: running ? "default" : "pointer" }}
             title="双击编辑 PC (0000–FFFF)"
           >
-            <span style={{ color: "#94a3b8" }}>PC</span>
+            <span style={{ color: "var(--text-secondary)" }}>PC</span>
             {regFlash("PC", hex(snapshot.pc, 4))}
           </div>
           <div
@@ -107,7 +107,7 @@ export default function Mcs51Registers({
             style={{ display: "flex", justifyContent: "space-between", cursor: running ? "default" : "pointer" }}
             title="双击编辑 A"
           >
-            <span style={{ color: "#94a3b8" }}>A (ACC)</span>
+            <span style={{ color: "var(--text-secondary)" }}>A (ACC)</span>
             {regFlash("A", hex(snapshot.sfr[SFR.ACC]))}
           </div>
           <div
@@ -115,7 +115,7 @@ export default function Mcs51Registers({
             style={{ display: "flex", justifyContent: "space-between", cursor: running ? "default" : "pointer" }}
             title="双击编辑 B"
           >
-            <span style={{ color: "#94a3b8" }}>B</span>
+            <span style={{ color: "var(--text-secondary)" }}>B</span>
             {regFlash("B", hex(snapshot.sfr[SFR.B]))}
           </div>
           <div
@@ -123,7 +123,7 @@ export default function Mcs51Registers({
             style={{ display: "flex", justifyContent: "space-between", cursor: running ? "default" : "pointer" }}
             title="双击编辑 SP"
           >
-            <span style={{ color: "#94a3b8" }}>SP</span>
+            <span style={{ color: "var(--text-secondary)" }}>SP</span>
             {regFlash("SP", hex(snapshot.sfr[SFR.SP]))}
           </div>
           <div
@@ -145,7 +145,7 @@ export default function Mcs51Registers({
             }}
             title="双击编辑 DPTR (0000–FFFF)"
           >
-            <span style={{ color: "#94a3b8" }}>
+            <span style={{ color: "var(--text-secondary)" }}>
               DPTR ({hex(snapshot.sfr[SFR.DPH])}:{hex(snapshot.sfr[SFR.DPL])})
             </span>
             <span
@@ -154,8 +154,8 @@ export default function Mcs51Registers({
                 minWidth: 56,
                 padding: "1px 6px",
                 borderRadius: 4,
-                background: changed.has("DPH") || changed.has("DPL") ? "rgba(234,179,8,0.25)" : "transparent",
-                color: changed.has("DPH") || changed.has("DPL") ? "#facc15" : "#e2e8f0",
+                background: changed.has("DPH") || changed.has("DPL") ? "var(--tone-warning-bg)" : "transparent",
+                color: changed.has("DPH") || changed.has("DPL") ? "var(--tone-warning-text)" : "var(--text-primary)",
                 fontVariantNumeric: "tabular-nums",
                 transition: "background 0.2s",
               }}
@@ -217,7 +217,7 @@ export default function Mcs51Registers({
                   cursor: running ? "default" : "pointer",
                 }}
               >
-                <span style={{ color: "#64748b", marginRight: 6 }}>R{i}</span>
+                <span style={{ color: "var(--text-muted)", marginRight: 6 }}>R{i}</span>
                 {regFlash(key, hex(v))}
               </div>
             );
@@ -235,14 +235,14 @@ export default function Mcs51Registers({
               <div key={p} style={{ background: "var(--bg-panel)", border: "1px solid var(--border-subtle)", borderRadius: 6, padding: 8, fontSize: 12 }}>
                 <div style={{ color: "var(--cyan)", fontWeight: 600, marginBottom: 4 }}>P{p}</div>
                 <div style={{ display: "flex", justifyContent: "space-between" }}>
-                  <span style={{ color: "#94a3b8", width: 42 }}>Pin</span>
-                  <span style={{ color: "#e2e8f0" }}>
+                  <span style={{ color: "var(--text-secondary)", width: 42 }}>Pin</span>
+                  <span style={{ color: "var(--text-primary)" }}>
                     {bits8(snapshot.pins[p])} {regFlash(pinKey, hex(snapshot.pins[p]))}
                   </span>
                 </div>
                 <div style={{ display: "flex", justifyContent: "space-between" }}>
-                  <span style={{ color: "#94a3b8", width: 42 }}>Latch</span>
-                  <span style={{ color: "#e2e8f0" }}>
+                  <span style={{ color: "var(--text-secondary)", width: 42 }}>Latch</span>
+                  <span style={{ color: "var(--text-primary)" }}>
                     {bits8(snapshot.latches[p])} {regFlash(latKey, hex(snapshot.latches[p]))}
                   </span>
                 </div>
@@ -276,12 +276,12 @@ export default function Mcs51Registers({
                   borderRadius: 4,
                   fontSize: 12,
                   background: changed.has(w.name)
-                    ? "rgba(234,179,8,0.2)"
+                    ? "var(--tone-warning-bg)"
                     : isDecoded
-                      ? "rgba(59,130,246,0.14)"
+                      ? "var(--tone-info-bg)"
                       : "var(--bg-surface)",
                   border: changed.has(w.name)
-                    ? "1px solid #facc15"
+                    ? "1px solid var(--warning)"
                     : isDecoded
                       ? "1px solid var(--accent)"
                       : "1px solid var(--border-strong)",
@@ -328,8 +328,8 @@ export default function Mcs51Registers({
                     fontSize: 12,
                     fontFamily: "inherit",
                     border: `1px solid ${active ? "var(--accent)" : "var(--border-subtle)"}`,
-                    background: active ? "rgba(59,130,246,0.22)" : "var(--bg-elevated)",
-                    color: active ? "#93c5fd" : "var(--text-secondary)",
+                    background: active ? "var(--tone-info-bg)" : "var(--bg-elevated)",
+                    color: active ? "var(--tone-info-text)" : "var(--text-secondary)",
                     cursor: "pointer",
                   }}
                 >
@@ -361,9 +361,9 @@ export default function Mcs51Registers({
                     textAlign: "center",
                     padding: "4px 2px",
                     borderRadius: 4,
-                    background: on ? "rgba(59,130,246,0.22)" : "var(--bg-inset)",
-                    border: `1px solid ${on ? "rgba(59,130,246,0.5)" : "var(--border-subtle)"}`,
-                    color: on ? "#93c5fd" : "var(--text-muted)",
+                    background: on ? "var(--tone-info-bg)" : "var(--bg-inset)",
+                    border: `1px solid ${on ? "var(--tone-info-border)" : "var(--border-subtle)"}`,
+                    color: on ? "var(--tone-info-text)" : "var(--text-muted)",
                     cursor: clickable ? "pointer" : "default",
                     userSelect: "none",
                   }}
@@ -387,13 +387,13 @@ export default function Mcs51Registers({
 
       {editModal}
 
-      <div style={{ display: "flex", gap: 16, fontSize: 12, color: "#94a3b8" }}>
+      <div style={{ display: "flex", gap: 16, fontSize: 12, color: "var(--text-secondary)" }}>
         <span>
-          中断活动掩码: <span style={{ color: "#e2e8f0" }}>{bits8(snapshot.irqActiveMask)}</span>
+          中断活动掩码: <span style={{ color: "var(--text-primary)" }}>{bits8(snapshot.irqActiveMask)}</span>
         </span>
         <span>
           状态:{" "}
-          <span style={{ color: snapshot.status ? "#ef4444" : "#22c55e" }}>
+          <span style={{ color: snapshot.status ? "var(--danger)" : "var(--success)" }}>
             {snapshot.status === 1 ? "断点命中" : running ? "运行" : "暂停"}
           </span>
         </span>

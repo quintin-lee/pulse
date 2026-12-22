@@ -14,14 +14,14 @@ export interface CToken {
 }
 
 export const TOKEN_COLORS: Record<CTokenKind, string> = {
-  plain: "#cbd5e1",
-  comment: "#64748b",
-  preproc: "#c084fc",
-  string: "#86efac",
-  keyword: "#60a5fa",
-  sfrType: "#38bdf8",
-  number: "#fbbf24",
-  punct: "#94a3b8",
+  plain: "var(--syntax-plain)",
+  comment: "var(--syntax-comment)",
+  preproc: "var(--syntax-preproc)",
+  string: "var(--syntax-string)",
+  keyword: "var(--syntax-keyword)",
+  sfrType: "var(--syntax-sfr)",
+  number: "var(--syntax-number)",
+  punct: "var(--syntax-punct)",
 };
 
 const C_KEYWORDS = new Set([

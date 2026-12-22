@@ -99,7 +99,7 @@ export default function RegisterPanel({
 
   if (!snapshot) {
     return (
-      <div style={{ padding: 16, color: "#64748b", fontSize: 13 }}>
+      <div style={{ padding: 16, color: "var(--text-muted)", fontSize: 13 }}>
         等待快照…
       </div>
     );
@@ -118,8 +118,8 @@ export default function RegisterPanel({
         minWidth: 56,
         padding: "1px 6px",
         borderRadius: 4,
-        background: changed.has(key) ? "rgba(234,179,8,0.25)" : "transparent",
-        color: changed.has(key) ? "#facc15" : "#e2e8f0",
+        background: changed.has(key) ? "var(--tone-warning-bg)" : "transparent",
+        color: changed.has(key) ? "var(--tone-warning-text)" : "var(--text-primary)",
         fontVariantNumeric: "tabular-nums",
         transition: "background 0.2s",
       }}
@@ -135,13 +135,13 @@ export default function RegisterPanel({
         gap: 8,
         alignItems: "center",
         padding: "8px 10px",
-        background: "rgba(59,130,246,0.1)",
-        border: "1px solid #3b82f6",
+        background: "var(--tone-info-bg)",
+        border: "1px solid var(--accent)",
         borderRadius: 6,
         fontSize: 13,
       }}
     >
-      <span style={{ color: "#60a5fa", fontWeight: 600 }}>{editing.label} =</span>
+      <span style={{ color: "var(--tone-info-text)", fontWeight: 600 }}>{editing.label} =</span>
       <input
         autoFocus
         value={editText}
@@ -160,23 +160,17 @@ export default function RegisterPanel({
         style={{
           flex: 1,
           padding: "4px 8px",
-          background: "#0b0d11",
-          border: "1px solid #334155",
+          background: "var(--bg-inset)",
+          border: "1px solid var(--border-strong)",
           borderRadius: 4,
-          color: "#e2e8f0",
+          color: "var(--text-primary)",
           fontFamily: "inherit",
         }}
       />
-      <button
-        onClick={confirmEdit}
-        style={{ padding: "4px 10px", background: "#22c55e", border: "none", borderRadius: 4, color: "#fff", cursor: "pointer" }}
-      >
+      <button type="button" className="btn btn-success btn-sm" onClick={confirmEdit}>
         确认
       </button>
-      <button
-        onClick={() => setEditing(null)}
-        style={{ padding: "4px 10px", background: "#64748b", border: "none", borderRadius: 4, color: "#fff", cursor: "pointer" }}
-      >
+      <button type="button" className="btn btn-ghost btn-sm" onClick={() => setEditing(null)}>
         取消
       </button>
     </div>
