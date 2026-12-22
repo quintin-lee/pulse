@@ -57,12 +57,13 @@ pub enum Stm32Variant {
     F1,
     F4,
     C0,
+    G0,
 }
 
 impl Stm32Variant {
     #[inline(always)]
     pub const fn is_cortex_m0_class(self) -> bool {
-        matches!(self, Self::F0 | Self::C0)
+        matches!(self, Self::F0 | Self::C0 | Self::G0)
     }
 
     #[inline(always)]
@@ -78,7 +79,7 @@ impl Stm32Variant {
     /// USART CR1/ISR/RDR/TDR, I2C TIMINGR/CR2/ISR/TXDR/RXDR, ADC CHSELR/DR, CRC INIT/REV
     #[inline(always)]
     pub const fn uses_v2_comm(self) -> bool {
-        matches!(self, Self::F0 | Self::C0)
+        matches!(self, Self::F0 | Self::C0 | Self::G0)
     }
 
     #[inline(always)]
@@ -403,7 +404,7 @@ impl Stm32Peripherals {
             usb_otg_hs: UsbOtg::new(77),
             eth: EthMac::new(),
             dcmi: Dcmi::new(),
-            usbpd: UsbPd::new_with_irq(82),
+            usbpd: UsbPd::new_with_irq(if variant == Stm32Variant::G0 { 8 } else { 82 }),
             iwdg: Iwdg::new(clock_hz),
             wwdg: Wwdg::new(),
             dma1: Dma1::new(variant),
@@ -1149,27 +1150,43 @@ impl Stm32Peripherals {
                 Some((PeriphTarget::Afio(((addr - 0x4001_0000) >> 2) as usize), 0))
             }
             0x4001_0400..=0x4001_041C => Some((PeriphTarget::Exti, addr - 0x4001_0400)),
-            // STM32C0 specific (IOPORT GPIO @ 0x5000_0000, EXTI @ 0x4002_1800, DMAMUX @ 0x4002_0800)
-            0x4000_2000..=0x4000_20FF if variant == Stm32Variant::C0 => {
+            // STM32C0 / STM32G0 shared (IOPORT GPIO @ 0x5000_0000, EXTI @ 0x4002_1800, DMAMUX @ 0x4002_0800)
+            0x4000_2000..=0x4000_20FF if matches!(variant, Stm32Variant::C0 | Stm32Variant::G0) => {
                 Some((PeriphTarget::TimExt(0), addr - 0x4000_2000))
             }
-            0x4001_4400..=0x4001_44FF if variant == Stm32Variant::C0 => {
+            0x4000_4C00..=0x4000_4CFF if variant == Stm32Variant::G0 => {
+                Some((PeriphTarget::Usart(3), addr - 0x4000_4C00))
+            }
+            0x4000_7400..=0x4000_74FF if variant == Stm32Variant::G0 => {
+                Some((PeriphTarget::Dac, addr - 0x4000_7400))
+            }
+            0x4000_A000..=0x4000_A3FF if variant == Stm32Variant::G0 && caps & CAP_USBPD != 0 => {
+                Some((PeriphTarget::UsbPd, addr - 0x4000_A000))
+            }
+            0x4001_4000..=0x4001_40FF
+                if variant == Stm32Variant::G0 && caps & CAP_TIM15_17 != 0 =>
+            {
+                Some((PeriphTarget::TimExt(1), addr - 0x4001_4000))
+            }
+            0x4001_4400..=0x4001_44FF if matches!(variant, Stm32Variant::C0 | Stm32Variant::G0) => {
                 Some((PeriphTarget::TimExt(2), addr - 0x4001_4400))
             }
-            0x4001_4800..=0x4001_48FF if variant == Stm32Variant::C0 => {
+            0x4001_4800..=0x4001_48FF if matches!(variant, Stm32Variant::C0 | Stm32Variant::G0) => {
                 Some((PeriphTarget::TimExt(3), addr - 0x4001_4800))
             }
-            0x4001_5800..=0x4001_580F if variant == Stm32Variant::C0 => {
+            0x4001_5800..=0x4001_580F if matches!(variant, Stm32Variant::C0 | Stm32Variant::G0) => {
                 Some((PeriphTarget::DbgMcu, addr - 0x4001_5800))
             }
-            0x4002_0800..=0x4002_083F if variant == Stm32Variant::C0 => Some((
-                PeriphTarget::DmaMux(((addr - 0x4002_0800) >> 2) as usize),
-                0,
-            )),
-            0x4002_1800..=0x4002_189F if variant == Stm32Variant::C0 => {
+            0x4002_0800..=0x4002_083F if matches!(variant, Stm32Variant::C0 | Stm32Variant::G0) => {
+                Some((
+                    PeriphTarget::DmaMux(((addr - 0x4002_0800) >> 2) as usize),
+                    0,
+                ))
+            }
+            0x4002_1800..=0x4002_189F if matches!(variant, Stm32Variant::C0 | Stm32Variant::G0) => {
                 Some((PeriphTarget::Exti, addr - 0x4002_1800))
             }
-            0x5000_0000..=0x5000_17FF if variant == Stm32Variant::C0 => {
+            0x5000_0000..=0x5000_17FF if matches!(variant, Stm32Variant::C0 | Stm32Variant::G0) => {
                 let bank = ((addr - 0x5000_0000) / 0x400) as usize;
                 let off = (addr - 0x5000_0000) % 0x400;
                 if bank < gpio_len && off <= 0xFF {
@@ -2133,7 +2150,7 @@ impl Stm32Peripherals {
                 }
                 _ => {}
             },
-            Stm32Variant::F0 | Stm32Variant::C0 => match off {
+            Stm32Variant::F0 | Stm32Variant::C0 | Stm32Variant::G0 => match off {
                 0x28 => {
                     // AHBRSTR
                     for i in 0..3usize {

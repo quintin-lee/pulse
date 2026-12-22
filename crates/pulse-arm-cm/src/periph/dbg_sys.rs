@@ -43,6 +43,7 @@ impl DbgMcu {
         match self.variant {
             Stm32Variant::F0 => 0x1000_0440,
             Stm32Variant::C0 => 0x1000_6443,
+            Stm32Variant::G0 => 0x1000_6460,
             Stm32Variant::F1 => {
                 if self.high_density {
                     0x1003_6414
@@ -85,6 +86,7 @@ pub fn read_sys_rom8(variant: Stm32Variant, rom_size: usize, addr: u32) -> Optio
     let uid: [u32; 3] = match variant {
         Stm32Variant::F0 => [0x5055_4C53, 0x3033_3046, 0x0000_00F0],
         Stm32Variant::C0 => [0x5055_4C53, 0x3133_3043, 0x0000_00C0],
+        Stm32Variant::G0 => [0x5055_4C53, 0x3137_3047, 0x0000_0060],
         Stm32Variant::F1 => [0x5055_4C53, 0x3130_3346, 0x0000_00F1],
         Stm32Variant::F4 => [0x5055_4C53, 0x3430_3746, 0x0000_00F4],
     };
@@ -108,7 +110,7 @@ pub fn read_sys_rom8(variant: Stm32Variant, rom_size: usize, addr: u32) -> Optio
                 None
             }
         }
-        Stm32Variant::C0 => {
+        Stm32Variant::C0 | Stm32Variant::G0 => {
             if (0x1FFF_7590..=0x1FFF_759B).contains(&addr) {
                 Some(read_uid(0x1FFF_7590, addr))
             } else if (0x1FFF_75E0..=0x1FFF_75E1).contains(&addr) {

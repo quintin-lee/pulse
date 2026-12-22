@@ -2707,6 +2707,33 @@ fn stm32c031_profile_ioport_vtor_and_peripherals() {
 }
 
 #[test]
+fn stm32g071_profile_ucpd_irq_dac_and_peripherals() {
+    use crate::periph::usbpd::{STS_PD_READY, STS_TX_DONE};
+    let mut g0 = ArmCmMcu::with_profile(&crate::profiles::PROFILE_STM32G071RBT6);
+    assert_eq!(g0.bus_read32(0xE000_ED00), 0x410C_C601); // Cortex-M0+
+    assert_eq!(g0.bus_read32(0x4001_5800), 0x1000_6460); // G071 IDCODE
+    assert_eq!(g0.bus_read16(0x1FFF_75E0), 128);
+    // IOPORT GPIOA
+    g0.bus_write32(0x5000_0000, 1);
+    g0.bus_write32(0x5000_0014, 1);
+    assert_eq!(g0.bus_read32(0x5000_0010) & 1, 1);
+    // DAC @ 0x4000_7400
+    g0.bus_write32(0x4000_7400, 1); // EN1
+    g0.bus_write32(0x4000_7408, 0x0800); // DHR12R1
+    assert_eq!(g0.bus_read32(0x4000_742C), 0x0800); // DOR1
+                                                    // Real UCPD1 @ 0x4000_A000 raises IRQ 8
+    g0.bus_write32(0x4000_A024, STS_PD_READY | STS_TX_DONE);
+    g0.bus_write32(0x4000_A014, 1); // PD_START
+    assert!(g0.periph.nvic.is_pending(8));
+    // TIM15 @ 0x4001_4000 (BDTR/RCR/IRQ 20)
+    g0.bus_write32(0x4001_402C, 9);
+    g0.bus_write32(0x4001_400C, 1);
+    g0.bus_write32(0x4001_4000, 1);
+    g0.periph.sync_all(20);
+    assert!(g0.periph.nvic.is_pending(20));
+}
+
+#[test]
 fn f4_virtual_superset_spi45_i2c45_usbpd() {
     for profile in [
         &crate::profiles::PROFILE_STM32F401CCU6,
