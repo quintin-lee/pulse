@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { attachErrorGuards, waitForSimReady } from "./helpers";
+import { attachErrorGuards, selectExample, waitForSimReady } from "./helpers";
 
 test.describe("UI optimization regressions", () => {
   test("toolbar exposes a single primary run CTA and secondary step/reset", async ({ page }) => {
@@ -196,6 +196,53 @@ test.describe("UI optimization regressions", () => {
     await expect(page.locator(".pane-right")).toBeVisible();
     await expect(page.locator(".bottom-drawer")).toBeVisible();
     await expect(focusBtn).toHaveAttribute("aria-pressed", "false");
+
+    guard.assertNoErrors();
+  });
+
+  test("shows actionable breakpoint banner and notification center history", async ({ page }) => {
+    const guard = attachErrorGuards(page);
+    await waitForSimReady(page);
+
+    await selectExample(page, "P1 流水灯", "P1 流水灯");
+    const toast = page.locator(".toast-item", { hasText: "已加载示例: P1 流水灯" });
+    await expect(toast).toBeVisible();
+    await toast.getByRole("button", { name: "关闭通知" }).click();
+    await expect(toast).toBeHidden();
+
+    const notifBtn = page.locator("footer.status-bar .status-notif-btn");
+    await expect(notifBtn).toHaveAttribute("aria-label", /通知中心，\d+ 条未读/);
+    await notifBtn.click();
+    const panel = page.getByRole("region", { name: "通知中心" });
+    await expect(panel).toBeVisible();
+    await expect(panel.locator(".notification-entry", { hasText: "已加载示例: P1 流水灯" })).toBeVisible();
+    await expect(panel.locator(".notification-entry.is-unread").first()).toBeVisible();
+
+    await panel.getByRole("button", { name: "全部已读" }).click();
+    await expect(panel.locator(".notification-count")).toHaveText("全部已读");
+    await expect(notifBtn.locator(".status-notif-badge")).toHaveCount(0);
+
+    await panel.getByRole("button", { name: "清空" }).click();
+    await expect(panel.locator(".notification-empty")).toHaveText("暂无通知");
+    await page.keyboard.press("Escape");
+    await expect(panel).toBeHidden();
+
+    // Jump to the LJMP target 004E, set a breakpoint there, run, and use the banner.
+    const jumpInput = page.locator(".bottom-drawer input[placeholder*='hex']");
+    await jumpInput.fill("004E");
+    await jumpInput.press("Enter");
+    const targetRow = page
+      .locator(".bottom-drawer tbody tr")
+      .filter({ has: page.locator("td", { hasText: /^004E$/ }) })
+      .first();
+    await targetRow.locator('td[title="点击设置断点"]').click();
+    await page.locator("header.top-toolbar button", { hasText: "运行" }).click();
+    const banner = page.locator(".feedback-banner");
+    await expect(banner).toBeVisible();
+    await expect(banner).toContainText("断点命中");
+    await expect(banner).toContainText("PC=0x004E");
+    await banner.getByRole("button", { name: "单步" }).click();
+    await expect(banner).toBeHidden();
 
     guard.assertNoErrors();
   });

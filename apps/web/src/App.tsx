@@ -52,7 +52,8 @@ import { LogicCaptureBuffer } from "./devices/logicCapture";
 import { useDebuggerState } from "./hooks/useDebuggerState";
 import { useFirmwareActions } from "./hooks/useFirmwareActions";
 import { useSimRuntime } from "./hooks/useSimRuntime";
-import { getToastStyle, useToast } from "./hooks/useToast";
+import { formatNotificationTime, getToastStyle, useToast } from "./hooks/useToast";
+import { deriveFeedbackBanner, type FeedbackBannerActionId } from "./hooks/feedbackBanner";
 import { buildRightTabItems, resolveAltTabTarget } from "./hooks/rightTabs";
 import { useWorkbenchLayout, type BottomTab } from "./hooks/useWorkbenchLayout";
 
@@ -80,6 +81,8 @@ export default function App() {
   const [activeLessonId, setActiveLessonId] = useState<string | null>(null);
   const [lessonChecks, setLessonChecks] = useState<LessonCheckResult[] | null>(null);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [dismissedBannerKey, setDismissedBannerKey] = useState<string | null>(null);
   const [highlightedDeviceId, setHighlightedDeviceId] = useState<string | null>(null);
   const [slowTrace, setSlowTrace] = useState(false);
   const [slowTraceMs, setSlowTraceMs] = useState(450);
@@ -181,7 +184,18 @@ export default function App() {
     },
     [embedCfg.enabled, postEmbedEvent],
   );
-  const { toasts, pushToast, dismissToast, pauseToast, resumeToast } = useToast();
+  const {
+    toasts,
+    notifications,
+    unreadCount,
+    pushToast,
+    dismissToast,
+    pauseToast,
+    resumeToast,
+    markNotificationRead,
+    markAllNotificationsRead,
+    clearNotifications,
+  } = useToast();
 
   useEffect(() => {
     if (typeof document === "undefined") return;
@@ -431,6 +445,11 @@ export default function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
       const modalBlocking = modalBlockingRef.current;
+      if (e.key === "Escape" && notificationsOpen && !modalBlocking) {
+        e.preventDefault();
+        setNotificationsOpen(false);
+        return;
+      }
       if (mod && e.key.toLowerCase() === "k") {
         if (modalBlocking) return;
         e.preventDefault();
@@ -480,6 +499,7 @@ export default function App() {
     layout.toggleBottomCollapsed,
     layout.toggleFocusMode,
     layout.selectRightTab,
+    notificationsOpen,
   ]);
 
   const projectInputRef = useRef<HTMLInputElement>(null);
@@ -809,6 +829,15 @@ export default function App() {
         run: layout.toggleFocusMode,
       },
       {
+        id: "notifications-toggle",
+        group: "视图与布局",
+        label: notificationsOpen
+          ? "关闭通知中心"
+          : `打开通知中心${unreadCount > 0 ? `（${unreadCount} 条未读）` : ""}`,
+        keywords: "notifications history toast 通知 消息 历史",
+        run: () => setNotificationsOpen((open) => !open),
+      },
+      {
         id: "layout-reset",
         group: "视图与布局",
         label: "重置工作台布局",
@@ -974,6 +1003,8 @@ export default function App() {
     handleReset,
     loadBoard,
     fw,
+    notificationsOpen,
+    unreadCount,
   ]);
 
   const activeLesson = useMemo<LessonDef | null>(
@@ -1134,6 +1165,59 @@ export default function App() {
     pushToast,
   ]);
 
+  const feedbackBanner = useMemo(
+    () =>
+      deriveFeedbackBanner({
+        running,
+        snapshot: lastSnapshot,
+        compileLog: dbg.compileLog,
+        status,
+        cdbLoaded: dbg.cdbLoaded,
+      }),
+    [running, lastSnapshot, dbg.compileLog, status, dbg.cdbLoaded],
+  );
+  const visibleFeedbackBanner =
+    feedbackBanner && feedbackBanner.key !== dismissedBannerKey ? feedbackBanner : null;
+
+  const handleFeedbackBannerAction = (actionId: FeedbackBannerActionId) => {
+    if (!visibleFeedbackBanner) return;
+    setDismissedBannerKey(visibleFeedbackBanner.key);
+    if (layout.focusMode && actionId !== "continue" && actionId !== "step" && actionId !== "reset") {
+      layout.toggleFocusMode();
+    }
+    switch (actionId) {
+      case "continue":
+        handlePlay();
+        break;
+      case "step":
+        handleStep(dbg.cdbLoaded);
+        break;
+      case "reset":
+        handleReset();
+        break;
+      case "open-build-log":
+        layout.openBottomTab("build");
+        break;
+      case "open-source": {
+        if (visibleFeedbackBanner.key.startsWith("bp:") && lastSnapshot) {
+          const loc = dbg.addrToLoc.get(lastSnapshot.pc);
+          if (loc) {
+            dbg.handleJumpToSource(loc.file, loc.line);
+            break;
+          }
+        }
+        layout.selectRightTab("source");
+        break;
+      }
+      case "open-regs":
+        layout.selectRightTab("regs");
+        break;
+      case "open-disasm":
+        layout.openBottomTab("disasm");
+        break;
+    }
+  };
+
   const showEmbedToolbar = embedCfg.enabled && !embedCfg.hideToolbar;
   const hideRightDebugPane =
     (embedCfg.enabled && embedCfg.hideDebug) || layout.focusMode;
@@ -1259,6 +1343,45 @@ export default function App() {
         style={{ display: "none" }}
         onChange={fw.handleFileInput}
       />
+
+      {visibleFeedbackBanner && (
+        <div
+          className="feedback-banner"
+          data-kind={visibleFeedbackBanner.kind}
+          role={visibleFeedbackBanner.kind === "error" ? "alert" : "status"}
+          aria-live={visibleFeedbackBanner.kind === "error" ? "assertive" : "polite"}
+        >
+          <span className="feedback-banner-badge">
+            {visibleFeedbackBanner.kind === "error" ? "异常" : "提示"}
+          </span>
+          <div className="feedback-banner-main">
+            <strong>{visibleFeedbackBanner.title}</strong>
+            <span className="feedback-banner-detail" title={visibleFeedbackBanner.detail}>
+              {visibleFeedbackBanner.detail}
+            </span>
+          </div>
+          <div className="feedback-banner-actions">
+            {visibleFeedbackBanner.actions.map((action) => (
+              <button
+                key={action.id}
+                type="button"
+                className={`btn btn-sm ${action.primary ? "btn-primary" : "btn-ghost"}`}
+                onClick={() => handleFeedbackBannerAction(action.id)}
+              >
+                {action.label}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            className="feedback-banner-close"
+            aria-label="关闭提示横幅"
+            onClick={() => setDismissedBannerKey(visibleFeedbackBanner.key)}
+          >
+            <IconClose size={12} />
+          </button>
+        </div>
+      )}
 
       <main
         className="workspace-main"
@@ -1636,7 +1759,68 @@ export default function App() {
             layout.openBottomTab("disasm");
           }}
           onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+          unreadCount={unreadCount}
+          notificationsOpen={notificationsOpen}
+          onToggleNotifications={() => setNotificationsOpen((open) => !open)}
         />
+      )}
+
+      {notificationsOpen && (
+        <section className="notification-panel" role="region" aria-label="通知中心">
+          <header className="notification-panel-head">
+            <strong>通知中心</strong>
+            <span className="notification-count">
+              {unreadCount > 0 ? `${unreadCount} 条未读` : "全部已读"}
+            </span>
+            <button
+              type="button"
+              className="notification-head-btn"
+              onClick={markAllNotificationsRead}
+              disabled={unreadCount === 0}
+            >
+              全部已读
+            </button>
+            <button
+              type="button"
+              className="notification-head-btn"
+              onClick={clearNotifications}
+              disabled={notifications.length === 0}
+            >
+              清空
+            </button>
+            <button
+              type="button"
+              className="notification-close-btn"
+              aria-label="关闭通知中心"
+              onClick={() => setNotificationsOpen(false)}
+            >
+              <IconClose size={12} />
+            </button>
+          </header>
+          {notifications.length === 0 ? (
+            <div className="notification-empty">暂无通知</div>
+          ) : (
+            <ul className="notification-list">
+              {notifications.map((item) => (
+                <li key={item.id}>
+                  <button
+                    type="button"
+                    className={`notification-entry${item.read ? "" : " is-unread"}`}
+                    data-kind={item.kind}
+                    onClick={() => markNotificationRead(item.id)}
+                    title={item.read ? "已读" : "点击标为已读"}
+                  >
+                    <span className="notification-dot" />
+                    <span className="notification-text">{item.text}</span>
+                    <span className="notification-time">
+                      {formatNotificationTime(item.timestamp)}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
       )}
 
       <CommandPaletteModal

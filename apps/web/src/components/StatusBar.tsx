@@ -22,6 +22,9 @@ interface Props {
   onToggleRunPause?: () => void;
   onJumpToPc?: () => void;
   onOpenCommandPalette?: () => void;
+  unreadCount?: number;
+  notificationsOpen?: boolean;
+  onToggleNotifications?: () => void;
 }
 
 export default function StatusBar({
@@ -43,6 +46,9 @@ export default function StatusBar({
   onToggleRunPause,
   onJumpToPc,
   onOpenCommandPalette,
+  unreadCount = 0,
+  notificationsOpen = false,
+  onToggleNotifications,
 }: Props) {
   const isKids = uiMode === "kids";
   const isBpHit = snapshot?.status === 1 && !running;
@@ -298,6 +304,23 @@ export default function StatusBar({
               {desktopMode ? "Tauri" : "WASM"}
             </span>
           </>
+        )}
+        {onToggleNotifications && (
+          <button
+            type="button"
+            className={`status-pill-btn status-notif-btn${notificationsOpen ? " active" : ""}`}
+            onClick={onToggleNotifications}
+            aria-label={unreadCount > 0 ? `通知中心，${unreadCount} 条未读` : "通知中心"}
+            aria-expanded={notificationsOpen}
+            title="打开通知中心（历史通知与未读提醒）"
+          >
+            <span>通知</span>
+            {unreadCount > 0 && (
+              <span className="status-notif-badge">
+                {unreadCount > 99 ? "99+" : unreadCount}
+              </span>
+            )}
+          </button>
         )}
       </div>
     </footer>
