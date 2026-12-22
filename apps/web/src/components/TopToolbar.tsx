@@ -364,12 +364,13 @@ export default function TopToolbar({
             <span>{theme === "light" ? "暗色" : "明亮"}</span>
           </button>
         )}
-        {isKids && onToggleLargeFont && (
+        {onToggleLargeFont && (isKids || !compact) && (
           <button
             type="button"
-            className={`btn ${largeFont ? "btn-primary" : "btn-ghost"}`}
+            className={`btn ${largeFont ? "btn-secondary" : "btn-ghost"}`}
+            aria-pressed={largeFont}
             onClick={onToggleLargeFont}
-            title={largeFont ? "关闭投影大字号" : "开启投影仪大字号模式"}
+            title={largeFont ? "关闭大字号" : "开启大字号 / 投影模式"}
           >
             <span>大字号</span>
           </button>
@@ -596,7 +597,7 @@ export default function TopToolbar({
                   style={{
                     padding: "1px 5px",
                     borderRadius: 4,
-                    fontSize: 10,
+                    fontSize: 12,
                     fontWeight: 600,
                     background: "rgba(56, 189, 248, 0.14)",
                     color: modeColor,

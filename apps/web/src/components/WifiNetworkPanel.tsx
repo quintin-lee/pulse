@@ -154,7 +154,7 @@ export default function WifiNetworkPanel({
         <h2 style={{ fontSize: 14, margin: 0, color: "var(--cyan)" }}>Wi-Fi 与虚拟网络</h2>
         <span
           style={{
-            fontSize: 11,
+            fontSize: 12,
             padding: "2px 8px",
             borderRadius: 999,
             background: connected ? "rgba(34, 197, 94, 0.16)" : "rgba(148, 163, 184, 0.16)",
@@ -169,7 +169,7 @@ export default function WifiNetworkPanel({
       {!desktopMode && (
         <div
           style={{
-            fontSize: 11,
+            fontSize: 12,
             padding: "8px 10px",
             borderRadius: 6,
             border: "1px solid rgba(251, 191, 36, 0.4)",
@@ -211,7 +211,7 @@ export default function WifiNetworkPanel({
           onSubmit={(e) => e.preventDefault()}
           style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}
         >
-          <label style={{ fontSize: 11, color: "var(--text-muted)", display: "flex", flexDirection: "column", gap: 4 }}>
+          <label style={{ fontSize: 12, color: "var(--text-muted)", display: "flex", flexDirection: "column", gap: 4 }}>
             SSID (1-32 字符)
             <input
               type="text"
@@ -230,7 +230,7 @@ export default function WifiNetworkPanel({
               }}
             />
           </label>
-          <label style={{ fontSize: 11, color: "var(--text-muted)", display: "flex", flexDirection: "column", gap: 4 }}>
+          <label style={{ fontSize: 12, color: "var(--text-muted)", display: "flex", flexDirection: "column", gap: 4 }}>
             AP 密码 (仅内存态)
             <input
               type="password"
@@ -252,7 +252,7 @@ export default function WifiNetworkPanel({
         </form>
 
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-          <label style={{ fontSize: 11, color: "var(--text-muted)", display: "flex", alignItems: "center", gap: 6 }}>
+          <label style={{ fontSize: 12, color: "var(--text-muted)", display: "flex", alignItems: "center", gap: 6 }}>
             模拟延迟 (ms)
             <input
               type="number"
@@ -291,7 +291,7 @@ export default function WifiNetworkPanel({
         </div>
 
         {net && (
-          <div style={{ fontSize: 11, color: "var(--text-muted)", fontFamily: "monospace" }}>
+          <div style={{ fontSize: 12, color: "var(--text-muted)", fontFamily: "monospace" }}>
             Guest IP: {net.ip} · RX pkts: {net.rxPackets} · TX pkts: {net.txPackets}
           </div>
         )}
@@ -381,7 +381,7 @@ export default function WifiNetworkPanel({
                     display: "flex",
                     alignItems: "center",
                     justifyContent: "space-between",
-                    fontSize: 11,
+                    fontSize: 12,
                     fontFamily: "monospace",
                     padding: "4px 6px",
                     borderRadius: 4,
@@ -413,14 +413,14 @@ export default function WifiNetworkPanel({
             })}
           </div>
         ) : (
-          <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+          <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
             暂无激活的端口转发规则。添加如 8080 → 80 后，可访问 http://127.0.0.1:8080。
           </div>
         )}
       </div>
 
       {message && (
-        <div style={{ fontSize: 11, color: "var(--cyan)", padding: "2px 4px" }}>{message}</div>
+        <div style={{ fontSize: 12, color: "var(--cyan)", padding: "2px 4px" }}>{message}</div>
       )}
 
       <div
@@ -435,13 +435,13 @@ export default function WifiNetworkPanel({
           Wi-Fi 控制与事件日志
         </div>
         {wifiEvents.length === 0 ? (
-          <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+          <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
             等待 ESP32 `pulse_wifi_shim` 发送 SCAN / CONNECT / DISCONNECT 事件…
           </div>
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 3, maxHeight: 140, overflowY: "auto" }}>
             {wifiEvents.map((ev) => (
-              <div key={ev.id} style={{ fontSize: 11, fontFamily: "monospace", color: "var(--text-primary)" }}>
+              <div key={ev.id} style={{ fontSize: 12, fontFamily: "monospace", color: "var(--text-primary)" }}>
                 [{ev.sub}] {ev.label}
               </div>
             ))}

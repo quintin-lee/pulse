@@ -293,7 +293,7 @@ export default function DarkSelect({
                         padding: "4px 8px 2px",
                         marginTop: idx > 0 ? 4 : 0,
                         borderTop: idx > 0 ? "1px solid #1e293b" : "none",
-                        fontSize: 10,
+                        fontSize: 12,
                         fontWeight: 600,
                         color: "#38bdf8",
                         letterSpacing: 0.4,
@@ -352,7 +352,7 @@ export default function DarkSelect({
                       {opt.subtitle && (
                         <span
                           style={{
-                            fontSize: 10,
+                            fontSize: 12,
                             color: "#64748b",
                             overflow: "hidden",
                             textOverflow: "ellipsis",
@@ -365,7 +365,7 @@ export default function DarkSelect({
                       )}
                     </span>
                     {isSelected && (
-                      <span style={{ flexShrink: 0, fontSize: 11, color: "#60a5fa" }}>✓</span>
+                      <span style={{ flexShrink: 0, fontSize: 12, color: "#60a5fa" }}>✓</span>
                     )}
                   </button>
                 </>

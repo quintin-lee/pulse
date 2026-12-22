@@ -673,7 +673,7 @@ export default function BoardBuilderModal({
                         borderBottom: `2px solid ${active ? "var(--cyan)" : "transparent"}`,
                         background: active ? "var(--bg-panel)" : "transparent",
                         color: active ? "var(--text-primary)" : "var(--text-muted)",
-                        fontSize: 11,
+                        fontSize: 12,
                         fontWeight: active ? 600 : 400,
                         cursor: "pointer",
                       }}

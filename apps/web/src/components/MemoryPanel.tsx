@@ -274,7 +274,7 @@ export default function MemoryPanel({
             onClick={() => { setSpace(sp); setPage(0); setHighlightedAddr(null); setEditingAddr(null); }}
             style={{
               padding: "3px 8px",
-              fontSize: 11,
+              fontSize: 12,
               background: space === sp ? "#3b82f6" : "#334155",
               color: space === sp ? "#fff" : "#94a3b8",
               border: "none",
@@ -295,14 +295,14 @@ export default function MemoryPanel({
               onClick={() => setPage((p) => Math.max(0, p - 1))}
               disabled={page === 0}
               style={{
-                padding: "2px 6px", fontSize: 11, background: "#334155",
+                padding: "2px 6px", fontSize: 12, background: "#334155",
                 color: page === 0 ? "#475569" : "#cbd5e1",
                 border: "none", borderRadius: 3, cursor: page === 0 ? "default" : "pointer",
               }}
             >
               ◀ 上页
             </button>
-            <span style={{ fontSize: 11, color: "#94a3b8" }}>
+            <span style={{ fontSize: 12, color: "#94a3b8" }}>
               页 {page} / {maxPage}（
               {isMcs51
                 ? `${fmtAddr4(page * PAGE_SIZE)}–${fmtAddr4(page * PAGE_SIZE + 255)}`
@@ -313,7 +313,7 @@ export default function MemoryPanel({
               onClick={() => setPage((p) => Math.min(maxPage, p + 1))}
               disabled={page >= maxPage}
               style={{
-                padding: "2px 6px", fontSize: 11, background: "#334155",
+                padding: "2px 6px", fontSize: 12, background: "#334155",
                 color: page >= maxPage ? "#475569" : "#cbd5e1",
                 border: "none", borderRadius: 3, cursor: page >= maxPage ? "default" : "pointer",
               }}
@@ -331,14 +331,14 @@ export default function MemoryPanel({
           style={{
             width: 74, padding: "2px 6px", background: "#0b0d11",
             border: "1px solid #334155", borderRadius: 3,
-            color: "#e2e8f0", fontSize: 11, fontFamily: "ui-monospace, monospace",
+            color: "#e2e8f0", fontSize: 12, fontFamily: "ui-monospace, monospace",
           }}
         />
         <button
           onClick={handleJump}
           style={{
             padding: "2px 8px", background: "#3b82f6", color: "#fff",
-            border: "none", borderRadius: 3, fontSize: 11, cursor: "pointer",
+            border: "none", borderRadius: 3, fontSize: 12, cursor: "pointer",
           }}
         >
           Go
@@ -347,7 +347,7 @@ export default function MemoryPanel({
 
       {/* IRAM 特殊标记说明 */}
       {space === "iram" && (
-        <div style={{ fontSize: 11, color: "#64748b" }}>
+        <div style={{ fontSize: 12, color: "#64748b" }}>
           寄存器组 R0-R7 @ {bank * 8}–{bank * 8 + 7}{" "}
           <span style={{ color: "#f59e0b" }}>SP=0x{spActual.toString(16).padStart(2, "0")}</span>
         </div>
@@ -359,7 +359,7 @@ export default function MemoryPanel({
           display: "grid",
           gridTemplateColumns: `${isMcs51 ? "6ch" : "9ch"} 19ch 8ch`,
           gap: "2px 8px",
-          fontSize: 11,
+          fontSize: 12,
           color: "#475569",
           padding: "2px 4px",
           fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
@@ -454,7 +454,7 @@ export default function MemoryPanel({
                         width: 22, padding: "0 1px",
                         background: "#1e293b", border: "1px solid #ef4444",
                         borderRadius: 2, color: "#ef4444",
-                        fontSize: 11, fontFamily: "inherit", textAlign: "center",
+                        fontSize: 12, fontFamily: "inherit", textAlign: "center",
                       }}
                     />
                   );

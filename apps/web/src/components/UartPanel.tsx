@@ -315,7 +315,7 @@ export default function UartPanel({ backend, snapshot, clockHz, mcuProfile, onTx
         <button
           onClick={() => setView("text")}
           style={{
-            padding: "2px 8px", fontSize: 11,
+            padding: "2px 8px", fontSize: 12,
             background: view === "text" ? "#3b82f6" : "#334155",
             color: view === "text" ? "#fff" : "#94a3b8",
             border: "none", borderRadius: 4, cursor: "pointer",
@@ -326,7 +326,7 @@ export default function UartPanel({ backend, snapshot, clockHz, mcuProfile, onTx
         <button
           onClick={() => setView("hex")}
           style={{
-            padding: "2px 8px", fontSize: 11,
+            padding: "2px 8px", fontSize: 12,
             background: view === "hex" ? "#3b82f6" : "#334155",
             color: view === "hex" ? "#fff" : "#94a3b8",
             border: "none", borderRadius: 4, cursor: "pointer",
@@ -334,14 +334,14 @@ export default function UartPanel({ backend, snapshot, clockHz, mcuProfile, onTx
         >
           HEX
         </button>
-        <span style={{ fontSize: 11, color: "#64748b" }}>
+        <span style={{ fontSize: 12, color: "#64748b" }}>
           TX {txBytes}B · RX {rxBytes}B
         </span>
         <span style={{ marginLeft: "auto" }} />
         <button
           onClick={clearAll}
           style={{
-            padding: "2px 8px", fontSize: 11, background: "#334155",
+            padding: "2px 8px", fontSize: 12, background: "#334155",
             color: "#cbd5e1", border: "none", borderRadius: 4, cursor: "pointer",
           }}
         >
@@ -351,7 +351,7 @@ export default function UartPanel({ backend, snapshot, clockHz, mcuProfile, onTx
 
       {/* 波特率推断栏 */}
       {baud && (
-        <div style={{ fontSize: 11, color: "#94a3b8" }}>
+        <div style={{ fontSize: 12, color: "#94a3b8" }}>
           推断波特率：<span style={{ color: "#f59e0b", fontWeight: 600 }}>{baud.label}</span>
           <span style={{ color: "#475569" }}>（{baud.mode}）</span>
         </div>
@@ -404,7 +404,7 @@ export default function UartPanel({ backend, snapshot, clockHz, mcuProfile, onTx
           checked={sendHex}
           onChange={(e) => setSendHex(e.currentTarget.checked)}
         />
-        <label htmlFor="uart-send-hex" style={{ fontSize: 11, color: "#94a3b8" }}>
+        <label htmlFor="uart-send-hex" style={{ fontSize: 12, color: "#94a3b8" }}>
           HEX 发送模式（输入如 <code style={{ color: "#e2e8f0" }}>0A FF 10</code>）
         </label>
       </div>

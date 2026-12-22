@@ -48,7 +48,7 @@ export default function MultiArchRegisters({
     ];
     return (
       <div>
-        <div style={{ fontSize: 11, color: "#64748b", marginBottom: 6, textTransform: "uppercase", letterSpacing: 1 }}>
+        <div style={{ fontSize: 12, color: "#64748b", marginBottom: 6, textTransform: "uppercase", letterSpacing: 1 }}>
           GPIO 端口状态 (16-bit)
         </div>
         <div style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12 }}>
@@ -69,7 +69,7 @@ export default function MultiArchRegisters({
                     const bit = 15 - idx;
                     const pinIndex = b * 16 + bit;
                     if (!isArm && pinIndex >= gpio.pinCount) {
-                      return <div key={bit} style={{ fontSize: 9, padding: "2px 0" }} />;
+                      return <div key={bit} style={{ fontSize: 12, padding: "2px 0" }} />;
                     }
                     const high = ((val >> bit) & 1) !== 0;
                     const isOut = ((dir >> bit) & 1) !== 0;
@@ -82,7 +82,7 @@ export default function MultiArchRegisters({
                         title={`${pinTitle}: ${high ? "H" : "L"} (${isOut ? "OUT" : "IN"})`}
                         style={{
                           textAlign: "center",
-                          fontSize: 9,
+                          fontSize: 12,
                           padding: "2px 0",
                           borderRadius: 2,
                           background: high ? "rgba(34,197,94,0.22)" : "#1e293b",
@@ -119,7 +119,7 @@ export default function MultiArchRegisters({
       {arm && (
         <>
           <div>
-            <div style={{ fontSize: 11, color: "#64748b", marginBottom: 6, textTransform: "uppercase", letterSpacing: 1 }}>
+            <div style={{ fontSize: 12, color: "#64748b", marginBottom: 6, textTransform: "uppercase", letterSpacing: 1 }}>
               ARM Cortex-M 核心寄存器（暂停态双击改值）
             </div>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6, fontSize: 12 }}>
@@ -163,7 +163,7 @@ export default function MultiArchRegisters({
           </div>
 
           <div>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 8, fontSize: 11, color: "#64748b", marginBottom: 6 }}>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 8, fontSize: 12, color: "#64748b", marginBottom: 6 }}>
               <span
                 onDblClick={() => startEdit("xPSR", (nv) => backend.writeRegisterOrMem(0, 16, nv >>> 0), 0xffffffff)}
                 style={{ cursor: running ? "default" : "pointer" }}
@@ -233,7 +233,7 @@ export default function MultiArchRegisters({
                     background: f.on ? "rgba(59,130,246,0.22)" : "#0b0d11",
                     color: f.on ? "#60a5fa" : "#475569",
                     border: `1px solid ${f.on ? "#3b82f6" : "#1e293b"}`,
-                    fontSize: 11,
+                    fontSize: 12,
                     fontWeight: 600,
                   }}
                 >
@@ -247,14 +247,14 @@ export default function MultiArchRegisters({
             <div style={{ background: "#0b0d11", border: "1px solid var(--border-subtle)", borderRadius: 6, padding: "8px 10px" }}>
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 6, gap: 6 }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                  <span style={{ fontSize: 11, color: "#64748b", textTransform: "uppercase", letterSpacing: 1 }}>
+                  <span style={{ fontSize: 12, color: "#64748b", textTransform: "uppercase", letterSpacing: 1 }}>
                     FPv4-SP FPU
                   </span>
                   {(armFpu.fpccr & 1) !== 0 && (
                     <span
                       title="FPCCR.LSPACT=1: 延迟浮点上下文压栈待冲刷"
                       style={{
-                        fontSize: 10,
+                        fontSize: 12,
                         padding: "0 5px",
                         borderRadius: 3,
                         background: "rgba(245,158,11,0.22)",
@@ -272,7 +272,7 @@ export default function MultiArchRegisters({
                     onClick={() => setFpuMode((m) => (m === "f32" ? "hex" : "f32"))}
                     style={{
                       padding: "1px 6px",
-                      fontSize: 10,
+                      fontSize: 12,
                       borderRadius: 3,
                       border: "1px solid #334155",
                       background: "#1e293b",
@@ -288,7 +288,7 @@ export default function MultiArchRegisters({
                     onClick={() => setFpuExpanded((e) => !e)}
                     style={{
                       padding: "1px 6px",
-                      fontSize: 10,
+                      fontSize: 12,
                       borderRadius: 3,
                       border: "1px solid #334155",
                       background: "#1e293b",
@@ -302,7 +302,7 @@ export default function MultiArchRegisters({
                 </div>
               </div>
 
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 8, fontSize: 11, color: "#94a3b8", marginBottom: 6 }}>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8, fontSize: 12, color: "#94a3b8", marginBottom: 6 }}>
                 <span
                   onDblClick={() => startEdit("FPSCR", (nv) => backend.writeRegisterOrMem(0, 64, nv >>> 0), 0xffffffff)}
                   style={{ cursor: running ? "default" : "pointer" }}
@@ -345,7 +345,7 @@ export default function MultiArchRegisters({
 
       {rv && (
         <div>
-          <div style={{ fontSize: 11, color: "#64748b", marginBottom: 6 }}>
+          <div style={{ fontSize: 12, color: "#64748b", marginBottom: 6 }}>
             RISC-V RV32 寄存器（暂停态双击改值）· mstatus={hex(rv.mstatus >>> 0, 8)} mcause={hex(rv.mcause >>> 0, 8)}
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 4, fontSize: 12 }}>
@@ -380,7 +380,7 @@ export default function MultiArchRegisters({
 
       {xt && (
         <div>
-          <div style={{ fontSize: 11, color: "#64748b", marginBottom: 6 }}>
+          <div style={{ fontSize: 12, color: "#64748b", marginBottom: 6 }}>
             Xtensa LX6/LX7 寄存器 · PS={hex(xt.ps >>> 0, 8)} SAR={xt.sar}
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 4, fontSize: 12 }}>

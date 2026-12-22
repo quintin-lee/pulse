@@ -185,7 +185,7 @@ export default function StatusBar({
                   background: "var(--bg-elevated)",
                   border: "1px solid var(--border-subtle)",
                   color: "var(--text-primary)",
-                  fontSize: 11,
+                  fontSize: 12,
                   fontFamily: "var(--font-sans)",
                 }}
               >
@@ -235,7 +235,7 @@ export default function StatusBar({
                 background: "var(--bg-elevated)",
                 border: "1px solid var(--border-subtle)",
                 color: "var(--text-primary)",
-                fontSize: 11,
+                fontSize: 12,
                 fontFamily: "var(--font-sans)",
                 cursor: "pointer",
               }}
@@ -259,7 +259,7 @@ export default function StatusBar({
                   background: gdbStatus?.running ? "rgba(34,197,94,0.18)" : "var(--bg-elevated)",
                   border: `1px solid ${gdbStatus?.running ? "rgba(34,197,94,0.5)" : "var(--border-subtle)"}`,
                   color: gdbStatus?.running ? "#4ade80" : "var(--text-muted)",
-                  fontSize: 11,
+                  fontSize: 12,
                   fontFamily: "var(--font-mono)",
                   cursor: "pointer",
                 }}
@@ -279,7 +279,7 @@ export default function StatusBar({
                   background: "var(--bg-elevated)",
                   border: "1px solid var(--border-subtle)",
                   color: "var(--text-secondary)",
-                  fontSize: 10,
+                  fontSize: 12,
                   fontFamily: "var(--font-mono)",
                 }}
               >

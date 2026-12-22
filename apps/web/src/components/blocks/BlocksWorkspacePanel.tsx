@@ -1098,7 +1098,7 @@ export default function BlocksWorkspacePanel({
             <button
               type="button"
               className={`blocks-mini-btn${boardOnlyFilter ? " active" : ""}`}
-              style={{ width: "100%", fontSize: 10, padding: "2px 6px" }}
+              style={{ width: "100%", fontSize: 12, padding: "2px 6px" }}
               title="隐藏当前架构不支持或当前板卡未挂载外设的积木"
               onClick={() => setBoardOnlyFilter((v) => !v)}
             >

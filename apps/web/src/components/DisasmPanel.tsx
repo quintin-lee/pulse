@@ -159,7 +159,7 @@ export default function DisasmPanel({
             onClick={onBackToPc}
             style={{
               padding: "3px 8px",
-              fontSize: 11,
+              fontSize: 12,
               background: "rgba(59,130,246,0.2)",
               color: "#60a5fa",
               border: "1px solid #3b82f6",
@@ -178,7 +178,7 @@ export default function DisasmPanel({
             disabled={running}
             style={{
               padding: "3px 8px",
-              fontSize: 11,
+              fontSize: 12,
               background: "#334155",
               color: running ? "#475569" : "#e2e8f0",
               border: "none",
@@ -195,7 +195,7 @@ export default function DisasmPanel({
           disabled={breakpoints.size === 0}
           style={{
             padding: "3px 8px",
-            fontSize: 11,
+            fontSize: 12,
             background: "#334155",
             color: breakpoints.size > 0 ? "#cbd5e1" : "#475569",
             border: "none",
@@ -317,7 +317,7 @@ export default function DisasmPanel({
                             border: "1px solid #243041",
                             background: "#11161f",
                             color: "#64748b",
-                            fontSize: 10,
+                            fontSize: 12,
                             fontFamily: "inherit",
                             cursor: "pointer",
                           }}
@@ -337,7 +337,7 @@ export default function DisasmPanel({
       {/* 地址跳转输入框 */}
       <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
         <JumpInput onJump={onJumpTo} wideAddr={wideAddr} />
-        <span style={{ fontSize: 11, color: "#475569" }}>
+        <span style={{ fontSize: 12, color: "#475569" }}>
           F5 运行/暂停 · F10 单步 · Shift+F5 复位
         </span>
       </div>

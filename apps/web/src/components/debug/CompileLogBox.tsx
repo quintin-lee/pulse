@@ -31,7 +31,7 @@ export default function CompileLogBox({ diagnostics, onSelectLine }: Props) {
             background: "transparent",
             border: "none",
             padding: "1px 4px",
-            fontSize: 11,
+            fontSize: 12,
             fontFamily: "var(--font-mono)",
             color: d.severity === "error" ? "#fca5a5" : "#fde68a",
             cursor: "pointer",

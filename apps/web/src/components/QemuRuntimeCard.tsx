@@ -169,21 +169,21 @@ export default function QemuRuntimeCard({
               }}
             />
           </div>
-          <div style={{ fontSize: 10, color: "var(--text-muted)", fontFamily: "monospace" }}>
+          <div style={{ fontSize: 12, color: "var(--text-muted)", fontFamily: "monospace" }}>
             [{progress.stage}] {progress.message}
           </div>
         </div>
       )}
 
       {!showProgressBar && downloading && progress && (
-        <div style={{ fontSize: 11, color: "var(--text-secondary)" }}>
+        <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
           {progress.message}
           {typeof progress.percent === "number" ? ` (${progress.percent}%)` : ""}
         </div>
       )}
 
       {!compact && error && (
-        <div style={{ fontSize: 11, color: "#f87171" }}>下载失败: {error}</div>
+        <div style={{ fontSize: 12, color: "#f87171" }}>下载失败: {error}</div>
       )}
     </div>
   );

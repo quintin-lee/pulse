@@ -451,7 +451,7 @@ export default function SourceDebugPanel({
               onClick={() => onSelectFile?.(sf.name)}
               style={{
                 padding: "2px 8px",
-                fontSize: 11,
+                fontSize: 12,
                 border: "none",
                 borderRadius: 4,
                 cursor: "pointer",
@@ -578,7 +578,7 @@ export default function SourceDebugPanel({
       </div>
 
       {/* 状态与文件名条 */}
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 11, color: "var(--text-muted)" }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 12, color: "var(--text-muted)" }}>
         <span style={{ fontFamily: "var(--font-mono)" }}>
           {cFile || "scratch.c"}
           {dirty ? <span style={{ color: "#fbbf24", marginLeft: 6 }}>● 未编译修改</span> : null}
@@ -587,7 +587,7 @@ export default function SourceDebugPanel({
       </div>
 
       {!cdbLoaded && !editMode && (
-        <div style={{ fontSize: 11, color: "#f59e0b", padding: "4px 6px", background: "rgba(245,158,11,0.08)", borderRadius: 4 }}>
+        <div style={{ fontSize: 12, color: "#f59e0b", padding: "4px 6px", background: "rgba(245,158,11,0.08)", borderRadius: 4 }}>
           尚未加载调试行号映射：行号高亮与源码断点不可用。{desktopMode ? "可点击“编辑 .c”→“保存并编译”生成调试符号。" : "Web 端请拖入配套 .cdb / .elf 文件。"}
         </div>
       )}
@@ -724,7 +724,7 @@ export default function SourceDebugPanel({
                       border: "1px solid var(--border-subtle)",
                       background: "var(--bg-surface)",
                       color: "var(--text-muted)",
-                      fontSize: 10,
+                      fontSize: 12,
                       fontFamily: "var(--font-mono)",
                       cursor: "pointer",
                       flexShrink: 0,
@@ -782,7 +782,7 @@ export default function SourceDebugPanel({
 function btnStyle(disabled: boolean): CSSProperties {
   return {
     padding: "3px 8px",
-    fontSize: 11,
+    fontSize: 12,
     background: disabled ? "var(--bg-surface)" : "var(--bg-elevated)",
     color: disabled ? "var(--text-muted)" : "var(--text-primary)",
     border: "1px solid var(--border-subtle)",

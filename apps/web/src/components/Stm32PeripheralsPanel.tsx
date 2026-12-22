@@ -347,7 +347,7 @@ export default function Stm32PeripheralsPanel({ backend, mcuProfile, running, vi
       {message && (
         <div
           style={{
-            fontSize: 11,
+            fontSize: 12,
             padding: "6px 8px",
             borderRadius: 5,
             background: "rgba(56, 189, 248, 0.1)",
@@ -371,7 +371,7 @@ export default function Stm32PeripheralsPanel({ backend, mcuProfile, running, vi
             {accurateTiming ? "已开启" : "已关闭"}
           </button>
         </div>
-        <div style={{ fontSize: 11, color: "var(--text-muted)", lineHeight: 1.5 }}>
+        <div style={{ fontSize: 12, color: "var(--text-muted)", lineHeight: 1.5 }}>
           开启后按波特率/分频模拟 USART、SPI、I2C 收发延时与 ADC 采样周期（默认关闭以保持即时收发兼容）。
         </div>
       </section>
@@ -389,7 +389,7 @@ export default function Stm32PeripheralsPanel({ backend, mcuProfile, running, vi
             {!caps.hasEth ? "当前型号无 ETH" : pluginMap.eth ? "关闭 LAN" : "启用虚拟 LAN"}
           </button>
         </div>
-        <div style={{ fontSize: 11, color: "var(--text-muted)", fontFamily: "var(--font-mono)" }}>
+        <div style={{ fontSize: 12, color: "var(--text-muted)", fontFamily: "var(--font-mono)" }}>
           {caps.hasEth
             ? pluginMap.eth
               ? `GW 192.168.1.1 · DHCP 192.168.1.100 · ${pluginMap.eth.detail || "ready"}`
@@ -402,7 +402,7 @@ export default function Stm32PeripheralsPanel({ backend, mcuProfile, running, vi
       <section style={cardStyle}>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
           <span style={{ fontSize: 12, fontWeight: 600 }}>SDIO / SDMMC 虚拟 SDHC 卡</span>
-          <span style={{ fontSize: 10, color: "var(--text-muted)" }}>
+          <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
             {caps.hasSdio ? (pluginMap.sdio ? pluginMap.sdio.detail || "已挂载" : "内置默认卡") : "无 SDIO"}
           </span>
         </div>
@@ -452,7 +452,7 @@ export default function Stm32PeripheralsPanel({ backend, mcuProfile, running, vi
       <section style={cardStyle}>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
           <span style={{ fontSize: 12, fontWeight: 600 }}>USB 虚拟主机 (枚举 / 类协议)</span>
-          <span style={{ fontSize: 10, color: "var(--text-muted)", fontFamily: "var(--font-mono)" }}>
+          <span style={{ fontSize: 12, color: "var(--text-muted)", fontFamily: "var(--font-mono)" }}>
             {caps.hasUsb ? pluginMap.usb?.detail || "off" : "无 USB"}
           </span>
         </div>
@@ -502,7 +502,7 @@ export default function Stm32PeripheralsPanel({ backend, mcuProfile, running, vi
                   borderRadius: 4,
                   background: "var(--bg-panel)",
                   border: "1px solid var(--border-subtle)",
-                  fontSize: 11,
+                  fontSize: 12,
                   maxHeight: 90,
                   overflowY: "auto",
                   whiteSpace: "pre-wrap",
@@ -520,7 +520,7 @@ export default function Stm32PeripheralsPanel({ backend, mcuProfile, running, vi
       <section style={cardStyle}>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
           <span style={{ fontSize: 12, fontWeight: 600 }}>DCMI 数字摄像头 &amp; SCCB</span>
-          <span style={{ fontSize: 10, color: "var(--text-muted)" }}>
+          <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
             {caps.hasDcmi ? pluginMap.dcmi?.detail || previewInfo : "无 DCMI"}
           </span>
         </div>
@@ -535,7 +535,7 @@ export default function Stm32PeripheralsPanel({ backend, mcuProfile, running, vi
               border: "1px solid var(--border-subtle)",
               background: "var(--bg-panel)",
               color: "var(--text-primary)",
-              fontSize: 11,
+              fontSize: 12,
             }}
           >
             {CAM_RESOLUTIONS.map((r, i) => (
@@ -554,7 +554,7 @@ export default function Stm32PeripheralsPanel({ backend, mcuProfile, running, vi
               border: "1px solid var(--border-subtle)",
               background: "var(--bg-panel)",
               color: "var(--text-primary)",
-              fontSize: 11,
+              fontSize: 12,
             }}
           >
             <option value="ov2640">OV2640 (0x30)</option>
@@ -618,7 +618,7 @@ export default function Stm32PeripheralsPanel({ backend, mcuProfile, running, vi
                 imageRendering: "pixelated",
               }}
             />
-            <span style={{ fontSize: 10, color: "var(--text-muted)", fontFamily: "var(--font-mono)" }}>
+            <span style={{ fontSize: 12, color: "var(--text-muted)", fontFamily: "var(--font-mono)" }}>
               {previewInfo}
             </span>
           </div>

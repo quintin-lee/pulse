@@ -77,7 +77,7 @@ export default function PinoutPanel({
             <strong style={{ fontSize: 13 }}>{mcuProfile?.name ?? "8051 MCU"}</strong>
             <span
               style={{
-                fontSize: 10,
+                fontSize: 12,
                 padding: "1px 5px",
                 borderRadius: 4,
                 background: "var(--bg-elevated)",
@@ -87,7 +87,7 @@ export default function PinoutPanel({
               {multiLayout ? multiLayout.packageLabel : "DIP-40"}
             </span>
           </div>
-          <div style={{ fontSize: 11, color: "var(--text-secondary)", marginTop: 2 }}>
+          <div style={{ fontSize: 12, color: "var(--text-secondary)", marginTop: 2 }}>
             {mcuProfile
               ? `${mcuProfile.vendor} · ${formatMemorySize(mcuProfile.romSize)} ${isMultiArch ? "Flash" : "ROM"} · ${formatClockMHz(clockHz)}${mcuProfile.arch === "mcs51" ? ` ${mcuProfile.clockMode}` : ""}`
               : formatClockMHz(clockHz)}
@@ -107,7 +107,7 @@ export default function PinoutPanel({
             border: "1px solid var(--border-subtle)",
           }}
         >
-          <div style={{ fontSize: 11, color: "var(--text-muted)", marginBottom: 6 }}>
+          <div style={{ fontSize: 12, color: "var(--text-muted)", marginBottom: 6 }}>
             当前板卡外设连线（悬停或点击高亮对应引脚）
           </div>
           <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
@@ -128,7 +128,7 @@ export default function PinoutPanel({
                     gap: 5,
                     padding: "3px 7px",
                     borderRadius: 4,
-                    fontSize: 11,
+                    fontSize: 12,
                     fontFamily: "inherit",
                     cursor: "pointer",
                     background: active ? "rgba(59,130,246,0.18)" : "var(--bg-elevated)",

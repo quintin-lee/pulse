@@ -191,7 +191,7 @@ export default function Dip40View({
               writingMode: "vertical-rl",
               textOrientation: "mixed",
               fontFamily: "var(--font-mono)",
-              fontSize: 11,
+              fontSize: 12,
               fontWeight: 700,
               letterSpacing: 1.5,
               color: "#64748b",
@@ -235,7 +235,7 @@ export default function Dip40View({
             <span
               style={{
                 fontFamily: "var(--font-mono)",
-                fontSize: 11,
+                fontSize: 12,
                 padding: "1px 5px",
                 borderRadius: 4,
                 background: "var(--bg-elevated)",
@@ -284,7 +284,7 @@ export default function Dip40View({
             )}
           </div>
         ) : (
-          <div style={{ fontSize: 11, color: "var(--text-secondary)" }}>
+          <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
             功能引脚：{selectedPin.alt ?? selectedPin.kind}
           </div>
         )}
@@ -295,7 +295,7 @@ export default function Dip40View({
               <span
                 key={`${att.deviceId}-${att.role}-${i}`}
                 style={{
-                  fontSize: 11,
+                  fontSize: 12,
                   padding: "2px 6px",
                   borderRadius: 4,
                   background: "var(--bg-elevated)",
@@ -308,7 +308,7 @@ export default function Dip40View({
             ))}
           </div>
         ) : (
-          <div style={{ fontSize: 11, color: "var(--text-muted)" }}>当前板卡未连接外设到此引脚</div>
+          <div style={{ fontSize: 12, color: "var(--text-muted)" }}>当前板卡未连接外设到此引脚</div>
         )}
       </div>
     </>
@@ -354,7 +354,7 @@ function DipPinRow({
             overflow: "hidden",
             textOverflow: "ellipsis",
             whiteSpace: "nowrap",
-            fontSize: 10,
+            fontSize: 12,
             color: firstTag ? firstTag.color : "var(--text-muted)",
             textAlign: "left",
           }}
@@ -370,7 +370,7 @@ function DipPinRow({
               lineHeight: "15px",
               textAlign: "center",
               borderRadius: 3,
-              fontSize: 10,
+              fontSize: 12,
               fontWeight: 700,
               fontFamily: "var(--font-mono)",
               background: levelBg,
@@ -385,7 +385,7 @@ function DipPinRow({
         <span
           style={{
             fontFamily: "var(--font-mono)",
-            fontSize: 11,
+            fontSize: 12,
             fontWeight: 600,
             color: pin.kind === "power" ? "#f87171" : pin.kind === "ctrl" ? "#fbbf24" : "var(--text-primary)",
             width: pin.kind === "gpio" ? 32 : 42,
@@ -400,7 +400,7 @@ function DipPinRow({
             width: 18,
             textAlign: "right",
             fontFamily: "var(--font-mono)",
-            fontSize: 10,
+            fontSize: 12,
             color: "var(--text-muted)",
             flexShrink: 0,
           }}
@@ -415,7 +415,7 @@ function DipPinRow({
             width: 18,
             textAlign: "left",
             fontFamily: "var(--font-mono)",
-            fontSize: 10,
+            fontSize: 12,
             color: "var(--text-muted)",
             flexShrink: 0,
           }}
@@ -425,7 +425,7 @@ function DipPinRow({
         <span
           style={{
             fontFamily: "var(--font-mono)",
-            fontSize: 11,
+            fontSize: 12,
             fontWeight: 600,
             color: pin.kind === "power" ? "#f87171" : pin.kind === "ctrl" ? "#fbbf24" : "var(--text-primary)",
             width: pin.kind === "gpio" ? 32 : 42,
@@ -444,7 +444,7 @@ function DipPinRow({
               lineHeight: "15px",
               textAlign: "center",
               borderRadius: 3,
-              fontSize: 10,
+              fontSize: 12,
               fontWeight: 700,
               fontFamily: "var(--font-mono)",
               background: levelBg,
@@ -463,7 +463,7 @@ function DipPinRow({
             overflow: "hidden",
             textOverflow: "ellipsis",
             whiteSpace: "nowrap",
-            fontSize: 10,
+            fontSize: 12,
             color: firstTag ? firstTag.color : "var(--text-muted)",
             textAlign: "right",
           }}

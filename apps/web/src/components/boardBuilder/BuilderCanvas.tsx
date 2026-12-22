@@ -94,7 +94,7 @@ export default function BuilderCanvas({
           alignItems: "center",
           gap: 6,
           flexWrap: "wrap",
-          fontSize: 11,
+          fontSize: 12,
         }}
       >
         <button type="button" className="btn btn-ghost btn-sm" disabled={undoCount === 0} onClick={onUndo} title="撤销 (Ctrl+Z)">
@@ -215,7 +215,7 @@ export default function BuilderCanvas({
                   overflow: "hidden",
                 }}
               >
-                <div style={{ display: "flex", justifyContent: "space-between", gap: 4, fontSize: 10, fontWeight: 600 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", gap: 4, fontSize: 12, fontWeight: 600 }}>
                   <span style={{ color: meta.color, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                     {isConflict ? "⚠ " : ""}
                     {dev.id}
@@ -224,7 +224,7 @@ export default function BuilderCanvas({
                     {dev.x},{dev.y}
                   </span>
                 </div>
-                <div style={{ fontSize: 10, color: "var(--text-secondary)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                <div style={{ fontSize: 12, color: "var(--text-secondary)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                   {summarizeDevicePins(dev)}
                 </div>
               </div>
@@ -290,7 +290,7 @@ export default function BuilderCanvas({
             );
           })()}
         </div>
-        <div style={{ marginTop: 8, fontSize: 11, color: "var(--text-muted)" }}>
+        <div style={{ marginTop: 8, fontSize: 12, color: "var(--text-muted)" }}>
           拖拽调整位置 · 方向键微调 (Shift+8px) · Ctrl+D 复制 · Delete 删除 · Ctrl+Z/Y 撤销重做
         </div>
       </div>

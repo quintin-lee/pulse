@@ -411,7 +411,7 @@ export default function DeviceInspector({
                           style={inputStyle("100%")}
                         />
                         {pinListInvalid.length > 0 && (
-                          <span style={{ fontSize: 10, color: "#fca5a5" }}>
+                          <span style={{ fontSize: 12, color: "#fca5a5" }}>
                             无效引脚：{pinListInvalid.join(", ")}
                           </span>
                         )}
@@ -473,7 +473,7 @@ export default function DeviceInspector({
                           style={inputStyle("100%")}
                         />
                         {pinListInvalid.length > 0 && (
-                          <span style={{ fontSize: 10, color: "#fca5a5" }}>
+                          <span style={{ fontSize: 12, color: "#fca5a5" }}>
                             无效引脚：{pinListInvalid.join(", ")}
                           </span>
                         )}
@@ -485,7 +485,7 @@ export default function DeviceInspector({
                             return (
                               <label
                                 key={`${sw}-${i}`}
-                                style={{ display: "flex", alignItems: "center", gap: 3, fontSize: 10, fontFamily: "var(--font-mono)" }}
+                                style={{ display: "flex", alignItems: "center", gap: 3, fontSize: 12, fontFamily: "var(--font-mono)" }}
                               >
                                 <input
                                   type="checkbox"

@@ -61,7 +61,7 @@ export function BoardSystemEditor({
           </button>
         </div>
         {buses.length === 0 ? (
-          <div style={{ fontSize: 11, color: "var(--text-muted)" }}>未配置板级总线（可选，配置后自动升级为 v2.0）</div>
+          <div style={{ fontSize: 12, color: "var(--text-muted)" }}>未配置板级总线（可选，配置后自动升级为 v2.0）</div>
         ) : (
           buses.map((bus, i) => (
             <div
@@ -160,7 +160,7 @@ export function BoardSystemEditor({
         </label>
 
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: 4 }}>
-          <span style={{ fontSize: 11, color: "var(--text-secondary)" }}>端口转发规则</span>
+          <span style={{ fontSize: 12, color: "var(--text-secondary)" }}>端口转发规则</span>
           <button
             type="button"
             className="btn btn-ghost btn-sm"
@@ -203,7 +203,7 @@ export function BoardSystemEditor({
               style={inputStyle(62)}
               title="宿主机端口"
             />
-            <span style={{ fontSize: 10, color: "var(--text-muted)" }}>→</span>
+            <span style={{ fontSize: 12, color: "var(--text-muted)" }}>→</span>
             <input
               type="number"
               min={1}

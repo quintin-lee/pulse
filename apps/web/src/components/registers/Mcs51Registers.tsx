@@ -92,7 +92,7 @@ export default function Mcs51Registers({
 
       {/* ===== 核心寄存器 ===== */}
       <div>
-        <div style={{ fontSize: 11, color: "#64748b", marginBottom: 6, textTransform: "uppercase", letterSpacing: 1 }}>
+        <div style={{ fontSize: 12, color: "#64748b", marginBottom: 6, textTransform: "uppercase", letterSpacing: 1 }}>
           核心寄存器（暂停态双击改值）
         </div>
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6, fontSize: 13 }}>
@@ -170,7 +170,7 @@ export default function Mcs51Registers({
 
       {/* ===== PSW 位拆解 ===== */}
       <div>
-        <div style={{ fontSize: 11, color: "#64748b", marginBottom: 6, textTransform: "uppercase", letterSpacing: 1 }}>
+        <div style={{ fontSize: 12, color: "#64748b", marginBottom: 6, textTransform: "uppercase", letterSpacing: 1 }}>
           PSW {regFlash("PSW", hex(psw))} · 组{rs}
         </div>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(8, 1fr)", gap: 3 }}>
@@ -185,7 +185,7 @@ export default function Mcs51Registers({
                   textAlign: "center",
                   padding: "4px 0",
                   borderRadius: 4,
-                  fontSize: 11,
+                  fontSize: 12,
                   background: b.on ? "rgba(59,130,246,0.25)" : "#161b22",
                   color: b.on ? "#60a5fa" : "#64748b",
                   cursor: clickable ? "pointer" : "default",
@@ -202,7 +202,7 @@ export default function Mcs51Registers({
 
       {/* ===== 当前寄存器组 R0..R7 ===== */}
       <div>
-        <div style={{ fontSize: 11, color: "#64748b", marginBottom: 6, textTransform: "uppercase", letterSpacing: 1 }}>
+        <div style={{ fontSize: 12, color: "#64748b", marginBottom: 6, textTransform: "uppercase", letterSpacing: 1 }}>
           寄存器组 {rs} (R0–R7 @ 0x{rs === 0 ? "00" : rs === 1 ? "08" : rs === 2 ? "10" : "18"})
         </div>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 5 }}>
@@ -233,7 +233,7 @@ export default function Mcs51Registers({
 
       {/* ===== 端口 Pin / Latch ===== */}
       <div>
-        <div style={{ fontSize: 11, color: "#64748b", marginBottom: 6, textTransform: "uppercase", letterSpacing: 1 }}>
+        <div style={{ fontSize: 12, color: "#64748b", marginBottom: 6, textTransform: "uppercase", letterSpacing: 1 }}>
           端口 Pin / Latch
         </div>
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
@@ -263,7 +263,7 @@ export default function Mcs51Registers({
 
       {/* ===== 核心 SFR ===== */}
       <div>
-        <div style={{ fontSize: 11, color: "var(--text-muted)", marginBottom: 6, textTransform: "uppercase", letterSpacing: 1 }}>
+        <div style={{ fontSize: 12, color: "var(--text-muted)", marginBottom: 6, textTransform: "uppercase", letterSpacing: 1 }}>
           核心 SFR（单击解码位域 · 暂停态双击改值）
         </div>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 5 }}>
@@ -342,7 +342,7 @@ export default function Mcs51Registers({
                   style={{
                     padding: "2px 7px",
                     borderRadius: 4,
-                    fontSize: 10,
+                    fontSize: 12,
                     fontFamily: "inherit",
                     border: `1px solid ${active ? "var(--accent)" : "var(--border-subtle)"}`,
                     background: active ? "rgba(59,130,246,0.22)" : "var(--bg-elevated)",
@@ -360,7 +360,7 @@ export default function Mcs51Registers({
             <div style={{ fontSize: 12, fontWeight: 600, color: "var(--cyan)" }}>
               {activeSchema.name} ({hex(activeSchema.addr)}) · {activeSchema.title}
             </div>
-            <div style={{ fontSize: 11, color: "var(--text-secondary)" }}>
+            <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
               {hex(activeSfrVal)} ({bits8(activeSfrVal)})
             </div>
           </div>
@@ -385,17 +385,17 @@ export default function Mcs51Registers({
                     userSelect: "none",
                   }}
                 >
-                  <div style={{ fontSize: 9, opacity: 0.7 }}>{b.bit}</div>
-                  <div style={{ fontSize: 10, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  <div style={{ fontSize: 12, opacity: 0.7 }}>{b.bit}</div>
+                  <div style={{ fontSize: 12, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                     {b.name}
                   </div>
-                  <div style={{ fontSize: 11, fontWeight: 700 }}>{on ? 1 : 0}</div>
+                  <div style={{ fontSize: 12, fontWeight: 700 }}>{on ? 1 : 0}</div>
                 </div>
               );
             })}
           </div>
 
-          <div style={{ fontSize: 11, color: "var(--text-secondary)", fontFamily: "var(--font-sans)" }}>
+          <div style={{ fontSize: 12, color: "var(--text-secondary)", fontFamily: "var(--font-sans)" }}>
             {activeSchema.decodeSummary(activeSfrVal, mcuProfile)}
           </div>
         </div>

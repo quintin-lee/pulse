@@ -37,7 +37,7 @@ export default function WatchAndLocalsPanel({
             Call Stack <span style={{ color: "var(--text-muted)", fontWeight: 400 }}>（{callFrames.length}）</span>
           </div>
           {callFrames.length === 0 ? (
-            <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+            <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
               {running ? "暂停后显示调用栈。" : "加载调试符号并暂停后解析调用栈。"}
             </div>
           ) : (
@@ -50,7 +50,7 @@ export default function WatchAndLocalsPanel({
                 borderRadius: 6,
                 padding: 4,
                 fontFamily: "var(--font-mono)",
-                fontSize: 11,
+                fontSize: 12,
                 display: "flex",
                 flexDirection: "column",
                 gap: 2,
@@ -77,7 +77,7 @@ export default function WatchAndLocalsPanel({
                       background: active ? "rgba(56,189,248,0.18)" : "transparent",
                       color: active ? "var(--text-primary)" : "var(--text-muted)",
                       fontFamily: "var(--font-mono)",
-                      fontSize: 11,
+                      fontSize: 12,
                       cursor: "pointer",
                       textAlign: "left",
                     }}
@@ -85,7 +85,7 @@ export default function WatchAndLocalsPanel({
                     <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                       #{idx} {label}
                     </span>
-                    <span style={{ fontSize: 10, opacity: 0.85, flexShrink: 0 }}>{loc}</span>
+                    <span style={{ fontSize: 12, opacity: 0.85, flexShrink: 0 }}>{loc}</span>
                   </button>
                 );
               })}
@@ -98,7 +98,7 @@ export default function WatchAndLocalsPanel({
             局部变量 <span style={{ color: "var(--text-muted)", fontWeight: 400 }}>（{frameLocals.length}）</span>
           </div>
           {frameLocals.length === 0 ? (
-            <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+            <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
               {cdbLoaded ? "当前帧无可用局部符号。" : "加载 .cdb / .elf 后显示当前帧局部变量。"}
             </div>
           ) : (
@@ -111,7 +111,7 @@ export default function WatchAndLocalsPanel({
                 borderRadius: 6,
                 padding: "4px 8px",
                 fontFamily: "var(--font-mono)",
-                fontSize: 11,
+                fontSize: 12,
               }}
             >
               {frameLocals.map((v, idx) => (
@@ -123,7 +123,7 @@ export default function WatchAndLocalsPanel({
                   <span style={{ color: v.isParam ? "#38bdf8" : "var(--text-primary)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                     {v.name}
                   </span>
-                  <span style={{ color: "var(--text-muted)", fontSize: 10, flexShrink: 0 }}>{v.location}</span>
+                  <span style={{ color: "var(--text-muted)", fontSize: 12, flexShrink: 0 }}>{v.location}</span>
                   <span style={{ color: v.value === null ? "var(--text-muted)" : "#f59e0b", flexShrink: 0 }}>
                     {v.value === null ? "—" : fmtVal(v.value, v.size)}
                   </span>
@@ -139,7 +139,7 @@ export default function WatchAndLocalsPanel({
           Watch 全局变量 <span style={{ color: "var(--text-muted)", fontWeight: 400 }}>（{watchVars.length}）</span>
         </div>
         {watchVars.length === 0 ? (
-          <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+          <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
             {cdbLoaded ? "当前调试符号未解析出全局变量。" : "加载 .cdb / .elf 后此处显示全局变量实时值。"}
           </div>
         ) : (

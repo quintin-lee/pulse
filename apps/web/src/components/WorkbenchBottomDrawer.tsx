@@ -114,7 +114,7 @@ export default function WorkbenchBottomDrawer({
               <span
                 style={{
                   fontFamily: "var(--font-mono)",
-                  fontSize: 11,
+                  fontSize: 12,
                   color: jumpAddr !== null ? "#fbbf24" : "var(--text-secondary)",
                 }}
               >
@@ -127,7 +127,7 @@ export default function WorkbenchBottomDrawer({
                     borderRadius: 9,
                     background: "rgba(239,68,68,0.18)",
                     color: "#f87171",
-                    fontSize: 10,
+                    fontSize: 12,
                   }}
                 >
                   {breakpoints.size} 断点
@@ -138,7 +138,7 @@ export default function WorkbenchBottomDrawer({
           {activeBottomTab === "logic" && (
             <span
               style={{
-                fontSize: 11,
+                fontSize: 12,
                 color: "var(--text-muted)",
                 whiteSpace: "nowrap",
                 overflow: "hidden",
@@ -156,7 +156,7 @@ export default function WorkbenchBottomDrawer({
           {activeBottomTab === "build" && compileLog && (
             <strong
               style={{
-                fontSize: 11,
+                fontSize: 12,
                 color: compileLog.ok ? "#fbbf24" : "#f87171",
                 whiteSpace: "nowrap",
                 overflow: "hidden",

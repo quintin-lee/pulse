@@ -264,7 +264,7 @@ export default function McuPickerModal({
                           {isCurrent && (
                             <span
                               style={{
-                                fontSize: 10,
+                                fontSize: 12,
                                 padding: "1px 5px",
                                 borderRadius: 4,
                                 background: "rgba(34,197,94,0.16)",
@@ -277,7 +277,7 @@ export default function McuPickerModal({
                           {p.arch === "mcs51" && (
                             <span
                               style={{
-                                fontSize: 10,
+                                fontSize: 12,
                                 fontWeight: 600,
                                 padding: "1px 5px",
                                 borderRadius: 4,
@@ -290,7 +290,7 @@ export default function McuPickerModal({
                           )}
                         </div>
                       </div>
-                      <div style={{ fontSize: 11, color: "var(--text-secondary)", fontFamily: "var(--font-mono)" }}>
+                      <div style={{ fontSize: 12, color: "var(--text-secondary)", fontFamily: "var(--font-mono)" }}>
                         Flash {formatMemorySize(p.romSize)} · {p.arch === "mcs51" ? "RAM" : "SRAM"} {formatMemorySize(p.iramSize)}
                         {p.xramSize > 0
                           ? ` · ${
@@ -366,7 +366,7 @@ export default function McuPickerModal({
                   }
                   return groupedByVendor.map(([vendor, items]) => (
                     <div key={vendor} style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                      <div style={{ fontSize: 11, fontWeight: 600, color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: 0.8, paddingLeft: 4 }}>
+                      <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: 0.8, paddingLeft: 4 }}>
                         {vendor}
                       </div>
                       {items.map(renderChipButton)}
@@ -377,7 +377,7 @@ export default function McuPickerModal({
                 return (
                   <>
                     <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                      <div style={{ fontSize: 11, fontWeight: 600, color: "var(--cyan)", letterSpacing: 0.6, paddingLeft: 4 }}>
+                      <div style={{ fontSize: 12, fontWeight: 600, color: "var(--cyan)", letterSpacing: 0.6, paddingLeft: 4 }}>
                         推荐主力芯片 ({flagshipList.length})
                       </div>
                       {flagshipList.map(renderChipButton)}
@@ -396,7 +396,7 @@ export default function McuPickerModal({
                             border: "1px solid var(--border-subtle)",
                             background: "var(--bg-panel)",
                             color: "var(--text-secondary)",
-                            fontSize: 11,
+                            fontSize: 12,
                             cursor: "pointer",
                           }}
                         >
@@ -420,7 +420,7 @@ export default function McuPickerModal({
                   <div style={{ display: "flex", alignItems: "baseline", gap: 8, flexWrap: "wrap" }}>
                     <h3 style={{ margin: 0, fontSize: 18, color: "var(--text-primary)" }}>{preview.name}</h3>
                     <span style={{ fontSize: 12, color: "var(--cyan)" }}>{preview.vendor}</span>
-                    <span style={{ fontSize: 11, color: "var(--text-muted)", fontFamily: "var(--font-mono)" }}>
+                    <span style={{ fontSize: 12, color: "var(--text-muted)", fontFamily: "var(--font-mono)" }}>
                       {preview.arch.toUpperCase()} / {preview.family}
                     </span>
                   </div>
@@ -468,7 +468,7 @@ export default function McuPickerModal({
 
                 {/* Arch-specific Hardware Features */}
                 <div>
-                  <div style={{ fontSize: 11, color: "var(--text-muted)", marginBottom: 6, textTransform: "uppercase", letterSpacing: 0.8 }}>
+                  <div style={{ fontSize: 12, color: "var(--text-muted)", marginBottom: 6, textTransform: "uppercase", letterSpacing: 0.8 }}>
                     硬件外设与指令扩展特性
                   </div>
                   <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6, fontSize: 12 }}>
@@ -545,7 +545,7 @@ export default function McuPickerModal({
                 >
                   <div>
                     <div style={{ fontSize: 12, fontWeight: 600 }}>切换后晶振频率</div>
-                    <div style={{ fontSize: 11, color: "var(--text-secondary)" }}>
+                    <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
                       可沿用芯片默认频率或自定义外部晶振（影响定时器与串口波特率）
                     </div>
                   </div>
@@ -562,7 +562,7 @@ export default function McuPickerModal({
                 {/* SFR Preview */}
                 {preview.arch === "mcs51" && (
                   <div>
-                    <div style={{ fontSize: 11, color: "var(--text-muted)", marginBottom: 6, textTransform: "uppercase", letterSpacing: 0.8 }}>
+                    <div style={{ fontSize: 12, color: "var(--text-muted)", marginBottom: 6, textTransform: "uppercase", letterSpacing: 0.8 }}>
                       架构关键 SFR ({preview.sfrs.length} 个已注册)
                     </div>
                     <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
@@ -573,7 +573,7 @@ export default function McuPickerModal({
                           style={{
                             padding: "3px 7px",
                             borderRadius: 4,
-                            fontSize: 11,
+                            fontSize: 12,
                             fontFamily: "var(--font-mono)",
                             background: s.group === "core" ? "var(--bg-panel)" : "rgba(56,189,248,0.1)",
                             border: "1px solid var(--border-subtle)",
@@ -634,7 +634,7 @@ function FeatureTag({ label, accent }: { label: string; accent?: boolean }) {
   return (
     <span
       style={{
-        fontSize: 10,
+        fontSize: 12,
         padding: "1px 5px",
         borderRadius: 4,
         background: accent ? "rgba(56,189,248,0.14)" : "var(--bg-elevated)",
@@ -657,7 +657,7 @@ function SpecTile({ label, value }: { label: string; value: string }) {
         border: "1px solid var(--border-subtle)",
       }}
     >
-      <div style={{ fontSize: 10, color: "var(--text-muted)", marginBottom: 3 }}>{label}</div>
+      <div style={{ fontSize: 12, color: "var(--text-muted)", marginBottom: 3 }}>{label}</div>
       <div style={{ fontSize: 13, fontWeight: 600, fontFamily: "var(--font-mono)", color: "var(--text-primary)" }}>
         {value}
       </div>

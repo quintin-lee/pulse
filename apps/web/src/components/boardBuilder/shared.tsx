@@ -232,7 +232,7 @@ export function ColorField({
 export function FieldRow({ label, children }: { label: string; children: ComponentChildren }) {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-      <span style={{ fontSize: 11, color: "var(--text-secondary)" }}>{label}</span>
+      <span style={{ fontSize: 12, color: "var(--text-secondary)" }}>{label}</span>
       {children}
     </div>
   );

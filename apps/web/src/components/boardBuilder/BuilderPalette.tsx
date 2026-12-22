@@ -65,7 +65,7 @@ export default function BuilderPalette({
                 borderBottom: `2px solid ${active ? "var(--cyan)" : "transparent"}`,
                 background: active ? "var(--bg-panel)" : "transparent",
                 color: active ? "var(--text-primary)" : "var(--text-muted)",
-                fontSize: 11,
+                fontSize: 12,
                 fontWeight: active ? 600 : 400,
                 cursor: "pointer",
               }}
@@ -98,7 +98,7 @@ export default function BuilderPalette({
                     border: `1px solid ${active ? "var(--cyan)" : "var(--border-subtle)"}`,
                     background: active ? "rgba(56,189,248,0.14)" : "transparent",
                     color: active ? "var(--cyan)" : "var(--text-muted)",
-                    fontSize: 10,
+                    fontSize: 12,
                     cursor: "pointer",
                   }}
                 >
@@ -109,7 +109,7 @@ export default function BuilderPalette({
           </div>
           <div style={{ flex: 1, overflowY: "auto", display: "flex", flexDirection: "column", gap: 5 }}>
             {filteredPalette.length === 0 ? (
-              <div style={{ fontSize: 11, color: "var(--text-muted)", padding: 6 }}>无匹配外设</div>
+              <div style={{ fontSize: 12, color: "var(--text-muted)", padding: 6 }}>无匹配外设</div>
             ) : (
               filteredPalette.map((item) => (
                 <button
@@ -125,7 +125,7 @@ export default function BuilderPalette({
                     border: "1px solid var(--border-subtle)",
                     background: "var(--bg-panel)",
                     color: "var(--text-primary)",
-                    fontSize: 11,
+                    fontSize: 12,
                     cursor: "pointer",
                     textAlign: "left",
                   }}
@@ -142,7 +142,7 @@ export default function BuilderPalette({
       ) : (
         <div style={{ flex: 1, overflowY: "auto", padding: 8, display: "flex", flexDirection: "column", gap: 4 }}>
           {devices.length === 0 ? (
-            <div style={{ fontSize: 11, color: "var(--text-muted)", padding: 6 }}>
+            <div style={{ fontSize: 12, color: "var(--text-muted)", padding: 6 }}>
               画布暂无外设，可切换到“添加外设”添加
             </div>
           ) : (
@@ -167,7 +167,7 @@ export default function BuilderPalette({
                 >
                   <span style={{ width: 7, height: 7, borderRadius: "50%", background: meta.color, flexShrink: 0 }} />
                   <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontSize: 11, fontWeight: 600, display: "flex", alignItems: "center", gap: 4 }}>
+                    <div style={{ fontSize: 12, fontWeight: 600, display: "flex", alignItems: "center", gap: 4 }}>
                       <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                         {dev.id}
                       </span>
@@ -175,7 +175,7 @@ export default function BuilderPalette({
                         <span style={{ color: "#fbbf24", fontSize: 10 }} title="引脚/端口或 ID 冲突">⚠</span>
                       )}
                     </div>
-                    <div style={{ fontSize: 10, color: "var(--text-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    <div style={{ fontSize: 12, color: "var(--text-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                       {summarizeDevicePins(dev)}
                     </div>
                   </div>

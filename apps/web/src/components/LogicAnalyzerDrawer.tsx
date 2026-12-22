@@ -459,7 +459,7 @@ export default function LogicAnalyzerDrawer({
           </div>
           {pinGroups.map((group) => (
             <div key={group.label} style={{ display: "flex", flexWrap: "wrap", gap: 4, alignItems: "center" }}>
-              <span style={{ width: 28, fontSize: 11, fontWeight: 600, color: "var(--cyan)" }}>{group.label}</span>
+              <span style={{ width: 28, fontSize: 12, fontWeight: 600, color: "var(--cyan)" }}>{group.label}</span>
               {group.pins.map(({ id, shortLabel }) => {
                 const checked = channels.some((c) => c.id === id);
                 const att = pinMap.byPin.get(id)?.[0];
@@ -472,7 +472,7 @@ export default function LogicAnalyzerDrawer({
                     style={{
                       padding: "2px 6px",
                       borderRadius: 4,
-                      fontSize: 10,
+                      fontSize: 12,
                       fontFamily: "var(--font-mono)",
                       cursor: "pointer",
                       border: `1px solid ${checked ? "var(--accent)" : "var(--border-subtle)"}`,
@@ -572,7 +572,7 @@ export default function LogicAnalyzerDrawer({
             borderTop: "1px solid var(--border-subtle)",
             background: "var(--bg-inset)",
             overflowX: "auto",
-            fontSize: 11,
+            fontSize: 12,
             fontFamily: "var(--font-mono)",
             flexShrink: 0,
           }}
@@ -593,7 +593,7 @@ export default function LogicAnalyzerDrawer({
               border: "1px solid var(--border-subtle)",
               background: "var(--bg-elevated)",
               color: "var(--text-primary)",
-              fontSize: 10,
+              fontSize: 12,
               fontFamily: "var(--font-mono)",
             }}
           />
@@ -629,7 +629,7 @@ export default function LogicAnalyzerDrawer({
                   color: item.ok ? "#e2e8f0" : "#fca5a5",
                   cursor: "pointer",
                   whiteSpace: "nowrap",
-                  fontSize: 10,
+                  fontSize: 12,
                 }}
               >
                 {item.label}

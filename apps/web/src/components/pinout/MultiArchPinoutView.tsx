@@ -85,7 +85,7 @@ export default function MultiArchPinoutView({
               style={{
                 padding: "2px 7px",
                 borderRadius: 4,
-                fontSize: 11,
+                fontSize: 12,
                 fontFamily: "var(--font-mono)",
                 cursor: "pointer",
                 border: `1px solid ${active ? "#38bdf8" : "var(--border-subtle)"}`,
@@ -155,7 +155,7 @@ export default function MultiArchPinoutView({
                 {st && (
                   <span
                     style={{
-                      fontSize: 10,
+                      fontSize: 12,
                       padding: "0 4px",
                       borderRadius: 3,
                       background: st.level ? "rgba(34,197,94,0.22)" : "rgba(100,116,139,0.22)",
@@ -169,7 +169,7 @@ export default function MultiArchPinoutView({
               </div>
               <div
                 style={{
-                  fontSize: 9,
+                  fontSize: 12,
                   color: firstTag ? firstTag.color : "var(--text-muted)",
                   overflow: "hidden",
                   textOverflow: "ellipsis",
@@ -202,7 +202,7 @@ export default function MultiArchPinoutView({
               <span
                 style={{
                   fontFamily: "var(--font-mono)",
-                  fontSize: 11,
+                  fontSize: 12,
                   padding: "1px 5px",
                   borderRadius: 4,
                   background: "var(--bg-elevated)",
@@ -253,7 +253,7 @@ export default function MultiArchPinoutView({
                 <span
                   key={`${att.deviceId}-${att.role}-${i}`}
                   style={{
-                    fontSize: 11,
+                    fontSize: 12,
                     padding: "2px 6px",
                     borderRadius: 4,
                     background: "var(--bg-elevated)",
@@ -266,7 +266,7 @@ export default function MultiArchPinoutView({
               ))}
             </div>
           ) : (
-            <div style={{ fontSize: 11, color: "var(--text-muted)" }}>当前板卡未连接外设到此引脚</div>
+            <div style={{ fontSize: 12, color: "var(--text-muted)" }}>当前板卡未连接外设到此引脚</div>
           )}
         </div>
       )}

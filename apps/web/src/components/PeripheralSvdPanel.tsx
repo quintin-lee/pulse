@@ -153,7 +153,7 @@ export default function PeripheralSvdPanel({
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
         <span
           style={{
-            fontSize: 11,
+            fontSize: 12,
             color: "#64748b",
             textTransform: "uppercase",
             letterSpacing: 1,
@@ -178,7 +178,7 @@ export default function PeripheralSvdPanel({
             onClick={() => svdInputRef.current?.click()}
             style={{
               padding: "2px 8px",
-              fontSize: 11,
+              fontSize: 12,
               borderRadius: 4,
               border: "1px solid #334155",
               background: "#0f172a",
@@ -199,7 +199,7 @@ export default function PeripheralSvdPanel({
               }}
               style={{
                 padding: "2px 8px",
-                fontSize: 11,
+                fontSize: 12,
                 borderRadius: 4,
                 border: "1px solid #475569",
                 background: "#1e293b",
@@ -218,7 +218,7 @@ export default function PeripheralSvdPanel({
             disabled={loading}
             style={{
               padding: "2px 8px",
-              fontSize: 11,
+              fontSize: 12,
               borderRadius: 4,
               border: "1px solid #334155",
               background: "#0f172a",
@@ -241,7 +241,7 @@ export default function PeripheralSvdPanel({
             background: "rgba(239,68,68,0.14)",
             border: "1px solid rgba(239,68,68,0.4)",
             color: "#fca5a5",
-            fontSize: 11,
+            fontSize: 12,
           }}
         >
           SVD 导入失败：{svdError}
@@ -259,7 +259,7 @@ export default function PeripheralSvdPanel({
               onClick={() => setSelectedId(g.id)}
               style={{
                 padding: "2px 7px",
-                fontSize: 11,
+                fontSize: 12,
                 borderRadius: 4,
                 border: `1px solid ${active ? "#38bdf8" : "#1e293b"}`,
                 background: active ? "rgba(56,189,248,0.16)" : "#0b0d11",
@@ -288,7 +288,7 @@ export default function PeripheralSvdPanel({
                 border: "1px solid var(--border-subtle)",
                 borderRadius: 6,
                 padding: "6px 8px",
-                fontSize: 11,
+                fontSize: 12,
               }}
             >
               <div
@@ -317,7 +317,7 @@ export default function PeripheralSvdPanel({
                     style={{
                       width: 86,
                       padding: "0 4px",
-                      fontSize: 11,
+                      fontSize: 12,
                       fontFamily: "inherit",
                       background: "#0f172a",
                       color: "#38bdf8",
@@ -362,7 +362,7 @@ export default function PeripheralSvdPanel({
                       style={{
                         padding: "1px 5px",
                         borderRadius: 3,
-                        fontSize: 10,
+                        fontSize: 12,
                         background: nonZero ? "rgba(34,197,94,0.16)" : "#111827",
                         border: `1px solid ${nonZero ? "rgba(34,197,94,0.45)" : "#1e293b"}`,
                         color: nonZero ? "#4ade80" : "#64748b",

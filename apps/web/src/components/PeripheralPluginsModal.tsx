@@ -164,7 +164,7 @@ export default function PeripheralPluginsModal({ open, onClose, backend, onNotif
         >
           <div>
             <div style={{ fontSize: 14, fontWeight: 700 }}>外设插件管理（运行时加载）</div>
-            <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 2 }}>
+            <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 2 }}>
               无需重新编译核心：支持声明式 JSON、ESM JS 渲染模块与桌面端原生 C-ABI 动态库
             </div>
           </div>
@@ -210,9 +210,9 @@ export default function PeripheralPluginsModal({ open, onClose, backend, onNotif
                   >
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                       <span style={{ fontSize: 12, fontWeight: 600 }}>{tpl.label}</span>
-                      <span style={{ fontSize: 10, color: tpl.manifest.color }}>{tpl.manifest.shortTag}</span>
+                      <span style={{ fontSize: 12, color: tpl.manifest.color }}>{tpl.manifest.shortTag}</span>
                     </div>
-                    <div style={{ fontSize: 11, color: "var(--text-muted)", lineHeight: 1.4 }}>{tpl.desc}</div>
+                    <div style={{ fontSize: 12, color: "var(--text-muted)", lineHeight: 1.4 }}>{tpl.desc}</div>
                     <button
                       type="button"
                       className="btn btn-sm"
@@ -254,11 +254,11 @@ export default function PeripheralPluginsModal({ open, onClose, backend, onNotif
                     <div style={{ minWidth: 0 }}>
                       <div style={{ fontSize: 12, fontWeight: 600 }}>
                         {entry.descriptor.label}{" "}
-                        <span style={{ fontSize: 11, color: "var(--cyan)", fontWeight: 400 }}>
+                        <span style={{ fontSize: 12, color: "var(--cyan)", fontWeight: 400 }}>
                           {entry.type}
                         </span>
                       </div>
-                      <div style={{ fontSize: 10, color: "var(--text-muted)" }}>
+                      <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
                         类型：{entry.source === "json" ? "声明式 JSON" : "ESM JS 模块"}
                         {entry.corePlugin ? ` · 含核心 ${entry.corePlugin.kind.toUpperCase()} 桥接` : ""}
                       </div>
@@ -342,7 +342,7 @@ export default function PeripheralPluginsModal({ open, onClose, backend, onNotif
                 background: "var(--bg-app)",
                 color: "var(--text-primary)",
                 fontFamily: "ui-monospace, monospace",
-                fontSize: 11,
+                fontSize: 12,
                 resize: "vertical",
               }}
             />

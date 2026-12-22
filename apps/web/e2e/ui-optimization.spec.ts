@@ -70,4 +70,36 @@ test.describe("UI optimization regressions", () => {
 
     guard.assertNoErrors();
   });
+
+  test("enforces readable minimum font sizes, muted contrast and expert large-font toggle", async ({
+    page,
+  }) => {
+    const guard = attachErrorGuards(page);
+    await waitForSimReady(page);
+
+    const sizes = await page.evaluate(() => {
+      const px = (sel: string) => {
+        const el = document.querySelector(sel);
+        return el ? parseFloat(getComputedStyle(el).fontSize) : 0;
+      };
+      return {
+        status: px("footer.status-bar"),
+        tab: px(".pane-right .tab-btn"),
+        muted: getComputedStyle(document.documentElement).getPropertyValue("--text-muted").trim(),
+      };
+    });
+    expect(sizes.status).toBeGreaterThanOrEqual(12);
+    expect(sizes.tab).toBeGreaterThanOrEqual(12);
+    expect(sizes.muted).not.toBe("#64748b");
+
+    const toolbar = page.locator("header.top-toolbar");
+    const fontBtn = toolbar.getByRole("button", { name: "大字号" });
+    await expect(fontBtn).toBeVisible();
+    await fontBtn.click();
+    await expect(page.locator("html")).toHaveAttribute("data-font-scale", "large");
+    await fontBtn.click();
+    await expect(page.locator("html")).toHaveAttribute("data-font-scale", "normal");
+
+    guard.assertNoErrors();
+  });
 });

@@ -479,7 +479,7 @@ export default function WorkbenchRightPane({
               <strong>快捷键：</strong> Ctrl/Cmd+K 命令面板 · ? 速查 · Ctrl/Cmd+J 展开/收起底部抽屉 · Alt+1..6 切换右侧标签 · Ctrl/Cmd+滚轮 缩放 2D 板卡 · F5 运行/暂停 · Shift+F5 复位 · F10 单步/步过 · F11 步入 · Shift+F11 跳出
             </li>
           </ul>
-          <p style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
+          <p style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 4 }}>
             当前运行后端：{desktopMode ? "Tauri 原生桌面后端" : "WebAssembly (Worker) 后端"}
           </p>
         </div>
