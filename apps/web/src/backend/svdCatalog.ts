@@ -10,6 +10,30 @@ export {
 } from "./svd/types";
 
 const familyCache = new Map<string, readonly SvdPeripheralGroup[]>();
+let customSvdGroups: readonly SvdPeripheralGroup[] | null = null;
+let customSvdSourceName: string | null = null;
+const customSvdListeners = new Set<() => void>();
+
+export function subscribeCustomSvd(fn: () => void): () => void {
+  customSvdListeners.add(fn);
+  return () => customSvdListeners.delete(fn);
+}
+
+export function setCustomSvdGroups(groups: readonly SvdPeripheralGroup[], sourceName: string): void {
+  customSvdGroups = groups;
+  customSvdSourceName = sourceName;
+  for (const fn of customSvdListeners) fn();
+}
+
+export function clearCustomSvdGroups(): void {
+  customSvdGroups = null;
+  customSvdSourceName = null;
+  for (const fn of customSvdListeners) fn();
+}
+
+export function getCustomSvdSourceName(): string | null {
+  return customSvdSourceName;
+}
 
 function resolveFamilyKey(profile: McuProfileInfo | null | undefined): string | null {
   if (!profile) return null;
@@ -27,6 +51,9 @@ function resolveFamilyKey(profile: McuProfileInfo | null | undefined): string | 
 export async function loadPeripheralGroupsForProfile(
   profile: McuProfileInfo | null | undefined,
 ): Promise<readonly SvdPeripheralGroup[]> {
+  if (customSvdGroups && customSvdGroups.length > 0) {
+    return customSvdGroups;
+  }
   const key = resolveFamilyKey(profile);
   if (!key) return [];
   const cached = familyCache.get(key);

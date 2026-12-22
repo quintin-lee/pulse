@@ -1,14 +1,19 @@
-import { useCallback, useEffect, useMemo, useState } from "preact/hooks";
+import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type {
   CpuSnapshot,
   DebugBackend,
   McuProfileInfo,
   SimEngineBackend,
 } from "../backend/index";
+import { parseCmsisSvdXml } from "../backend/svd/svdXmlParser";
 import {
+  clearCustomSvdGroups,
   decodeBitField,
   formatFieldValue,
+  getCustomSvdSourceName,
   loadPeripheralGroupsForProfile,
+  setCustomSvdGroups,
+  subscribeCustomSvd,
   type SvdPeripheralGroup,
 } from "../backend/svdCatalog";
 
@@ -35,16 +40,41 @@ export default function PeripheralSvdPanel({
   const [loading, setLoading] = useState(false);
   const [editingAddr, setEditingAddr] = useState<number | null>(null);
   const [editText, setEditText] = useState("");
+  const [customSource, setCustomSource] = useState<string | null>(() => getCustomSvdSourceName());
+  const [svdError, setSvdError] = useState<string | null>(null);
+  const svdInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    void loadPeripheralGroupsForProfile(mcuProfile).then((next) => {
-      if (!cancelled) setGroups(next);
-    });
+    const reload = () => {
+      setCustomSource(getCustomSvdSourceName());
+      void loadPeripheralGroupsForProfile(mcuProfile).then((next) => {
+        if (!cancelled) setGroups(next);
+      });
+    };
+    reload();
+    const unsub = subscribeCustomSvd(reload);
     return () => {
       cancelled = true;
+      unsub();
     };
   }, [mcuProfile]);
+
+  const handleImportSvdFile = useCallback(async (file: File) => {
+    try {
+      const xml = await file.text();
+      const parsed = parseCmsisSvdXml(xml);
+      if (parsed.groups.length === 0) {
+        setSvdError("SVD 文件中未解析到任何有效外设节点");
+        return;
+      }
+      setSvdError(null);
+      setCustomSvdGroups(parsed.groups, file.name);
+      setSelectedId(parsed.groups[0].id);
+    } catch (err) {
+      setSvdError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
 
   const activeGroup = useMemo(
     () => groups.find((g) => g.id === selectedId) ?? groups[0] ?? null,
@@ -129,27 +159,94 @@ export default function PeripheralSvdPanel({
             letterSpacing: 1,
           }}
         >
-          外设寄存器语义视图 (SVD)
+          外设寄存器语义视图 (SVD){customSource ? ` · ${customSource}` : ""}
         </span>
-        <button
-          type="button"
-          onClick={() => void refreshGroup()}
-          disabled={loading}
-          style={{
-            padding: "2px 8px",
-            fontSize: 11,
-            borderRadius: 4,
-            border: "1px solid #334155",
-            background: "#0f172a",
-            color: "#94a3b8",
-            cursor: loading ? "wait" : "pointer",
-            fontFamily: "inherit",
-          }}
-          title="无副作用读取当前外设寄存器状态"
-        >
-          {loading ? "读取中…" : "刷新"}
-        </button>
+        <div style={{ display: "flex", gap: 4 }}>
+          <input
+            ref={svdInputRef}
+            type="file"
+            accept=".svd,.xml"
+            style={{ display: "none" }}
+            onChange={(e) => {
+              const file = e.currentTarget.files?.[0];
+              e.currentTarget.value = "";
+              if (file) void handleImportSvdFile(file);
+            }}
+          />
+          <button
+            type="button"
+            onClick={() => svdInputRef.current?.click()}
+            style={{
+              padding: "2px 8px",
+              fontSize: 11,
+              borderRadius: 4,
+              border: "1px solid #334155",
+              background: "#0f172a",
+              color: "#94a3b8",
+              cursor: "pointer",
+              fontFamily: "inherit",
+            }}
+            title="导入厂商官方 CMSIS-SVD (.svd) XML 文件"
+          >
+            导入 .svd
+          </button>
+          {customSource && (
+            <button
+              type="button"
+              onClick={() => {
+                setSvdError(null);
+                clearCustomSvdGroups();
+              }}
+              style={{
+                padding: "2px 8px",
+                fontSize: 11,
+                borderRadius: 4,
+                border: "1px solid #475569",
+                background: "#1e293b",
+                color: "#e2e8f0",
+                cursor: "pointer",
+                fontFamily: "inherit",
+              }}
+              title="恢复内置芯片 SVD 定义"
+            >
+              恢复内置
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => void refreshGroup()}
+            disabled={loading}
+            style={{
+              padding: "2px 8px",
+              fontSize: 11,
+              borderRadius: 4,
+              border: "1px solid #334155",
+              background: "#0f172a",
+              color: "#94a3b8",
+              cursor: loading ? "wait" : "pointer",
+              fontFamily: "inherit",
+            }}
+            title="无副作用读取当前外设寄存器状态"
+          >
+            {loading ? "读取中…" : "刷新"}
+          </button>
+        </div>
       </div>
+
+      {svdError && (
+        <div
+          style={{
+            padding: "4px 8px",
+            borderRadius: 4,
+            background: "rgba(239,68,68,0.14)",
+            border: "1px solid rgba(239,68,68,0.4)",
+            color: "#fca5a5",
+            fontSize: 11,
+          }}
+        >
+          SVD 导入失败：{svdError}
+        </div>
+      )}
 
       {/* 外设选择器 */}
       <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
