@@ -74,3 +74,14 @@ steps:
 
 - **`pulse-mcp`**：零外部依赖的 stdio JSON-RPC 2.0 MCP Server，完整工具清单与客户端配置见 [`docs/mcp.md`](./mcp.md)。
 - **VS Code 扩展（`apps/vscode-ext/`）**：自动识别 `platformio.ini`、`Cargo.toml`、`*.ioc`、`CMakeLists.txt`、`*.uvprojx`、`board.json`、`diagram.json`，一键启停 `pulse-cli gdb` 并生成 `cortex-debug` 配置。
+
+## 8. CAN 总线桥接（Linux SocketCAN / 跨平台 UDP）
+
+```bash
+# Linux SocketCAN（配合 candump / cansend）
+pulse-cli gdb fw.elf --mcu stm32f407zet6 --can-if vcan0
+
+# 跨平台 UDP 双实例虚拟 CAN 互连
+pulse-cli run node_a.elf --mcu stm32f407zet6 --can-udp 127.0.0.1:9001,127.0.0.1:9002
+pulse-cli run node_b.elf --mcu stm32f407zet6 --can-udp 127.0.0.1:9002,127.0.0.1:9001
+```

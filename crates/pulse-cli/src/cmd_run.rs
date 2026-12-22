@@ -11,6 +11,7 @@ use pulse_sim::rtt::RttMonitor;
 use pulse_sim::wire_v2::{decode_wire_v2, TlvType};
 use pulse_sim::{EventKind, McuArch, McuProfile, Simulator};
 
+use crate::can_bridge::{parse_can_udp_spec, CanBridgeNode};
 use crate::uart_bridge::UartBridge;
 use crate::vcd::VcdRecorder;
 use crate::{
@@ -352,6 +353,8 @@ pub(crate) struct RunConfig {
     pub uart_rx: Option<String>,
     pub uart_tcp: Option<String>,
     pub uart_pty: bool,
+    pub can_if: Option<String>,
+    pub can_udp: Option<String>,
     pub vcd_path: Option<PathBuf>,
     pub vcd_pins: Option<Vec<String>>,
     pub base_addr: Option<u32>,
@@ -380,6 +383,8 @@ impl Default for RunConfig {
             uart_rx: None,
             uart_tcp: None,
             uart_pty: false,
+            can_if: None,
+            can_udp: None,
             vcd_path: None,
             vcd_pins: None,
             base_addr: None,
@@ -488,6 +493,22 @@ pub(crate) fn parse_run_args(args: &[String]) -> Result<RunConfig, String> {
             }
             "--uart-pty" => {
                 cfg.uart_pty = true;
+            }
+            "--can-if" => {
+                i += 1;
+                cfg.can_if = Some(
+                    args.get(i)
+                        .ok_or_else(|| "Missing value for --can-if".to_string())?
+                        .clone(),
+                );
+            }
+            "--can-udp" => {
+                i += 1;
+                cfg.can_udp = Some(
+                    args.get(i)
+                        .ok_or_else(|| "Missing value for --can-udp".to_string())?
+                        .clone(),
+                );
             }
             "--vcd" => {
                 i += 1;
@@ -844,6 +865,15 @@ pub(crate) fn run_headless(
     };
 
     let mut sim = Simulator::with_profile(profile);
+    if let Some(iface) = cfg.can_if.as_deref() {
+        let node = CanBridgeNode::new_socketcan(iface)?;
+        sim.attach_can_node(Box::new(node))?;
+    }
+    if let Some(spec) = cfg.can_udp.as_deref() {
+        let (bind, peer) = parse_can_udp_spec(spec);
+        let node = CanBridgeNode::new_udp(bind, peer)?;
+        sim.attach_can_node(Box::new(node))?;
+    }
     let mut loaded_plugins = Vec::new();
     for raw_plugin in &cfg.plugins {
         let summary = load_cli_plugin_arg(&mut sim, raw_plugin)?;

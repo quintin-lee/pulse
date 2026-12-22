@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use pulse_gdb::{start_gdb_server, GdbServerConfig};
 use pulse_sim::{McuArch, Simulator};
 
+use crate::can_bridge::{parse_can_udp_spec, CanBridgeNode};
 use crate::uart_bridge::UartBridge;
 use crate::{
     compile_with_sdcc_opts, load_cli_plugin_arg, load_firmware_into_sim, parse_hex_u32,
@@ -22,6 +23,8 @@ pub(crate) struct GdbCliArgs {
     pub uart_stdout: bool,
     pub uart_tcp: Option<String>,
     pub uart_pty: bool,
+    pub can_if: Option<String>,
+    pub can_udp: Option<String>,
     pub once: bool,
     pub halt: bool,
 }
@@ -35,6 +38,8 @@ pub(crate) fn parse_gdb_args(args: &[String]) -> Result<GdbCliArgs, String> {
     let mut uart_stdout = false;
     let mut uart_tcp: Option<String> = None;
     let mut uart_pty = false;
+    let mut can_if: Option<String> = None;
+    let mut can_udp: Option<String> = None;
     let mut once = false;
     let mut halt = false;
 
@@ -93,6 +98,22 @@ pub(crate) fn parse_gdb_args(args: &[String]) -> Result<GdbCliArgs, String> {
             "--uart-pty" => {
                 uart_pty = true;
             }
+            "--can-if" => {
+                i += 1;
+                can_if = Some(
+                    args.get(i)
+                        .ok_or_else(|| "Missing value for --can-if".to_string())?
+                        .clone(),
+                );
+            }
+            "--can-udp" => {
+                i += 1;
+                can_udp = Some(
+                    args.get(i)
+                        .ok_or_else(|| "Missing value for --can-udp".to_string())?
+                        .clone(),
+                );
+            }
             "--once" => {
                 once = true;
             }
@@ -126,6 +147,8 @@ pub(crate) fn parse_gdb_args(args: &[String]) -> Result<GdbCliArgs, String> {
         uart_stdout,
         uart_tcp,
         uart_pty,
+        can_if,
+        can_udp,
         once,
         halt,
     })
@@ -160,6 +183,25 @@ pub(crate) fn cmd_gdb(args: &[String]) {
     };
 
     let mut sim = Simulator::with_profile(profile);
+    if let Some(iface) = parsed.can_if.as_deref() {
+        match CanBridgeNode::new_socketcan(iface).and_then(|n| sim.attach_can_node(Box::new(n))) {
+            Ok(_) => {}
+            Err(e) => {
+                eprintln!("Error: {e}");
+                process::exit(1);
+            }
+        }
+    }
+    if let Some(spec) = parsed.can_udp.as_deref() {
+        let (bind, peer) = parse_can_udp_spec(spec);
+        match CanBridgeNode::new_udp(bind, peer).and_then(|n| sim.attach_can_node(Box::new(n))) {
+            Ok(_) => {}
+            Err(e) => {
+                eprintln!("Error: {e}");
+                process::exit(1);
+            }
+        }
+    }
     for raw_plugin in &parsed.plugins {
         match load_cli_plugin_arg(&mut sim, raw_plugin) {
             Ok(summary) => eprintln!("Loaded plugin: {summary}"),

@@ -99,6 +99,8 @@ cargo run -p pulse-cli -- run <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--max-cycl
 | `--uart-pty` | 在 Unix 上创建伪终端 PTY 并打印从设备路径（可供 `minicom` / `screen` 连接） | 关闭 |
 | `--vcd OUT.vcd` | 将运行期间的 `PinChange` 事件导出为 IEEE 1364 VCD 波形（`GTKWave` / `PulseView`） | 无 |
 | `--vcd-pins P1,P2,...` | 仅导出指定引脚（逗号分隔，如 `PA5,PB0` 或 `P1.0,P3.2`） | 全部 |
+| `--can-if IFACE` | 将 STM32 CAN1/CAN2 桥接到 Linux SocketCAN 接口（如 `vcan0`） | 关闭 |
+| `--can-udp BIND[,PEER]` | 跨平台 UDP 虚拟 CAN 总线（支持多实例互连） | 关闭 |
 
 ### 行为
 
