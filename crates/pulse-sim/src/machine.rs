@@ -454,6 +454,18 @@ impl Simulator {
     pub fn tft_render_rgba(&self) -> Option<Vec<u8>> {
         self.core.tft_render_rgba()
     }
+
+    pub fn set_semihosting(&mut self, enabled: bool) {
+        self.core.set_semihosting(enabled);
+    }
+
+    pub fn take_semihost_output(&mut self) -> Vec<u8> {
+        self.core.take_semihost_output()
+    }
+
+    pub fn semihost_exit_code(&self) -> Option<i32> {
+        self.core.semihost_exit_code()
+    }
 }
 
 impl SimSession for Simulator {
@@ -639,6 +651,18 @@ impl SimSession for Simulator {
 
     fn tft_render_rgba(&self) -> Option<Vec<u8>> {
         Simulator::tft_render_rgba(self)
+    }
+
+    fn set_semihosting(&mut self, enabled: bool) {
+        Simulator::set_semihosting(self, enabled);
+    }
+
+    fn take_semihost_output(&mut self) -> Vec<u8> {
+        Simulator::take_semihost_output(self)
+    }
+
+    fn semihost_exit_code(&self) -> Option<i32> {
+        Simulator::semihost_exit_code(self)
     }
 }
 

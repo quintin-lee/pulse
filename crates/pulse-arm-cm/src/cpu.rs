@@ -8,6 +8,7 @@ use pulse_core::machine::{
     CallFrame, LocalVarValue, McuCore, RunStatus, WatchpointHit, WatchpointKind, WatchpointTable,
 };
 use pulse_core::scheduler::EventScheduler;
+use pulse_core::semihost::SemihostState;
 use pulse_core::wire::{TlvType, WireV2Builder};
 use pulse_debug::ElfImage;
 
@@ -40,6 +41,7 @@ pub struct ArmCmMcu {
     pub power_mode: crate::periph::LowPowerMode,
     pub faulted: Option<u32>,
     pub bkpt_hit_pending: bool,
+    pub semihost: SemihostState,
     pub exclusive_active: bool,
     pub(crate) bypass_mpu: bool,
     pub(crate) in_streaming_dma: bool,
@@ -98,6 +100,7 @@ impl ArmCmMcu {
             power_mode: crate::periph::LowPowerMode::Active,
             faulted: None,
             bkpt_hit_pending: false,
+            semihost: SemihostState::new(),
             exclusive_active: false,
             bypass_mpu: false,
             in_streaming_dma: false,
@@ -133,6 +136,7 @@ impl ArmCmMcu {
         self.power_mode = crate::periph::LowPowerMode::Active;
         self.faulted = None;
         self.bkpt_hit_pending = false;
+        self.semihost.reset_run_state();
         self.exclusive_active = false;
         self.bypass_mpu = false;
         self.pending_mem_fault = None;
@@ -1714,6 +1718,9 @@ impl McuCore for ArmCmMcu {
 
             self.step();
 
+            if let Some(code) = self.semihost.exit_code {
+                return RunStatus::SemihostExit(code);
+            }
             if self.watchpoints.has_hit() {
                 let pc = self.regs.pc();
                 self.events
@@ -1747,6 +1754,9 @@ impl McuCore for ArmCmMcu {
         self.frame_start_cycle = self.total_cycles;
         if !dbg.has_line_info() {
             self.step();
+            if let Some(code) = self.semihost.exit_code {
+                return RunStatus::SemihostExit(code);
+            }
             if self.watchpoints.has_hit() {
                 let pc = self.regs.pc();
                 self.events
@@ -1782,6 +1792,9 @@ impl McuCore for ArmCmMcu {
             }
             if let Some(addr) = self.faulted {
                 return RunStatus::Fault(addr);
+            }
+            if let Some(code) = self.semihost.exit_code {
+                return RunStatus::SemihostExit(code);
             }
             if self.bkpt_hit_pending || (self.bp_count > 0 && self.has_breakpoint(self.regs.pc())) {
                 self.bkpt_hit_pending = false;
@@ -2144,5 +2157,20 @@ impl McuCore for ArmCmMcu {
 
     fn tft_render_rgba(&self) -> Option<Vec<u8>> {
         Some(self.periph.tft.as_ref()?.display.render_rgba())
+    }
+
+    fn set_semihosting(&mut self, enabled: bool) {
+        self.semihost.enabled = enabled;
+        if enabled {
+            self.semihost.clock_start_cycles = self.total_cycles;
+        }
+    }
+
+    fn take_semihost_output(&mut self) -> Vec<u8> {
+        self.semihost.take_output()
+    }
+
+    fn semihost_exit_code(&self) -> Option<i32> {
+        self.semihost.exit_code
     }
 }

@@ -7,6 +7,7 @@ use pulse_core::firmware::{FirmwareError, FirmwareImage};
 use pulse_core::machine::{
     CallFrame, LocalVarValue, McuCore, RunStatus, WatchpointHit, WatchpointKind, WatchpointTable,
 };
+use pulse_core::semihost::SemihostState;
 use pulse_core::wire::{TlvType, WireV2Builder};
 use pulse_debug::elf::ElfImage;
 
@@ -38,6 +39,7 @@ pub struct Esp32C3Mcu {
     pub halted: bool,
     pub faulted: Option<u32>,
     pub bkpt_hit_pending: bool,
+    pub semihost: SemihostState,
     pub entry_pc: u32,
 }
 
@@ -70,6 +72,7 @@ impl Esp32C3Mcu {
             halted: false,
             faulted: None,
             bkpt_hit_pending: false,
+            semihost: SemihostState::new(),
             entry_pc: profile.flash_base,
         }
     }
@@ -96,6 +99,26 @@ impl Esp32C3Mcu {
         let lo = self.fetch_u16(addr) as u32;
         let hi = self.fetch_u16(addr.wrapping_add(2)) as u32;
         lo | (hi << 16)
+    }
+
+    /// 无 watchpoint / MMIO 副作用的字节读取（供 semihosting 等调试通道使用）
+    pub fn peek_bytes(&self, addr: u32, len: u32) -> Vec<u8> {
+        let n = (len as usize).min(65536);
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            let a = addr.wrapping_add(i as u32);
+            let byte = if let Some(off) = flash_offset(a) {
+                self.flash[off]
+            } else if let Some(off) = sram_offset(a) {
+                self.sram[off]
+            } else if a >= 0x6000_0000 {
+                ((self.periph.peek32(a & !3) >> ((a & 3) * 8)) & 0xFF) as u8
+            } else {
+                0
+            };
+            out.push(byte);
+        }
+        out
     }
 
     #[inline(always)]
@@ -374,6 +397,7 @@ impl McuCore for Esp32C3Mcu {
         self.halted = false;
         self.faulted = None;
         self.bkpt_hit_pending = false;
+        self.semihost.reset_run_state();
         self.watchpoints.clear_hit();
     }
 
@@ -462,6 +486,9 @@ impl McuCore for Esp32C3Mcu {
             }
             self.periph
                 .sync_to_cycle(self.total_cycles, self.frame_start_cycles);
+            if let Some(code) = self.semihost.exit_code {
+                return RunStatus::SemihostExit(code);
+            }
             if self.watchpoints.has_hit() {
                 let pc = self.regs.pc;
                 self.push_debug_event(EventKind::BreakpointHit, pc);
@@ -496,6 +523,9 @@ impl McuCore for Esp32C3Mcu {
         self.frame_start_cycles = self.total_cycles;
         if !dbg.has_line_info() {
             self.step();
+            if let Some(code) = self.semihost.exit_code {
+                return RunStatus::SemihostExit(code);
+            }
             if let Some(pc) = self.faulted {
                 self.push_debug_event(EventKind::Fault, pc);
                 return RunStatus::Fault(pc);
@@ -540,6 +570,9 @@ impl McuCore for Esp32C3Mcu {
                 || ((ins16 & 3) == 3 && self.fetch_u32(self.regs.pc) == 0x0000_8067); // JALR x0, ra, 0
 
             self.step();
+            if let Some(code) = self.semihost.exit_code {
+                return RunStatus::SemihostExit(code);
+            }
             if self.watchpoints.has_hit() || self.bkpt_hit_pending {
                 self.bkpt_hit_pending = false;
                 let pc = self.regs.pc;
@@ -881,5 +914,20 @@ impl McuCore for Esp32C3Mcu {
 
     fn tft_render_rgba(&self) -> Option<Vec<u8>> {
         Some(self.periph.tft.as_ref()?.display.render_rgba())
+    }
+
+    fn set_semihosting(&mut self, enabled: bool) {
+        self.semihost.enabled = enabled;
+        if enabled {
+            self.semihost.clock_start_cycles = self.total_cycles;
+        }
+    }
+
+    fn take_semihost_output(&mut self) -> Vec<u8> {
+        self.semihost.take_output()
+    }
+
+    fn semihost_exit_code(&self) -> Option<i32> {
+        self.semihost.exit_code
     }
 }

@@ -647,4 +647,47 @@ mod tests {
         assert_eq!(mcu.periph.gpio_ext_in & (1 << 2), 0);
         assert_eq!(mcu.periph.analog_mv[0], 2800);
     }
+
+    #[test]
+    fn esp32c3_semihosting_magic_sequence_write0_and_exit() {
+        // Semihosting magic sequence:
+        //   0x01F0_1013 (slli x0, x0, 0x1f)
+        //   0x0010_0073 (ebreak)
+        //   0x4070_5013 (srai x0, x0, 7)
+        let mut code = Vec::new();
+        let emit32 = |buf: &mut Vec<u8>, ins: u32| buf.extend_from_slice(&ins.to_le_bytes());
+        // First call: SYS_WRITE0 (a0=4, a1=0x3FC8_0020)
+        emit32(&mut code, 0x01F0_1013);
+        emit32(&mut code, 0x0010_0073);
+        emit32(&mut code, 0x4070_5013);
+        // Second call: SYS_EXIT (a0=0x18, a1=0x20026)
+        emit32(&mut code, 0x01F0_1013);
+        emit32(&mut code, 0x0010_0073);
+        emit32(&mut code, 0x4070_5013);
+
+        let mut mcu = Esp32C3Mcu::new();
+        mcu.load_firmware(FirmwareImage::RawBin {
+            data: &code,
+            base_addr: 0x4200_0000,
+        })
+        .unwrap();
+        for (i, &b) in b"RV32\0".iter().enumerate() {
+            mcu.write_register_or_mem(2, 0x3FC8_0020 + i as u32, b as u32);
+        }
+        mcu.regs.set_reg(10, 0x04); // a0 = SYS_WRITE0
+        mcu.regs.set_reg(11, 0x3FC8_0020); // a1 = msg ptr
+        mcu.set_semihosting(true);
+
+        // Execute first semihost call (step through 3 instructions -> hits EBREAK on 2nd)
+        mcu.step(); // slli
+        mcu.step(); // ebreak -> semihost executes and jumps pc past srai
+        assert_eq!(mcu.pc(), 0x4200_000C);
+        assert_eq!(mcu.take_semihost_output(), b"RV32");
+
+        // Second call: SYS_EXIT with ADP_STOPPED_APPLICATION_EXIT
+        mcu.regs.set_reg(10, 0x18);
+        mcu.regs.set_reg(11, 0x20026);
+        assert_eq!(mcu.run_cycles(20), RunStatus::SemihostExit(0));
+        assert_eq!(mcu.semihost_exit_code(), Some(0));
+    }
 }

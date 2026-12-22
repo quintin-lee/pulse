@@ -9,7 +9,9 @@ pub mod gdb_rsp;
 pub mod i2c_bus;
 pub mod machine;
 pub mod plugin;
+pub mod rtt;
 pub mod scheduler;
+pub mod semihost;
 pub mod wire;
 
 pub use arch::{
@@ -30,5 +32,7 @@ pub use plugin::{
     parse_declarative_plugin_json, DeclarativeI2cSlave, DeclarativePinDevice, DeclarativePlugin,
     PluginSlotSummary,
 };
+pub use rtt::RttMonitor;
 pub use scheduler::EventScheduler;
+pub use semihost::{handle_semihost_call, SemihostState};
 pub use wire::{decode_wire_v2, is_wire_v2, TlvType, WireV2Builder, WireV2Decoded, WireV2Header};

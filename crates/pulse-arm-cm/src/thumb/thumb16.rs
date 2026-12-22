@@ -472,7 +472,37 @@ pub(super) fn exec_misc_sp_adr(mcu: &mut ArmCmMcu, pc: u32, hw1: u16) -> u8 {
             (count as u8).saturating_add(1)
         }
         0xE => {
-            // BKPT
+            // BKPT (#0xAB intercepted for ARM semihosting when enabled)
+            let imm8 = (hw1 & 0xFF) as u8;
+            if imm8 == 0xAB && mcu.semihost.enabled {
+                let op = mcu.regs.r[0];
+                let param = mcu.regs.r[1];
+                let cycles = mcu.total_cycles;
+                let clock_hz = mcu.clock_hz;
+                let mut state = std::mem::take(&mut mcu.semihost);
+                let ret = pulse_core::semihost::handle_semihost_call(
+                    &mut state,
+                    op,
+                    param,
+                    cycles,
+                    clock_hz,
+                    |addr, len| {
+                        let n = (len as usize).min(65536);
+                        (0..n)
+                            .map(|i| mcu.peek8(addr.wrapping_add(i as u32)))
+                            .collect()
+                    },
+                );
+                let exited = state.exit_code.is_some();
+                mcu.semihost = state;
+                mcu.regs.r[0] = ret;
+                if !exited {
+                    mcu.regs.set_pc(pc.wrapping_add(2));
+                } else {
+                    mcu.regs.set_pc(pc);
+                }
+                return 1;
+            }
             mcu.regs.set_pc(pc);
             mcu.bkpt_hit_pending = true;
             1

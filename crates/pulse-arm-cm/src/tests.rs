@@ -2212,3 +2212,51 @@ fn arm_cm_reset_preserves_adc_analog_mv() {
     mcu.reset();
     assert_eq!(mcu.periph.adc1.analog_mv[0], 2500);
 }
+
+#[test]
+fn arm_cm_semihosting_write0_and_exit_when_enabled() {
+    // Program @ 0x0800_0100:
+    //   LDR R1, [PC, #12]   ; "OK\n\0" @ 0x0800_0110
+    //   MOVS R0, #0x04      ; SYS_WRITE0
+    //   BKPT #0xAB
+    //   LDR R1, [PC, #12]   ; ADP_STOPPED_APPLICATION_EXIT @ 0x0800_0114
+    //   MOVS R0, #0x18      ; SYS_EXIT
+    //   BKPT #0xAB
+    let mut bin = vec![0xFFu8; 0x120];
+    bin[0..4].copy_from_slice(&0x2000_2000u32.to_le_bytes());
+    bin[4..8].copy_from_slice(&0x0800_0101u32.to_le_bytes());
+    bin[0x100..0x102].copy_from_slice(&0x4903u16.to_le_bytes()); // LDR R1, [PC, #12] -> 0x0800_0110
+    bin[0x102..0x104].copy_from_slice(&0x2004u16.to_le_bytes()); // MOVS R0, #4
+    bin[0x104..0x106].copy_from_slice(&0xBEABu16.to_le_bytes()); // BKPT #0xAB
+    bin[0x106..0x108].copy_from_slice(&0x4903u16.to_le_bytes()); // LDR R1, [PC, #12] -> 0x0800_0114
+    bin[0x108..0x10A].copy_from_slice(&0x2018u16.to_le_bytes()); // MOVS R0, #0x18
+    bin[0x10A..0x10C].copy_from_slice(&0xBEABu16.to_le_bytes()); // BKPT #0xAB
+    bin[0x110..0x114].copy_from_slice(&0x0800_0118u32.to_le_bytes());
+    bin[0x114..0x118].copy_from_slice(&0x20026u32.to_le_bytes());
+    bin[0x118..0x11C].copy_from_slice(b"OK\n\0");
+
+    // Disabled: BKPT #0xAB acts as a normal breakpoint
+    let mut mcu_off = ArmCmMcu::with_profile(&PROFILE_STM32F103C8T6);
+    mcu_off
+        .load_firmware(FirmwareImage::RawBin {
+            data: &bin,
+            base_addr: 0x0800_0000,
+        })
+        .unwrap();
+    assert_eq!(
+        mcu_off.run_cycles(20),
+        RunStatus::BreakpointHit(0x0800_0104)
+    );
+
+    // Enabled: prints "OK\n" and exits with code 0
+    let mut mcu = ArmCmMcu::with_profile(&PROFILE_STM32F103C8T6);
+    mcu.load_firmware(FirmwareImage::RawBin {
+        data: &bin,
+        base_addr: 0x0800_0000,
+    })
+    .unwrap();
+    mcu.set_semihosting(true);
+    assert_eq!(mcu.run_cycles(40), RunStatus::SemihostExit(0));
+    assert_eq!(mcu.take_semihost_output(), b"OK\n");
+    assert_eq!(mcu.semihost_exit_code(), Some(0));
+}

@@ -440,7 +440,34 @@ fn exec_rv32(mcu: &mut Esp32C3Mcu, ins: u32, pc: u32, frame_end: u64) -> u8 {
                 match ins >> 20 {
                     0x000 => enter_sync_trap(mcu, 11, 0, pc), // ECALL
                     0x001 => {
-                        // EBREAK
+                        // EBREAK (check RISC-V semihosting 3-instruction magic sequence when enabled)
+                        if mcu.semihost.enabled
+                            && mcu.fetch_u32(pc.wrapping_sub(4)) == 0x01F0_1013
+                            && mcu.fetch_u32(pc.wrapping_add(4)) == 0x4070_5013
+                        {
+                            let op = mcu.regs.reg(10);
+                            let param = mcu.regs.reg(11);
+                            let cycles = mcu.total_cycles;
+                            let clock_hz = mcu.clock_hz;
+                            let mut state = std::mem::take(&mut mcu.semihost);
+                            let ret = pulse_core::semihost::handle_semihost_call(
+                                &mut state,
+                                op,
+                                param,
+                                cycles,
+                                clock_hz,
+                                |addr, len| mcu.peek_bytes(addr, len),
+                            );
+                            let exited = state.exit_code.is_some();
+                            mcu.semihost = state;
+                            mcu.regs.set_reg(10, ret);
+                            if !exited {
+                                mcu.regs.pc = pc.wrapping_add(8);
+                            } else {
+                                mcu.regs.pc = pc;
+                            }
+                            return 1;
+                        }
                         mcu.bkpt_hit_pending = true;
                         mcu.regs.pc = next_pc;
                     }

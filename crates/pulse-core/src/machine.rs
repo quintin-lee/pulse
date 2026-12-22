@@ -13,6 +13,7 @@ pub enum RunStatus {
     BreakpointHit(u32),
     Fault(u32),
     Halted,
+    SemihostExit(i32),
 }
 
 /// 硬件数据观察点类型（对应 GDB RSP Z2/Z3/Z4）
@@ -123,6 +124,7 @@ impl RunStatus {
             RunStatus::BreakpointHit(_) => 1,
             RunStatus::Fault(_) => 2,
             RunStatus::Halted => 3,
+            RunStatus::SemihostExit(_) => 4,
         }
     }
 }
@@ -235,6 +237,14 @@ pub trait McuCore: Send {
     fn tft_render_rgba(&self) -> Option<Vec<u8>> {
         None
     }
+
+    fn set_semihosting(&mut self, _enabled: bool) {}
+    fn take_semihost_output(&mut self) -> Vec<u8> {
+        Vec::new()
+    }
+    fn semihost_exit_code(&self) -> Option<i32> {
+        None
+    }
 }
 
 /// 统一仿真会话门面（同时抽象同步纯 Rust `Simulator` 与桌面端异步 `QemuSession`）
@@ -339,6 +349,14 @@ pub trait SimSession: Send {
 
     /// 渲染当前 TFT 全屏 RGBA8888 像素数据
     fn tft_render_rgba(&self) -> Option<Vec<u8>> {
+        None
+    }
+
+    fn set_semihosting(&mut self, _enabled: bool) {}
+    fn take_semihost_output(&mut self) -> Vec<u8> {
+        Vec::new()
+    }
+    fn semihost_exit_code(&self) -> Option<i32> {
         None
     }
 }
