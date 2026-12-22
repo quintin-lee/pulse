@@ -476,7 +476,7 @@ export default function WorkbenchRightPane({
               <strong>统一拖拽导入：</strong> 支持直接拖拽 <code>.pulseproj</code> / <code>.pulseblocks.json</code> / <code>board.json</code> / <code>.hex</code> / <code>.ihx</code> / <code>.elf</code> / <code>.bin</code> / <code>.cdb</code> / <code>.c</code> 到窗口，多文件同时拖入会自动按依赖顺序处理（避免 <code>.cdb</code> 被覆盖）；桌面端支持多架构工具链编译及固件变更热重载
             </li>
             <li>
-              <strong>快捷键：</strong> Ctrl/Cmd+K 命令面板 · ? 速查 · Ctrl/Cmd+J 展开/收起底部抽屉 · Alt+1..{tabItems.length} 切换右侧标签 · Ctrl/Cmd+滚轮 缩放 2D 板卡 · F5 运行/暂停 · Shift+F5 复位 · F10 单步/步过 · F11 步入 · Shift+F11 跳出
+              <strong>快捷键：</strong> Ctrl/Cmd+K 命令面板 · ? 速查 · Ctrl/Cmd+\ 专注模式 · Ctrl/Cmd+J 展开/收起底部抽屉 · Alt+1..{tabItems.length} 切换右侧标签 · Ctrl/Cmd+滚轮 缩放 2D 板卡 · F5 运行/暂停 · Shift+F5 复位 · F10 单步/步过 · F11 步入 · Shift+F11 跳出
             </li>
           </ul>
           <p style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 4 }}>

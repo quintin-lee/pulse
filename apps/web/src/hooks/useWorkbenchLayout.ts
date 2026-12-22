@@ -133,12 +133,13 @@ export function useWorkbenchLayout({
     readStoredEnum(STORAGE_KEYS.bottomTab, BOTTOM_TABS, "disasm"),
   );
   const [draggingSplit, setDraggingSplit] = useState<"v" | "h" | null>(null);
+  const [focusMode, setFocusMode] = useState(false);
 
   const [zoomMode, setZoomMode] = useState<ZoomMode>(() =>
     readStoredEnum(STORAGE_KEYS.boardZoom, ZOOM_MODES, "fit"),
   );
   const [customScale, setCustomScale] = useState<number>(() =>
-    readStoredNumber(STORAGE_KEYS.boardScale, 1, 0.5, 2.5),
+    readStoredNumber(STORAGE_KEYS.boardScale, 1, 0.5, 4),
   );
   const [viewMode, setViewMode] = useState<BoardViewMode>(() => {
     try {
@@ -354,7 +355,13 @@ export function useWorkbenchLayout({
     writeStored(STORAGE_KEYS.bottomRatio, BOTTOM_RATIO.def.toFixed(4));
   }, []);
 
+  const toggleFocusMode = useCallback(() => {
+    if (uiMode === "kids") return;
+    setFocusMode((cur) => !cur);
+  }, [uiMode]);
+
   const resetLayout = useCallback(() => {
+    setFocusMode(false);
     resetRightRatio();
     resetBottomRatio();
     setBottomCollapsedState(false);
@@ -368,6 +375,7 @@ export function useWorkbenchLayout({
       writeStored(STORAGE_KEYS.uiMode, mode);
       setUiModeState(mode);
       if (mode === "kids") {
+        setFocusMode(false);
         setRightTabState((cur) => {
           const next = KIDS_RIGHT_TABS.includes(cur) ? cur : "blocks";
           writeStored(STORAGE_KEYS.rightTab, next);
@@ -443,6 +451,8 @@ export function useWorkbenchLayout({
     toggleBottomCollapsed,
     draggingSplit,
     setDraggingSplit,
+    focusMode,
+    toggleFocusMode,
     zoomMode,
     changeZoomMode,
     zoomIn,

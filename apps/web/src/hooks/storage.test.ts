@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseCdbMaps, resolveEmbedConfig, resolveInitialUiMode } from "./storage";
+import { FIT_SCALE, parseCdbMaps, resolveEmbedConfig, resolveInitialUiMode } from "./storage";
 
 describe("parseCdbMaps", () => {
   it("parses SDCC L:C$ records and retains the lowest ROM address per source line", () => {
@@ -98,5 +98,11 @@ describe("resolveEmbedConfig", () => {
       enabled: true,
       hideDebug: false,
     });
+  });
+});
+
+describe("fit zoom limits", () => {
+  it("allows small boards to scale beyond 200%", () => {
+    expect(FIT_SCALE.max).toBeGreaterThanOrEqual(4);
   });
 });

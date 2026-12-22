@@ -156,7 +156,7 @@ export default function CommandPaletteModal({
         </div>
 
         <div className="cmd-palette-footer">
-          F5 运行/暂停 · F10 单步 · Shift+F5 复位 · Ctrl+J 底部抽屉 · Alt+1..{rightTabCount} 右侧标签 · Ctrl+滚轮 缩放板卡
+          F5 运行/暂停 · F10 单步 · Shift+F5 复位 · Ctrl+J 底部抽屉 · Ctrl+\\ 专注模式 · Alt+1..{rightTabCount} 右侧标签 · Ctrl+滚轮 缩放板卡
         </div>
       </div>
     </div>

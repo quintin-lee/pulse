@@ -444,6 +444,11 @@ export default function App() {
         layout.toggleBottomCollapsed();
         return;
       }
+      if (mod && e.key === "\\") {
+        e.preventDefault();
+        layout.toggleFocusMode();
+        return;
+      }
       if (e.altKey && !mod && !e.shiftKey) {
         const target = resolveAltTabTarget(rightTabItems, e.key);
         if (target) {
@@ -473,6 +478,7 @@ export default function App() {
     commandPaletteOpen,
     rightTabItems,
     layout.toggleBottomCollapsed,
+    layout.toggleFocusMode,
     layout.selectRightTab,
   ]);
 
@@ -790,6 +796,17 @@ export default function App() {
         shortcut: "Ctrl+J",
         keywords: "drawer bottom collapse",
         run: layout.toggleBottomCollapsed,
+      },
+      {
+        id: "focus-toggle",
+        group: "视图与布局",
+        label: layout.focusMode
+          ? "退出专注模式（恢复侧栏与底部抽屉）"
+          : "进入专注模式（隐藏右侧面板与底部抽屉）",
+        shortcut: "Ctrl+\\",
+        keywords: "focus zen distraction hide panes 专注 全屏",
+        disabled: layout.uiMode === "kids",
+        run: layout.toggleFocusMode,
       },
       {
         id: "layout-reset",
@@ -1118,9 +1135,12 @@ export default function App() {
   ]);
 
   const showEmbedToolbar = embedCfg.enabled && !embedCfg.hideToolbar;
-  const hideRightDebugPane = embedCfg.enabled && embedCfg.hideDebug;
+  const hideRightDebugPane =
+    (embedCfg.enabled && embedCfg.hideDebug) || layout.focusMode;
   const hideBottomDrawer =
-    layout.uiMode === "kids" || (embedCfg.enabled && embedCfg.hideDebug);
+    layout.uiMode === "kids" ||
+    layout.focusMode ||
+    (embedCfg.enabled && embedCfg.hideDebug);
 
   /** 空固件时自动收起底部抽屉；首次载入固件后自动展开 */
   const prevHasFirmwareRef = useRef(false);
@@ -1332,6 +1352,20 @@ export default function App() {
             )}
             {activeBoardConfig && (
               <div className="zoom-control" title="视图与板卡缩放">
+                {layout.uiMode !== "kids" && (
+                  <>
+                    <button
+                      type="button"
+                      className={`zoom-btn${layout.focusMode ? " active" : ""}`}
+                      aria-pressed={layout.focusMode}
+                      onClick={layout.toggleFocusMode}
+                      title="专注模式：隐藏右侧面板与底部抽屉 (Ctrl+\\)"
+                    >
+                      专注
+                    </button>
+                    <span className="zoom-divider" />
+                  </>
+                )}
                 <button
                   type="button"
                   className={`zoom-btn${layout.viewMode === "2d" ? " active" : ""}`}

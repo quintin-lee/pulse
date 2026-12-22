@@ -41,11 +41,17 @@ describe("sortImportFiles", () => {
 });
 
 describe("zoom helpers", () => {
-  it("clamps zoom into [0.5, 2.5] and rounds to 2 decimals", () => {
+  it("clamps zoom into [0.5, 4] and rounds to 2 decimals", () => {
     expect(clampZoom(0.1)).toBe(0.5);
-    expect(clampZoom(3.8)).toBe(2.5);
+    expect(clampZoom(3.8)).toBe(3.8);
+    expect(clampZoom(9)).toBe(4);
     expect(clampZoom(1.137)).toBe(1.14);
     expect(clampZoom(Number.NaN)).toBe(1);
+  });
+
+  it("supports zoom levels beyond 200%", () => {
+    expect(clampZoom(3.8)).toBe(3.8);
+    expect(stepZoom(2.5, 1)).toBe(3);
   });
 
   it("steps across ZOOM_STOPS with epsilon tolerance", () => {
@@ -54,7 +60,7 @@ describe("zoom helpers", () => {
     expect(stepZoom(1, -1)).toBe(0.75);
     expect(stepZoom(0.99, -1)).toBe(0.75);
     expect(stepZoom(0.5, -1)).toBe(0.5);
-    expect(stepZoom(2.5, 1)).toBe(2.5);
+    expect(stepZoom(4, 1)).toBe(4);
     expect(stepZoom(1.12, 1)).toBe(1.25);
     expect(stepZoom(1.12, -1)).toBe(1);
   });

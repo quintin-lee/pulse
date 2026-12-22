@@ -29,11 +29,12 @@ export function sortImportFiles<T extends { name: string }>(files: readonly T[])
     .map((entry) => entry.file);
 }
 
-export const ZOOM_STOPS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5] as const;
+export const ZOOM_STOPS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4] as const;
+export const MAX_ZOOM = 4;
 
 export function clampZoom(v: number): number {
   if (!Number.isFinite(v)) return 1;
-  const clamped = Math.min(2.5, Math.max(0.5, v));
+  const clamped = Math.min(MAX_ZOOM, Math.max(0.5, v));
   return Math.round(clamped * 100) / 100;
 }
 

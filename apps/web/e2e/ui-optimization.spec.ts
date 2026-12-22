@@ -178,4 +178,25 @@ test.describe("UI optimization regressions", () => {
 
     guard.assertNoErrors();
   });
+
+  test("focus mode hides side panes and fit zoom can exceed 200%", async ({ page }) => {
+    const guard = attachErrorGuards(page);
+    await waitForSimReady(page);
+    await page.locator(".zoom-control button[title*='专注']").click();
+
+    await expect(page.locator(".pane-right")).toBeHidden();
+    await expect(page.locator(".bottom-drawer")).toBeHidden();
+    const focusBtn = page.locator(".zoom-control button[title*='专注']");
+    await expect(focusBtn).toHaveAttribute("aria-pressed", "true");
+    await expect
+      .poll(async () => Number.parseInt((await page.locator(".zoom-value").textContent()) ?? "0", 10))
+      .toBeGreaterThan(200);
+
+    await page.keyboard.press("Control+Backslash");
+    await expect(page.locator(".pane-right")).toBeVisible();
+    await expect(page.locator(".bottom-drawer")).toBeVisible();
+    await expect(focusBtn).toHaveAttribute("aria-pressed", "false");
+
+    guard.assertNoErrors();
+  });
 });

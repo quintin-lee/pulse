@@ -83,7 +83,7 @@ export const BOTTOM_RATIO = { def: 0.3, min: 0.12, max: 0.7 } as const;
 /** 底部抽屉收起后的高度（标签栏 34px + 顶边框 1px） */
 export const DRAWER_COLLAPSED_H = 35;
 /** fit 模式缩放范围 */
-export const FIT_SCALE = { min: 0.5, max: 2 } as const;
+export const FIT_SCALE = { min: 0.5, max: 4 } as const;
 /** 画布外框占用：frame padding 8×2 + frame border 1×2 + canvas border 1×2 */
 export const FRAME_EXTRA = 20;
 
