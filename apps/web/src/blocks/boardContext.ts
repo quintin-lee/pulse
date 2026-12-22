@@ -176,7 +176,7 @@ export interface EnvSensorDescriptor {
 export interface BoardBlockContext {
   arch: BlockTargetArch;
   mcuModel: string;
-  stm32Family: "F0" | "F1" | "F4";
+  stm32Family: "C0" | "F0" | "G0" | "F1" | "F4" | "L4" | "H7" | "WB";
   clockHz: number;
   cyclesPerMachine: 1 | 6 | 12;
   pins: string[];
@@ -222,10 +222,15 @@ export function resolveBlockArch(
   return "mcs51";
 }
 
-function detectStm32Family(model: string): "F0" | "F1" | "F4" {
+function detectStm32Family(model: string): "C0" | "F0" | "G0" | "F1" | "F4" | "L4" | "H7" | "WB" {
   const m = model.toLowerCase();
+  if (m.startsWith("stm32c0")) return "C0";
   if (m.startsWith("stm32f0")) return "F0";
+  if (m.startsWith("stm32g0")) return "G0";
   if (m.startsWith("stm32f4")) return "F4";
+  if (m.startsWith("stm32l4")) return "L4";
+  if (m.startsWith("stm32h7")) return "H7";
+  if (m.startsWith("stm32wb")) return "WB";
   return "F1";
 }
 

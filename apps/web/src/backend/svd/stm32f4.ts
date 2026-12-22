@@ -1085,4 +1085,66 @@ export const STM32F4_GROUPS: readonly SvdPeripheralGroup[] = [
       },
     ],
   },
+  {
+    id: "tim15_f4",
+    name: "TIM15",
+    baseAddr: 0x4000_6c00,
+    registers: [
+      {
+        name: "CR1",
+        addr: 0x4000_6c00,
+        desc: "控制寄存器 1",
+        fields: [
+          { name: "CEN", lsb: 0, width: 1, desc: "计数器使能" },
+          { name: "OPM", lsb: 3, width: 1, desc: "单脉冲模式" },
+        ],
+      },
+      {
+        name: "RCR",
+        addr: 0x4000_6c30,
+        desc: "重复计数寄存器",
+        fields: [{ name: "REP", lsb: 0, width: 8, desc: "重复计数值" }],
+      },
+      {
+        name: "BDTR",
+        addr: 0x4000_6c44,
+        desc: "刹车与死区寄存器",
+        fields: [
+          { name: "DTG", lsb: 0, width: 8, desc: "死区时间" },
+          { name: "MOE", lsb: 15, width: 1, desc: "主输出使能" },
+        ],
+      },
+    ],
+  },
+  {
+    id: "usbpd_f4",
+    name: "USB-PD (虚拟)",
+    baseAddr: 0x5005_0400,
+    registers: [
+      {
+        name: "CR",
+        addr: 0x5005_0408,
+        desc: "控制寄存器",
+        fields: [{ name: "TXSEND", lsb: 2, width: 1, desc: "发送 PD 消息" }],
+      },
+      {
+        name: "IMR",
+        addr: 0x5005_040c,
+        desc: "中断屏蔽寄存器",
+        fields: [
+          { name: "TXMSGSENTIE", lsb: 2, width: 1, desc: "发送完成中断使能" },
+          { name: "RXMSGENDIE", lsb: 12, width: 1, desc: "接收完成中断使能" },
+        ],
+      },
+      {
+        name: "SR",
+        addr: 0x5005_0414,
+        desc: "状态寄存器",
+        fields: [
+          { name: "TXMSGSENT", lsb: 2, width: 1, desc: "消息发送完成" },
+          { name: "RXMSGEND", lsb: 12, width: 1, desc: "消息接收完成" },
+        ],
+      },
+    ],
+  },
 ];

@@ -64,9 +64,14 @@ describe("svdCatalog", () => {
     expect(await loadPeripheralGroupsForProfile(stubProfile("mcs51", "8052"))).toEqual([]);
 
     for (const prof of [
+      stubProfile("arm-cm", "STM32C0"),
       stubProfile("arm-cm", "STM32F0"),
+      stubProfile("arm-cm", "STM32G0"),
       stubProfile("arm-cm", "STM32F1"),
       stubProfile("arm-cm", "STM32F4"),
+      stubProfile("arm-cm", "STM32L4"),
+      stubProfile("arm-cm", "STM32H7"),
+      stubProfile("arm-cm", "STM32WB"),
       stubProfile("riscv32", "ESP32-C3"),
     ]) {
       const groups = await loadPeripheralGroupsForProfile(prof);
@@ -96,6 +101,24 @@ describe("svdCatalog", () => {
         expect(groups.some((g) => g.id === "crc")).toBe(true);
         expect(groups.some((g) => g.id === "wwdg")).toBe(true);
         expect(groups.some((g) => g.id === "dma1")).toBe(false);
+        expect(groups.some((g) => g.id === "tim15_f4" && g.baseAddr === 0x4000_6c00)).toBe(true);
+        expect(groups.some((g) => g.id === "usbpd_f4" && g.baseAddr === 0x5005_0400)).toBe(true);
+      } else if (prof.arch === "arm-cm" && prof.family === "STM32C0") {
+        expect(groups.some((g) => g.id === "gpioa_c0" && g.baseAddr === 0x5000_0000)).toBe(true);
+        expect(groups.some((g) => g.id === "exti_c0" && g.baseAddr === 0x4002_1800)).toBe(true);
+      } else if (prof.arch === "arm-cm" && prof.family === "STM32G0") {
+        expect(groups.some((g) => g.id === "ucpd1_g0" && g.baseAddr === 0x4000_a000)).toBe(true);
+        expect(groups.some((g) => g.id === "tim15_g0" && g.baseAddr === 0x4001_4000)).toBe(true);
+      } else if (prof.arch === "arm-cm" && prof.family === "STM32L4") {
+        expect(groups.some((g) => g.id === "lpuart1_l4" && g.baseAddr === 0x4000_8000)).toBe(true);
+        expect(groups.some((g) => g.id === "rng_l4" && g.baseAddr === 0x5006_0800)).toBe(true);
+      } else if (prof.arch === "arm-cm" && prof.family === "STM32H7") {
+        expect(groups.some((g) => g.id === "eth_h7" && g.baseAddr === 0x4002_8000)).toBe(true);
+        expect(groups.some((g) => g.id === "dcmi_h7" && g.baseAddr === 0x4802_0000)).toBe(true);
+        expect(groups.some((g) => g.id === "sdmmc1_h7" && g.baseAddr === 0x5200_7000)).toBe(true);
+      } else if (prof.arch === "arm-cm" && prof.family === "STM32WB") {
+        expect(groups.some((g) => g.id === "ipcc_wb" && g.baseAddr === 0x5800_0c00)).toBe(true);
+        expect(groups.some((g) => g.id === "hsem_wb" && g.baseAddr === 0x5800_1400)).toBe(true);
       } else if (prof.arch === "arm-cm" && prof.family === "STM32F0") {
         expect(groups.some((g) => g.id === "rcc_f0" && g.registers.some((r) => r.addr === 0x4002_1014))).toBe(true);
         expect(groups.some((g) => g.id === "i2c1_f0" && g.baseAddr === 0x4000_5400)).toBe(true);

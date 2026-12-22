@@ -38,8 +38,24 @@ export function getCustomSvdSourceName(): string | null {
 function resolveFamilyKey(profile: McuProfileInfo | null | undefined): string | null {
   if (!profile) return null;
   if (profile.arch === "arm-cm") {
-    if (profile.family === "STM32F4") return "stm32f4";
-    return profile.family === "STM32F1" ? "stm32f1" : "stm32f0";
+    switch (profile.family) {
+      case "STM32F4":
+        return "stm32f4";
+      case "STM32F1":
+        return "stm32f1";
+      case "STM32C0":
+        return "stm32c0";
+      case "STM32G0":
+        return "stm32g0";
+      case "STM32L4":
+        return "stm32l4";
+      case "STM32H7":
+        return "stm32h7";
+      case "STM32WB":
+        return "stm32wb";
+      default:
+        return "stm32f0";
+    }
   }
   if (profile.arch === "riscv32") {
     return "esp32c3";
@@ -74,6 +90,31 @@ export async function loadPeripheralGroupsForProfile(
     case "stm32f0": {
       const mod = await import("./svd/stm32f0");
       groups = mod.STM32F0_GROUPS;
+      break;
+    }
+    case "stm32c0": {
+      const mod = await import("./svd/stm32Modern");
+      groups = mod.STM32C0_GROUPS;
+      break;
+    }
+    case "stm32g0": {
+      const mod = await import("./svd/stm32Modern");
+      groups = mod.STM32G0_GROUPS;
+      break;
+    }
+    case "stm32l4": {
+      const mod = await import("./svd/stm32Modern");
+      groups = mod.STM32L4_GROUPS;
+      break;
+    }
+    case "stm32h7": {
+      const mod = await import("./svd/stm32Modern");
+      groups = mod.STM32H7_GROUPS;
+      break;
+    }
+    case "stm32wb": {
+      const mod = await import("./svd/stm32Modern");
+      groups = mod.STM32WB_GROUPS;
       break;
     }
     case "esp32c3": {

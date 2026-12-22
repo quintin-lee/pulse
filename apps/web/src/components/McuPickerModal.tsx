@@ -4,7 +4,7 @@ import {
   type McuProfileInfo,
   type SimulatorBackend,
 } from "../backend/index";
-import { formatMemorySize } from "../backend/mcu";
+import { ARM_CAP, formatMemorySize } from "../backend/mcu";
 import { useQemuRuntime } from "../hooks/useQemuRuntime";
 import DarkSelect from "./DarkSelect";
 import { IconCheck, IconChip, IconClose, IconSearch } from "./Icons";
@@ -125,7 +125,7 @@ export default function McuPickerModal({
   const clockChoices = (() => {
     const base =
       preview?.arch === "arm-cm"
-        ? [8_000_000, 16_000_000, 48_000_000, 72_000_000, 168_000_000]
+        ? [8_000_000, 16_000_000, 48_000_000, 64_000_000, 72_000_000, 80_000_000, 168_000_000, 480_000_000]
         : preview?.arch === "riscv32" || preview?.arch === "xtensa"
           ? [40_000_000, 80_000_000, 160_000_000, 240_000_000]
           : [...CLOCK_PRESETS_HZ];
@@ -292,7 +292,17 @@ export default function McuPickerModal({
                       </div>
                       <div style={{ fontSize: 11, color: "var(--text-secondary)", fontFamily: "var(--font-mono)" }}>
                         Flash {formatMemorySize(p.romSize)} · {p.arch === "mcs51" ? "RAM" : "SRAM"} {formatMemorySize(p.iramSize)}
-                        {p.xramSize > 0 ? ` · XRAM ${formatMemorySize(p.xramSize)}` : ""}
+                        {p.xramSize > 0
+                          ? ` · ${
+                              p.family === "STM32H7"
+                                ? "AXI SRAM"
+                                : p.family === "STM32L4"
+                                  ? "SRAM2"
+                                  : p.family === "STM32F4"
+                                    ? "CCM"
+                                    : "XRAM"
+                            } ${formatMemorySize(p.xramSize)}`
+                          : ""}
                       </div>
                       <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
                         <FeatureTag label={p.arch.toUpperCase()} accent />
@@ -309,8 +319,17 @@ export default function McuPickerModal({
                         {p.features.arch === "arm-cm" && (
                           <>
                             {p.features.hasFpu && <FeatureTag label="FPv4-SP FPU" accent />}
-                            {p.features.hasCcmRam && <FeatureTag label="CCM RAM" />}
+                            {p.features.hasCcmRam && (
+                              <FeatureTag label={p.family === "STM32L4" ? "SRAM2" : "CCM RAM"} />
+                            )}
+                            {p.family === "STM32H7" && p.xramSize > 0 && <FeatureTag label="AXI SRAM" accent />}
+                            {p.family === "STM32WB" && <FeatureTag label="BLE IPC" accent />}
                             {p.features.hasDma && <FeatureTag label="DMA" />}
+                            {(p.features.caps & ARM_CAP.ETH) !== 0 && <FeatureTag label="ETH" />}
+                            {(p.features.caps & ARM_CAP.DCMI) !== 0 && <FeatureTag label="DCMI" />}
+                            {(p.features.caps & ARM_CAP.CAN) !== 0 && <FeatureTag label="CAN" />}
+                            {(p.features.caps & ARM_CAP.USBPD) !== 0 && <FeatureTag label="USB-PD" />}
+                            {(p.features.caps & ARM_CAP.TIM15_17) !== 0 && <FeatureTag label="TIM15-17" />}
                           </>
                         )}
                         {p.features.arch === "riscv32" && (
@@ -421,6 +440,18 @@ export default function McuPickerModal({
                   <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 8 }}>
                     <SpecTile label="程序 Flash" value={formatMemorySize(preview.romSize)} />
                     <SpecTile label="片内 SRAM" value={formatMemorySize(preview.iramSize)} />
+                    {preview.xramSize > 0 && (
+                      <SpecTile
+                        label={
+                          preview.family === "STM32H7"
+                            ? "AXI SRAM"
+                            : preview.family === "STM32L4"
+                              ? "SRAM2"
+                              : "CCM RAM"
+                        }
+                        value={formatMemorySize(preview.xramSize)}
+                      />
+                    )}
                     <SpecTile label="架构 / 内核" value={`${preview.arch.toUpperCase()} (${preview.family})`} />
                     <SpecTile label="运行时引擎" value={preview.runtimeEngine === "qemu" ? "QEMU (桌面)" : "Rust 原生"} />
                     <SpecTile label="GPIO 引脚" value={`${preview.pinCount} pins`} />
@@ -450,8 +481,19 @@ export default function McuPickerModal({
                       <>
                         <FeatureRow label="FPv4-SP 单精度 FPU" enabled={preview.features.hasFpu} />
                         <FeatureRow label="DMA 控制器" enabled={preview.features.hasDma} />
-                        <FeatureRow label="CCM 紧耦合 RAM" enabled={preview.features.hasCcmRam} />
+                        <FeatureRow
+                          label={preview.family === "STM32L4" ? "SRAM2 紧耦合内存 (0x10000000)" : "CCM 紧耦合 RAM"}
+                          enabled={preview.features.hasCcmRam}
+                        />
                         <FeatureRow label="独立看门狗 (IWDG)" enabled={preview.features.hasIwdg} />
+                        <FeatureRow label="以太网 ETH MAC" enabled={(preview.features.caps & ARM_CAP.ETH) !== 0} />
+                        <FeatureRow label="数字摄像头 DCMI" enabled={(preview.features.caps & ARM_CAP.DCMI) !== 0} />
+                        <FeatureRow label="CAN / FDCAN 总线" enabled={(preview.features.caps & ARM_CAP.CAN) !== 0} />
+                        <FeatureRow label="硬件随机数 RNG" enabled={(preview.features.caps & ARM_CAP.RNG) !== 0} />
+                        <FeatureRow label="高级互补定时器 TIM15-17" enabled={(preview.features.caps & ARM_CAP.TIM15_17) !== 0} />
+                        <FeatureRow label="USB-PD / UCPD 控制器" enabled={(preview.features.caps & ARM_CAP.USBPD) !== 0} />
+                        <FeatureRow label="DMA1 P2P 多跳链式" enabled={(preview.features.caps & ARM_CAP.P2P) !== 0} />
+                        <FeatureRow label="FSMC 外部存储总线" enabled={(preview.features.caps & ARM_CAP.FSMC) !== 0} />
                       </>
                     )}
                     {preview.features.arch === "riscv32" && (

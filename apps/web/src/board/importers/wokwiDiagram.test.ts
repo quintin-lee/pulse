@@ -115,4 +115,20 @@ describe("importWokwiDiagram", () => {
     expect(res.warnings.some((w) => w.includes("wokwi-hx711"))).toBe(true);
     expect(() => validateBoardConfig(res.board)).not.toThrow();
   });
+
+  it("6. maps modern STM32 Wokwi board IDs (C0/G0/L4/H7/WB)", () => {
+    const cases: Array<[string, string, number]> = [
+      ["board-st-nucleo-c031c6", "stm32c031c6t6", 48_000_000],
+      ["board-st-nucleo-g071rb", "stm32g071rbt6", 64_000_000],
+      ["board-st-nucleo-l476rg", "stm32l476rgt6", 80_000_000],
+      ["board-stm32h743", "stm32h743vit6", 480_000_000],
+      ["board-stm32wb55", "stm32wb55rgv6", 64_000_000],
+    ];
+    for (const [partType, model, clockHz] of cases) {
+      const res = importWokwiDiagram({ parts: [{ type: partType, id: "mcu" }], connections: [] });
+      expect(res.board.mcu.model).toBe(model);
+      expect(res.board.mcu.clockHz).toBe(clockHz);
+      expect(() => validateBoardConfig(res.board)).not.toThrow();
+    }
+  });
 });

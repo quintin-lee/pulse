@@ -80,6 +80,12 @@ describe("pinCatalog", () => {
     expect(f4.pins).toHaveLength(144);
     expect(f4.isArm).toBe(true);
 
+    expect(getArchPinChoices("stm32c031c6t6").ports).toEqual(["PA", "PB", "PC", "PD", "PE", "PF"]);
+    expect(getArchPinChoices("stm32g071rbt6").ports).toEqual(["PA", "PB", "PC", "PD", "PE", "PF"]);
+    expect(getArchPinChoices("stm32l476rgt6").ports).toHaveLength(8);
+    expect(getArchPinChoices("stm32h743vit6").ports).toHaveLength(9);
+    expect(getArchPinChoices("stm32wb55rgv6").ports).toEqual(["PA", "PB", "PC", "PD", "PE"]);
+
     expect(getArchPinChoices("esp32-c3").pins).toHaveLength(22);
     expect(getArchPinChoices("esp32-devkitc").pins).toHaveLength(40);
     expect(getArchPinChoices("esp32-s3-devkitc").pins).toHaveLength(49);

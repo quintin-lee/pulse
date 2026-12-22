@@ -72,10 +72,22 @@ export default function MemoryPanel({
   const hasExtBus = mcuProfile?.hasExternalBus ?? true;
   const flashBase = mcuProfile?.flashBase ?? 0;
   const ramBase = mcuProfile?.ramBase ?? 0;
-  const hasCcm = !isMcs51 && mcuProfile?.family === "STM32F4" && xramSize > 0;
+  const hasSecondaryRam =
+    !isMcs51 &&
+    (mcuProfile?.family === "STM32F4" ||
+      mcuProfile?.family === "STM32L4" ||
+      mcuProfile?.family === "STM32H7") &&
+    xramSize > 0;
+  const secondaryRamBase = mcuProfile?.family === "STM32H7" ? 0x2400_0000 : CCM_BASE;
+  const secondaryRamLabel =
+    mcuProfile?.family === "STM32H7"
+      ? "AXI SRAM"
+      : mcuProfile?.family === "STM32L4"
+        ? "SRAM2"
+        : "CCM";
   const visibleSpaces: MemSpace[] = isMcs51
     ? SPACES
-    : hasCcm
+    : hasSecondaryRam
       ? ["xram", "ccm", "rom"]
       : ["xram", "rom"];
   const spaceLabels: Record<MemSpace, string> = isMcs51
@@ -90,7 +102,7 @@ export default function MemoryPanel({
         iram: "IRAM",
         sfr: "SFR",
         xram: `SRAM (${formatMemorySize(iramSize)})`,
-        ccm: `CCM (${formatMemorySize(xramSize)})`,
+        ccm: `${secondaryRamLabel} (${formatMemorySize(xramSize)})`,
         rom: `Flash (${formatMemorySize(romSize)})`,
       };
   const effectiveRamBytes = isMcs51 ? xramSize : iramSize;
@@ -111,11 +123,11 @@ export default function MemoryPanel({
     if (!isMcs51 && (space === "iram" || space === "sfr")) {
       setSpace("rom");
       setPage(0);
-    } else if (!hasCcm && space === "ccm") {
+    } else if (!hasSecondaryRam && space === "ccm") {
       setSpace("rom");
       setPage(0);
     }
-  }, [isMcs51, hasCcm, space]);
+  }, [isMcs51, hasSecondaryRam, space]);
 
   useEffect(() => {
     setPage((p) => Math.min(p, maxPage));
@@ -138,7 +150,7 @@ export default function MemoryPanel({
     setLoading(true);
     try {
       const spaceParam = sp === "rom" ? 0 : sp === "ccm" ? 2 : 1;
-      const addr = sp === "ccm" ? CCM_BASE + pg * PAGE_SIZE : pg * PAGE_SIZE;
+      const addr = sp === "ccm" ? secondaryRamBase + pg * PAGE_SIZE : pg * PAGE_SIZE;
       const d = await backend.readMemory(spaceParam, addr, PAGE_SIZE);
       setData(new Uint8Array(d));
     } catch {
@@ -146,7 +158,7 @@ export default function MemoryPanel({
     } finally {
       setLoading(false);
     }
-  }, [backend]);
+  }, [backend, secondaryRamBase]);
 
   const pausedCycleKey = running ? -1 : Number(snapshot?.totalCycles ?? 0);
   useEffect(() => {
@@ -213,7 +225,7 @@ export default function MemoryPanel({
       targetAddr = Math.min(0xff, Math.max(0x80, v < 0x80 ? v + 0x80 : v));
       setPage(0);
     } else {
-      const baseOff = isMcs51 ? 0 : space === "rom" ? flashBase : space === "ccm" ? CCM_BASE : ramBase;
+      const baseOff = isMcs51 ? 0 : space === "rom" ? flashBase : space === "ccm" ? secondaryRamBase : ramBase;
       const rel = !isMcs51 && v >= baseOff ? v - baseOff : v;
       targetAddr = baseOff + Math.min(maxPage * PAGE_SIZE + PAGE_SIZE - 1, rel);
       const pg = Math.min(Math.floor((targetAddr - baseOff) / PAGE_SIZE), maxPage);
@@ -225,7 +237,7 @@ export default function MemoryPanel({
       const el = scrollBoxRef.current?.querySelector(`[data-mem-addr="${targetAddr}"]`);
       if (el) (el as HTMLElement).scrollIntoView({ block: "center", behavior: "auto" });
     });
-  }, [jumpAddr, space, iramSize, maxPage, isMcs51, flashBase, ramBase]);
+  }, [jumpAddr, space, iramSize, maxPage, isMcs51, flashBase, ramBase, secondaryRamBase]);
 
   /** 当前显示数据 */
   let displayData: Uint8Array | null = null;
@@ -241,7 +253,7 @@ export default function MemoryPanel({
   } else {
     if (!data) return <PlaceholderPanel running={running} />;
     displayData = data;
-    const baseOff = space === "rom" ? flashBase : space === "ccm" ? CCM_BASE : ramBase;
+    const baseOff = space === "rom" ? flashBase : space === "ccm" ? secondaryRamBase : ramBase;
     displayBase = baseOff + page * PAGE_SIZE;
   }
 

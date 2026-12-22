@@ -70,7 +70,7 @@ describe("board schema & pin parser", () => {
 
   it("validates every built-in board preset without errors", () => {
     const keys = Object.keys(BOARD_PRESETS);
-    expect(keys.length).toBe(20);
+    expect(keys.length).toBe(25);
     for (const key of keys) {
       const result = validateBoardConfig(BOARD_PRESETS[key]);
       expect(Array.isArray(result.warnings)).toBe(true);

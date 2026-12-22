@@ -31,6 +31,21 @@ const STM32_PIN_RE = /^(P[A-I](?:1[0-5]|[0-9]))(?:[-_].*)?$/;
 
 function mapCubeMxMcu(rawName: string, warnings: string[]): { model: string; clockHz: number } {
   const upper = rawName.trim().toUpperCase();
+  if (upper.includes("STM32H7") || upper.includes("H743")) {
+    return { model: "stm32h743vit6", clockHz: 480_000_000 };
+  }
+  if (upper.includes("STM32L4") || upper.includes("L476")) {
+    return { model: "stm32l476rgt6", clockHz: 80_000_000 };
+  }
+  if (upper.includes("STM32WB") || upper.includes("WB55")) {
+    return { model: "stm32wb55rgv6", clockHz: 64_000_000 };
+  }
+  if (upper.includes("STM32G0") || upper.includes("G071")) {
+    return { model: "stm32g071rbt6", clockHz: 64_000_000 };
+  }
+  if (upper.includes("STM32C0") || upper.includes("C031")) {
+    return { model: "stm32c031c6t6", clockHz: 48_000_000 };
+  }
   if (upper.includes("STM32F4") || upper.includes("F407") || upper.includes("F401") || upper.includes("F411")) {
     return { model: "stm32f407zet6", clockHz: 168_000_000 };
   }

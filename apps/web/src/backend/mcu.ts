@@ -26,6 +26,29 @@ export interface ArmCmFeatures {
   caps: number;
 }
 
+/** 与 crates/pulse-arm-cm/src/periph/caps.rs 保持一致的能力掩码位定义 */
+export const ARM_CAP = {
+  ETH: 1 << 0,
+  DCMI: 1 << 1,
+  CAN: 1 << 2,
+  RNG: 1 << 3,
+  OTG_HS: 1 << 4,
+  FSMC: 1 << 5,
+  P2P: 1 << 6,
+  TIM15_17: 1 << 7,
+  SPI4: 1 << 8,
+  SPI5: 1 << 9,
+  I2C4: 1 << 10,
+  I2C5: 1 << 11,
+  USBPD: 1 << 12,
+  LSE: 1 << 13,
+  CSS: 1 << 14,
+} as const;
+
+export function armCaps(profile?: McuProfileInfo | null): number {
+  return profile?.features.arch === "arm-cm" ? profile.features.caps : 0;
+}
+
 export interface Riscv32Features {
   arch: "riscv32";
   hasUsbJtag: boolean;

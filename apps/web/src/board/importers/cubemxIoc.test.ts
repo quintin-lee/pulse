@@ -51,4 +51,20 @@ PB1.Signal=TIM3_CH4
     expect(res.warnings.some((w) => w.includes("TIM3_CH4"))).toBe(true);
     expect(() => validateBoardConfig(res.board)).not.toThrow();
   });
+
+  it("maps STM32C0/G0/L4/H7/WB CubeMX MCU names accurately", () => {
+    const cases: Array<[string, string, number]> = [
+      ["STM32C031C6Tx", "stm32c031c6t6", 48_000_000],
+      ["STM32G071RBTx", "stm32g071rbt6", 64_000_000],
+      ["STM32L476RGTx", "stm32l476rgt6", 80_000_000],
+      ["STM32H743VITx", "stm32h743vit6", 480_000_000],
+      ["STM32WB55RGVx", "stm32wb55rgv6", 64_000_000],
+    ];
+    for (const [raw, model, clockHz] of cases) {
+      const res = importCubeMxIoc(`Mcu.UserName=${raw}\nPA5.Signal=GPIO_Output\n`);
+      expect(res.board.mcu.model).toBe(model);
+      expect(res.board.mcu.clockHz).toBe(clockHz);
+      expect(() => validateBoardConfig(res.board)).not.toThrow();
+    }
+  });
 });

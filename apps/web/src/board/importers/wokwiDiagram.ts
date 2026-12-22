@@ -43,13 +43,28 @@ function mapWokwiMcu(
   if (t.includes("esp32-c3")) {
     return { model: "esp32-c3", clockHz: 160_000_000, arch: "esp32" };
   }
+  if (t.includes("h743") || t.includes("stm32h7")) {
+    return { model: "stm32h743vit6", clockHz: 480_000_000, arch: "arm-cm" };
+  }
+  if (t.includes("l476") || t.includes("stm32l4")) {
+    return { model: "stm32l476rgt6", clockHz: 80_000_000, arch: "arm-cm" };
+  }
+  if (t.includes("wb55") || t.includes("stm32wb")) {
+    return { model: "stm32wb55rgv6", clockHz: 64_000_000, arch: "arm-cm" };
+  }
+  if (t.includes("g071") || t.includes("stm32g0")) {
+    return { model: "stm32g071rbt6", clockHz: 64_000_000, arch: "arm-cm" };
+  }
+  if (t.includes("c031") || t.includes("stm32c0")) {
+    return { model: "stm32c031c6t6", clockHz: 48_000_000, arch: "arm-cm" };
+  }
   if (t.includes("f407") || t.includes("f401") || t.includes("f411") || t.includes("stm32f4")) {
     return { model: "stm32f407zet6", clockHz: 168_000_000, arch: "arm-cm" };
   }
   if (t.includes("bluepill") || t.includes("f103") || t.includes("stm32f1")) {
     return { model: "stm32f103c8t6", clockHz: 72_000_000, arch: "arm-cm" };
   }
-  if (t.includes("f030") || t.includes("c031") || t.includes("stm32f0")) {
+  if (t.includes("f030") || t.includes("stm32f0")) {
     return { model: "stm32f030", clockHz: 48_000_000, arch: "arm-cm" };
   }
   if (mcuPart) {
