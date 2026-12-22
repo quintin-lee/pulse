@@ -90,6 +90,7 @@ export interface BlocksWorkspacePanelProps {
   onRenameDraft?: (id: string, name: string) => void;
   onDeleteDraft?: (id: string) => void;
   onOpenShare?: () => void;
+  onOpenBoardBuilder?: () => void;
   onNotify?: (kind: ToastKind, text: string, action?: ToastAction) => void;
   activeLesson?: LessonDef | null;
   lessonChecks?: LessonCheckResult[] | null;
@@ -136,6 +137,7 @@ export default function BlocksWorkspacePanel({
   onRenameDraft,
   onDeleteDraft,
   onOpenShare,
+  onOpenBoardBuilder,
   onNotify,
   activeLesson,
   lessonChecks,
@@ -154,6 +156,7 @@ export default function BlocksWorkspacePanel({
   const [clipboardBlock, setClipboardBlock] = useState<BlockNode | null>(null);
   const [insertTarget, setInsertTarget] = useState<BlockSlotPath>({ root: "loop" });
   const [showPreview, setShowPreview] = useState(false);
+  const [paletteCollapsed, setPaletteCollapsed] = useState(false);
   const [showHints, setShowHints] = useState(false);
   const [highlightedBlockIds, setHighlightedBlockIds] = useState<ReadonlySet<string>>(
     () => new Set(),
@@ -1024,6 +1027,16 @@ export default function BlocksWorkspacePanel({
 
         <button
           type="button"
+          className={`blocks-mini-btn${paletteCollapsed ? " active" : ""}`}
+          aria-pressed={paletteCollapsed}
+          onClick={() => setPaletteCollapsed((v) => !v)}
+          title={paletteCollapsed ? "展开左侧积木库" : "收起左侧积木库以扩大编排空间"}
+        >
+          {paletteCollapsed ? "展开积木库" : "收起积木库"}
+        </button>
+
+        <button
+          type="button"
           className="blocks-mini-btn"
           disabled={undoStackRef.current.length === 0}
           onClick={handleUndo}
@@ -1205,7 +1218,9 @@ export default function BlocksWorkspacePanel({
         </div>
       )}
 
-      <div className={`blocks-body${showPreview ? " with-preview" : ""}`}>
+      <div
+        className={`blocks-body${showPreview ? " with-preview" : ""}${paletteCollapsed ? " palette-collapsed" : ""}`}
+      >
         {/* 左侧积木分类工具箱 */}
         <aside className="blocks-palette">
           <input
@@ -1301,7 +1316,23 @@ export default function BlocksWorkspacePanel({
               >
                 <span>{meta.label}</span>
                 {avail.badge ? (
-                  <span className={`blocks-avail-hint ${avail.reason}`}>{avail.badge}</span>
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
+                    <span className={`blocks-avail-hint ${avail.reason}`}>{avail.badge}</span>
+                    {avail.reason === "device" && onOpenBoardBuilder && (
+                      <button
+                        type="button"
+                        className="blocks-mini-btn"
+                        style={{ padding: "0 4px", fontSize: 11, lineHeight: 1.3 }}
+                        title="打开板卡编辑器添加对应外设"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onOpenBoardBuilder();
+                        }}
+                      >
+                        加外设
+                      </button>
+                    )}
+                  </span>
                 ) : (
                   meta.isContainer && <span className="blocks-container-hint">容器</span>
                 )}

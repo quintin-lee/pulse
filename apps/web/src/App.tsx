@@ -2108,6 +2108,7 @@ export default function App() {
             pushToast("info", "已删除作品");
           }}
           onOpenShare={() => setShareModalOpen(true)}
+          onOpenBoardBuilder={() => setBoardBuilderOpen(true)}
           onNotify={pushToast}
           activeLesson={activeLesson}
           lessonChecks={lessonChecks}

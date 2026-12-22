@@ -132,6 +132,48 @@ export default function BuilderCanvas({
           type="button"
           className="btn btn-ghost btn-sm"
           disabled={draft.devices.length === 0}
+          onClick={() =>
+            onCommitDraft((cfg) => ({
+              ...cfg,
+              devices: cfg.devices.map((d) => ({
+                ...d,
+                x: Math.max(0, Math.min(cfg.canvas.width - 40, Math.round(d.x / 8) * 8)),
+                y: Math.max(0, Math.min(cfg.canvas.height - 30, Math.round(d.y / 8) * 8)),
+              })),
+            }))
+          }
+          title="将全部外设坐标对齐到 8px 网格"
+        >
+          对齐网格
+        </button>
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm"
+          disabled={!selectedDev}
+          onClick={() => {
+            if (!selectedDev) return;
+            const { w, h } = getDeviceSize(selectedDev);
+            onCommitDraft((cfg) => ({
+              ...cfg,
+              devices: cfg.devices.map((d, i) =>
+                i === selectedIdx
+                  ? {
+                      ...d,
+                      x: Math.max(0, Math.round((cfg.canvas.width - w) / 2)),
+                      y: Math.max(0, Math.round((cfg.canvas.height - h) / 2)),
+                    }
+                  : d,
+              ),
+            }));
+          }}
+          title="将当前选中外设居中到画布"
+        >
+          居中
+        </button>
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm"
+          disabled={draft.devices.length === 0}
           onClick={() => onCommitDraft((cfg) => autoArrangeDevices(cfg, getDeviceSize))}
         >
           自动排列
@@ -171,7 +213,7 @@ export default function BuilderCanvas({
             width: previewW,
             height: previewH,
             flexShrink: 0,
-            background: "radial-gradient(circle, rgba(148,163,184,0.18) 1px, transparent 1px), #0f172a",
+            background: "radial-gradient(circle, rgba(148,163,184,0.18) 1px, transparent 1px), var(--bg-surface)",
             backgroundSize: `${Math.max(8, Math.round(16 * scale))}px ${Math.max(8, Math.round(16 * scale))}px`,
             border: "1px solid var(--border-strong)",
             borderRadius: 8,
@@ -269,7 +311,7 @@ export default function BuilderCanvas({
                         width={56}
                         height={14}
                         rx={3}
-                        fill="#0f172a"
+                        fill="var(--bg-surface)"
                         stroke={color}
                         strokeWidth={1}
                       />

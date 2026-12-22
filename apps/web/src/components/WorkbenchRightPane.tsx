@@ -81,6 +81,7 @@ interface Props {
   onRenameDraft?: (id: string, name: string) => void;
   onDeleteDraft?: (id: string) => void;
   onOpenShare?: () => void;
+  onOpenBoardBuilder?: () => void;
   onNotify?: (kind: ToastKind, text: string, action?: ToastAction) => void;
   activeLesson?: LessonDef | null;
   lessonChecks?: LessonCheckResult[] | null;
@@ -153,6 +154,7 @@ export default function WorkbenchRightPane({
   onRenameDraft,
   onDeleteDraft,
   onOpenShare,
+  onOpenBoardBuilder,
   onNotify,
   activeLesson,
   lessonChecks,
@@ -347,6 +349,7 @@ export default function WorkbenchRightPane({
               onRenameDraft={onRenameDraft}
               onDeleteDraft={onDeleteDraft}
               onOpenShare={onOpenShare}
+              onOpenBoardBuilder={onOpenBoardBuilder}
               onNotify={onNotify}
               activeLesson={activeLesson}
               lessonChecks={lessonChecks}

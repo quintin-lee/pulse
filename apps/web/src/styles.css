@@ -1405,6 +1405,18 @@ option:checked {
   grid-template-columns: 118px minmax(0, 1.2fr) minmax(0, 0.9fr);
 }
 
+.blocks-body.palette-collapsed {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.blocks-body.palette-collapsed.with-preview {
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.9fr);
+}
+
+.blocks-body.palette-collapsed .blocks-palette {
+  display: none;
+}
+
 .blocks-palette {
   display: flex;
   flex-direction: column;

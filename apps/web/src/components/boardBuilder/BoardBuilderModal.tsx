@@ -45,7 +45,8 @@ export default function BoardBuilderModal({
   onOpenPlugins,
 }: BoardBuilderModalProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
-  useDialogFocusTrap(open, dialogRef, onClose, { handleEscape: false });
+  const baselineJsonRef = useRef<string>("");
+  const [confirmClose, setConfirmClose] = useState(false);
   const [draft, setDraft] = useState<BoardConfig>(() =>
     structuredClone(initialConfig ?? FALLBACK_BOARD),
   );
@@ -122,16 +123,46 @@ export default function BoardBuilderModal({
   useEffect(() => {
     if (!open) return;
     const cloned = structuredClone(initialConfig ?? FALLBACK_BOARD);
+    const serialized = JSON.stringify(cloned, null, 2);
+    baselineJsonRef.current = JSON.stringify(cloned);
     setDraft(cloned);
     setUndoStack([]);
     setRedoStack([]);
     setSelectedIdx(0);
     setViewMode("visual");
-    setJsonText(JSON.stringify(cloned, null, 2));
+    setJsonText(serialized);
     setJsonError(null);
     setConfirmClear(false);
+    setConfirmClose(false);
     setZoomOverride(null);
   }, [open, initialConfig]);
+
+  const isDirty = useMemo(() => {
+    if (!open) return false;
+    if (viewMode === "json") {
+      try {
+        return JSON.stringify(JSON.parse(jsonText)) !== baselineJsonRef.current;
+      } catch {
+        return true;
+      }
+    }
+    return JSON.stringify(draft) !== baselineJsonRef.current;
+  }, [open, draft, viewMode, jsonText]);
+
+  const requestClose = useCallback(() => {
+    if (!isDirty || confirmClose) {
+      setConfirmClose(false);
+      onClose();
+      return;
+    }
+    setConfirmClose(true);
+  }, [isDirty, confirmClose, onClose]);
+
+  useDialogFocusTrap(open, dialogRef, requestClose, { handleEscape: false });
+
+  useEffect(() => {
+    if (!isDirty && confirmClose) setConfirmClose(false);
+  }, [isDirty, confirmClose]);
 
   useEffect(() => {
     if (!confirmClear) return;
@@ -266,7 +297,7 @@ export default function BoardBuilderModal({
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        onClose();
+        requestClose();
         return;
       }
       const target = e.target as HTMLElement | null;
@@ -328,6 +359,7 @@ export default function BoardBuilderModal({
   }, [
     open,
     onClose,
+    requestClose,
     viewMode,
     selectedIdx,
     draft.devices,
@@ -442,7 +474,7 @@ export default function BoardBuilderModal({
     <div
       className="modal-backdrop"
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget) requestClose();
       }}
     >
       <div
@@ -485,7 +517,7 @@ export default function BoardBuilderModal({
             <button type="button" className="btn btn-ghost btn-sm" onClick={exportJson}>
               导出 .json
             </button>
-            <button type="button" className="btn btn-ghost btn-sm" onClick={onClose} title="关闭 (Esc)">
+            <button type="button" className="btn btn-ghost btn-sm" onClick={requestClose} title="关闭 (Esc)">
               <IconClose size={12} />
             </button>
             <input
@@ -730,29 +762,53 @@ export default function BoardBuilderModal({
           }}
         >
           <div style={{ fontSize: 12, flex: 1, minWidth: 0 }}>
-            {jsonError ? (
-              <span style={{ color: "#fca5a5" }}>JSON 错误: {jsonError}</span>
+            {confirmClose ? (
+              <span style={{ color: "var(--tone-warning-text)", fontWeight: 600 }}>
+                存在未应用的板卡修改，确认放弃吗？
+              </span>
+            ) : jsonError ? (
+              <span style={{ color: "var(--tone-danger-text)" }}>JSON 错误: {jsonError}</span>
             ) : !validation.ok ? (
-              <span style={{ color: "#fca5a5" }}>配置错误: {validation.error}</span>
+              <span style={{ color: "var(--tone-danger-text)" }}>配置错误: {validation.error}</span>
             ) : validation.warnings.length > 0 ? (
-              <span style={{ color: "#fbbf24" }}>共享/提示: {validation.warnings.join("；")}</span>
+              <span style={{ color: "var(--tone-warning-text)" }}>共享/提示: {validation.warnings.join("；")}</span>
             ) : (
-              <span style={{ color: "#4ade80" }}>板卡校验通过（共 {draft.devices.length} 个外设）</span>
+              <span style={{ color: "var(--tone-success-text)" }}>板卡校验通过（共 {draft.devices.length} 个外设）</span>
             )}
           </div>
           <div style={{ display: "flex", gap: 8 }}>
-            <button type="button" className="btn btn-ghost" onClick={onClose}>
-              取消
-            </button>
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={!validation.ok || (viewMode === "json" && jsonError !== null)}
-              onClick={handleApply}
-            >
-              <IconCheck size={13} />
-              <span>应用到工作台</span>
-            </button>
+            {confirmClose ? (
+              <>
+                <button type="button" className="btn btn-ghost" onClick={() => setConfirmClose(false)}>
+                  继续编辑
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  onClick={() => {
+                    setConfirmClose(false);
+                    onClose();
+                  }}
+                >
+                  确认放弃
+                </button>
+              </>
+            ) : (
+              <>
+                <button type="button" className="btn btn-ghost" onClick={requestClose}>
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={!validation.ok || (viewMode === "json" && jsonError !== null)}
+                  onClick={handleApply}
+                >
+                  <IconCheck size={13} />
+                  <span>应用到工作台</span>
+                </button>
+              </>
+            )}
           </div>
         </div>
       </div>
