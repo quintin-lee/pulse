@@ -5,10 +5,16 @@ import { IconSearch } from "./Icons";
 interface Props {
   open: boolean;
   commands: readonly PaletteCommand[];
+  rightTabCount?: number;
   onClose: () => void;
 }
 
-export default function CommandPaletteModal({ open, commands, onClose }: Props) {
+export default function CommandPaletteModal({
+  open,
+  commands,
+  rightTabCount = 6,
+  onClose,
+}: Props) {
   const [query, setQuery] = useState("");
   const [activeIdx, setActiveIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -150,7 +156,7 @@ export default function CommandPaletteModal({ open, commands, onClose }: Props) 
         </div>
 
         <div className="cmd-palette-footer">
-          F5 运行/暂停 · F10 单步 · Shift+F5 复位 · Ctrl+J 底部抽屉 · Alt+1..6 右侧标签 · Ctrl+滚轮 缩放板卡
+          F5 运行/暂停 · F10 单步 · Shift+F5 复位 · Ctrl+J 底部抽屉 · Alt+1..{rightTabCount} 右侧标签 · Ctrl+滚轮 缩放板卡
         </div>
       </div>
     </div>

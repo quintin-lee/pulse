@@ -53,7 +53,8 @@ import { useDebuggerState } from "./hooks/useDebuggerState";
 import { useFirmwareActions } from "./hooks/useFirmwareActions";
 import { useSimRuntime } from "./hooks/useSimRuntime";
 import { getToastStyle, useToast } from "./hooks/useToast";
-import { useWorkbenchLayout, type BottomTab, type RightTab } from "./hooks/useWorkbenchLayout";
+import { buildRightTabItems, resolveAltTabTarget } from "./hooks/rightTabs";
+import { useWorkbenchLayout, type BottomTab } from "./hooks/useWorkbenchLayout";
 
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -329,6 +330,15 @@ export default function App() {
 
   const hasWifiTab = Boolean(mcuProfile?.supportsWifi || mcuProfile?.runtimeEngine === "qemu");
   const hasStm32IoTab = mcuProfile?.arch === "arm-cm";
+  const rightTabItems = useMemo(
+    () =>
+      buildRightTabItems({
+        uiMode: layout.uiMode,
+        supportsWifi: hasWifiTab,
+        supportsStm32Io: hasStm32IoTab,
+      }),
+    [layout.uiMode, hasWifiTab, hasStm32IoTab],
+  );
 
   useEffect(() => {
     if (layout.rightTab === "wifi" && !hasWifiTab) {
@@ -406,36 +416,39 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const modalBlockingRef = useRef(false);
+  modalBlockingRef.current =
+    mcuModalOpen ||
+    boardBuilderOpen ||
+    pluginsModalOpen ||
+    shareModalOpen ||
+    lessonsModalOpen ||
+    commandPaletteOpen;
+  const commandPaletteOpenRef = useRef(commandPaletteOpen);
+  commandPaletteOpenRef.current = commandPaletteOpen;
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
-      const modalBlocking =
-        mcuModalOpen || boardBuilderOpen || pluginsModalOpen || shareModalOpen || lessonsModalOpen;
+      const modalBlocking = modalBlockingRef.current;
       if (mod && e.key.toLowerCase() === "k") {
         if (modalBlocking) return;
         e.preventDefault();
         setCommandPaletteOpen((v) => !v);
         return;
       }
-      if (modalBlocking || commandPaletteOpen) return;
+      if (modalBlocking) return;
+      if (commandPaletteOpenRef.current) return;
       if (mod && e.key.toLowerCase() === "j") {
         e.preventDefault();
         layout.toggleBottomCollapsed();
         return;
       }
-      if (e.altKey && !mod && !e.shiftKey && e.key >= "1" && e.key <= "6") {
-        const tabs: RightTab[] = [
-          "regs",
-          "pinout",
-          "blocks",
-          "source",
-          "uart",
-          hasWifiTab ? "wifi" : hasStm32IoTab ? "stm32-io" : "help",
-        ];
-        const target = tabs[Number(e.key) - 1];
+      if (e.altKey && !mod && !e.shiftKey) {
+        const target = resolveAltTabTarget(rightTabItems, e.key);
         if (target) {
           e.preventDefault();
-          layout.selectRightTab(target);
+          layout.selectRightTab(target.id);
         }
         return;
       }
@@ -458,7 +471,7 @@ export default function App() {
     mcuModalOpen,
     boardBuilderOpen,
     commandPaletteOpen,
-    hasWifiTab,
+    rightTabItems,
     layout.toggleBottomCollapsed,
     layout.selectRightTab,
   ]);
@@ -813,78 +826,14 @@ export default function App() {
         keywords: "font large big projector 大字号 投影",
         run: layout.toggleLargeFont,
       },
-      {
-        id: "tab-regs",
+      ...rightTabItems.map((tab) => ({
+        id: `tab-${tab.id}`,
         group: "右侧面板",
-        label: "切换到寄存器与内存",
-        shortcut: "Alt+1",
-        keywords: "register sfr memory",
-        run: () => layout.selectRightTab("regs"),
-      },
-      {
-        id: "tab-pinout",
-        group: "右侧面板",
-        label: "切换到芯片引脚",
-        shortcut: "Alt+2",
-        keywords: "pinout dip gpio",
-        run: () => layout.selectRightTab("pinout"),
-      },
-      {
-        id: "tab-blocks",
-        group: "右侧面板",
-        label: "切换到图形化积木",
-        shortcut: "Alt+3",
-        keywords: "blocks visual scratch",
-        run: () => layout.selectRightTab("blocks"),
-      },
-      {
-        id: "tab-source",
-        group: "右侧面板",
-        label: "切换到 C 源码调试",
-        shortcut: "Alt+4",
-        keywords: "source code c debug",
-        run: () => layout.selectRightTab("source"),
-      },
-      {
-        id: "tab-uart",
-        group: "右侧面板",
-        label: "切换到串口终端",
-        shortcut: "Alt+5",
-        keywords: "uart serial terminal",
-        run: () => layout.selectRightTab("uart"),
-      },
-      ...(hasWifiTab
-        ? [
-            {
-              id: "tab-wifi",
-              group: "右侧面板",
-              label: "切换到网络 (Wi-Fi)",
-              shortcut: "Alt+6",
-              keywords: "wifi network qemu",
-              run: () => layout.selectRightTab("wifi"),
-            },
-          ]
-        : []),
-      ...(hasStm32IoTab
-        ? [
-            {
-              id: "tab-stm32-io",
-              group: "右侧面板",
-              label: "切换到 STM32 外设后端 (ETH/SDIO/USB/DCMI/时序)",
-              shortcut: hasWifiTab ? undefined : "Alt+6",
-              keywords: "stm32 eth sdio usb dcmi timing",
-              run: () => layout.selectRightTab("stm32-io"),
-            },
-          ]
-        : []),
-      {
-        id: "tab-help",
-        group: "右侧面板",
-        label: "查看使用说明",
-        shortcut: hasWifiTab || hasStm32IoTab ? undefined : "Alt+6",
-        keywords: "help docs shortcut",
-        run: () => layout.selectRightTab("help"),
-      },
+        label: tab.paletteLabel,
+        shortcut: tab.shortcut,
+        keywords: tab.keywords,
+        run: () => layout.selectRightTab(tab.id),
+      })),
       {
         id: "bot-disasm",
         group: "底部抽屉",
@@ -1659,6 +1608,7 @@ export default function App() {
       <CommandPaletteModal
         open={commandPaletteOpen}
         commands={paletteCommands}
+        rightTabCount={rightTabItems.length}
         onClose={() => setCommandPaletteOpen(false)}
       />
 

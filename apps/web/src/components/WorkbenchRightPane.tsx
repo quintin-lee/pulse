@@ -9,6 +9,7 @@ import type { BoardConfig } from "../board/schema";
 import type { SdccDiagnostic } from "./cSyntax";
 import type { UiMode } from "../hooks/storage";
 import type { SourceFileItem } from "../hooks/useDebuggerState";
+import { buildRightTabItems } from "../hooks/rightTabs";
 import type { RightTab } from "../hooks/useWorkbenchLayout";
 import type { BlocksWorkspacePanelProps } from "./blocks/BlocksWorkspacePanel";
 import MemoryPanel from "./MemoryPanel";
@@ -172,28 +173,15 @@ export default function WorkbenchRightPane({
     });
   }, [rightTab, BlocksPanelComp]);
 
-  const isKids = uiMode === "kids";
-  const tabItems = isKids
-    ? ([
-        { id: "blocks", label: "积木" },
-        { id: "source", label: "查看代码", dot: cdbLoaded },
-        { id: "uart", label: "串口", badge: unreadUart },
-        { id: "help", label: "说明" },
-      ] as const)
-    : ([
-        { id: "regs", label: "寄存器" },
-        { id: "pinout", label: "芯片引脚" },
-        { id: "blocks", label: "积木" },
-        { id: "source", label: "源码", dot: cdbLoaded },
-        { id: "uart", label: "串口", badge: unreadUart },
-        ...(mcuProfile?.supportsWifi || mcuProfile?.runtimeEngine === "qemu"
-          ? ([{ id: "wifi", label: "网络" }] as const)
-          : []),
-        ...(mcuProfile?.arch === "arm-cm"
-          ? ([{ id: "stm32-io", label: "外设后端" }] as const)
-          : []),
-        { id: "help", label: "说明" },
-      ] as const);
+  const tabItems = buildRightTabItems({
+    uiMode,
+    supportsWifi: Boolean(mcuProfile?.supportsWifi || mcuProfile?.runtimeEngine === "qemu"),
+    supportsStm32Io: mcuProfile?.arch === "arm-cm",
+  }).map((tab) => ({
+    ...tab,
+    dot: tab.id === "source" && cdbLoaded,
+    badge: tab.id === "uart" ? unreadUart : 0,
+  }));
 
   return (
     <aside className="pane-right" style={{ width: `${rightRatio * 100}%` }}>
@@ -203,6 +191,7 @@ export default function WorkbenchRightPane({
             key={tab.id}
             type="button"
             className={`tab-btn${rightTab === tab.id ? " active" : ""}`}
+            title={`${tab.label} (${tab.shortcut})`}
             onClick={() => onSelectRightTab(tab.id)}
           >
             <span>{tab.label}</span>
@@ -476,7 +465,7 @@ export default function WorkbenchRightPane({
               <strong>统一拖拽导入：</strong> 支持直接拖拽 <code>.pulseproj</code> / <code>.pulseblocks.json</code> / <code>board.json</code> / <code>.hex</code> / <code>.ihx</code> / <code>.elf</code> / <code>.bin</code> / <code>.cdb</code> / <code>.c</code> 到窗口，多文件同时拖入会自动按依赖顺序处理（避免 <code>.cdb</code> 被覆盖）；桌面端支持多架构工具链编译及固件变更热重载
             </li>
             <li>
-              <strong>快捷键：</strong> Ctrl/Cmd+K 命令面板 · ? 速查 · Ctrl/Cmd+J 展开/收起底部抽屉 · Alt+1..6 切换右侧标签 · Ctrl/Cmd+滚轮 缩放 2D 板卡 · F5 运行/暂停 · Shift+F5 复位 · F10 单步/步过 · F11 步入 · Shift+F11 跳出
+              <strong>快捷键：</strong> Ctrl/Cmd+K 命令面板 · ? 速查 · Ctrl/Cmd+J 展开/收起底部抽屉 · Alt+1..{tabItems.length} 切换右侧标签 · Ctrl/Cmd+滚轮 缩放 2D 板卡 · F5 运行/暂停 · Shift+F5 复位 · F10 单步/步过 · F11 步入 · Shift+F11 跳出
             </li>
           </ul>
           <p style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 4 }}>

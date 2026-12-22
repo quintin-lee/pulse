@@ -128,4 +128,25 @@ test.describe("UI optimization regressions", () => {
 
     guard.assertNoErrors();
   });
+
+  test("syncs command palette shortcuts and Alt+N with actual right tabs", async ({ page }) => {
+    const guard = attachErrorGuards(page);
+    await waitForSimReady(page);
+
+    await page.keyboard.press("Control+k");
+    const palette = page.getByRole("dialog", { name: "命令面板" });
+    await palette.locator("input").fill("使用说明");
+    await expect(palette.locator(".cmd-palette-item", { hasText: "查看使用说明" })).toContainText(
+      "Alt+6",
+    );
+    await expect(palette.locator(".cmd-palette-footer")).toContainText("Alt+1..6");
+    await page.keyboard.press("Escape");
+    await expect(palette).toBeHidden();
+
+    await page.keyboard.press("Alt+6");
+    await expect(page.locator(".pane-right .tab-btn", { hasText: "说明" })).toHaveClass(/active/);
+    await expect(page.locator(".pane-right")).toContainText("Alt+1..6");
+
+    guard.assertNoErrors();
+  });
 });
