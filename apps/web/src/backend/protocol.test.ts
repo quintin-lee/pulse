@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { decodeTftDirtyFrame } from "./index";
+import { decodeDcmiPreviewFrame, decodeTftDirtyFrame } from "./index";
 import {
   ArchId,
   EVENT_V2_BYTES,
@@ -338,5 +338,38 @@ describe("decodeTftDirtyFrame", () => {
 
     const fromBuf = decodeTftDirtyFrame(raw.buffer);
     expect(fromBuf).toEqual(fromU8);
+  });
+});
+
+describe("decodeDcmiPreviewFrame", () => {
+  it("returns null for empty, zero-sized, or truncated frames", () => {
+    expect(decodeDcmiPreviewFrame(new Uint8Array(0))).toBeNull();
+    expect(decodeDcmiPreviewFrame(new Uint8Array(3))).toBeNull();
+
+    const zeroH = new Uint8Array(8);
+    new DataView(zeroH.buffer).setUint16(0, 2, true);
+    expect(decodeDcmiPreviewFrame(zeroH)).toBeNull();
+
+    const truncated = new Uint8Array(4 + 7);
+    const tv = new DataView(truncated.buffer);
+    tv.setUint16(0, 2, true);
+    tv.setUint16(2, 1, true);
+    expect(decodeDcmiPreviewFrame(truncated)).toBeNull();
+  });
+
+  it("decodes u16 LE dimensions and RGBA pixels", () => {
+    const raw = new Uint8Array(4 + 8);
+    const dv = new DataView(raw.buffer);
+    dv.setUint16(0, 2, true);
+    dv.setUint16(2, 1, true);
+    const rgba = [255, 0, 0, 255, 0, 255, 0, 255];
+    raw.set(rgba, 4);
+
+    const decoded = decodeDcmiPreviewFrame(raw);
+    expect(decoded).not.toBeNull();
+    expect(decoded?.width).toBe(2);
+    expect(decoded?.height).toBe(1);
+    expect(Array.from(decoded?.rgba ?? [])).toEqual(rgba);
+    expect(decodeDcmiPreviewFrame(raw.buffer)).toEqual(decoded);
   });
 });

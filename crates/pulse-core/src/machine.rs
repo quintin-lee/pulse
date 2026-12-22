@@ -289,6 +289,29 @@ pub trait McuCore: Send {
         ))
     }
 
+    fn set_cycle_accurate_timing(&mut self, _enabled: bool) {}
+    fn cycle_accurate_timing(&self) -> bool {
+        false
+    }
+    fn detach_eth_backend(&mut self) {}
+    fn detach_block_storage(&mut self) {}
+    fn detach_usb_host(&mut self) {}
+    fn detach_camera_source(&mut self) {}
+    fn export_sd_image(&self) -> Option<Vec<u8>> {
+        None
+    }
+    fn usb_host_write(&mut self, _data: &[u8]) {}
+    fn usb_host_take_rx(&mut self) -> Vec<u8> {
+        Vec::new()
+    }
+    fn dcmi_trigger_capture(&mut self) -> bool {
+        false
+    }
+    /// 返回 `[w: u16 LE, h: u16 LE] + RGBA8888` 预览帧字节；无图像返回空数组
+    fn dcmi_preview_frame(&self) -> Vec<u8> {
+        Vec::new()
+    }
+
     /// 清空所有通过插件机制动态挂载的外设
     fn clear_plugins(&mut self) {}
 
@@ -429,6 +452,45 @@ pub trait SimSession: Send {
     }
     fn semihost_exit_code(&self) -> Option<i32> {
         None
+    }
+
+    fn set_cycle_accurate_timing(&mut self, _enabled: bool) {}
+    fn cycle_accurate_timing(&self) -> bool {
+        false
+    }
+    fn configure_eth_lan(&mut self, _enabled: bool) -> Result<String, String> {
+        Err("当前会话不支持以太网虚拟 LAN".into())
+    }
+    fn configure_sd_image(&mut self, _data: Option<Vec<u8>>) -> Result<String, String> {
+        Err("当前会话不支持 SDIO 镜像挂载".into())
+    }
+    fn export_sd_image(&self) -> Option<Vec<u8>> {
+        None
+    }
+    fn configure_usb_host(&mut self, _mode: &str) -> Result<String, String> {
+        Err("当前会话不支持虚拟 USB 主机".into())
+    }
+    fn usb_host_write(&mut self, _data: &[u8]) {}
+    fn usb_host_take_rx(&mut self) -> Vec<u8> {
+        Vec::new()
+    }
+    fn configure_camera_bars(
+        &mut self,
+        _width: u16,
+        _height: u16,
+        _sensor: &str,
+    ) -> Result<String, String> {
+        Err("当前会话不支持 DCMI 摄像头".into())
+    }
+    fn configure_camera_ppm(&mut self, _ppm_bytes: &[u8], _sensor: &str) -> Result<String, String> {
+        Err("当前会话不支持 DCMI 摄像头".into())
+    }
+    fn detach_camera(&mut self) {}
+    fn dcmi_trigger_capture(&mut self) -> bool {
+        false
+    }
+    fn dcmi_preview_frame(&self) -> Vec<u8> {
+        Vec::new()
     }
 }
 

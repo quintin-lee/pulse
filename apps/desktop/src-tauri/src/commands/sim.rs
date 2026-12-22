@@ -312,3 +312,94 @@ pub fn sim_pause(state: State<'_, SimState>) -> Response {
     guard.sim.pause();
     Response::new(guard.sim.take_frame())
 }
+
+#[tauri::command]
+pub fn sim_set_cycle_accurate_timing(enabled: bool, state: State<'_, SimState>) {
+    lock_unpoisoned(&state.inner)
+        .sim
+        .set_cycle_accurate_timing(enabled);
+}
+
+#[tauri::command]
+pub fn sim_get_cycle_accurate_timing(state: State<'_, SimState>) -> bool {
+    lock_unpoisoned(&state.inner).sim.cycle_accurate_timing()
+}
+
+#[tauri::command]
+pub fn sim_configure_eth_lan(enabled: bool, state: State<'_, SimState>) -> Result<String, String> {
+    lock_unpoisoned(&state.inner).sim.configure_eth_lan(enabled)
+}
+
+#[tauri::command]
+pub fn sim_configure_sd_image(data: Vec<u8>, state: State<'_, SimState>) -> Result<String, String> {
+    lock_unpoisoned(&state.inner)
+        .sim
+        .configure_sd_image(Some(data))
+}
+
+#[tauri::command]
+pub fn sim_detach_sd_image(state: State<'_, SimState>) {
+    let _ = lock_unpoisoned(&state.inner).sim.configure_sd_image(None);
+}
+
+#[tauri::command]
+pub fn sim_export_sd_image(state: State<'_, SimState>) -> Response {
+    let bytes = lock_unpoisoned(&state.inner)
+        .sim
+        .export_sd_image()
+        .unwrap_or_default();
+    Response::new(bytes)
+}
+
+#[tauri::command]
+pub fn sim_configure_usb_host(mode: String, state: State<'_, SimState>) -> Result<String, String> {
+    lock_unpoisoned(&state.inner).sim.configure_usb_host(&mode)
+}
+
+#[tauri::command]
+pub fn sim_usb_host_write(data: Vec<u8>, state: State<'_, SimState>) {
+    lock_unpoisoned(&state.inner).sim.usb_host_write(&data);
+}
+
+#[tauri::command]
+pub fn sim_usb_host_take_rx(state: State<'_, SimState>) -> Response {
+    Response::new(lock_unpoisoned(&state.inner).sim.usb_host_take_rx())
+}
+
+#[tauri::command]
+pub fn sim_configure_camera_bars(
+    width: u16,
+    height: u16,
+    sensor: String,
+    state: State<'_, SimState>,
+) -> Result<String, String> {
+    lock_unpoisoned(&state.inner)
+        .sim
+        .configure_camera_bars(width, height, &sensor)
+}
+
+#[tauri::command]
+pub fn sim_configure_camera_ppm(
+    ppm_bytes: Vec<u8>,
+    sensor: String,
+    state: State<'_, SimState>,
+) -> Result<String, String> {
+    lock_unpoisoned(&state.inner)
+        .sim
+        .configure_camera_ppm(&ppm_bytes, &sensor)
+}
+
+#[tauri::command]
+pub fn sim_detach_camera(state: State<'_, SimState>) {
+    lock_unpoisoned(&state.inner).sim.detach_camera();
+}
+
+#[tauri::command]
+pub fn sim_dcmi_trigger_capture(state: State<'_, SimState>) -> bool {
+    lock_unpoisoned(&state.inner).sim.dcmi_trigger_capture()
+}
+
+#[tauri::command]
+pub fn sim_dcmi_preview_frame(state: State<'_, SimState>) -> Response {
+    Response::new(lock_unpoisoned(&state.inner).sim.dcmi_preview_frame())
+}

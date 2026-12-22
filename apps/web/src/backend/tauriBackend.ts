@@ -7,8 +7,10 @@ import {
   type CpuSnapshot,
 } from "./protocol";
 import {
+  decodeDcmiPreviewFrame,
   decodeTftDirtyFrame,
   type CompileResult,
+  type DcmiPreviewFrame,
   type DebugInfo,
   type FirmwareLoadRequest,
   type GdbServerStatus,
@@ -353,6 +355,75 @@ export class TauriSimulatorBackend extends BaseSimulatorBackend implements Simul
   public async takeTftDirtyFrame(): Promise<TftDirtyFrame | null> {
     const buf = await invoke<ArrayBuffer>("sim_take_tft_dirty_frame");
     return decodeTftDirtyFrame(buf);
+  }
+
+  public setCycleAccurateTiming(enabled: boolean): void {
+    void invoke("sim_set_cycle_accurate_timing", { enabled });
+  }
+
+  public getCycleAccurateTiming(): Promise<boolean> {
+    return invoke<boolean>("sim_get_cycle_accurate_timing");
+  }
+
+  public configureEthLan(enabled: boolean): Promise<string> {
+    return invoke<string>("sim_configure_eth_lan", { enabled });
+  }
+
+  public configureSdImage(data: Uint8Array): Promise<string> {
+    return invoke<string>("sim_configure_sd_image", { data: Array.from(data) });
+  }
+
+  public detachSdImage(): void {
+    void invoke("sim_detach_sd_image");
+  }
+
+  public async exportSdImage(): Promise<Uint8Array> {
+    const buf = await invoke<ArrayBuffer>("sim_export_sd_image");
+    return new Uint8Array(buf);
+  }
+
+  public configureUsbHost(mode: "off" | "cdc" | "hid" | "msc"): Promise<string> {
+    return invoke<string>("sim_configure_usb_host", { mode });
+  }
+
+  public usbHostWrite(data: Uint8Array): void {
+    void invoke("sim_usb_host_write", { data: Array.from(data) });
+  }
+
+  public async usbHostTakeRx(): Promise<Uint8Array> {
+    const buf = await invoke<ArrayBuffer>("sim_usb_host_take_rx");
+    return new Uint8Array(buf);
+  }
+
+  public configureCameraBars(
+    width: number,
+    height: number,
+    sensor: "none" | "ov2640" | "ov7670",
+  ): Promise<string> {
+    return invoke<string>("sim_configure_camera_bars", { width, height, sensor });
+  }
+
+  public configureCameraPpm(
+    ppmBytes: Uint8Array,
+    sensor: "none" | "ov2640" | "ov7670",
+  ): Promise<string> {
+    return invoke<string>("sim_configure_camera_ppm", {
+      ppmBytes: Array.from(ppmBytes),
+      sensor,
+    });
+  }
+
+  public detachCamera(): void {
+    void invoke("sim_detach_camera");
+  }
+
+  public dcmiTriggerCapture(): Promise<boolean> {
+    return invoke<boolean>("sim_dcmi_trigger_capture");
+  }
+
+  public async dcmiPreviewFrame(): Promise<DcmiPreviewFrame | null> {
+    const buf = await invoke<ArrayBuffer>("sim_dcmi_preview_frame");
+    return decodeDcmiPreviewFrame(buf);
   }
 
   public wifiControl(req: WifiControlRequest): Promise<WifiControlResponse> {

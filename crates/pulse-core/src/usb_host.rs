@@ -284,6 +284,32 @@ impl UsbHostBackend for VirtualUsbHost {
             self.stage, self.assigned_addr, self.selected_config
         )
     }
+
+    fn host_write(&mut self, data: &[u8]) {
+        match self.class {
+            UsbHostClass::CdcAcm { .. } => self.queue_cdc_out(data),
+            UsbHostClass::Hid { .. } => self.queue_hid_out_report(data),
+            UsbHostClass::MscBot { .. } => {
+                if data.is_empty() || data.eq_ignore_ascii_case(b"INQUIRY") {
+                    let _ = self.msc_send_inquiry();
+                }
+            }
+        }
+    }
+
+    fn take_host_rx(&mut self) -> Vec<u8> {
+        match self.class {
+            UsbHostClass::CdcAcm { .. } => std::mem::take(&mut self.cdc_rx_from_dev),
+            UsbHostClass::Hid { .. } => {
+                let mut out = Vec::new();
+                while let Some(report) = self.hid_reports.pop_front() {
+                    out.extend_from_slice(&report);
+                }
+                out
+            }
+            UsbHostClass::MscBot { .. } => std::mem::take(&mut self.msc_rx_data),
+        }
+    }
 }
 
 #[cfg(test)]

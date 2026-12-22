@@ -29,6 +29,7 @@ pub use debug_map::{DebugMap, FuncSymbol, GlobalVar, MemSpace, SourceLoc, Source
 pub use display::{MipiDcsDisplay, SpiTftBinding, TftConfig, TftController, TftDirtyRect};
 pub use eth_lan::VirtualLanResponder;
 pub use events::{EventKind, EventV2};
+pub use ext_bus::MemBlockStorage;
 pub use loader::{FirmwareError, FirmwareImage, HexError};
 pub use machine::{
     create_mcu_core, McuCore, RunStatus, SimSession, Simulator, WatchpointHit, WatchpointKind,

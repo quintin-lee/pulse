@@ -2384,6 +2384,58 @@ impl McuCore for ArmCmMcu {
         Ok(())
     }
 
+    fn set_cycle_accurate_timing(&mut self, enabled: bool) {
+        ArmCmMcu::set_cycle_accurate_timing(self, enabled);
+    }
+
+    fn cycle_accurate_timing(&self) -> bool {
+        self.periph.cycle_accurate_timing
+    }
+
+    fn detach_eth_backend(&mut self) {
+        self.periph.eth_backend = None;
+        self.refresh_scheduler();
+    }
+
+    fn detach_block_storage(&mut self) {
+        self.periph.sdio.detach_backend();
+    }
+
+    fn detach_usb_host(&mut self) {
+        self.periph.usb_host_backend = None;
+        self.refresh_scheduler();
+    }
+
+    fn detach_camera_source(&mut self) {
+        self.periph.dcmi.detach_camera();
+    }
+
+    fn export_sd_image(&self) -> Option<Vec<u8>> {
+        Some(self.periph.sdio.export_image_bytes())
+    }
+
+    fn usb_host_write(&mut self, data: &[u8]) {
+        if let Some(u) = self.periph.usb_host_backend.as_mut() {
+            u.host_write(data);
+        }
+    }
+
+    fn usb_host_take_rx(&mut self) -> Vec<u8> {
+        self.periph
+            .usb_host_backend
+            .as_mut()
+            .map(|u| u.take_host_rx())
+            .unwrap_or_default()
+    }
+
+    fn dcmi_trigger_capture(&mut self) -> bool {
+        self.periph.dcmi.capture_from_camera(&mut self.periph.nvic)
+    }
+
+    fn dcmi_preview_frame(&self) -> Vec<u8> {
+        self.periph.dcmi.preview_rgba_frame()
+    }
+
     fn clear_plugins(&mut self) {
         self.periph.i2c1.bus.clear_plugins();
         self.periph.spi_plugins.clear();

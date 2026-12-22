@@ -256,6 +256,81 @@ impl WasmSimulator {
     pub fn semihost_exit_code(&self) -> Option<i32> {
         self.sim.semihost_exit_code()
     }
+
+    pub fn set_cycle_accurate_timing(&mut self, enabled: bool) {
+        self.sim.set_cycle_accurate_timing(enabled);
+    }
+
+    pub fn get_cycle_accurate_timing(&self) -> bool {
+        self.sim.cycle_accurate_timing()
+    }
+
+    pub fn configure_eth_lan(&mut self, enabled: bool) -> Result<String, JsValue> {
+        self.sim
+            .configure_eth_lan(enabled)
+            .map_err(|e| JsValue::from_str(&e))
+    }
+
+    pub fn configure_sd_image(&mut self, data: &[u8]) -> Result<String, JsValue> {
+        self.sim
+            .configure_sd_image(Some(data.to_vec()))
+            .map_err(|e| JsValue::from_str(&e))
+    }
+
+    pub fn detach_sd_image(&mut self) {
+        let _ = self.sim.configure_sd_image(None);
+    }
+
+    pub fn export_sd_image(&self) -> Vec<u8> {
+        self.sim.export_sd_image().unwrap_or_default()
+    }
+
+    pub fn configure_usb_host(&mut self, mode: &str) -> Result<String, JsValue> {
+        self.sim
+            .configure_usb_host(mode)
+            .map_err(|e| JsValue::from_str(&e))
+    }
+
+    pub fn usb_host_write(&mut self, data: &[u8]) {
+        self.sim.usb_host_write(data);
+    }
+
+    pub fn usb_host_take_rx(&mut self) -> Vec<u8> {
+        self.sim.usb_host_take_rx()
+    }
+
+    pub fn configure_camera_bars(
+        &mut self,
+        width: u16,
+        height: u16,
+        sensor: &str,
+    ) -> Result<String, JsValue> {
+        self.sim
+            .configure_camera_bars(width, height, sensor)
+            .map_err(|e| JsValue::from_str(&e))
+    }
+
+    pub fn configure_camera_ppm(
+        &mut self,
+        ppm_bytes: &[u8],
+        sensor: &str,
+    ) -> Result<String, JsValue> {
+        self.sim
+            .configure_camera_ppm(ppm_bytes, sensor)
+            .map_err(|e| JsValue::from_str(&e))
+    }
+
+    pub fn detach_camera(&mut self) {
+        self.sim.detach_camera();
+    }
+
+    pub fn dcmi_trigger_capture(&mut self) -> bool {
+        self.sim.dcmi_trigger_capture()
+    }
+
+    pub fn dcmi_preview_frame(&self) -> Vec<u8> {
+        self.sim.dcmi_preview_frame()
+    }
 }
 
 impl Default for WasmSimulator {
@@ -297,6 +372,27 @@ mod tests {
         assert!(dirty.len() >= 8);
         assert!(sim.take_tft_dirty_frame().is_empty());
         sim.detach_tft();
+
+        sim.sim.select_mcu("stm32f407zet6").unwrap();
+        sim.set_cycle_accurate_timing(true);
+        assert!(sim.get_cycle_accurate_timing());
+        assert_eq!(
+            sim.configure_eth_lan(true).unwrap(),
+            "virtual-lan:192.168.1.1"
+        );
+        assert!(sim.configure_sd_image(&[]).unwrap().contains("size=1024KB"));
+        assert_eq!(sim.export_sd_image().len(), 1024 * 1024);
+        sim.detach_sd_image();
+        assert_eq!(sim.configure_usb_host("cdc").unwrap(), "cdc");
+        sim.usb_host_write(b"abc");
+        assert!(sim.usb_host_take_rx().is_empty());
+        assert_eq!(
+            sim.configure_camera_bars(8, 4, "ov7670").unwrap(),
+            "bars:8x4"
+        );
+        assert!(sim.dcmi_trigger_capture());
+        assert_eq!(sim.dcmi_preview_frame().len(), 4 + 8 * 4 * 4);
+        sim.detach_camera();
     }
 
     #[test]

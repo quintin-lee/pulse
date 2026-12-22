@@ -210,6 +210,14 @@ impl Sdio {
         self.card.clone()
     }
 
+    /// 导出已挂载后端快照（若支持）或内置虚拟卡完整镜像字节
+    pub fn export_image_bytes(&self) -> Vec<u8> {
+        if let Some(b) = &self.backend {
+            return b.snapshot_bytes().unwrap_or_else(|| self.card.clone());
+        }
+        self.card.clone()
+    }
+
     /// 当前是否需要 DMA2 搬运 SDIO FIFO（DTEN=1 && DMAEN=1）
     pub fn has_dma_demand(&self) -> bool {
         if (self.dctrl & 1) == 0 || (self.dctrl & (1 << 3)) == 0 {

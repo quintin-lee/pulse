@@ -104,4 +104,38 @@ export class WasmSimulator {
   semihost_exit_code(): number | undefined {
     return undefined;
   }
+  set_cycle_accurate_timing(_enabled: boolean): void {}
+  get_cycle_accurate_timing(): boolean {
+    return false;
+  }
+  configure_eth_lan(_enabled: boolean): string {
+    return "off";
+  }
+  configure_sd_image(_data: Uint8Array): string {
+    return "off";
+  }
+  detach_sd_image(): void {}
+  export_sd_image(): Uint8Array {
+    return new Uint8Array(0);
+  }
+  configure_usb_host(_mode: string): string {
+    return "off";
+  }
+  usb_host_write(_data: Uint8Array): void {}
+  usb_host_take_rx(): Uint8Array {
+    return new Uint8Array(0);
+  }
+  configure_camera_bars(_width: number, _height: number, _sensor: string): string {
+    return "off";
+  }
+  configure_camera_ppm(_ppm_bytes: Uint8Array, _sensor: string): string {
+    return "off";
+  }
+  detach_camera(): void {}
+  dcmi_trigger_capture(): boolean {
+    return false;
+  }
+  dcmi_preview_frame(): Uint8Array {
+    return new Uint8Array(0);
+  }
 }

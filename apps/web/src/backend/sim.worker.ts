@@ -192,6 +192,91 @@ function dispatchCommand(cmd: WorkerCommand) {
         post({ type: "tftDirtyFrame", reqId: cmd.reqId, bytes }, [bytes.buffer]);
         break;
       }
+      case "setCycleAccurateTiming":
+        sim.set_cycle_accurate_timing?.(cmd.enabled);
+        break;
+      case "getCycleAccurateTiming":
+        post({
+          type: "cycleAccurateTiming",
+          reqId: cmd.reqId,
+          enabled: sim.get_cycle_accurate_timing ? sim.get_cycle_accurate_timing() : false,
+        });
+        break;
+      case "configureEthLan":
+        try {
+          const summary = sim.configure_eth_lan ? sim.configure_eth_lan(cmd.enabled) : "off";
+          post({ type: "backendConfigured", reqId: cmd.reqId, summary });
+        } catch (err) {
+          post({ type: "backendError", reqId: cmd.reqId, message: String(err) });
+        }
+        break;
+      case "configureSdImage":
+        try {
+          const summary = sim.configure_sd_image ? sim.configure_sd_image(cmd.data) : "off";
+          post({ type: "backendConfigured", reqId: cmd.reqId, summary });
+        } catch (err) {
+          post({ type: "backendError", reqId: cmd.reqId, message: String(err) });
+        }
+        break;
+      case "detachSdImage":
+        sim.detach_sd_image?.();
+        break;
+      case "exportSdImage": {
+        const bytes = sim.export_sd_image ? sim.export_sd_image() : new Uint8Array(0);
+        post({ type: "sdImageExported", reqId: cmd.reqId, bytes }, [bytes.buffer]);
+        break;
+      }
+      case "configureUsbHost":
+        try {
+          const summary = sim.configure_usb_host ? sim.configure_usb_host(cmd.mode) : "off";
+          post({ type: "backendConfigured", reqId: cmd.reqId, summary });
+        } catch (err) {
+          post({ type: "backendError", reqId: cmd.reqId, message: String(err) });
+        }
+        break;
+      case "usbHostWrite":
+        sim.usb_host_write?.(cmd.data);
+        break;
+      case "usbHostTakeRx": {
+        const bytes = sim.usb_host_take_rx ? sim.usb_host_take_rx() : new Uint8Array(0);
+        post({ type: "usbHostRx", reqId: cmd.reqId, bytes }, [bytes.buffer]);
+        break;
+      }
+      case "configureCameraBars":
+        try {
+          const summary = sim.configure_camera_bars
+            ? sim.configure_camera_bars(cmd.width, cmd.height, cmd.sensor)
+            : "off";
+          post({ type: "backendConfigured", reqId: cmd.reqId, summary });
+        } catch (err) {
+          post({ type: "backendError", reqId: cmd.reqId, message: String(err) });
+        }
+        break;
+      case "configureCameraPpm":
+        try {
+          const summary = sim.configure_camera_ppm
+            ? sim.configure_camera_ppm(cmd.ppmBytes, cmd.sensor)
+            : "off";
+          post({ type: "backendConfigured", reqId: cmd.reqId, summary });
+        } catch (err) {
+          post({ type: "backendError", reqId: cmd.reqId, message: String(err) });
+        }
+        break;
+      case "detachCamera":
+        sim.detach_camera?.();
+        break;
+      case "dcmiTriggerCapture":
+        post({
+          type: "dcmiCaptureTriggered",
+          reqId: cmd.reqId,
+          captured: sim.dcmi_trigger_capture ? sim.dcmi_trigger_capture() : false,
+        });
+        break;
+      case "dcmiPreviewFrame": {
+        const bytes = sim.dcmi_preview_frame ? sim.dcmi_preview_frame() : new Uint8Array(0);
+        post({ type: "dcmiPreviewFrame", reqId: cmd.reqId, bytes }, [bytes.buffer]);
+        break;
+      }
     }
   } catch (err) {
     post({ type: "error", message: String(err) });

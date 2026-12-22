@@ -162,6 +162,25 @@ export interface SimEngineBackend {
   detachTft(): void;
   /** 拉取当前 TFT 脏矩形 RGBA 帧；无变化返回 null */
   takeTftDirtyFrame(): Promise<TftDirtyFrame | null>;
+  /** 启用或关闭 USART/SPI/I2C/ADC 周期级时序 */
+  setCycleAccurateTiming?(enabled: boolean): void;
+  getCycleAccurateTiming?(): Promise<boolean>;
+  /** 启用/关闭 ETH 虚拟 LAN 应答器（ARP/ICMP/DHCP） */
+  configureEthLan?(enabled: boolean): Promise<string>;
+  /** 挂载 SDHC 内存镜像（空数组挂载 1MB 空白卡） */
+  configureSdImage?(data: Uint8Array): Promise<string>;
+  detachSdImage?(): void;
+  exportSdImage?(): Promise<Uint8Array>;
+  /** 配置虚拟 USB 主机模式（off | cdc | hid | msc） */
+  configureUsbHost?(mode: "off" | "cdc" | "hid" | "msc"): Promise<string>;
+  usbHostWrite?(data: Uint8Array): void;
+  usbHostTakeRx?(): Promise<Uint8Array>;
+  /** 挂载 DCMI 彩条源或 P6 PPM 静态图像及可选 SCCB 传感器 */
+  configureCameraBars?(width: number, height: number, sensor: "none" | "ov2640" | "ov7670"): Promise<string>;
+  configureCameraPpm?(ppmBytes: Uint8Array, sensor: "none" | "ov2640" | "ov7670"): Promise<string>;
+  detachCamera?(): void;
+  dcmiTriggerCapture?(): Promise<boolean>;
+  dcmiPreviewFrame?(): Promise<DcmiPreviewFrame | null>;
   dispose(): void;
 }
 
@@ -185,6 +204,24 @@ export interface TftDirtyFrame {
   width: number;
   height: number;
   rgba: Uint8Array;
+}
+
+export interface DcmiPreviewFrame {
+  width: number;
+  height: number;
+  rgba: Uint8Array;
+}
+
+/** 解码后端返回的 `[w, h] (u16 LE) + RGBA8888` DCMI 预览帧 */
+export function decodeDcmiPreviewFrame(bytes: Uint8Array | ArrayBuffer): DcmiPreviewFrame | null {
+  const buf = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  if (buf.byteLength < 4) return null;
+  const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  const width = dv.getUint16(0, true);
+  const height = dv.getUint16(2, true);
+  const expected = width * height * 4;
+  if (width === 0 || height === 0 || buf.byteLength < 4 + expected) return null;
+  return { width, height, rgba: buf.subarray(4, 4 + expected) };
 }
 
 /** 解码后端返回的 `[x, y, w, h] (u16 LE) + RGBA8888` 脏矩形字节流 */

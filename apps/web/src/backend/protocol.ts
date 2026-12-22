@@ -153,7 +153,21 @@ export type WorkerCommand =
       blPin: number;
     }
   | { type: "detachTft" }
-  | { type: "takeTftDirtyFrame"; reqId: number };
+  | { type: "takeTftDirtyFrame"; reqId: number }
+  | { type: "setCycleAccurateTiming"; enabled: boolean }
+  | { type: "getCycleAccurateTiming"; reqId: number }
+  | { type: "configureEthLan"; enabled: boolean; reqId: number }
+  | { type: "configureSdImage"; data: Uint8Array; reqId: number }
+  | { type: "detachSdImage" }
+  | { type: "exportSdImage"; reqId: number }
+  | { type: "configureUsbHost"; mode: string; reqId: number }
+  | { type: "usbHostWrite"; data: Uint8Array }
+  | { type: "usbHostTakeRx"; reqId: number }
+  | { type: "configureCameraBars"; width: number; height: number; sensor: string; reqId: number }
+  | { type: "configureCameraPpm"; ppmBytes: Uint8Array; sensor: string; reqId: number }
+  | { type: "detachCamera" }
+  | { type: "dcmiTriggerCapture"; reqId: number }
+  | { type: "dcmiPreviewFrame"; reqId: number };
 
 export type WorkerMessage =
   | { type: "ready" }
@@ -179,7 +193,14 @@ export type WorkerMessage =
   | { type: "pluginLoaded"; reqId: number; summary: string }
   | { type: "pluginError"; reqId: number; message: string }
   | { type: "pluginsListed"; reqId: number; json: string }
-  | { type: "tftDirtyFrame"; reqId: number; bytes: Uint8Array };
+  | { type: "tftDirtyFrame"; reqId: number; bytes: Uint8Array }
+  | { type: "cycleAccurateTiming"; reqId: number; enabled: boolean }
+  | { type: "backendConfigured"; reqId: number; summary: string }
+  | { type: "backendError"; reqId: number; message: string }
+  | { type: "sdImageExported"; reqId: number; bytes: Uint8Array }
+  | { type: "usbHostRx"; reqId: number; bytes: Uint8Array }
+  | { type: "dcmiCaptureTriggered"; reqId: number; captured: boolean }
+  | { type: "dcmiPreviewFrame"; reqId: number; bytes: Uint8Array };
 
 const EMPTY_BYTES = new Uint8Array(0);
 const EMPTY_PORT4 = new Uint8Array(4);

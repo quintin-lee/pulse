@@ -1,7 +1,9 @@
 import { BaseSimulatorBackend, type FramePayload } from "./baseBackend";
 import type { McuProfileInfo } from "./mcu";
 import {
+  decodeDcmiPreviewFrame,
   decodeTftDirtyFrame,
+  type DcmiPreviewFrame,
   type DebugInfo,
   type FirmwareLoadRequest,
   type SimulatorBackend,
@@ -35,7 +37,13 @@ type PendingReq =
   | { kind: "getBusDeviceState"; resolve: (v: string) => void; reject?: (err: Error) => void }
   | { kind: "loadDeclarativePlugin"; resolve: (v: string) => void; reject: (err: Error) => void }
   | { kind: "listLoadedPlugins"; resolve: (v: string) => void; reject?: (err: Error) => void }
-  | { kind: "takeTftDirtyFrame"; resolve: (v: TftDirtyFrame | null) => void; reject?: (err: Error) => void };
+  | { kind: "takeTftDirtyFrame"; resolve: (v: TftDirtyFrame | null) => void; reject?: (err: Error) => void }
+  | { kind: "getCycleAccurateTiming"; resolve: (v: boolean) => void; reject?: (err: Error) => void }
+  | { kind: "configureBackend"; resolve: (v: string) => void; reject: (err: Error) => void }
+  | { kind: "exportSdImage"; resolve: (v: Uint8Array) => void; reject?: (err: Error) => void }
+  | { kind: "usbHostTakeRx"; resolve: (v: Uint8Array) => void; reject?: (err: Error) => void }
+  | { kind: "dcmiTriggerCapture"; resolve: (v: boolean) => void; reject?: (err: Error) => void }
+  | { kind: "dcmiPreviewFrame"; resolve: (v: DcmiPreviewFrame | null) => void; reject?: (err: Error) => void };
 
 export class WasmSimulatorBackend extends BaseSimulatorBackend implements SimulatorBackend {
   private worker: Worker;
@@ -194,6 +202,27 @@ export class WasmSimulatorBackend extends BaseSimulatorBackend implements Simula
         break;
       case "tftDirtyFrame":
         this.settleReq(msg.reqId, "takeTftDirtyFrame", decodeTftDirtyFrame(msg.bytes));
+        break;
+      case "cycleAccurateTiming":
+        this.settleReq(msg.reqId, "getCycleAccurateTiming", msg.enabled);
+        break;
+      case "backendConfigured":
+        this.settleReq(msg.reqId, "configureBackend", msg.summary);
+        break;
+      case "backendError":
+        this.rejectReq(msg.reqId, "configureBackend", msg.message);
+        break;
+      case "sdImageExported":
+        this.settleReq(msg.reqId, "exportSdImage", msg.bytes);
+        break;
+      case "usbHostRx":
+        this.settleReq(msg.reqId, "usbHostTakeRx", msg.bytes);
+        break;
+      case "dcmiCaptureTriggered":
+        this.settleReq(msg.reqId, "dcmiTriggerCapture", msg.captured);
+        break;
+      case "dcmiPreviewFrame":
+        this.settleReq(msg.reqId, "dcmiPreviewFrame", decodeDcmiPreviewFrame(msg.bytes));
         break;
     }
   }
@@ -440,6 +469,117 @@ export class WasmSimulatorBackend extends BaseSimulatorBackend implements Simula
       "takeTftDirtyFrame",
       (reqId) => ({ type: "takeTftDirtyFrame", reqId }),
       (frame: TftDirtyFrame | null) => frame,
+    );
+  }
+
+  public setCycleAccurateTiming(enabled: boolean): void {
+    this.send({ type: "setCycleAccurateTiming", enabled });
+  }
+
+  public getCycleAccurateTiming(): Promise<boolean> {
+    return this.withReq(
+      "getCycleAccurateTiming",
+      (reqId) => ({ type: "getCycleAccurateTiming", reqId }),
+      (enabled: boolean) => enabled,
+    );
+  }
+
+  public configureEthLan(enabled: boolean): Promise<string> {
+    return this.withReq(
+      "configureBackend",
+      (reqId) => ({ type: "configureEthLan", enabled, reqId }),
+      (summary: string) => summary,
+    );
+  }
+
+  public configureSdImage(data: Uint8Array): Promise<string> {
+    const copy = new Uint8Array(data);
+    return this.withReq(
+      "configureBackend",
+      (reqId) => ({ type: "configureSdImage", data: copy, reqId }),
+      (summary: string) => summary,
+      10000,
+      [copy.buffer],
+    );
+  }
+
+  public detachSdImage(): void {
+    this.send({ type: "detachSdImage" });
+  }
+
+  public exportSdImage(): Promise<Uint8Array> {
+    return this.withReq(
+      "exportSdImage",
+      (reqId) => ({ type: "exportSdImage", reqId }),
+      (bytes: Uint8Array) => bytes,
+      10000,
+    );
+  }
+
+  public configureUsbHost(mode: "off" | "cdc" | "hid" | "msc"): Promise<string> {
+    return this.withReq(
+      "configureBackend",
+      (reqId) => ({ type: "configureUsbHost", mode, reqId }),
+      (summary: string) => summary,
+    );
+  }
+
+  public usbHostWrite(data: Uint8Array): void {
+    const copy = new Uint8Array(data);
+    this.send({ type: "usbHostWrite", data: copy }, [copy.buffer]);
+  }
+
+  public usbHostTakeRx(): Promise<Uint8Array> {
+    return this.withReq(
+      "usbHostTakeRx",
+      (reqId) => ({ type: "usbHostTakeRx", reqId }),
+      (bytes: Uint8Array) => bytes,
+    );
+  }
+
+  public configureCameraBars(
+    width: number,
+    height: number,
+    sensor: "none" | "ov2640" | "ov7670",
+  ): Promise<string> {
+    return this.withReq(
+      "configureBackend",
+      (reqId) => ({ type: "configureCameraBars", width, height, sensor, reqId }),
+      (summary: string) => summary,
+    );
+  }
+
+  public configureCameraPpm(
+    ppmBytes: Uint8Array,
+    sensor: "none" | "ov2640" | "ov7670",
+  ): Promise<string> {
+    const copy = new Uint8Array(ppmBytes);
+    return this.withReq(
+      "configureBackend",
+      (reqId) => ({ type: "configureCameraPpm", ppmBytes: copy, sensor, reqId }),
+      (summary: string) => summary,
+      10000,
+      [copy.buffer],
+    );
+  }
+
+  public detachCamera(): void {
+    this.send({ type: "detachCamera" });
+  }
+
+  public dcmiTriggerCapture(): Promise<boolean> {
+    return this.withReq(
+      "dcmiTriggerCapture",
+      (reqId) => ({ type: "dcmiTriggerCapture", reqId }),
+      (captured: boolean) => captured,
+    );
+  }
+
+  public dcmiPreviewFrame(): Promise<DcmiPreviewFrame | null> {
+    return this.withReq(
+      "dcmiPreviewFrame",
+      (reqId) => ({ type: "dcmiPreviewFrame", reqId }),
+      (frame: DcmiPreviewFrame | null) => frame,
     );
   }
 

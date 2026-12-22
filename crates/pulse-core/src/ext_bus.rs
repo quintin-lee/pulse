@@ -88,8 +88,116 @@ pub trait BlockStorageBackend: Send {
     fn read_block(&mut self, lba: u32, buf: &mut [u8]) -> bool;
     fn write_block(&mut self, lba: u32, data: &[u8]) -> bool;
     fn flush(&mut self) {}
+    /// 导出完整镜像字节快照（内存型后端用于 Web/Desktop 导出 `.img`）
+    fn snapshot_bytes(&self) -> Option<Vec<u8>> {
+        None
+    }
     fn state_summary(&self) -> String {
         String::new()
+    }
+}
+
+/// 零外部依赖内存块存储后端（供 WASM/Web/Desktop 挂载与导出 SDHC `.img` 镜像）
+#[derive(Debug, Clone)]
+pub struct MemBlockStorage {
+    name: String,
+    data: Vec<u8>,
+    reads: u64,
+    writes: u64,
+}
+
+impl MemBlockStorage {
+    const MIN_BYTES: usize = 64 * 1024;
+    const MAX_BYTES: usize = 16 * 1024 * 1024;
+    const DEFAULT_BYTES: usize = 1024 * 1024;
+
+    pub fn new_blank(name: impl Into<String>, size_bytes: usize) -> Self {
+        let rounded = size_bytes
+            .div_ceil(512)
+            .saturating_mul(512)
+            .clamp(Self::MIN_BYTES, Self::MAX_BYTES);
+        Self {
+            name: name.into(),
+            data: vec![0u8; rounded],
+            reads: 0,
+            writes: 0,
+        }
+    }
+
+    pub fn from_bytes(name: impl Into<String>, mut data: Vec<u8>) -> Self {
+        if data.is_empty() {
+            return Self::new_blank(name, Self::DEFAULT_BYTES);
+        }
+        if data.len() > Self::MAX_BYTES {
+            data.truncate(Self::MAX_BYTES);
+        }
+        let rounded = data
+            .len()
+            .div_ceil(512)
+            .saturating_mul(512)
+            .clamp(Self::MIN_BYTES, Self::MAX_BYTES);
+        data.resize(rounded, 0);
+        Self {
+            name: name.into(),
+            data,
+            reads: 0,
+            writes: 0,
+        }
+    }
+}
+
+impl BlockStorageBackend for MemBlockStorage {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn capacity_bytes(&self) -> usize {
+        self.data.len()
+    }
+
+    fn read_block(&mut self, lba: u32, buf: &mut [u8]) -> bool {
+        if buf.len() < 512 {
+            return false;
+        }
+        let start = (lba as usize).saturating_mul(512);
+        let Some(end) = start.checked_add(512) else {
+            return false;
+        };
+        if end > self.data.len() {
+            return false;
+        }
+        buf[..512].copy_from_slice(&self.data[start..end]);
+        self.reads = self.reads.saturating_add(1);
+        true
+    }
+
+    fn write_block(&mut self, lba: u32, data: &[u8]) -> bool {
+        if data.len() < 512 {
+            return false;
+        }
+        let start = (lba as usize).saturating_mul(512);
+        let Some(end) = start.checked_add(512) else {
+            return false;
+        };
+        if end > self.data.len() {
+            return false;
+        }
+        self.data[start..end].copy_from_slice(&data[..512]);
+        self.writes = self.writes.saturating_add(1);
+        true
+    }
+
+    fn snapshot_bytes(&self) -> Option<Vec<u8>> {
+        Some(self.data.clone())
+    }
+
+    fn state_summary(&self) -> String {
+        format!(
+            "size={}KB;reads={};writes={}",
+            self.data.len() / 1024,
+            self.reads,
+            self.writes
+        )
     }
 }
 
@@ -107,6 +215,12 @@ pub trait UsbHostBackend: Send {
     fn reset(&mut self) {}
     fn on_device_tx(&mut self, ep: u8, data: &[u8]);
     fn poll_host_rx(&mut self) -> Option<UsbHostPacket>;
+    /// 从宿主机 UI 向虚拟 USB 主机注入待下发给设备的数据（CDC/HID/MSC 命令）
+    fn host_write(&mut self, _data: &[u8]) {}
+    /// 取出并清空设备已发往虚拟 USB 主机的数据字节流
+    fn take_host_rx(&mut self) -> Vec<u8> {
+        Vec::new()
+    }
     fn state_summary(&self) -> String {
         String::new()
     }

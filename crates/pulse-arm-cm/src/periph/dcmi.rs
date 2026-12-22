@@ -18,6 +18,7 @@ pub struct Dcmi {
     pub fifo: VecDeque<u32>,
     camera: Option<Box<dyn CameraSource>>,
     frame_counter: u32,
+    last_frame: Option<(u16, u16, Vec<u16>)>,
 }
 
 impl std::fmt::Debug for Dcmi {
@@ -52,6 +53,7 @@ impl Dcmi {
             fifo: VecDeque::new(),
             camera: None,
             frame_counter: 0,
+            last_frame: None,
         }
     }
 
@@ -66,6 +68,7 @@ impl Dcmi {
         self.cwsize = 0;
         self.fifo.clear();
         self.frame_counter = 0;
+        self.last_frame = None;
     }
 
     pub fn attach_camera(&mut self, camera: Box<dyn CameraSource>) {
@@ -74,6 +77,7 @@ impl Dcmi {
 
     pub fn detach_camera(&mut self) {
         self.camera = None;
+        self.last_frame = None;
     }
 
     pub fn camera_name(&self) -> Option<&str> {
@@ -160,6 +164,11 @@ impl Dcmi {
                 }
             }
         }
+        let crop_w = (ex - sx) as u16;
+        let crop_h = (ey - sy) as u16;
+        if crop_w > 0 && crop_h > 0 {
+            self.last_frame = Some((crop_w, crop_h, cropped.clone()));
+        }
         for pair in cropped.chunks(2) {
             let p0 = pair[0] as u32;
             let p1 = pair.get(1).copied().unwrap_or(0) as u32;
@@ -169,6 +178,26 @@ impl Dcmi {
         if (self.ris & self.ier) != 0 {
             nvic.pend(self.irq_num);
         }
+    }
+
+    /// 将最近一次捕获的 RGB565 帧编码为 `[w: u16 LE, h: u16 LE] + RGBA8888` 预览字节
+    pub fn preview_rgba_frame(&self) -> Vec<u8> {
+        let Some((w, h, pixels)) = &self.last_frame else {
+            return Vec::new();
+        };
+        let mut out = Vec::with_capacity(4 + pixels.len() * 4);
+        out.extend_from_slice(&w.to_le_bytes());
+        out.extend_from_slice(&h.to_le_bytes());
+        for &px in pixels {
+            let r5 = ((px >> 11) & 0x1F) as u8;
+            let g6 = ((px >> 5) & 0x3F) as u8;
+            let b5 = (px & 0x1F) as u8;
+            out.push((r5 << 3) | (r5 >> 2));
+            out.push((g6 << 2) | (g6 >> 4));
+            out.push((b5 << 3) | (b5 >> 2));
+            out.push(255);
+        }
+        out
     }
 
     pub fn peek32(&self, off: u32) -> u32 {

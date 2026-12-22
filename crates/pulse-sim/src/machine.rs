@@ -599,6 +599,148 @@ impl Simulator {
     pub fn semihost_exit_code(&self) -> Option<i32> {
         self.core.semihost_exit_code()
     }
+
+    pub fn set_cycle_accurate_timing(&mut self, enabled: bool) {
+        self.core.set_cycle_accurate_timing(enabled);
+    }
+
+    pub fn cycle_accurate_timing(&self) -> bool {
+        self.core.cycle_accurate_timing()
+    }
+
+    pub fn configure_eth_lan(&mut self, enabled: bool) -> Result<String, String> {
+        if enabled {
+            self.core.attach_eth_backend(Box::new(
+                pulse_core::eth_lan::VirtualLanResponder::new_default(),
+            ))?;
+            Ok("virtual-lan:192.168.1.1".to_string())
+        } else {
+            self.core.detach_eth_backend();
+            Ok("off".to_string())
+        }
+    }
+
+    pub fn configure_sd_image(&mut self, data: Option<Vec<u8>>) -> Result<String, String> {
+        match data {
+            None => {
+                self.core.detach_block_storage();
+                Ok("off".to_string())
+            }
+            Some(bytes) => {
+                let st = if bytes.is_empty() {
+                    pulse_core::ext_bus::MemBlockStorage::new_blank("mem-sdhc", 1024 * 1024)
+                } else {
+                    pulse_core::ext_bus::MemBlockStorage::from_bytes("mem-sdhc", bytes)
+                };
+                let summary = pulse_core::ext_bus::BlockStorageBackend::state_summary(&st);
+                self.core.attach_block_storage(Box::new(st))?;
+                Ok(summary)
+            }
+        }
+    }
+
+    pub fn export_sd_image(&self) -> Option<Vec<u8>> {
+        self.core.export_sd_image()
+    }
+
+    pub fn configure_usb_host(&mut self, mode: &str) -> Result<String, String> {
+        match mode.trim().to_ascii_lowercase().as_str() {
+            "off" | "" => {
+                self.core.detach_usb_host();
+                Ok("off".to_string())
+            }
+            "cdc" => {
+                self.core.attach_usb_host(Box::new(
+                    pulse_core::usb_host::VirtualUsbHost::new_cdc_acm(1, 1, true),
+                ))?;
+                Ok("cdc".to_string())
+            }
+            "hid" => {
+                self.core.attach_usb_host(Box::new(
+                    pulse_core::usb_host::VirtualUsbHost::new_hid(1, 1),
+                ))?;
+                Ok("hid".to_string())
+            }
+            "msc" => {
+                self.core.attach_usb_host(Box::new(
+                    pulse_core::usb_host::VirtualUsbHost::new_msc_bot(1, 1),
+                ))?;
+                Ok("msc".to_string())
+            }
+            other => Err(format!(
+                "未知 USB 主机模式 '{other}'（支持 off/cdc/hid/msc）"
+            )),
+        }
+    }
+
+    pub fn usb_host_write(&mut self, data: &[u8]) {
+        self.core.usb_host_write(data);
+    }
+
+    pub fn usb_host_take_rx(&mut self) -> Vec<u8> {
+        self.core.usb_host_take_rx()
+    }
+
+    fn attach_optional_camera_sensor(&mut self, sensor: &str) -> Result<(), String> {
+        match sensor.trim().to_ascii_lowercase().as_str() {
+            "" | "none" | "off" => Ok(()),
+            "ov2640" => {
+                self.core.attach_i2c_slave(Box::new(
+                    pulse_core::camera::SccbCameraSlave::new_ov2640(),
+                ))?;
+                Ok(())
+            }
+            "ov7670" => {
+                self.core.attach_i2c_slave(Box::new(
+                    pulse_core::camera::SccbCameraSlave::new_ov7670(),
+                ))?;
+                Ok(())
+            }
+            other => Err(format!(
+                "未知摄像头传感器 '{other}'（支持 none/ov2640/ov7670）"
+            )),
+        }
+    }
+
+    pub fn configure_camera_bars(
+        &mut self,
+        width: u16,
+        height: u16,
+        sensor: &str,
+    ) -> Result<String, String> {
+        let cam = pulse_core::camera::ColorBarCamera::new(width, height);
+        self.core.attach_camera_source(Box::new(cam))?;
+        self.attach_optional_camera_sensor(sensor)?;
+        Ok(format!(
+            "bars:{}x{}",
+            width.clamp(8, 2048),
+            height.clamp(1, 2048)
+        ))
+    }
+
+    pub fn configure_camera_ppm(
+        &mut self,
+        ppm_bytes: &[u8],
+        sensor: &str,
+    ) -> Result<String, String> {
+        let (w, h, pixels) = pulse_core::camera::parse_ppm_p6_to_rgb565(ppm_bytes)?;
+        let cam = pulse_core::camera::StaticRgb565Camera::new("ppm-camera", w, h, pixels);
+        self.core.attach_camera_source(Box::new(cam))?;
+        self.attach_optional_camera_sensor(sensor)?;
+        Ok(format!("ppm:{w}x{h}"))
+    }
+
+    pub fn detach_camera(&mut self) {
+        self.core.detach_camera_source();
+    }
+
+    pub fn dcmi_trigger_capture(&mut self) -> bool {
+        self.core.dcmi_trigger_capture()
+    }
+
+    pub fn dcmi_preview_frame(&self) -> Vec<u8> {
+        self.core.dcmi_preview_frame()
+    }
 }
 
 impl SimSession for Simulator {
@@ -796,6 +938,63 @@ impl SimSession for Simulator {
 
     fn semihost_exit_code(&self) -> Option<i32> {
         Simulator::semihost_exit_code(self)
+    }
+
+    fn set_cycle_accurate_timing(&mut self, enabled: bool) {
+        Simulator::set_cycle_accurate_timing(self, enabled);
+    }
+
+    fn cycle_accurate_timing(&self) -> bool {
+        Simulator::cycle_accurate_timing(self)
+    }
+
+    fn configure_eth_lan(&mut self, enabled: bool) -> Result<String, String> {
+        Simulator::configure_eth_lan(self, enabled)
+    }
+
+    fn configure_sd_image(&mut self, data: Option<Vec<u8>>) -> Result<String, String> {
+        Simulator::configure_sd_image(self, data)
+    }
+
+    fn export_sd_image(&self) -> Option<Vec<u8>> {
+        Simulator::export_sd_image(self)
+    }
+
+    fn configure_usb_host(&mut self, mode: &str) -> Result<String, String> {
+        Simulator::configure_usb_host(self, mode)
+    }
+
+    fn usb_host_write(&mut self, data: &[u8]) {
+        Simulator::usb_host_write(self, data);
+    }
+
+    fn usb_host_take_rx(&mut self) -> Vec<u8> {
+        Simulator::usb_host_take_rx(self)
+    }
+
+    fn configure_camera_bars(
+        &mut self,
+        width: u16,
+        height: u16,
+        sensor: &str,
+    ) -> Result<String, String> {
+        Simulator::configure_camera_bars(self, width, height, sensor)
+    }
+
+    fn configure_camera_ppm(&mut self, ppm_bytes: &[u8], sensor: &str) -> Result<String, String> {
+        Simulator::configure_camera_ppm(self, ppm_bytes, sensor)
+    }
+
+    fn detach_camera(&mut self) {
+        Simulator::detach_camera(self);
+    }
+
+    fn dcmi_trigger_capture(&mut self) -> bool {
+        Simulator::dcmi_trigger_capture(self)
+    }
+
+    fn dcmi_preview_frame(&self) -> Vec<u8> {
+        Simulator::dcmi_preview_frame(self)
     }
 }
 
@@ -1181,5 +1380,46 @@ L:Ldemo.worker$tmp$1_0$2:22
             &bg_rgb,
             "touching clear button should restore canvas background"
         );
+    }
+
+    #[test]
+    fn stm32f407_phase4_and_timing_ui_helpers_roundtrip() {
+        let mut sim = Simulator::new();
+        sim.select_mcu("stm32f407zet6").unwrap();
+
+        assert!(!sim.cycle_accurate_timing());
+        sim.set_cycle_accurate_timing(true);
+        assert!(sim.cycle_accurate_timing());
+        sim.set_cycle_accurate_timing(false);
+
+        assert_eq!(
+            sim.configure_eth_lan(true).unwrap(),
+            "virtual-lan:192.168.1.1"
+        );
+        assert!(sim.list_loaded_plugins_json().contains("\"kind\":\"eth\""));
+        assert_eq!(sim.configure_eth_lan(false).unwrap(), "off");
+
+        let sd_summary = sim.configure_sd_image(Some(Vec::new())).unwrap();
+        assert!(sd_summary.contains("size=1024KB"));
+        let exported = sim.export_sd_image().unwrap();
+        assert_eq!(exported.len(), 1024 * 1024);
+        assert_eq!(sim.configure_sd_image(None).unwrap(), "off");
+
+        assert_eq!(sim.configure_usb_host("cdc").unwrap(), "cdc");
+        sim.usb_host_write(b"hi");
+        assert!(sim.usb_host_take_rx().is_empty());
+        assert_eq!(sim.configure_usb_host("off").unwrap(), "off");
+
+        assert_eq!(
+            sim.configure_camera_bars(16, 8, "ov2640").unwrap(),
+            "bars:16x8"
+        );
+        assert!(sim.dcmi_trigger_capture());
+        let frame = sim.dcmi_preview_frame();
+        assert_eq!(frame.len(), 4 + 16 * 8 * 4);
+        assert_eq!(u16::from_le_bytes([frame[0], frame[1]]), 16);
+        assert_eq!(u16::from_le_bytes([frame[2], frame[3]]), 8);
+        sim.detach_camera();
+        assert!(sim.dcmi_preview_frame().is_empty());
     }
 }
