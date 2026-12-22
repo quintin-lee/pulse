@@ -18,7 +18,7 @@ mod sdio;
 mod timer;
 mod usart;
 mod usb;
-mod usbpd;
+pub mod usbpd;
 mod wwdg;
 
 pub use adc::{Adc1, AdcCommon};
@@ -350,7 +350,7 @@ impl Stm32Peripherals {
             usb_otg_hs: UsbOtg::new(77),
             eth: EthMac::new(),
             dcmi: Dcmi::new(),
-            usbpd: UsbPd::new(),
+            usbpd: UsbPd::new_with_irq(82),
             iwdg: Iwdg::new(clock_hz),
             wwdg: Wwdg::new(),
             dma1: Dma1::new(variant),
@@ -1546,7 +1546,7 @@ impl Stm32Peripherals {
             PeriphTarget::UsbOtg(_) => self.usb_otg_hs.write32(off, val, &mut self.nvic),
             PeriphTarget::Eth => self.eth.write32(off, val, &mut self.nvic),
             PeriphTarget::Dcmi => self.dcmi.write32(off, val, &mut self.nvic),
-            PeriphTarget::UsbPd => self.usbpd.write32(off, val),
+            PeriphTarget::UsbPd => self.usbpd.write32_with_irq(off, val, &mut self.nvic),
             PeriphTarget::Afio(idx) => self.afio_regs[idx] = val,
             PeriphTarget::Exti => self.exti.write32(off, val, &mut self.nvic),
             // decode_addr 仅产生 I2c/Spi 索引 0..=4（0..=2 已由上方显式臂处理）

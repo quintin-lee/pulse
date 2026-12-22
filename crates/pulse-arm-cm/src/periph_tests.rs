@@ -2581,3 +2581,63 @@ fn tim15_16_17_bdtr_rcr_break_trgo_and_channel_limits() {
             .contains(&crate::periph::DmaRequest::TimUp(ch_id)));
     }
 }
+
+#[test]
+fn usbpd_interrupts_and_message_fifos() {
+    use crate::periph::usbpd::{STS_HRST_RX, STS_PD_READY, STS_RX_NE, STS_TX_DONE, STS_VBUS_CHG};
+    const USBPD: u32 = 0x5005_0400;
+    let mut f4 = stm32f4();
+
+    // 默认 IMR=0：轮询模式兼容，不挂 IRQ82
+    f4.bus_write32(USBPD + 0x14, 1); // PD_START
+    f4.periph.usbpd.set_vbus_with_irq(1, &mut f4.periph.nvic);
+    assert_ne!(f4.bus_read32(USBPD + 0x08) & STS_PD_READY, 0);
+    assert_ne!(f4.bus_read32(USBPD + 0x08) & STS_VBUS_CHG, 0);
+    assert!(!f4.periph.nvic.is_pending(82));
+
+    // 使能 IMR 后，已锁存的 STS 位立即触发 IRQ82
+    f4.bus_write32(USBPD + 0x24, STS_VBUS_CHG | STS_PD_READY);
+    assert!(f4.periph.nvic.is_pending(82));
+
+    // ICR (0x28) W1C 仅清除指定位
+    f4.periph.nvic.clear_pend(82);
+    f4.bus_write32(USBPD + 0x28, STS_VBUS_CHG);
+    assert_eq!(f4.bus_read32(USBPD + 0x08) & STS_VBUS_CHG, 0);
+    assert_ne!(f4.bus_read32(USBPD + 0x08) & STS_PD_READY, 0);
+    f4.bus_write32(USBPD + 0x28, STS_PD_READY);
+    assert_eq!(f4.bus_read32(USBPD + 0x08) & STS_PD_READY, 0);
+
+    // RX FIFO 注入与弹出
+    f4.bus_write32(USBPD + 0x24, STS_RX_NE | STS_TX_DONE | STS_HRST_RX);
+    assert!(f4
+        .periph
+        .usbpd
+        .inject_rx_msg(0x1122_3344, &mut f4.periph.nvic));
+    assert!(f4
+        .periph
+        .usbpd
+        .inject_rx_msg(0x5566_7788, &mut f4.periph.nvic));
+    assert_eq!(f4.bus_read32(USBPD + 0x20), 2); // RECV 深度
+    assert_ne!(f4.bus_read32(USBPD + 0x08) & STS_RX_NE, 0);
+    assert!(f4.periph.nvic.is_pending(82));
+    assert_eq!(f4.bus_read32(USBPD + 0x30), 0x1122_3344);
+    assert_eq!(f4.bus_read32(USBPD + 0x20), 1);
+    assert_ne!(f4.bus_read32(USBPD + 0x08) & STS_RX_NE, 0);
+    assert_eq!(f4.bus_read32(USBPD + 0x30), 0x5566_7788);
+    assert_eq!(f4.bus_read32(USBPD + 0x20), 0);
+    assert_eq!(f4.bus_read32(USBPD + 0x08) & STS_RX_NE, 0);
+
+    // TX FIFO 发送与 STS_TX_DONE 中断
+    f4.periph.nvic.clear_pend(82);
+    f4.bus_write32(USBPD + 0x2C, 0xAABB_CCDD);
+    assert_ne!(f4.bus_read32(USBPD + 0x08) & STS_TX_DONE, 0);
+    assert!(f4.periph.nvic.is_pending(82));
+    assert_eq!(f4.periph.usbpd.pop_tx_msg(), Some(0xAABB_CCDD));
+
+    // Hard Reset 清 PD ready 状态并挂中断
+    f4.periph.nvic.clear_pend(82);
+    f4.periph.usbpd.inject_hard_reset(&mut f4.periph.nvic);
+    assert_eq!(f4.bus_read32(USBPD + 0x18) & 0x7, 0);
+    assert_ne!(f4.bus_read32(USBPD + 0x08) & STS_HRST_RX, 0);
+    assert!(f4.periph.nvic.is_pending(82));
+}
