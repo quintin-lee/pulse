@@ -102,4 +102,30 @@ test.describe("UI optimization regressions", () => {
 
     guard.assertNoErrors();
   });
+
+  test("keeps block controls wrapping as whole units at 1024px", async ({ page }) => {
+    const guard = attachErrorGuards(page);
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await waitForSimReady(page);
+    await page.locator(".pane-right .tab-btn", { hasText: "积木" }).click();
+    await expect(page.locator(".blocks-shell")).toBeVisible();
+
+    const bad = await page.evaluate(() => {
+      const out: string[] = [];
+      document.querySelectorAll(".blocks-shell .block-kw, .blocks-shell .block-pill-select, .blocks-shell .block-pill-input").forEach((el) => {
+        const r = el.getBoundingClientRect();
+        if (r.width === 0 || r.height === 0) return;
+        if (el.classList.contains("block-kw") && r.height > 24) {
+          out.push(`${el.textContent}:kw-height=${r.height}`);
+        }
+        if (el.classList.contains("block-pill-select") && r.width < 44) {
+          out.push(`${el.textContent?.trim()}:select-width=${r.width}`);
+        }
+      });
+      return out;
+    });
+    expect(bad).toEqual([]);
+
+    guard.assertNoErrors();
+  });
 });
