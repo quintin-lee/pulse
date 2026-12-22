@@ -22,8 +22,8 @@ apps/web/
     │   ├── index.ts      # 后端工厂 (Wasm vs Tauri 自动选择) + SimulatorBackend 统一接口
     │   ├── mcu.ts        # McuProfileInfo / McuFeatures / 内存格式工具
     │   ├── sfrBits.ts    # 核心与扩展 SFR 位域定义与人类可读解码器
-    │   ├── svdCatalog.ts # 32 位 SVD 目录异步懒加载入口（按芯片家族动态 import svd/*.ts）
-    │   ├── svd/          # 按家族拆分的 SVD 数据模块（types / stm32Shared / stm32f0 / stm32f1 / stm32f4 / stm32Modern / esp32c3）
+    │   ├── svdCatalog.ts # 32 位 SVD 目录异步懒加载入口（按芯片家族动态 import svd/*.ts，并按 profile caps 过滤外设组与寄存器）
+    │   ├── svd/          # 按家族拆分的 SVD 数据模块（types / stm32Shared / stm32Builders / stm32f0 / stm32f1 / stm32f4 / stm32c0 / stm32g0 / stm32l4 / stm32h7 / stm32wb / esp32c3）
     │   ├── protocol.ts   # Wire v2 ("P2") 二进制协议 TS 类型 + 解码器
     │   ├── baseBackend.ts # WASM / Tauri 公共帧调度基类（rAF 循环、deltaCycles、Wire v2 / UART 解码与断点暂停）
     │   ├── wasmBackend.ts # WASM 后端实现 (Web Worker，无 QEMU 桩)
@@ -359,7 +359,7 @@ export interface VirtualDevice {
 - **32 位架构视图（ARM Cortex-M / RISC-V RV32 / Xtensa）**：
   - 展示 `R0–R15` / `MSP` / `PSP` / `xPSR` / `PRIMASK` / `BASEPRI` / `FAULTMASK` / `CONTROL`（均支持暂停态双击改值）、`N/Z/C/V` 标志，以及 RISC-V `x0–x31` / `pc`（支持双击改值）/ `mstatus` / `mcause` / `mepc` 与 Xtensa `A0–A15` / `PC` / `PS` / `SAR`。
   - **Cortex-M4F FPv4-SP 浮点监视（STM32F4）**：解码 Wire v2 `FpuRegsArmCm (0x05)` TLV，显示 `FPSCR`（可双击修改）、舍入模式 `RM`、`FZ`、`FPCCR` 与 `LSPACT` 延迟压栈待冲刷徽标，以及 `S0–S31`（支持 `f32`/`hex` 切换、S16–S31 折叠与双击按 Hex 改值）。
-  - **GPIO Bank 与 SVD 外设位域**：支持 STM32 最多 9 组（`GPIOA–GPIOI`）及 ESP32 分组 16-bit 实时引脚视图；内嵌 **外设寄存器语义视图 (`PeripheralSvdPanel.tsx`)**，基于 `backend/svdCatalog.ts` 无副作用读取并拆解 STM32F0/F1/F4（含 `FLASH`、`CoreDebug / DWT / ITM`、`MPU`、`DMA1/DMA2`、`SCB / FPU` 的 `ICSR/VTOR/CPACR/FPCCR/FPCAR/FPDSCR` 及 `CAN`/`ETH`/`USB_OTG_FS`/`DCMI`/`FSMC`/`RTC` 扩展寄存器）及 ESP32-C3 外设位域。
+  - **GPIO Bank 与 SVD 外设位域**：支持 STM32 最多 9 组（`GPIOA–GPIOI`）及 ESP32 分组 16-bit 实时引脚视图；内嵌 **外设寄存器语义视图 (`PeripheralSvdPanel.tsx`)**，基于 `backend/svdCatalog.ts` 无副作用读取并拆解 STM32 全系列（F0/F1/F4 及独立的 C0/G0/L4/H7/WB 模块，含 `RCC`/`GPIO`/`SYSCFG`/`EXTI`/`DMA`/`DMAMUX`/`USART`/`I2C`/`SPI`/`ADC`/`DAC`/`TIM`/`RTC`/`PWR`/`CRC`/`IWDG`/`WWDG`/`FLASH`/`DBGMCU`/`SCB`/`MPU`/`CoreDebug`，以及 `CAN`/`FDCAN`/`ETH`/`USB`/`USB_OTG`/`UCPD1`/`DCMI`/`FSMC`/`SDMMC1`/`QUADSPI`/`RNG`/`IPCC`/`HSEM`）与 ESP32-C3 外设位域，并按 `profile.features.caps`（`ARM_CAP`）实时门控外设组与寄存器（例如 F401/F411 自动隐藏 F407 专属的 `ETH`/`DCMI`/`CAN1/2`/`RNG`/`USB_OTG_HS`/`FSMC`/`DMA1.P2PMD`）。
 
 **双击改值**（仅暂停态允许，`running` 由 App.tsx 状态驱动）：
 1. 双击 SFR 单元格 → 弹出输入框（hex 0–FF）

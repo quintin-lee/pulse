@@ -10,6 +10,7 @@ export interface SvdRegisterDesc {
   addr: number;
   desc: string;
   fields: readonly SvdFieldDesc[];
+  requiredCaps?: number;
 }
 
 export interface SvdPeripheralGroup {
@@ -17,6 +18,8 @@ export interface SvdPeripheralGroup {
   name: string;
   baseAddr: number;
   registers: readonly SvdRegisterDesc[];
+  requiredCaps?: number;
+  requiresExternalBus?: boolean;
 }
 
 /** 从 32 位寄存器值安全提取无符号位域（支持 width=32 与 bit31） */

@@ -1,4 +1,4 @@
-import type { McuProfileInfo } from "./mcu";
+import { armCaps, type McuProfileInfo } from "./mcu";
 import type { SvdPeripheralGroup } from "./svd/types";
 
 export {
@@ -63,7 +63,38 @@ function resolveFamilyKey(profile: McuProfileInfo | null | undefined): string | 
   return null;
 }
 
-/** 按激活 MCU 档案异步懒加载对应外设语义寄存器组（8051 返回空数组，沿用 SFR 解码器） */
+/** 按激活 MCU 档案的 caps 掩码与外部总线能力过滤外设组与寄存器 */
+export function filterPeripheralGroupsForProfile(
+  groups: readonly SvdPeripheralGroup[],
+  profile: McuProfileInfo | null | undefined,
+): readonly SvdPeripheralGroup[] {
+  const caps = armCaps(profile);
+  const hasExternalBus = Boolean(profile?.hasExternalBus);
+  const filtered: SvdPeripheralGroup[] = [];
+  for (const group of groups) {
+    if (group.requiredCaps !== undefined && (caps & group.requiredCaps) !== group.requiredCaps) {
+      continue;
+    }
+    if (group.requiresExternalBus && !hasExternalBus) {
+      continue;
+    }
+    const hasGatedReg = group.registers.some((r) => r.requiredCaps !== undefined);
+    if (!hasGatedReg) {
+      filtered.push(group);
+      continue;
+    }
+    const registers = group.registers.filter(
+      (r) => r.requiredCaps === undefined || (caps & r.requiredCaps) === r.requiredCaps,
+    );
+    if (registers.length === 0) {
+      continue;
+    }
+    filtered.push(registers.length === group.registers.length ? group : { ...group, registers });
+  }
+  return filtered;
+}
+
+/** 按激活 MCU 档案异步懒加载并按 caps 过滤对应外设语义寄存器组（8051 返回空数组，沿用 SFR 解码器） */
 export async function loadPeripheralGroupsForProfile(
   profile: McuProfileInfo | null | undefined,
 ): Promise<readonly SvdPeripheralGroup[]> {
@@ -73,7 +104,7 @@ export async function loadPeripheralGroupsForProfile(
   const key = resolveFamilyKey(profile);
   if (!key) return [];
   const cached = familyCache.get(key);
-  if (cached) return cached;
+  if (cached) return filterPeripheralGroupsForProfile(cached, profile);
 
   let groups: readonly SvdPeripheralGroup[];
   switch (key) {
@@ -93,27 +124,27 @@ export async function loadPeripheralGroupsForProfile(
       break;
     }
     case "stm32c0": {
-      const mod = await import("./svd/stm32Modern");
+      const mod = await import("./svd/stm32c0");
       groups = mod.STM32C0_GROUPS;
       break;
     }
     case "stm32g0": {
-      const mod = await import("./svd/stm32Modern");
+      const mod = await import("./svd/stm32g0");
       groups = mod.STM32G0_GROUPS;
       break;
     }
     case "stm32l4": {
-      const mod = await import("./svd/stm32Modern");
+      const mod = await import("./svd/stm32l4");
       groups = mod.STM32L4_GROUPS;
       break;
     }
     case "stm32h7": {
-      const mod = await import("./svd/stm32Modern");
+      const mod = await import("./svd/stm32h7");
       groups = mod.STM32H7_GROUPS;
       break;
     }
     case "stm32wb": {
-      const mod = await import("./svd/stm32Modern");
+      const mod = await import("./svd/stm32wb");
       groups = mod.STM32WB_GROUPS;
       break;
     }
@@ -126,5 +157,5 @@ export async function loadPeripheralGroupsForProfile(
       groups = [];
   }
   familyCache.set(key, groups);
-  return groups;
+  return filterPeripheralGroupsForProfile(groups, profile);
 }

@@ -1,5 +1,13 @@
+import { ARM_CAP } from "../mcu";
 import type { SvdPeripheralGroup } from "./types";
 import { STM32_SHARED_GROUPS } from "./stm32Shared";
+import {
+  buildCanGroup,
+  buildI2cV1Group,
+  buildSpiGroup,
+  buildUsbOtgGroup,
+  buildUsbPdGroup,
+} from "./stm32Builders";
 
 export const STM32F4_GROUPS: readonly SvdPeripheralGroup[] = [
   {
@@ -16,6 +24,8 @@ export const STM32F4_GROUPS: readonly SvdPeripheralGroup[] = [
           { name: "HSIRDY", lsb: 1, width: 1, desc: "HSI 就绪" },
           { name: "HSEON", lsb: 16, width: 1, desc: "外部高速时钟使能" },
           { name: "HSERDY", lsb: 17, width: 1, desc: "HSE 就绪" },
+          { name: "CSSD", lsb: 20, width: 1, desc: "CSS 检测事件标志 (仿真虚拟位)" },
+          { name: "CSSM", lsb: 21, width: 2, desc: "CSS 监控模式 (仿真虚拟位)" },
           { name: "PLLON", lsb: 24, width: 1, desc: "主 PLL 使能" },
           { name: "PLLRDY", lsb: 25, width: 1, desc: "主 PLL 就绪" },
           { name: "PLLI2SON", lsb: 26, width: 1, desc: "PLLI2S 使能" },
@@ -80,6 +90,30 @@ export const STM32F4_GROUPS: readonly SvdPeripheralGroup[] = [
           { name: "ADC1", lsb: 8, width: 1, desc: "ADC1 时钟" },
           { name: "SPI1", lsb: 12, width: 1, desc: "SPI1 时钟" },
           { name: "SYSCFG", lsb: 14, width: 1, desc: "SYSCFG 时钟" },
+        ],
+      },
+      {
+        name: "BDCR",
+        addr: 0x4002_3870,
+        desc: "备份域控制寄存器 (LSE)",
+        fields: [
+          { name: "LSEON_RM", lsb: 0, width: 1, desc: "LSE 使能 (RM 位 0)" },
+          { name: "LSERDY_RM", lsb: 1, width: 1, desc: "LSE 就绪 (RM 位 1)" },
+          { name: "LSERDY", lsb: 4, width: 1, desc: "LSE 就绪 (仿真虚拟位)" },
+          { name: "LSEON", lsb: 8, width: 1, desc: "LSE 外部低速晶振使能" },
+          { name: "LSEDRIVE", lsb: 10, width: 2, desc: "LSE 驱动能力" },
+          { name: "LSECS", lsb: 12, width: 2, desc: "LSE 时钟源配置" },
+          { name: "RTCEN", lsb: 15, width: 1, desc: "RTC 时钟使能" },
+        ],
+      },
+      {
+        name: "CSR",
+        addr: 0x4002_3874,
+        desc: "控制/状态寄存器 (LSI)",
+        fields: [
+          { name: "LSION", lsb: 0, width: 1, desc: "LSI 使能" },
+          { name: "LSIRDY", lsb: 1, width: 1, desc: "LSI 就绪" },
+          { name: "RMVF", lsb: 24, width: 1, desc: "清除复位标志" },
         ],
       },
     ],
@@ -556,6 +590,7 @@ export const STM32F4_GROUPS: readonly SvdPeripheralGroup[] = [
     id: "rng_f4",
     name: "RNG",
     baseAddr: 0x5006_0800,
+    requiredCaps: ARM_CAP.RNG,
     registers: [
       {
         name: "CR",
@@ -584,6 +619,7 @@ export const STM32F4_GROUPS: readonly SvdPeripheralGroup[] = [
     id: "can1_f4",
     name: "CAN1",
     baseAddr: 0x4000_6400,
+    requiredCaps: ARM_CAP.CAN,
     registers: [
       {
         name: "MCR",
@@ -642,6 +678,7 @@ export const STM32F4_GROUPS: readonly SvdPeripheralGroup[] = [
       },
     ],
   },
+  buildCanGroup("can2_f4", "CAN2", 0x4000_6800, ARM_CAP.CAN),
   {
     id: "rtc_f4",
     name: "RTC",
@@ -688,6 +725,7 @@ export const STM32F4_GROUPS: readonly SvdPeripheralGroup[] = [
     id: "fsmc_f4",
     name: "FSMC",
     baseAddr: 0xa000_0000,
+    requiredCaps: ARM_CAP.FSMC,
     registers: [
       {
         name: "BCR1",
@@ -798,10 +836,12 @@ export const STM32F4_GROUPS: readonly SvdPeripheralGroup[] = [
       },
     ],
   },
+  buildUsbOtgGroup("usb_otg_hs_f4", "USB_OTG_HS", 0x4004_0000, ARM_CAP.OTG_HS),
   {
     id: "eth_f4",
     name: "ETH",
     baseAddr: 0x4002_8000,
+    requiredCaps: ARM_CAP.ETH,
     registers: [
       {
         name: "MACCR",
@@ -852,6 +892,7 @@ export const STM32F4_GROUPS: readonly SvdPeripheralGroup[] = [
     id: "dcmi_f4",
     name: "DCMI",
     baseAddr: 0x5005_0000,
+    requiredCaps: ARM_CAP.DCMI,
     registers: [
       {
         name: "CR",
@@ -1083,12 +1124,35 @@ export const STM32F4_GROUPS: readonly SvdPeripheralGroup[] = [
         desc: "Stream0 内存地址 0",
         fields: [{ name: "M0A", lsb: 0, width: 32, desc: "内存基地址" }],
       },
+      {
+        name: "P2PMD0",
+        addr: 0x4002_60d0,
+        desc: "P2P 流 0 链式描述符 (虚拟扩展)",
+        requiredCaps: ARM_CAP.P2P,
+        fields: [
+          { name: "TARGET", lsb: 0, width: 4, desc: "目标流号 (0..7)" },
+          { name: "EN", lsb: 4, width: 1, desc: "启用 P2P 链式触发" },
+          { name: "NOTIFY_IRQ", lsb: 5, width: 1, desc: "允许目标流触发 HT/TC 中断" },
+        ],
+      },
+      {
+        name: "P2PMD1",
+        addr: 0x4002_60d4,
+        desc: "P2P 流 1 链式描述符 (虚拟扩展)",
+        requiredCaps: ARM_CAP.P2P,
+        fields: [
+          { name: "TARGET", lsb: 0, width: 4, desc: "目标流号 (0..7)" },
+          { name: "EN", lsb: 4, width: 1, desc: "启用 P2P 链式触发" },
+          { name: "NOTIFY_IRQ", lsb: 5, width: 1, desc: "允许目标流触发 HT/TC 中断" },
+        ],
+      },
     ],
   },
   {
     id: "tim15_f4",
     name: "TIM15",
     baseAddr: 0x4000_6c00,
+    requiredCaps: ARM_CAP.TIM15_17,
     registers: [
       {
         name: "CR1",
@@ -1117,34 +1181,78 @@ export const STM32F4_GROUPS: readonly SvdPeripheralGroup[] = [
     ],
   },
   {
-    id: "usbpd_f4",
-    name: "USB-PD (虚拟)",
-    baseAddr: 0x5005_0400,
+    id: "tim16_f4",
+    name: "TIM16",
+    baseAddr: 0x4000_6d00,
+    requiredCaps: ARM_CAP.TIM15_17,
     registers: [
       {
-        name: "CR",
-        addr: 0x5005_0408,
-        desc: "控制寄存器",
-        fields: [{ name: "TXSEND", lsb: 2, width: 1, desc: "发送 PD 消息" }],
+        name: "CR1",
+        addr: 0x4000_6d00,
+        desc: "控制寄存器 1",
+        fields: [
+          { name: "CEN", lsb: 0, width: 1, desc: "计数器使能" },
+          { name: "OPM", lsb: 3, width: 1, desc: "单脉冲模式" },
+        ],
       },
       {
-        name: "IMR",
-        addr: 0x5005_040c,
-        desc: "中断屏蔽寄存器",
-        fields: [
-          { name: "TXMSGSENTIE", lsb: 2, width: 1, desc: "发送完成中断使能" },
-          { name: "RXMSGENDIE", lsb: 12, width: 1, desc: "接收完成中断使能" },
-        ],
+        name: "DIER",
+        addr: 0x4000_6d0c,
+        desc: "DMA/中断使能寄存器",
+        fields: [{ name: "UIE", lsb: 0, width: 1, desc: "更新中断使能" }],
       },
       {
         name: "SR",
-        addr: 0x5005_0414,
+        addr: 0x4000_6d10,
         desc: "状态寄存器",
-        fields: [
-          { name: "TXMSGSENT", lsb: 2, width: 1, desc: "消息发送完成" },
-          { name: "RXMSGEND", lsb: 12, width: 1, desc: "消息接收完成" },
-        ],
+        fields: [{ name: "UIF", lsb: 0, width: 1, desc: "更新中断标志" }],
+      },
+      {
+        name: "ARR",
+        addr: 0x4000_6d2c,
+        desc: "自动重载值",
+        fields: [{ name: "ARR", lsb: 0, width: 16, desc: "重装载周期" }],
       },
     ],
   },
+  {
+    id: "tim17_f4",
+    name: "TIM17",
+    baseAddr: 0x4000_6e00,
+    requiredCaps: ARM_CAP.TIM15_17,
+    registers: [
+      {
+        name: "CR1",
+        addr: 0x4000_6e00,
+        desc: "控制寄存器 1",
+        fields: [
+          { name: "CEN", lsb: 0, width: 1, desc: "计数器使能" },
+          { name: "OPM", lsb: 3, width: 1, desc: "单脉冲模式" },
+        ],
+      },
+      {
+        name: "DIER",
+        addr: 0x4000_6e0c,
+        desc: "DMA/中断使能寄存器",
+        fields: [{ name: "UIE", lsb: 0, width: 1, desc: "更新中断使能" }],
+      },
+      {
+        name: "SR",
+        addr: 0x4000_6e10,
+        desc: "状态寄存器",
+        fields: [{ name: "UIF", lsb: 0, width: 1, desc: "更新中断标志" }],
+      },
+      {
+        name: "ARR",
+        addr: 0x4000_6e2c,
+        desc: "自动重载值",
+        fields: [{ name: "ARR", lsb: 0, width: 16, desc: "重装载周期" }],
+      },
+    ],
+  },
+  buildSpiGroup("spi4_f4", "SPI4 (虚拟)", 0x4001_4c00, ARM_CAP.SPI4),
+  buildSpiGroup("spi5_f4", "SPI5 (虚拟)", 0x4001_5000, ARM_CAP.SPI5),
+  buildI2cV1Group("i2c4_f4", "I2C4 (虚拟)", 0x4001_5400, ARM_CAP.I2C4),
+  buildI2cV1Group("i2c5_f4", "I2C5 (虚拟)", 0x4001_5800, ARM_CAP.I2C5),
+  buildUsbPdGroup("usbpd_f4", "USB-PD (虚拟)", 0x5005_0400, ARM_CAP.USBPD),
 ];
