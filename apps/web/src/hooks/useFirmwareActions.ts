@@ -11,6 +11,7 @@ import {
   programUsesBuzzer,
 } from "../blocks/friendlyMessages";
 import { validateBlockProgram } from "../blocks/treeOps";
+import { importCubeMxIoc } from "../board/importers/cubemxIoc";
 import type { BlockProgram, GeneratedCResult } from "../blocks/types";
 import type { LoadedBoard } from "../board/loader";
 import { BOARD_PRESETS } from "../board/presets";
@@ -438,6 +439,27 @@ export function useFirmwareActions({
     async (file: File) => {
       const sim = simRef.current;
       const name = file.name.toLowerCase();
+      if (name.endsWith(".ioc")) {
+        try {
+          const iocText = await file.text();
+          const res = importCubeMxIoc(iocText, file.name);
+          const { warnings: schemaWarnings } = validateBoardConfig(res.board);
+          await applyBoardConfig(res.board, null);
+          const allWarnings = [...res.warnings, ...schemaWarnings];
+          if (allWarnings.length > 0) {
+            const msg = `已导入 CubeMX 板卡: ${res.board.name}（提示：${allWarnings.slice(0, 3).join("；")}）`;
+            setStatus(msg);
+            pushToast("warning", msg);
+          } else {
+            pushToast("success", `已导入 CubeMX 板卡: ${res.board.name}`);
+          }
+        } catch (err) {
+          const msg = `CubeMX .ioc 导入失败: ${err instanceof Error ? err.message : String(err)}`;
+          setStatus(msg);
+          pushToast("error", msg);
+        }
+        return;
+      }
       if (name.endsWith(".pulseproj") || name.endsWith(".pulseblocks.json") || name.endsWith(".json")) {
         await importBoardFromFile(file);
         return;

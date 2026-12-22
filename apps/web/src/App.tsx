@@ -1080,7 +1080,7 @@ export default function App() {
               pointerEvents: "none",
             }}
           >
-            松手以导入 .pulseproj / .pulseblocks.json / board.json / .hex / .ihx / .elf / .bin / .cdb / .c
+            松手以导入 .pulseproj / .pulseblocks.json / board.json / .ioc / .hex / .ihx / .elf / .bin / .cdb / .c
           </div>
         )}
 

@@ -8,7 +8,7 @@ export function getImportPriority(fileName: string): number {
   const lower = fileName.toLowerCase();
   if (lower.endsWith(".pulseproj")) return 0;
   if (lower.endsWith(".pulseblocks.json")) return 5;
-  if (lower.endsWith(".json")) return 1;
+  if (lower.endsWith(".json") || lower.endsWith(".ioc")) return 1;
   if (
     lower.endsWith(".hex") ||
     lower.endsWith(".ihx") ||
