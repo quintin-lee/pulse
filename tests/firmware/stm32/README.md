@@ -1,0 +1,26 @@
+# STM32 Bare-Metal C Test Firmware Suite
+
+Freestanding C verification firmwares for `pulse-arm-cm` covering STM32F030 (Cortex-M0), STM32F103 (Cortex-M3), and STM32F407 (Cortex-M4F).
+
+## Result Mailbox Protocol
+
+Each linker script reserves the top 256 bytes of SRAM starting at `_estack`:
+
+| Word | Address | Meaning |
+|---|---|---|
+| `[0]` | `_estack + 0x00` | Magic: `0x50554C53` (`"PULS"`) |
+| `[1]` | `_estack + 0x04` | Status: `1` = PASS, `0xDEADxxxx` = FAIL |
+| `[2]` | `_estack + 0x08` | Data word 0 |
+| `[3]` | `_estack + 0x0C` | Data word 1 |
+
+Firmwares call `test_pass(d0, d1)` or `test_fail(code, d0)` and execute `WFI` in an infinite loop.
+
+## Building
+
+The `Makefile` prefers `arm-none-eabi-gcc` and automatically falls back to `clang --target=arm-none-eabi -fuse-ld=lld` + `llvm-objcopy`:
+
+```bash
+make -C tests/firmware/stm32
+```
+
+Deterministic raw `.bin` outputs are checked into `bin/` so `cargo test -p pulse-arm-cm --test firmware_e2e` runs without requiring a cross-compiler.
