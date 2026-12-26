@@ -2,9 +2,9 @@
 
 [![Rust](https://img.shields.io/badge/language-Rust-orange.svg)](https://www.rust-lang.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-606%20passed-brightgreen.svg)](.)
+[![Tests](https://img.shields.io/badge/tests-663%20passed-brightgreen.svg)](.)
 
-Pulse 是用 Rust 编写的 **核心零外部依赖**、**WASM/`no_std` 友好** 的多架构微控制器仿真平台，支持 **8051/STC**（14 款型号循环准确内核）、**STM32 ARM Cortex-M0/M0+/M3/M4F/M7F**（11 款型号，含 ARMv6-M 32 位白名单、F0 VTOR RAZ/WI、SVC/UsageFault/嵌套异常活动态、FPv4-SP 单精度 FPU 与 `FPCCR.LSPACT` 惰性压栈；H743 定位为单精度 FPU FPv4-SP 兼容，不含 FPv5-DP 双精度）、**ESP32-C3**（RV32IMC），以及桌面端通过 **Espressif QEMU 桥接** 运行的 **经典 ESP32 / ESP32-S3**（含 OpenETH + 虚拟 Wi-Fi）。提供 2D/3D 虚拟开发板、**图形化积木编程与少儿互动课堂**（零依赖 8051 离线直译 + 32 位浏览器直跑 + 8 关自动批改闯关课）、ELF32/DWARF 与 SDCC `.cdb` 源码级调试、调用栈与局部变量查看、本地 GDB RSP Server、32 位 SVD 外设寄存器视图及 `s51` 差分测试。
+Pulse 是用 Rust 编写的 **核心零外部依赖**、**WASM 友好（纯 `std`）** 的多架构微控制器仿真平台，支持 **8051/STC**（14 款型号循环准确内核）、**STM32 ARM Cortex-M0/M0+/M3/M4F/M7F**（11 款型号，含 ARMv6-M 32 位白名单、F0 VTOR RAZ/WI、SVC/UsageFault/嵌套异常活动态、FPv4-SP 单精度 FPU 与 `FPCCR.LSPACT` 惰性压栈；H743 定位为单精度 FPU FPv4-SP 兼容，不含 FPv5-DP 双精度）、**ESP32-C3**（RV32IMC），以及桌面端通过 **Espressif QEMU 桥接** 运行的 **经典 ESP32 / ESP32-S3**（含 OpenETH + 虚拟 Wi-Fi）。提供 2D/3D 虚拟开发板、**图形化积木编程与少儿互动课堂**（零依赖 8051 离线直译 + 32 位浏览器直跑 + 8 关自动批改闯关课）、ELF32/DWARF 与 SDCC `.cdb` 源码级调试、调用栈与局部变量查看、本地 GDB RSP Server、32 位 SVD 外设寄存器视图及 `s51` 差分测试。
 
 CI 工作流（`.github/workflows/ci.yml`）自动执行 Rust 测试/Clippy、`cargo-tarpaulin` 覆盖率门禁、Web TypeScript 构建、Playwright E2E 浏览器测试与 SDCC + ucsim 差分测试。
 
@@ -45,7 +45,7 @@ Pulse/
 
 | 特性 | 说明 |
 |------|------|
-| **零外部依赖** | 核心仿真/调试 crate（`pulse-core` / `pulse-mcs51` / `pulse-arm-cm` / `pulse-riscv` / `pulse-debug` / `pulse-sim`）无外部依赖，WASM/`no_std` 友好 |
+| **零外部依赖** | 核心仿真/调试 crate（`pulse-core` / `pulse-mcs51` / `pulse-arm-cm` / `pulse-riscv` / `pulse-debug` / `pulse-sim`）无外部依赖，WASM 友好（纯 `std`，不启用 `no_std`） |
 | **多架构 28 款芯片** | 内置 14 款 MCS-51（AT89/STC89/STC90/STC12/STC15/STC8）、11 款 STM32（C031/F030/G071/F103C8/F103ZE/F401/F411/F407/L476/H743/WB55）、ESP32-C3 及 QEMU 托管 ESP32/ESP32-S3 |
 | **循环准确 8051** | 255 条操作码 const generics 单态化、惰性定时器、4 级中断、8052 Timer 2、Timer 0 Mode 3、UART 全模式（64B RX FIFO）、看门狗与核心总线器件 |
 | **STM32 Cortex-M0/M0+/M3/M4F/M7F** | ARMv6-M 32 位白名单、F0 VTOR RAZ/WI 与 M0+ 可写 VTOR、Thumb-1/Thumb-2、NVIC、`BASEPRI`/`BASEPRI_MAX`、SVC 屏蔽/优先级升级、嵌套异常活动态（`IABR`/`SHCSR`/`RETTOBASE`）、UsageFault 升级、单精度 FPU（FPv4-SP + `LSPACT`；H743 定位为 FPv4-SP 兼容单精度，不含 FPv5-DP）、`caps` 能力门控及全家族外设（含 C0/G0 IOPORT+UCPD1、L4 SRAM2/LPUART1、H7 AXI/ITCM/ETH/DCMI、WB55 IPCC/HSEM 虚拟 CPU2 BLE 桩） |
@@ -86,7 +86,7 @@ rustup target add wasm32-unknown-unknown
 ### 1. 运行核心库与前端单元测试
 
 ```bash
-./scripts/test.sh all    # 全部 Rust 工作空间 (443) 与 Web Vitest (163) 测试
+./scripts/test.sh all    # 全部 Rust 工作空间 (461) 与 Web Vitest (202) 测试
 ./scripts/verify.sh      # 按 Git 改动范围智能执行格式化、检查与对应测试
 cargo test --workspace   # 原生 Cargo 全量 Rust 测试
 ./scripts/coverage.sh    # cargo-tarpaulin 覆盖率报告与门禁（配置见 tarpaulin.toml）

@@ -1,6 +1,8 @@
 # STM32 外设补全实施计划（现有 6 芯片内）
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **状态归档（2026-12-26）**：本计划 Task 1–8 已全部落地（`periph/caps.rs`、F4 型号级 `caps` 门控、TIM15/16/17、RCC LSE/CSS、`simulate_hse_loss()`、ETH 虚拟 PHY、P2P DMA、SPI4/5·I2C4/5·USB-PD 虚拟超集、`lib.rs` re-export 与 `docs/multi-arch-design.md` 同步），下方步骤清单已统一勾选为已完成。
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** 在现有 6 个 STM32 profile（F030/F103C8T6/F103ZET6/F401/F411/F407）范围内补全 7 项外设差距：F4 型号级门控、TIM15/16/17、RCC LSE/CSS、ETH 虚拟 PHY 补全、P2P DMA、虚拟超集（SPI4/5、I2C4/5、USB-PD）、lib.rs re-export 补齐，存量 70 测试保持全绿。
 
@@ -59,7 +61,7 @@
 - Modify: `apps/web/src/backend/svdCatalog.test.ts:33`
 - Test: `crates/pulse-arm-cm/src/periph_tests.rs`（文件尾追加）
 
-- [ ] **Step 1: 写失败测试**（`periph_tests.rs` 文件尾追加）
+- [x] **Step 1: 写失败测试**（`periph_tests.rs` 文件尾追加）
 
 ```rust
 #[test]
@@ -118,12 +120,12 @@ use crate::profiles::{PROFILE_STM32F030, PROFILE_STM32F103C8T6, PROFILE_STM32F40
 
 （现有 import 已有 PROFILE_STM32F030/F103C8T6/F407ZET6，仅补 `pulse_core::arch` 一行。）
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `./scripts/test.sh -p pulse-arm-cm --lib`
 Expected: 编译错误 `cannot find module caps` / `missing field caps`。
 
-- [ ] **Step 3: 新建 `periph/caps.rs`**（完整文件）
+- [x] **Step 3: 新建 `periph/caps.rs`**（完整文件）
 
 ```rust
 //! STM32 profile 级能力掩码（caps）位定义。
@@ -165,7 +167,7 @@ pub const CAP_LSE: u64 = 1 << 13;
 pub const CAP_CSS: u64 = 1 << 14;
 ```
 
-- [ ] **Step 4: `periph/mod.rs` 声明并 re-export**
+- [x] **Step 4: `periph/mod.rs` 声明并 re-export**
 
 在 mod.rs 顶部模块声明区（其他 `mod xxx;` 旁）加：
 
@@ -182,7 +184,7 @@ pub use caps::{
 };
 ```
 
-- [ ] **Step 5: `pulse-core/src/arch.rs` 加字段**
+- [x] **Step 5: `pulse-core/src/arch.rs` 加字段**
 
 `ArmCmFeatures`（L131-136）改为：
 
@@ -211,7 +213,7 @@ JSON dump（L441-447）ArmCm 分支改为：
             }
 ```
 
-- [ ] **Step 6: `profiles.rs` 填 caps**
+- [x] **Step 6: `profiles.rs` 填 caps**
 
 顶部 import 区（`use pulse_core::arch::{...}` 之后）加：
 
@@ -231,7 +233,7 @@ use crate::periph::caps::{
 - PROFILE_STM32F411CEU6（L141-146）：同 F401
 - PROFILE_STM32F407ZET6（L170-175）：`caps: CAP_ETH | CAP_DCMI | CAP_CAN | CAP_RNG | CAP_OTG_HS | CAP_FSMC | CAP_P2P | CAP_TIM15_17 | CAP_SPI4 | CAP_SPI5 | CAP_I2C4 | CAP_I2C5 | CAP_USBPD | CAP_LSE | CAP_CSS,`
 
-- [ ] **Step 7: Web TS 同步**
+- [x] **Step 7: Web TS 同步**
 
 `apps/web/src/backend/mcu.ts` L20-26：
 
@@ -252,12 +254,12 @@ export interface ArmCmFeatures {
         ? { arch: "arm-cm", hasFpu: family === "STM32F4", hasDma: true, hasCcmRam: family === "STM32F4", hasIwdg: true, caps: 0 }
 ```
 
-- [ ] **Step 8: 运行测试确认通过**
+- [x] **Step 8: 运行测试确认通过**
 
 Run: `./scripts/test.sh -p pulse-arm-cm --lib && cargo test -p pulse-core && pnpm test:web`
 Expected: 全部 PASS（pulse-arm-cm 71 passed；pulse-core 无回归；web 无回归）。
 
-- [ ] **Step 9: 提交**
+- [x] **Step 9: 提交**
 
 ```bash
 git add crates/pulse-arm-cm/src/periph/caps.rs crates/pulse-arm-cm/src/periph/mod.rs \
@@ -275,7 +277,7 @@ git commit -m "feat(stm32): add caps capability mask to arm-cm profiles"
 - Modify: `crates/pulse-arm-cm/src/cpu.rs:76-83`（new_with_config 调用传 caps）
 - Test: `crates/pulse-arm-cm/src/periph_tests.rs`
 
-- [ ] **Step 1: 写失败测试**（`periph_tests.rs` 文件尾追加）
+- [x] **Step 1: 写失败测试**（`periph_tests.rs` 文件尾追加）
 
 ```rust
 #[test]
@@ -312,12 +314,12 @@ fn f4_model_gating_unmapped_peripherals() {
 
 注：Step 1 中 `0x4000_6C00`（TIM15）断言在 Task 2 时点尚不可用（Task 3 才实现）——Task 2 提交前**删除该行**，Task 3 的测试覆盖 TIM15-17。
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `./scripts/test.sh -p pulse-arm-cm --lib`
 Expected: `f4_model_gating_unmapped_peripherals` FAIL（F401 上 ETH 等地址仍可读回 0xDEAD_BEEF）。
 
-- [ ] **Step 3: `Stm32Peripherals` 加 caps 字段**
+- [x] **Step 3: `Stm32Peripherals` 加 caps 字段**
 
 mod.rs struct（L56-57 `pub variant` / `pub has_fsmc` 之后）加：
 
@@ -343,7 +345,7 @@ mod.rs struct（L56-57 `pub variant` / `pub has_fsmc` 之后）加：
 
 `new_with_config`（L191-198）签名加 `caps: u64`，struct 初始化加 `caps,`（`has_fsmc,` 之后）；同时 `rcc: Rcc::new(variant)` 改为构造后赋 caps（Task 4 用；本任务先加字段占位——若 Task 4 未做则此处仅 `rcc: Rcc::new(variant)` 不变）。
 
-- [ ] **Step 4: `decode_addr` 加 caps 参数并门控 F4 臂**
+- [x] **Step 4: `decode_addr` 加 caps 参数并门控 F4 臂**
 
 签名（L652-657）：
 
@@ -391,7 +393,7 @@ F4 return-match（L693-748）中以下臂加门控条件：
 
 （F4 FSMC 臂由此同时修复「缺 has_fsmc 守卫」问题：F401/411 无 CAP_FSMC → unmapped。）
 
-- [ ] **Step 5: CAN 交叉投递按 caps 门控**
+- [x] **Step 5: CAN 交叉投递按 caps 门控**
 
 mod.rs write32 的 CAN 臂（L1227-1245），两处 `if self.variant == Stm32Variant::F4` 改为 `if self.caps & CAP_CAN != 0`：
 
@@ -417,7 +419,7 @@ mod.rs write32 的 CAN 臂（L1227-1245），两处 `if self.variant == Stm32Var
             }
 ```
 
-- [ ] **Step 6: `cpu.rs with_profile` 传 caps**
+- [x] **Step 6: `cpu.rs with_profile` 传 caps**
 
 cpu.rs L76-83：
 
@@ -444,12 +446,12 @@ cpu.rs L76-83：
 
 （若 cpu.rs 顶部已 import `ArchFeatures` 则直接用短名；以编译器为准。）
 
-- [ ] **Step 7: 运行测试**
+- [x] **Step 7: 运行测试**
 
 Run: `./scripts/test.sh -p pulse-arm-cm --lib`
 Expected: 全部 PASS（71+1=72 passed；存量 `stm32f401_and_f411_black_pill_profiles_and_idcodes` 不受影响——它只断言 CCM/FSMC 内存侧与 IDCODE）。
 
-- [ ] **Step 8: 提交**
+- [x] **Step 8: 提交**
 
 ```bash
 git add crates/pulse-arm-cm/src/periph/mod.rs crates/pulse-arm-cm/src/cpu.rs crates/pulse-arm-cm/src/periph_tests.rs
@@ -464,7 +466,7 @@ git commit -m "feat(stm32): gate f4-only peripherals by per-model caps mask"
 - Modify: `crates/pulse-arm-cm/src/periph/mod.rs`（字段、构造、PeriphTarget、decode、peek/read/write、sync、deadline、resync、reset、clock divs）
 - Test: `crates/pulse-arm-cm/src/periph_tests.rs`
 
-- [ ] **Step 1: 写失败测试**（`periph_tests.rs` 文件尾追加）
+- [x] **Step 1: 写失败测试**（`periph_tests.rs` 文件尾追加）
 
 ```rust
 #[test]
@@ -500,12 +502,12 @@ fn f4_tim15_16_17_up_cc_irqs() {
 
 注：`sync_all` 的 `now` 单位为周期数；UP 中断需 CR1.UIE（bit1）使能。若断言不触发，检查 `BasicTimer::sync` 对 CEN 的溢出计数逻辑并以现有 timer 测试（`timer_center_aligned_rcr_break_and_master_slave_chaining`）的时间推进模式为准调整 `now` 值。
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `./scripts/test.sh -p pulse-arm-cm --lib`
 Expected: FAIL（0x4000_6C00 在 F4 当前 unmapped，读回 0、无 IRQ29）。
 
-- [ ] **Step 3: struct 字段 + 构造**
+- [x] **Step 3: struct 字段 + 构造**
 
 mod.rs struct（`pub tim14: BasicTimer,` L87 之后）加：
 
@@ -523,7 +525,7 @@ mod.rs struct（`pub tim14: BasicTimer,` L87 之后）加：
             tim17: BasicTimer::new(17, 75, false),
 ```
 
-- [ ] **Step 4: PeriphTarget + decode_addr**
+- [x] **Step 4: PeriphTarget + decode_addr**
 
 PeriphTarget 枚举（`Tim14,` L156 之后）加：
 
@@ -547,7 +549,7 @@ decode_addr F4 臂（`0x4000_6800..=0x4000_6BFF` Can(1) 臂之后、Dac 臂之�
                 }
 ```
 
-- [ ] **Step 5: peek32 / read32 / write32 臂**
+- [x] **Step 5: peek32 / read32 / write32 臂**
 
 peek32（`PeriphTarget::Tim14 => self.tim14.peek32(off),` L935 之后）：
 
@@ -582,7 +584,7 @@ write32（`PeriphTarget::Tim14` 臂 L1129-1132 之后）——TIM15/16/17 无 TR
             }
 ```
 
-- [ ] **Step 6: sync / deadline / resync / reset / clock divs**
+- [x] **Step 6: sync / deadline / resync / reset / clock divs**
 
 `sync_all`（L433 `self.tim14.sync(...)` 之后）：
 
@@ -624,16 +626,16 @@ write32（`PeriphTarget::Tim14` 臂 L1129-1132 之后）——TIM15/16/17 无 TR
         self.tim17.set_bus_div(apb2_tim_div, now, &mut self.nvic);
 ```
 
-- [ ] **Step 7: 运行测试**
+- [x] **Step 7: 运行测试**
 
 Run: `./scripts/test.sh -p pulse-arm-cm --lib`
 Expected: 全部 PASS（73 passed）。
 
-- [ ] **Step 8: spec §4.2 IRQ 回写**
+- [x] **Step 8: spec §4.2 IRQ 回写**
 
 编辑 spec §4.2：`（IRQ29/30/31，16-bit，非高级）` → `（IRQ73/74/75——项目虚拟映射空闲槽；原 29/30/31 与 TIM3/TIM4/I2C1_EV 冲突，计划期修正，16-bit，非高级）`。
 
-- [ ] **Step 9: 提交**
+- [x] **Step 9: 提交**
 
 ```bash
 git add crates/pulse-arm-cm/src/periph/mod.rs crates/pulse-arm-cm/src/periph_tests.rs \
@@ -651,7 +653,7 @@ git commit -m "feat(stm32): add TIM15/16/17 for all F4 profiles"
 - Modify: `crates/pulse-arm-cm/src/cpu.rs`（cssi_irq 设置、simulate_hse_loss）
 - Test: `crates/pulse-arm-cm/src/periph_tests.rs`
 
-- [ ] **Step 1: 写失败测试**（`periph_tests.rs` 文件尾追加）
+- [x] **Step 1: 写失败测试**（`periph_tests.rs` 文件尾追加）
 
 ```rust
 #[test]
@@ -708,12 +710,12 @@ fn rcc_lse_and_css_fallback() {
 }
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `./scripts/test.sh -p pulse-arm-cm --lib`
 Expected: 编译错误 `no function named simulate_hse_loss`（或测试 FAIL）。
 
-- [ ] **Step 3: `rcc.rs` 加 caps 字段、CSS 位常量、LSE 自动置位**
+- [x] **Step 3: `rcc.rs` 加 caps 字段、CSS 位常量、LSE 自动置位**
 
 rcc.rs 顶部（`use super::Stm32Variant;` 之后）加常量（项目虚拟 CR 布局，文档化）：
 
@@ -768,7 +770,7 @@ F1/F0（L363-369，off 0x20）同样模式：
 
 （F0 caps=0 → 条件永假，行为不变。）
 
-- [ ] **Step 4: mod.rs 传 rcc.caps + cssi_irq 字段**
+- [x] **Step 4: mod.rs 传 rcc.caps + cssi_irq 字段**
 
 `Stm32Peripherals` struct（`pub caps: u64,` 之后）加：
 
@@ -787,7 +789,7 @@ F1/F0（L363-369，off 0x20）同样模式：
             },
 ```
 
-- [ ] **Step 5: cpu.rs 设置 cssi_irq + `simulate_hse_loss()`**
+- [x] **Step 5: cpu.rs 设置 cssi_irq + `simulate_hse_loss()`**
 
 `with_profile`（L101-105 `custom_idcode` match 之后）加：
 
@@ -840,12 +842,12 @@ F1/F0（L363-369，off 0x20）同样模式：
 
 （`Stm32Variant` 在 cpu.rs 已 import；`iwdg.set_clock_hz`/`rtc.set_clock_hz`/`systick.calib` 均为 pub，参照 after_mmio_write L806-813 的同一组调用。）
 
-- [ ] **Step 6: 运行测试**
+- [x] **Step 6: 运行测试**
 
 Run: `./scripts/test.sh -p pulse-arm-cm --lib`
 Expected: 全部 PASS（74 passed）。
 
-- [ ] **Step 7: 提交**
+- [x] **Step 7: 提交**
 
 ```bash
 git add crates/pulse-arm-cm/src/periph/rcc.rs crates/pulse-arm-cm/src/periph/mod.rs \
@@ -861,7 +863,7 @@ git commit -m "feat(stm32): add RCC LSE and CSS with hse-loss simulation hook"
 - Modify: `crates/pulse-arm-cm/src/periph/eth.rs:59-69`（default_phy）
 - Test: `crates/pulse-arm-cm/src/periph_tests.rs`
 
-- [ ] **Step 1: 写失败测试**（`periph_tests.rs` 文件尾追加）
+- [x] **Step 1: 写失败测试**（`periph_tests.rs` 文件尾追加）
 
 ```rust
 #[test]
@@ -889,12 +891,12 @@ fn eth_phy_full_registers() {
 }
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `./scripts/test.sh -p pulse-arm-cm --lib`
 Expected: FAIL（reg0 现为 0x3100、reg2/3 现为 0x0007/0xC0F1、reg5 现为 0x45E1、reg6 现为 0）。
 
-- [ ] **Step 3: 替换 `default_phy()`**（eth.rs L59-69）
+- [x] **Step 3: 替换 `default_phy()`**（eth.rs L59-69）
 
 ```rust
     fn default_phy() -> [u16; 32] {
@@ -913,12 +915,12 @@ Expected: FAIL（reg0 现为 0x3100、reg2/3 现为 0x0007/0xC0F1、reg5 现为 
 
 （移除旧 `regs[31] = 0x1018;`——spec §4.4 表：reg7..31=0。）
 
-- [ ] **Step 4: 运行测试**
+- [x] **Step 4: 运行测试**
 
 Run: `./scripts/test.sh -p pulse-arm-cm --lib`
 Expected: 全部 PASS（75 passed；存量 `f4_eth_mdio_phy_and_dma_loopback_and_dcmi` / `eth_checksum_offload_mac_filtering_and_ptp` 不断言旧 PHY 值，不受影响）。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add crates/pulse-arm-cm/src/periph/eth.rs crates/pulse-arm-cm/src/periph_tests.rs
@@ -936,7 +938,7 @@ git commit -m "feat(stm32): complete virtual ethernet PHY MII registers (88E1112
 - Test: `crates/pulse-arm-cm/src/periph_tests.rs`
 - Modify: `docs/superpowers/specs/2026-12-21-stm32-periph-completion-design.md`（§4.5/§6 偏移修正回写）
 
-- [ ] **Step 1: 写失败测试**（`periph_tests.rs` 文件尾追加）
+- [x] **Step 1: 写失败测试**（`periph_tests.rs` 文件尾追加）
 
 ```rust
 #[test]
@@ -979,12 +981,12 @@ fn dma1_p2p_stream_chaining() {
 }
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `./scripts/test.sh -p pulse-arm-cm --lib`
 Expected: FAIL（0x4002_60D0 当前落入 Dma1F4 臂的 `_ => 0`，链接写入被忽略，DST 无数据）。
 
-- [ ] **Step 3: `dma.rs` Dma2 加 P2P 字段与方法**
+- [x] **Step 3: `dma.rs` Dma2 加 P2P 字段与方法**
 
 struct（L295-301）：
 
@@ -1052,7 +1054,7 @@ pub struct Dma2 {
         }
 ```
 
-- [ ] **Step 4: `mod.rs` PeriphTarget::Dma1P2p + decode 臂**
+- [x] **Step 4: `mod.rs` PeriphTarget::Dma1P2p + decode 臂**
 
 PeriphTarget 枚举（`Dma2,` L147 之后）加：
 
@@ -1074,7 +1076,7 @@ peek32（`PeriphTarget::Dma1F4` 臂 L925 之后）、read32（L996 之后）、w
             PeriphTarget::Dma1P2p => self.dma1_f4.peek32(off), // read32/write32 对应替换
 ```
 
-- [ ] **Step 5: `cpu.rs` execute_dma_stream TC 钩子**
+- [x] **Step 5: `cpu.rs` execute_dma_stream TC 钩子**
 
 cpu.rs L1327-1337（`dma.complete_stream(st, ...)` 与 `self.bypass_mpu = prev_bypass;` 之间）改为：
 
@@ -1098,19 +1100,19 @@ cpu.rs L1327-1337（`dma.complete_stream(st, ...)` 与 `self.bypass_mpu = prev_b
 
 （`dma` 借用止于 `p2p_link` 取值（Copy），后续 `self.periph.dma1_f4` 新借用合法；`p2p_quiet.is_none()` 守卫防目标流回链导致无限递归。）
 
-- [ ] **Step 6: 运行测试**
+- [x] **Step 6: 运行测试**
 
 Run: `./scripts/test.sh -p pulse-arm-cm --lib`
 Expected: 全部 PASS（76 passed）。
 
-- [ ] **Step 7: spec 修正回写**
+- [x] **Step 7: spec 修正回写**
 
 编辑 `docs/superpowers/specs/2026-12-21-stm32-periph-completion-design.md`：
 - §4.5 第一条：`偏移 0x74..=0x7B（真实 F407 DMA1 P2PMD0..7 偏移）` → `偏移 0xD0..=0xEF（虚拟扩展：RM0090 无 P2PMD 寄存器，且 0x74..0x7B 与项目流布局 stream4 NDTR/PAR 冲突）`
 - §4.5 值布局段末追加：`单跳限制：目标流自身链接不再级联（p2p_quiet 兼作守卫），防无限递归。`
 - §6 测试 5 行：`P2P 偏移` 表述保持，地址以 0xD0 为准。
 
-- [ ] **Step 8: 提交**
+- [x] **Step 8: 提交**
 
 ```bash
 git add crates/pulse-arm-cm/src/periph/dma.rs crates/pulse-arm-cm/src/periph/mod.rs \
@@ -1128,7 +1130,7 @@ git commit -m "feat(stm32): add P2P DMA stream chaining for stm32f407 (virtual p
 - Modify: `crates/pulse-arm-cm/src/periph/mod.rs`（字段、构造、helper 显式化、decode 臂、write32 臂、reset）
 - Test: `crates/pulse-arm-cm/src/periph_tests.rs`
 
-- [ ] **Step 1: 写失败测试**（`periph_tests.rs` 文件尾追加）
+- [x] **Step 1: 写失败测试**（`periph_tests.rs` 文件尾追加）
 
 ```rust
 #[test]
@@ -1180,12 +1182,12 @@ fn f4_virtual_superset_spi45_i2c45_usbpd() {
 }
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `./scripts/test.sh -p pulse-arm-cm --lib`
 Expected: 编译错误（`usbpd` 字段不存在）或 FAIL（0x4001_4C00 等当前 unmapped）。
 
-- [ ] **Step 3: 新建 `periph/usbpd.rs`**（完整文件）
+- [x] **Step 3: 新建 `periph/usbpd.rs`**（完整文件）
 
 ```rust
 //! 虚拟 USB-PD 控制器（F469 FUSB302 风格寄存器子集）。
@@ -1288,7 +1290,7 @@ impl UsbPd {
 }
 ```
 
-- [ ] **Step 4: mod.rs 模块声明 + struct 字段 + 构造**
+- [x] **Step 4: mod.rs 模块声明 + struct 字段 + 构造**
 
 mod.rs 模块声明区加 `mod usbpd;`，`pub use` 区加 `pub use usbpd::UsbPd;`。
 
@@ -1333,7 +1335,7 @@ struct（`pub spi3: Spi,` L101 之后 / `pub i2s2ext` 之前）加：
             usbpd: UsbPd::new(),
 ```
 
-- [ ] **Step 5: helper 显式化**（mod.rs L850-896）
+- [x] **Step 5: helper 显式化**（mod.rs L850-896）
 
 ```rust
     fn i2c_ref(&self, idx: usize) -> &I2c1 {
@@ -1383,7 +1385,7 @@ struct（`pub spi3: Spi,` L101 之后 / `pub i2s2ext` 之前）加：
     }
 ```
 
-- [ ] **Step 6: decode_addr F4 臂**（TimExt(2) 臂 L726 之后、Gpio 臂之前；USBPD 臂在 Dcmi 臂之后）
+- [x] **Step 6: decode_addr F4 臂**（TimExt(2) 臂 L726 之后、Gpio 臂之前；USBPD 臂在 Dcmi 臂之后）
 
 ```rust
                 0x4001_4C00..=0x4001_4CFF if caps & CAP_SPI4 != 0 => {
@@ -1409,7 +1411,7 @@ PeriphTarget 枚举（`Exti,` L176 之前/之后任意）加：
     UsbPd,
 ```
 
-- [ ] **Step 7: peek32 / read32 / write32 臂**
+- [x] **Step 7: peek32 / read32 / write32 臂**
 
 peek32（`PeriphTarget::Dcmi => self.dcmi.peek32(off),` L964 之后）：
 
@@ -1468,7 +1470,7 @@ write32 I2C 臂重构（L1142-1153）：`I2c(_)` 改为显式 `I2c(2)`，新增�
             }
 ```
 
-- [ ] **Step 8: reset()**（mod.rs L341-343 i2c reset 区与 spi reset 区对应位置）
+- [x] **Step 8: reset()**（mod.rs L341-343 i2c reset 区与 spi reset 区对应位置）
 
 ```rust
         self.i2c4.reset();
@@ -1478,12 +1480,12 @@ write32 I2C 臂重构（L1142-1153）：`I2c(_)` 改为显式 `I2c(2)`，新增�
         self.usbpd.reset();
 ```
 
-- [ ] **Step 9: 运行测试**
+- [x] **Step 9: 运行测试**
 
 Run: `./scripts/test.sh -p pulse-arm-cm --lib`
 Expected: 全部 PASS（77 passed）。
 
-- [ ] **Step 10: 提交**
+- [x] **Step 10: 提交**
 
 ```bash
 git add crates/pulse-arm-cm/src/periph/usbpd.rs crates/pulse-arm-cm/src/periph/mod.rs \
@@ -1501,7 +1503,7 @@ git commit -m "feat(stm32): add virtual superset spi4/5, i2c4/5 and usb-pd for f
 - Modify: `docs/multi-arch-design.md`（STM32 章节）
 - Test: 全量回归
 
-- [ ] **Step 1: lib.rs re-export 补齐**
+- [x] **Step 1: lib.rs re-export 补齐**
 
 ```rust
 pub use profiles::{
@@ -1510,7 +1512,7 @@ pub use profiles::{
 };
 ```
 
-- [ ] **Step 2: profiles.rs description 更新**（仅改字符串，结构不变）
+- [x] **Step 2: profiles.rs description 更新**（仅改字符串，结构不变）
 
 - PROFILE_STM32F030：不变（无新增外设）。
 - PROFILE_STM32F103C8T6：结尾 `...FLASH/DBGMCU/UID)` → `...FLASH/DBGMCU/UID/LSE/CSS)`
@@ -1519,7 +1521,7 @@ pub use profiles::{
 - PROFILE_STM32F411CEU6：同 F401
 - PROFILE_STM32F407ZET6：结尾追加 `/TIM15-17/SPI4-5·I2C4-5·USBPD(仿真超集)/P2P-DMA/LSE/CSS`
 
-- [ ] **Step 3: `docs/multi-arch-design.md` STM32 章节追加**
+- [x] **Step 3: `docs/multi-arch-design.md` STM32 章节追加**
 
 在 STM32 相关小节（RCC/外设描述附近）追加以下内容（按文档现有标题层级调整）：
 
@@ -1534,7 +1536,7 @@ pub use profiles::{
 - **虚拟超集（非真实硅片外设）**：SPI4/5（0x4001_4C00/5000）、I2C4/5（0x4001_5400/5800）、USB-PD（0x5005_0400，F469 基址）挂载于全部 F4 profile，作为跨型号仿真超集；SPI4/5 复用 SPI3 IRQ51、I2C4/5 复用 I2C3 IRQ72；不接 DMA 请求；USB-PD 无中断向量（PDCNTL.PD_START→PDCSTAT.PD0_READY、PD_OFF 回退、EDC 写读回、set_vbus 钩子驱动 PWRSTAT）。
 ```
 
-- [ ] **Step 4: 全量回归**
+- [x] **Step 4: 全量回归**
 
 ```bash
 ./scripts/verify.sh
@@ -1545,7 +1547,7 @@ pnpm test:web
 
 Expected: 全绿。若 `verify.sh` 因 clippy/fmt 报错，`./scripts/verify.sh --fix` 后重跑。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add crates/pulse-arm-cm/src/lib.rs crates/pulse-arm-cm/src/profiles.rs docs/multi-arch-design.md
