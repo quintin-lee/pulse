@@ -136,6 +136,30 @@ jobs:
           cargo run -p pulse-cli -- diff-qemu tests/firmware/diff/cortexm4f_fpu.elf --mcu stm32f407zet6 --max-steps 2000
 
   # ------------------------------------------------------------------
+  # Performance benchmark (trend artifact only; no hard threshold)
+  # ------------------------------------------------------------------
+  bench:
+    name: Performance benchmark
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run pulse-cli bench
+        run: |
+          cargo build --release -p pulse-cli
+          ./target/release/pulse-cli bench --repeat 2 --json | tee bench-report.json
+
+      - name: Upload benchmark artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-report
+          path: bench-report.json
+          if-no-files-found: warn
+
+  # ------------------------------------------------------------------
   # Rust coverage gate (cargo-tarpaulin)
   # ------------------------------------------------------------------
   coverage:

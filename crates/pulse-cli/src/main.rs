@@ -30,6 +30,7 @@ macro_rules! outln {
 }
 
 mod can_bridge;
+mod cmd_bench;
 mod cmd_debug;
 mod cmd_diff;
 mod cmd_diff_qemu;
@@ -67,6 +68,9 @@ fn main() {
         Some("diff-qemu") => {
             cmd_diff_qemu::cmd_diff_qemu(&args[2..]);
         }
+        Some("bench") => {
+            cmd_bench::cmd_bench(&args[2..]);
+        }
         Some("run") => {
             cmd_run::cmd_run(&args[2..]);
         }
@@ -86,6 +90,7 @@ fn main() {
             outln!("Usage:");
             outln!("  pulse-cli diff <firmware.c|firmware.ihx> [max_steps]");
             outln!("  pulse-cli diff-qemu <firmware.elf> [--mcu ID] [--max-steps N] [--machine NAME] [--qemu PATH]");
+            outln!("  pulse-cli bench [--json] [--scale N] [--repeat N] [--only <arch>]");
             outln!("  pulse-cli run <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--max-cycles N] [--max-ms MS] [--uart-rx \"...\"] [--uart-tcp HOST:PORT] [--uart-pty] [--can-if IFACE] [--can-udp BIND[,PEER]] [--vcd OUT.vcd] [--vcd-pins P1,P2,...] [--base-addr HEX] [--tft CTRL] [--tft-pins SPI:DC[:CS[:RST[:BL]]]] [--screenshot OUT.ppm] [--expect-screenshot GOLDEN.ppm] [--screenshot-tolerance N] [--plugin PATH[:SPEC]] [--semihosting] [--rtt] [--expect-uart STR] [--expect-semihost STR] [--fail-on-fault] [--exit-on-timeout CODE] [--format text|json|junit]");
             outln!("  pulse-cli debug <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--cdb FILE] [--base-addr HEX] [--uart-rx \"...\"] [--plugin PATH[:SPEC]] [--cmd \"c1; c2\"]");
             outln!("  pulse-cli gdb <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--listen HOST:PORT] [--port PORT] [--base-addr HEX] [--plugin PATH[:SPEC]] [--uart-stdout] [--uart-tcp HOST:PORT] [--uart-pty] [--can-if IFACE] [--can-udp BIND[,PEER]] [--once] [--halt]");

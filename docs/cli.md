@@ -277,6 +277,26 @@ cargo run -p pulse-cli -- gdb <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--listen H
 - `monitor mcu` / `monitor info`：查询芯片型号、架构、PC 与累计周期
 - `monitor pin <name> <0|1>`：注入引脚输入电平（如 `P3.2 0`、`PA0 1`、`GPIO9 0`）
 
+## 4.3 bench — 性能基准
+
+```bash
+cargo run --release -p pulse-cli -- bench [--json] [--scale N] [--repeat N] [--only <key>]
+```
+
+量化各架构的“模拟周期 / 真实秒”（吞吐量与 MIPS 等价）。零外部依赖，只用 `std::time::Instant`，
+对 `examples/firmware/` 下的固定固件跑多轮 `run_cycles`。请用 `--release`；debug 模式约慢 5–10×。
+
+| 选项 | 说明 | 默认值 |
+|------|------|--------|
+| `--json` | 输出 JSON 数组（字段：`target`/`mcu`/`arch`/`cycles`/`wall_ms`/`cycles_per_s`/`kcycles_per_ms`） | 文本表格 |
+| `--scale N` | 轮数/预算 ×N（更稳但更慢） | `1` |
+| `--repeat N` | 重复 N 轮并取均 | `1` |
+| `--only key` | 只跑匹配（MCU ID 或标签子串）的目标 | 全部 |
+
+默认四个目标：8051（`stc89c52rc` + `marquee_uart.hex`）、Cortex-M0（`stm32f030`）、
+Cortex-M4F（`stm32f407zet6`）与 RV32IMC（`esp32-c3`）。基准结果**不设硬阈值**（CI 容器抖动
+会误报）；CI 仅在 `bench` job 中产出 JSON 工件供人工/趋势对比。
+
 ## 5. disasm — 反汇编
 
 ```bash
