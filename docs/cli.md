@@ -20,7 +20,8 @@ sudo pacman -S sdcc ucsim
 
 | 子命令 | 用途 | 需要外部工具 |
 |--------|------|--------------|
-| `diff` | 与参考模拟器逐指令差分比对（MCS-51） | sdcc / s51 |
+| `diff` | 与参考模拟器逐指令差分比对（MCS-51，oracle 为 s51/ucsim_51） | sdcc / s51 |
+| `diff-qemu` | 与 QEMU 逐指令差分比对（ARM Cortex-M3/M4F，oracle 为 `qemu-system-arm` 的 GDB stub） | qemu-system-arm |
 | `run` | 无头运行 `.c`/`.ihx`/`.elf`/`.bin`（含 MCS-51 `.bin` 与 ESP `0xE9` 镜像，支持 `--mcu`、`--base-addr`、`--tft`、`--screenshot <out.ppm>`，输出完整 RV32 `t`/`s` 寄存器及 `SpiXfer`/`Fault` 计数） | 仅 `.c` 需 sdcc |
 | `debug` | 交互式多架构单步调试 REPL（支持 `si` / `s` / `n` / `fin` / `c` / `b` / `w` / `regs` / `dasm` / `l` / `x` / `bt` / `locals` / `globals` / `uart` / `reset` 及 `--cmd` 脚本模式） | 仅 `.c` 需 sdcc |
 | `gdb` | 启动本地 GDB RSP Server（复用 `pulse-gdb`，支持 VS Code `cortex-debug` / PlatformIO / `gdb-multiarch` 附着调试） | 仅 `.c` 需 sdcc |
@@ -67,6 +68,58 @@ PASS: 1847 条指令寄存器与周期完全一致 (tests/firmware/alu_stress.ih
  ...
  - Cycles | 12               | 12
 ```
+
+## 3.1 diff-qemu — 32 位内核外部参考差分
+
+```bash
+cargo run -p pulse-cli -- diff-qemu <firmware.elf> [--mcu ID] [--max-steps N]
+                                              [--machine NAME] [--qemu PATH]
+```
+
+`diff` 覆盖 8051（oracle: s51/ucsim_51）；`diff-qemu` 把同样思路用于 ARM Cortex-M：
+启动宿主的 `qemu-system-arm`，通过 QEMU 的 GDB RSP stub 逐指令单步，并把每条指令后的
+`r0..r15`、`NZCV` 与 `T` 标志位与 Pulse 同一步的结果比对。两者运行同一份 ELF，
+要求 Flash@`0x0800_0000` / SRAM@`0x2000_0000`（Pulse 的 STM32 profile 与 QEMU 的
+`netduino2` / `netduinoplus2` 一致）。
+
+| 选项 | 说明 | 默认值 |
+|------|------|--------|
+| `firmware.elf` | 已编译的 Cortex-M ELF（含向量表） | — |
+| `--mcu ID` | Pulse 型号；`stm32f103c8t6`/`stm32f103zet6` 映射到 `netduino2`，`stm32f407zet6`/`stm32f401ccu6`/`stm32f411ceu6` 映射到 `netduinoplus2` | `stm32f103c8t6` |
+| `--max-steps N` | 比对的指令步数（含 `wfi`/`b .` 停机前） | `400` |
+| `--machine NAME` | 显式指定 QEMU 机器名（适用于其他 Flash@`0x0800_0000` 机型） | 按型号推导 |
+| `--qemu PATH` | 显式指定 `qemu-system-arm` 路径 | `PATH` 中的 `qemu-system-arm` |
+
+### 语料与重建
+
+`tests/firmware/diff/` 下已入库两个最小 ELF 语料（无外设依赖，只覆盖内核指令）：
+
+- `cortexm_alu.elf`（Cortex-M3）：ALU/移位/乘/分支/栈/子程序/半字与字节访存
+- `cortexm4f_fpu.elf`（Cortex-M4F）：FPU 单精度加减乘除、整数/浮点转换与 `FPCCR` 读回
+
+源文件为同目录 `.c`，修改后用仓库的 `Makefile` 重建（`arm-none-eabi-gcc` 或 clang+lld）：
+
+```bash
+make -C tests/firmware/diff
+cargo run -p pulse-cli -- diff-qemu tests/firmware/diff/cortexm_alu.elf --mcu stm32f103c8t6 --max-steps 2000
+```
+
+```text
+PASS: 2000 条指令寄存器与标志位与 QEMU 完全一致 (qemu-system-arm -M netduino2, mcu=stm32f103c8t6)
+```
+
+寄存器不一致时会打印首个分歧步数、PC、每个不一致的寄存器（qemu vs pulse）与 Pulse 对该地址的反汇编：
+
+```text
+FAIL: 第 1 步指令后寄存器不一致 (pc=0x080001FE, qemu-system-arm -M netduino2)
+  xpsr: qemu=0x41000000 pulse=0x01000000
+  pulse disasm @0x080001FE: 080001FE  91 B0   SUB SP, #0x44
+```
+
+> 复位后 `xPSR.NZCV` 属于架构未规定值（QEMU 复位置 Z，Pulse 清 0），且 QEMU 会忽略对
+> CPSR 的写入；`diff-qemu` 因此先把 Pulse 的初始 `xPSR` 对齐到 QEMU 读出的值再开跑。
+> 本命令仅比对内核寄存器/标志位，不比对外设寄存器与内存内容；外设仍由 `pulse-arm-cm`
+> 的裸机 C E2E 固件覆盖。
 
 ## 4. run — 无头运行
 

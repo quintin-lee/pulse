@@ -233,11 +233,11 @@ pulse-core (零第三方依赖: McuCore / SimSession / Wire v2 / EventScheduler 
 
 ## 6. 测试策略
 
-- **单元测试（Rust 461 个 + Web 42 个测试套件（202 个用例） + Playwright E2E 34 个用例）**：
+- **单元测试（Rust 463 个 + Web 42 个测试套件（202 个用例） + Playwright E2E 34 个用例）**：
   - 8051（255 指令、定时器/Timer2、UART、4 级中断、外部总线器件、反汇编、`.cdb` 源码单步与局部变量）
   - ARM Cortex-M0/M0+/M3/M4F/M7F（ARMv6-M 32 位白名单与非法指令、F0 VTOR RAZ/WI 与 M0+ 可写 VTOR、Thumb-1/2、NVIC/`BASEPRI`/SVC 屏蔽升级/嵌套异常活动态/UsageFault 升级、单精度 FPU + `FPCCR.LSPACT` 与 H7 双精度拒绝、11 款 `caps`/FPU/MMIO 一致性校验、5 新系列组合外设测试与 10 份裸机 C E2E 固件）
   - RISC-V RV32IMC（ESP32-C3 ALU/M/C/CSR/SYSTIMER/TIMG0/GPIO/UART0/USB-JTAG/I2C0/SPI2/LEDC/ADC/WFI）
   - `pulse-debug` ELF/DWARF（`.debug_line` / `.debug_info` / 调用栈与局部变量）、`pulse-qemu-bridge`（SHA-256、Flash 合成、Mock QMP/GDB RSP、按架构探测与下载清单、虚拟 Wi-Fi 控制通道）
   - 多架构集成校验：`crates/pulse-sim/tests/example_firmwares.rs` & `mcu_profiles.rs`、`crates/pulse-cli/tests/cli_multi_arch.rs`
-- **差分测试**：`pulse-cli diff` 与 `s51`/`ucsim_51` 逐指令比对寄存器与周期
+- **差分测试**：`pulse-cli diff` 与 `s51`/`ucsim_51` 逐指令比对寄存器与周期；`pulse-cli diff-qemu` 与 `qemu-system-arm` 逐指令比对 Cortex-M3/M4F 寄存器与标志位
 - **低噪声脚本回归**：`./scripts/verify.sh` / `./scripts/test.sh all` / `./scripts/check.sh`（覆盖 `cargo fmt`/`clippy`/`test`、Web `tsc --noEmit` 与 Vitest，以及 Vite/Tauri 生产构建）

@@ -127,6 +127,14 @@ jobs:
             cargo run -p pulse-cli -- diff "$fw" 5000
           done
 
+      - name: Install QEMU (ARM reference for diff-qemu)
+        run: sudo apt-get install -y qemu-system-arm
+
+      - name: Run 32-bit differential tests against QEMU
+        run: |
+          cargo run -p pulse-cli -- diff-qemu tests/firmware/diff/cortexm_alu.elf --mcu stm32f103c8t6 --max-steps 2000
+          cargo run -p pulse-cli -- diff-qemu tests/firmware/diff/cortexm4f_fpu.elf --mcu stm32f407zet6 --max-steps 2000
+
   # ------------------------------------------------------------------
   # Rust coverage gate (cargo-tarpaulin)
   # ------------------------------------------------------------------
