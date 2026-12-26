@@ -143,23 +143,16 @@ fn build_cli_tft_binding(
     arch: McuArch,
     pins_override: Option<&str>,
 ) -> Result<SpiTftBinding, String> {
+    // 无引脚覆盖时走共享默认规则，避免与 MCP / 桌面端各自维护一套
+    let Some(raw) = pins_override else {
+        return SpiTftBinding::default_for(spec, arch);
+    };
     let ctrl = TftController::parse(spec).ok_or_else(|| {
         format!("Unknown TFT controller '{spec}' (expected st7789|ili9341|st7735|gc9a01)")
     })?;
     let cfg = ctrl.default_config();
-    let binding = if let Some(raw) = pins_override {
-        let p = parse_tft_pins_override(raw)?;
-        SpiTftBinding::new(p.spi, p.cs, p.dc, p.rst, p.bl, cfg)
-    } else {
-        match (arch, ctrl) {
-            (McuArch::Riscv32, TftController::Gc9a01) => {
-                SpiTftBinding::new(2, Some(10), 2, Some(3), Some(1), cfg)
-            }
-            (McuArch::Riscv32, _) => SpiTftBinding::new(2, Some(7), 2, Some(3), Some(10), cfg),
-            _ => SpiTftBinding::new(1, Some(4), 3, Some(2), Some(1), cfg),
-        }
-    };
-    Ok(binding)
+    let p = parse_tft_pins_override(raw)?;
+    Ok(SpiTftBinding::new(p.spi, p.cs, p.dc, p.rst, p.bl, cfg))
 }
 
 fn write_ppm_rgb(

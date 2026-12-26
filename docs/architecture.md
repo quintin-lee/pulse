@@ -212,6 +212,7 @@ budget = dtMs × clockHz / 12   (8051 每条指令最少 12 个时钟周期)
 | 二进制 wire 协议 | 零 JSON 开销，WASM Transferable ArrayBuffer 零拷贝 |
 | SBUF 物理双缓冲 | TX 写入和 RX 读取互不干扰，硬件行为精确还原 |
 | 基于 SP 的源码单步 | 8051 LCALL/RET 的 SP ±2 特性，<30 行代码实现步入/步过/跳出 |
+| 适配层共享纯函数收敛于 `pulse-core` | 固件格式推断 `FirmwareImage::from_path_bytes`、默认 TFT 引脚 `SpiTftBinding::default_for` 与插件参数分隔 `plugin::split_plugin_spec` 单点维护，CLI/MCP/WASM 只做传输 |
 
 ## 5. 依赖关系与多架构工作区
 
@@ -233,7 +234,7 @@ pulse-core (零第三方依赖: McuCore / SimSession / Wire v2 / EventScheduler 
 
 ## 6. 测试策略
 
-- **单元测试（Rust 472 个 + Web 42 个测试套件（202 个用例） + Playwright E2E 34 个用例）**：
+- **单元测试（Rust 474 个 + Web 42 个测试套件（202 个用例） + Playwright E2E 34 个用例）**：
   - 8051（255 指令、定时器/Timer2、UART、4 级中断、外部总线器件、反汇编、`.cdb` 源码单步与局部变量）
   - ARM Cortex-M0/M0+/M3/M4F/M7F（ARMv6-M 32 位白名单与非法指令、F0 VTOR RAZ/WI 与 M0+ 可写 VTOR、Thumb-1/2、NVIC/`BASEPRI`/SVC 屏蔽升级/嵌套异常活动态/UsageFault 升级、单精度 FPU + `FPCCR.LSPACT` 与 H7 双精度拒绝、11 款 `caps`/FPU/MMIO 一致性校验、5 新系列组合外设测试与 10 份裸机 C E2E 固件）
   - RISC-V RV32IMC（ESP32-C3 ALU/M/C/CSR/SYSTIMER/TIMG0/GPIO/UART0/USB-JTAG/I2C0/SPI2/LEDC/ADC/WFI）

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 
 use pulse_sim::mcu_profile::PROFILE_STC89C52RC;
-use pulse_sim::{find_mcu_profile, FirmwareImage, McuArch, McuProfile, RuntimeEngine, Simulator};
+use pulse_sim::{find_mcu_profile, FirmwareImage, McuProfile, RuntimeEngine, Simulator};
 
 pub(crate) fn write_stdout_line(args: std::fmt::Arguments<'_>) {
     let stdout = io::stdout();
@@ -106,19 +106,7 @@ fn main() {
 }
 
 pub(crate) fn split_plugin_arg(raw: &str) -> (&str, &str) {
-    // Windows 盘符（如 C:\foo.dll）的第一个 ':' 在索引 1，须跳过盘符冒号
-    let search_from = if raw.len() >= 2 && raw.as_bytes()[1] == b':' {
-        2
-    } else {
-        0
-    };
-    match raw[search_from..].find(':') {
-        Some(rel) => {
-            let idx = search_from + rel;
-            (&raw[..idx], &raw[idx + 1..])
-        }
-        None => (raw, ""),
-    }
+    pulse_sim::plugin::split_plugin_spec(raw)
 }
 
 pub(crate) fn load_cli_plugin_arg(sim: &mut Simulator, raw: &str) -> Result<String, String> {
@@ -185,32 +173,9 @@ pub(crate) fn load_firmware_into_sim(
         ));
     }
     let bytes = fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    let is_elf = ext == "elf" || bytes.starts_with(b"\x7FELF");
-    if is_elf {
-        return sim
-            .load_firmware(FirmwareImage::Elf(&bytes))
-            .map_err(|e| format!("failed to load ELF: {e}"));
-    }
-    if matches!(ext.as_str(), "hex" | "ihx" | "ihex") {
-        let hex_text =
-            String::from_utf8(bytes).map_err(|e| format!("HEX file is not valid UTF-8: {e}"))?;
-        return sim
-            .load_firmware(FirmwareImage::IntelHex(&hex_text))
-            .map_err(|e| format!("failed to load HEX: {e}"));
-    }
-    if profile.arch == McuArch::Riscv32
-        && (bytes.first().copied() == Some(0xE9) || bytes.get(0x10000).copied() == Some(0xE9))
-    {
-        return sim
-            .load_firmware(FirmwareImage::EspFlashImage(&bytes))
-            .map_err(|e| format!("failed to load ESP flash image: {e}"));
-    }
-    let base = base_addr.unwrap_or(profile.flash_base);
-    sim.load_firmware(FirmwareImage::RawBin {
-        data: &bytes,
-        base_addr: base,
-    })
-    .map_err(|e| format!("failed to load BIN @ {base:#010X}: {e}"))
+    let image = FirmwareImage::from_path_bytes(path, &bytes, profile, base_addr)?;
+    sim.load_firmware(image)
+        .map_err(|e| format!("failed to load {ext}: {e}"))
 }
 
 // ---------------------------------------------------------------------------

@@ -391,6 +391,24 @@ impl<'a> JsonParser<'a> {
     }
 }
 
+/// 拆分 `PATH[:SPEC]` 形式的插件参数，返回 `(path, spec)`。
+///
+/// 适配层（CLI / MCP）此前各自实现一份，各自要处理 Windows 盘符冒号（`C:\foo.dll`）。
+pub fn split_plugin_spec(raw: &str) -> (&str, &str) {
+    let search_from = if raw.len() >= 2 && raw.as_bytes()[1] == b':' {
+        2
+    } else {
+        0
+    };
+    match raw[search_from..].find(':') {
+        Some(rel) => {
+            let idx = search_from + rel;
+            (&raw[..idx], &raw[idx + 1..])
+        }
+        None => (raw, ""),
+    }
+}
+
 pub fn parse_u64_flexible(s: &str) -> Option<u64> {
     let t = s.trim();
     if let Some(hex) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {

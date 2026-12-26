@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use pulse_sim::display::{SpiTftBinding, TftController};
+use pulse_sim::display::SpiTftBinding;
 use pulse_sim::rtt::RttMonitor;
-use pulse_sim::{FirmwareImage, McuArch, McuProfile, RuntimeEngine, Simulator};
+use pulse_sim::{FirmwareImage, McuProfile, RuntimeEngine, Simulator};
 
 pub const MAX_SESSIONS: usize = 16;
 
@@ -149,38 +149,17 @@ impl SessionManager {
 
         let mut tft_dims = None;
         if let Some(ctrl_name) = tft_spec {
-            let binding = build_default_tft(ctrl_name, profile.arch)?;
+            let binding = SpiTftBinding::default_for(ctrl_name, profile.arch)?;
             tft_dims = Some((binding.display.width(), binding.display.height()));
             sim.attach_tft(binding);
         }
 
         let bytes = fs::read(fw_path)
             .map_err(|e| format!("Failed reading firmware {}: {e}", fw_path.display()))?;
-        let ext = fw_path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|s| s.to_ascii_lowercase())
-            .unwrap_or_default();
-        let loaded = if ext == "elf" || bytes.starts_with(b"\x7FELF") {
-            sim.load_firmware(FirmwareImage::Elf(&bytes))
-                .map_err(|e| format!("Failed loading ELF: {e}"))?
-        } else if matches!(ext.as_str(), "hex" | "ihx" | "ihex") {
-            let text = String::from_utf8(bytes).map_err(|e| format!("Invalid UTF-8 HEX: {e}"))?;
-            sim.load_firmware(FirmwareImage::IntelHex(&text))
-                .map_err(|e| format!("Failed loading HEX: {e}"))?
-        } else if profile.arch == McuArch::Riscv32
-            && (bytes.first().copied() == Some(0xE9) || bytes.get(0x10000).copied() == Some(0xE9))
-        {
-            sim.load_firmware(FirmwareImage::EspFlashImage(&bytes))
-                .map_err(|e| format!("Failed loading ESP flash image: {e}"))?
-        } else {
-            let base = base_addr.unwrap_or(profile.flash_base);
-            sim.load_firmware(FirmwareImage::RawBin {
-                data: &bytes,
-                base_addr: base,
-            })
-            .map_err(|e| format!("Failed loading BIN @ {base:#010X}: {e}"))?
-        };
+        let image = FirmwareImage::from_path_bytes(fw_path, &bytes, profile, base_addr)?;
+        let loaded = sim
+            .load_firmware(image)
+            .map_err(|e| format!("Failed loading firmware: {e}"))?;
 
         if semihosting {
             sim.set_semihosting(true);
@@ -235,40 +214,7 @@ impl SessionManager {
 }
 
 fn split_plugin_spec(raw: &str) -> (&str, &str) {
-    let search_from = if raw.len() >= 2 && raw.as_bytes()[1] == b':' {
-        2
-    } else {
-        0
-    };
-    match raw[search_from..].find(':') {
-        Some(rel) => {
-            let idx = search_from + rel;
-            (&raw[..idx], &raw[idx + 1..])
-        }
-        None => (raw, ""),
-    }
-}
-
-fn build_default_tft(ctrl_name: &str, arch: McuArch) -> Result<SpiTftBinding, String> {
-    let controller = match ctrl_name.trim().to_ascii_lowercase().as_str() {
-        "st7789" => TftController::St7789,
-        "ili9341" => TftController::Ili9341,
-        "st7735" => TftController::St7735,
-        "gc9a01" => TftController::Gc9a01,
-        other => {
-            return Err(format!(
-                "Unsupported TFT controller '{other}' (expected st7789|ili9341|st7735|gc9a01)"
-            ));
-        }
-    };
-    let cfg = controller.default_config();
-    let (spi_ch, cs_pin, dc_pin, rst_pin) = match arch {
-        McuArch::Riscv32 => (2u8, Some(7u8), 2u8, Some(3u8)),
-        _ => (1u8, Some(4u8), 3u8, Some(2u8)),
-    };
-    Ok(SpiTftBinding::new(
-        spi_ch, cs_pin, dc_pin, rst_pin, None, cfg,
-    ))
+    pulse_sim::plugin::split_plugin_spec(raw)
 }
 
 pub fn write_ppm_rgb(path: &Path, width: u16, height: u16, rgba: &[u8]) -> Result<usize, String> {

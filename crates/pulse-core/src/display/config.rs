@@ -128,6 +128,28 @@ impl SpiTftBinding {
         }
     }
 
+    /// 按控制器名与目标架构构造默认引脚绑定。
+    ///
+    /// 供 CLI / MCP / 适配层共用，避免同一套默认引脚规则在多个面各自维护：
+    /// - ESP32-C3：SPI2，DC=2，CS=7，RST=3，BL=10（GC9A01 为 CS=10、BL=1）
+    /// - 其他（STM32 / 8051）：SPI1，DC=3，CS=4，RST=2，BL=1
+    pub fn default_for(controller: &str, arch: crate::arch::McuArch) -> Result<Self, String> {
+        let ctrl = TftController::parse(controller).ok_or_else(|| {
+            format!(
+                "Unsupported TFT controller '{controller}' (expected st7789|ili9341|st7735|gc9a01)"
+            )
+        })?;
+        let cfg = ctrl.default_config();
+        let binding = match (arch, ctrl) {
+            (crate::arch::McuArch::Riscv32, TftController::Gc9a01) => {
+                Self::new(2, Some(10), 2, Some(3), Some(1), cfg)
+            }
+            (crate::arch::McuArch::Riscv32, _) => Self::new(2, Some(7), 2, Some(3), Some(10), cfg),
+            _ => Self::new(1, Some(4), 3, Some(2), Some(1), cfg),
+        };
+        Ok(binding)
+    }
+
     /// 从跨端 FFI/RPC 原始参数构造 SPI TFT 绑定（`cs_pin`/`rst_pin`/`bl_pin` < 0 表示未连接）。
     #[allow(clippy::too_many_arguments)]
     pub fn from_raw_params(
@@ -229,6 +251,35 @@ impl TftDirtyRect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_for_pins_follow_arch_and_controller() {
+        use crate::arch::McuArch;
+
+        // STM32: SPI1, DC=3, CS=4, RST=2, BL=1
+        let stm = SpiTftBinding::default_for("st7789", McuArch::ArmCortexM).unwrap();
+        assert_eq!(stm.spi_channel, 1);
+        assert_eq!(stm.cs_pin, Some(4));
+        assert_eq!(stm.dc_pin, 3);
+        assert_eq!(stm.rst_pin, Some(2));
+        assert_eq!(stm.bl_pin, Some(1));
+
+        // ESP32-C3 普通控制器: SPI2, CS=7, BL=10
+        let esp = SpiTftBinding::default_for("ili9341", McuArch::Riscv32).unwrap();
+        assert_eq!(esp.spi_channel, 2);
+        assert_eq!(esp.cs_pin, Some(7));
+        assert_eq!(esp.dc_pin, 2);
+        assert_eq!(esp.rst_pin, Some(3));
+        assert_eq!(esp.bl_pin, Some(10));
+
+        // ESP32-C3 GC9A01 圆形表盘：CS=10、BL=1
+        let gc9 = SpiTftBinding::default_for("gc9a01", McuArch::Riscv32).unwrap();
+        assert_eq!(gc9.cs_pin, Some(10));
+        assert_eq!(gc9.bl_pin, Some(1));
+        assert_eq!(gc9.display.width(), 240);
+
+        assert!(SpiTftBinding::default_for("bogus", McuArch::ArmCortexM).is_err());
+    }
 
     #[test]
     fn from_raw_params_handles_fallback_dimensions_and_optional_pins() {

@@ -33,6 +33,42 @@ impl<'a> FirmwareImage<'a> {
             other => Err(format!("不支持的固件格式: {other}")),
         }
     }
+
+    /// 按文件名扩展名与内容魔数推断固件格式（供 CLI / MCP / 桌面端等从路径加载固件的适配层复用）。
+    ///
+    /// 判定顺序：`.elf` 或 `\x7FELF` 魔数 → ELF；`.hex/.ihx/.ihex` → Intel HEX；
+    /// RISC-V 目标的 ESP `0xE9` 镜像头 → ESP Flash；其余视为原始二进制，基址取 `base_addr`
+    /// 或 `profile.flash_base`。
+    pub fn from_path_bytes(
+        path: &std::path::Path,
+        data: &'a [u8],
+        profile: &crate::arch::McuProfile,
+        base_addr: Option<u32>,
+    ) -> Result<Self, String> {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        if ext == "elf" || data.starts_with(b"\x7FELF") {
+            return Ok(FirmwareImage::Elf(data));
+        }
+        if matches!(ext.as_str(), "hex" | "ihx" | "ihex") {
+            let text = core::str::from_utf8(data)
+                .map_err(|e| format!("HEX file is not valid UTF-8: {e}"))?;
+            return Ok(FirmwareImage::IntelHex(text));
+        }
+        if profile.arch == McuArch::Riscv32
+            && (data.first().copied() == Some(0xE9) || data.get(0x10000).copied() == Some(0xE9))
+        {
+            return Ok(FirmwareImage::EspFlashImage(data));
+        }
+        let base = base_addr.unwrap_or(profile.flash_base);
+        Ok(FirmwareImage::RawBin {
+            data,
+            base_addr: base,
+        })
+    }
 }
 
 /// 固件解析与加载错误
@@ -335,6 +371,95 @@ mod tests {
         assert!(FirmwareImage::from_bytes("uf2", &[], 0)
             .unwrap_err()
             .contains("uf2"));
+    }
+
+    #[test]
+    fn from_path_bytes_infers_format_from_extension_magic_and_arch() {
+        use crate::arch::{
+            ArchFeatures, ArmCmFeatures, ClockMode, McuArch, McuProfile, RuntimeEngine,
+        };
+        use std::path::Path;
+
+        static ARM: McuProfile = McuProfile {
+            id: "test-arm",
+            name: "test-arm",
+            vendor: "test",
+            arch: McuArch::ArmCortexM,
+            runtime_engine: RuntimeEngine::RustNative,
+            family: "STM32F1",
+            description: "test",
+            default_clock_hz: 72_000_000,
+            clock_mode: ClockMode::T1,
+            flash_base: 0x0800_0000,
+            ram_base: 0x2000_0000,
+            rom_size: 64 * 1024,
+            iram_size: 20 * 1024,
+            xram_size: 0,
+            has_external_bus: false,
+            port_count: 3,
+            pin_count: 48,
+            irq_count: 60,
+            supports_wifi: false,
+            features: ArchFeatures::ArmCm(ArmCmFeatures {
+                has_fpu: false,
+                has_dma: false,
+                has_ccm_ram: false,
+                has_iwdg: false,
+                caps: 0,
+            }),
+            extra_sfrs: &[],
+        };
+        static RV: McuProfile = McuProfile {
+            id: "test-rv",
+            arch: McuArch::Riscv32,
+            ..ARM
+        };
+
+        let p = Path::new("fw.elf");
+        assert!(matches!(
+            FirmwareImage::from_path_bytes(p, b"\x7FELF...", &ARM, None),
+            Ok(FirmwareImage::Elf(_))
+        ));
+        // 扩展名不是 .elf 但魔数为 ELF 也走 ELF
+        assert!(matches!(
+            FirmwareImage::from_path_bytes(Path::new("fw.bin"), b"\x7FELF...", &ARM, None),
+            Ok(FirmwareImage::Elf(_))
+        ));
+        // HEX 扩展名需要合法 UTF-8
+        assert!(matches!(
+            FirmwareImage::from_path_bytes(Path::new("fw.hex"), b":00000001FF", &ARM, None),
+            Ok(FirmwareImage::IntelHex(":00000001FF"))
+        ));
+        assert!(
+            FirmwareImage::from_path_bytes(Path::new("fw.ihx"), &[0xFF, 0xFE], &ARM, None)
+                .unwrap_err()
+                .contains("UTF-8")
+        );
+        // RISC-V 的 0xE9 镜像头 -> EspFlashImage
+        assert!(matches!(
+            FirmwareImage::from_path_bytes(Path::new("fw.bin"), &[0xE9, 0x01], &RV, None),
+            Ok(FirmwareImage::EspFlashImage(_))
+        ));
+        // 同样的 0xE9 字节在 ARM 上仍按 RawBin，基址取 profile.flash_base 或显式值
+        assert!(matches!(
+            FirmwareImage::from_path_bytes(Path::new("fw.bin"), &[0xE9, 0x01], &ARM, None),
+            Ok(FirmwareImage::RawBin {
+                base_addr: 0x0800_0000,
+                ..
+            })
+        ));
+        assert!(matches!(
+            FirmwareImage::from_path_bytes(
+                Path::new("fw.bin"),
+                &[1, 2, 3],
+                &ARM,
+                Some(0x0800_1000)
+            ),
+            Ok(FirmwareImage::RawBin {
+                base_addr: 0x0800_1000,
+                ..
+            })
+        ));
     }
 
     #[test]
