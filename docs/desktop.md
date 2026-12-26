@@ -270,6 +270,7 @@ cargo build --release -p pulse-desktop --features custom-protocol
 
 - `frontendDist: "../dist"`：指向 `apps/desktop/dist`，即 `apps/desktop/vite.config.ts` 的构建输出目录。
 - `beforeDevCommand: "pnpm dev"`：开发时先启动 Vite dev server。
+- `devUrl: "http://localhost:5173"`：开发窗口加载的 Vite dev server 地址，**与 `apps/desktop/vite.config.ts` 的 `server.port`（5173，`strictPort: true`）有意耦合**——二者必须保持一致。若修改端口，须同时改 `vite.config.ts` 的 `server.port` 与本文件的 `devUrl`，否则 `pnpm dev:desktop` 时 Tauri 窗口会连到旧地址导致白屏或 404。
 - `bundle`：启用安装包打包（`./scripts/package.sh desktop` 默认执行 `tauri build` 生成当前平台安装包；加 `--bin-only` 可仅构建 `custom-protocol` 独立二进制 `target/release/pulse-desktop`）。
 
 ### `Cargo.toml` 依赖

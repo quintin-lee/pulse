@@ -36,6 +36,9 @@ export default defineConfig({
   },
   clearScreen: false,
   server: {
+    // 此端口与 tauri.conf.json 的 devUrl(http://localhost:5173) 有意耦合：
+    // tauri dev 仅启动本 Vite dev server 供窗口加载，二者必须保持一致，
+    // 改这里须同步改 devUrl（详见 docs/desktop.md §6），否则开发窗口白屏/404。
     port: 5173,
     strictPort: true,
     fs: {
