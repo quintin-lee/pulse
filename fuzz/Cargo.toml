@@ -1,0 +1,45 @@
+# Standalone cargo-fuzz workspace (excluded from the parent workspace).
+# Usage: cargo install cargo-fuzz && cargo +nightly fuzz run <target>
+[package]
+name = "pulse-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+pulse-core = { path = "../crates/pulse-core" }
+pulse-debug = { path = "../crates/pulse-debug" }
+
+[[bin]]
+name = "intel_hex"
+path = "fuzz_targets/intel_hex.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "wire_v2"
+path = "fuzz_targets/wire_v2.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "cdb"
+path = "fuzz_targets/cdb.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "plugin_json"
+path = "fuzz_targets/plugin_json.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "elf_dwarf"
+path = "fuzz_targets/elf_dwarf.rs"
+test = false
+doc = false

@@ -79,16 +79,22 @@ pub struct ElfImage<'a> {
 
 #[inline]
 fn read_u16_le(bytes: &[u8], off: usize) -> Result<u16, FirmwareError> {
+    let end = off
+        .checked_add(2)
+        .ok_or_else(|| FirmwareError::InvalidFormat("ELF offset overflow".into()))?;
     let slice = bytes
-        .get(off..off + 2)
+        .get(off..end)
         .ok_or_else(|| FirmwareError::InvalidFormat("truncated ELF header/table".into()))?;
     Ok(u16::from_le_bytes([slice[0], slice[1]]))
 }
 
 #[inline]
 fn read_u32_le(bytes: &[u8], off: usize) -> Result<u32, FirmwareError> {
+    let end = off
+        .checked_add(4)
+        .ok_or_else(|| FirmwareError::InvalidFormat("ELF offset overflow".into()))?;
     let slice = bytes
-        .get(off..off + 4)
+        .get(off..end)
         .ok_or_else(|| FirmwareError::InvalidFormat("truncated ELF header/table".into()))?;
     Ok(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
 }
@@ -140,8 +146,9 @@ impl<'a> ElfImage<'a> {
                 return Err(FirmwareError::InvalidFormat("invalid ELF phentsize".into()));
             }
             for i in 0..phnum {
-                let off = phoff
-                    .checked_add(i * phentsize)
+                let off = i
+                    .checked_mul(phentsize)
+                    .and_then(|d| phoff.checked_add(d))
                     .ok_or_else(|| FirmwareError::InvalidFormat("ELF phoff overflow".into()))?;
                 let p_type = read_u32_le(bytes, off)?;
                 if p_type != 1 {
@@ -177,8 +184,9 @@ impl<'a> ElfImage<'a> {
                 return Err(FirmwareError::InvalidFormat("invalid ELF shentsize".into()));
             }
             for i in 0..shnum {
-                let off = shoff
-                    .checked_add(i * shentsize)
+                let off = i
+                    .checked_mul(shentsize)
+                    .and_then(|d| shoff.checked_add(d))
                     .ok_or_else(|| FirmwareError::InvalidFormat("ELF shoff overflow".into()))?;
                 let sh_name = read_u32_le(bytes, off)?;
                 let sh_type = read_u32_le(bytes, off + 4)?;
@@ -269,6 +277,9 @@ impl<'a> ElfImage<'a> {
         let count = symtab.len() / entsize;
         for i in 0..count {
             let off = i * entsize;
+            if off + 13 > symtab.len() {
+                break;
+            }
             let Ok(st_name) = read_u32_le(symtab, off) else {
                 continue;
             };

@@ -148,9 +148,13 @@ impl JsonValue {
     }
 }
 
+/// 嵌套深度上限：声明式插件清单是扁平配置，深嵌套只可能是恶意或损坏输入
+const MAX_JSON_DEPTH: usize = 64;
+
 pub struct JsonParser<'a> {
     bytes: &'a [u8],
     pos: usize,
+    depth: usize,
 }
 
 impl<'a> JsonParser<'a> {
@@ -158,6 +162,7 @@ impl<'a> JsonParser<'a> {
         Self {
             bytes: input.as_bytes(),
             pos: 0,
+            depth: 0,
         }
     }
 
@@ -315,6 +320,16 @@ impl<'a> JsonParser<'a> {
 
     fn parse_array(&mut self) -> Result<JsonValue, String> {
         self.pos += 1; // '['
+        self.depth += 1;
+        if self.depth > MAX_JSON_DEPTH {
+            return Err(format!("JSON 嵌套深度超过 {MAX_JSON_DEPTH}"));
+        }
+        let result = self.parse_array_body();
+        self.depth -= 1;
+        result
+    }
+
+    fn parse_array_body(&mut self) -> Result<JsonValue, String> {
         let mut items = Vec::new();
         self.skip_ws();
         if self.peek() == Some(b']') {
@@ -337,6 +352,16 @@ impl<'a> JsonParser<'a> {
 
     fn parse_object(&mut self) -> Result<JsonValue, String> {
         self.pos += 1; // '{'
+        self.depth += 1;
+        if self.depth > MAX_JSON_DEPTH {
+            return Err(format!("JSON 嵌套深度超过 {MAX_JSON_DEPTH}"));
+        }
+        let result = self.parse_object_body();
+        self.depth -= 1;
+        result
+    }
+
+    fn parse_object_body(&mut self) -> Result<JsonValue, String> {
         let mut map = BTreeMap::new();
         self.skip_ws();
         if self.peek() == Some(b'}') {

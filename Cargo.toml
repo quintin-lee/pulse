@@ -15,6 +15,7 @@ members = [
     "crates/pulse-cli",
     "apps/desktop/src-tauri",
 ]
+exclude = ["fuzz"]
 
 [workspace.package]
 version = "0.3.0"

@@ -217,7 +217,9 @@ pub fn decode_wire_v2(buf: &[u8]) -> Result<WireV2Decoded<'_>, &'static str> {
         return Err("truncated wire v2 events section");
     }
 
-    let mut tlvs = Vec::with_capacity(tlv_count as usize);
+    // TLV 头至少 4 字节：按剩余字节上限预分配，避免 16 字节输入声明 65535 个 TLV 造成内存放大
+    let max_tlvs = (ev_off - WIRE_V2_HEADER_BYTES) / 4;
+    let mut tlvs = Vec::with_capacity((tlv_count as usize).min(max_tlvs));
     let mut cursor = WIRE_V2_HEADER_BYTES;
     for _ in 0..tlv_count {
         if cursor + 4 > ev_off {

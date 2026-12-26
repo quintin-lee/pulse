@@ -151,7 +151,25 @@ fn read_cstr_at(table: Option<&[u8]>, offset: u32) -> Option<String> {
     Some(String::from_utf8_lossy(&tail[..nul]).into_owned())
 }
 
+/// `DW_FORM_indirect` 允许编码链，链长必须受限，否则特制输入可耗尽调用栈
+const MAX_INDIRECT_FORM_DEPTH: usize = 16;
+
 fn skip_v5_form(r: &mut Reader<'_>, form: u64, strs: DebugStrTables<'_>) -> Option<Option<String>> {
+    let mut form = form;
+    for _ in 0..MAX_INDIRECT_FORM_DEPTH {
+        if form != 0x16 {
+            return skip_v5_form_leaf(r, form, strs);
+        }
+        form = r.read_uleb128()?;
+    }
+    None
+}
+
+fn skip_v5_form_leaf(
+    r: &mut Reader<'_>,
+    form: u64,
+    strs: DebugStrTables<'_>,
+) -> Option<Option<String>> {
     match form {
         0x08 => Some(r.read_cstr()),
         0x0E => {
@@ -185,13 +203,6 @@ fn skip_v5_form(r: &mut Reader<'_>, form: u64, strs: DebugStrTables<'_>) -> Opti
         0x07 => {
             let _ = r.read_bytes(8)?;
             Some(None)
-        }
-        0x16 => {
-            let real_form = r.read_uleb128()?;
-            if real_form == 0x16 {
-                return None;
-            }
-            skip_v5_form(r, real_form, strs)
         }
         0x27 | 0x2B => {
             // DW_FORM_strx3 / DW_FORM_addrx3
@@ -228,6 +239,11 @@ fn decode_v5_table(
         formats.push((r.read_uleb128()?, r.read_uleb128()?));
     }
     let count = r.read_uleb128()? as usize;
+    // 每个表项至少消耗 formats.len() ≥ 1 个字节；无 format 描述符却声明表项必是损坏输入。
+    // 不设此上限，count = u64::MAX 时会无限追加 FileEntry 导致 OOM。
+    if formats.is_empty() || count > r.remaining() {
+        return None;
+    }
     let mut dirs = Vec::new();
     let mut files = Vec::new();
     for _ in 0..count {
@@ -555,6 +571,17 @@ fn read_dwarf_attr<'a>(
     cu_start: usize,
     strs: DebugStrTables<'_>,
 ) -> Option<AttrValue<'a>> {
+    // 迭代解开 DW_FORM_indirect 链，避免递归栈溢出
+    let mut form = form;
+    for _ in 0..MAX_INDIRECT_FORM_DEPTH {
+        if form != 0x16 {
+            break;
+        }
+        form = r.read_uleb128()?;
+    }
+    if form == 0x16 {
+        return None;
+    }
     match form {
         0x01 => {
             // DW_FORM_addr
@@ -675,11 +702,6 @@ fn read_dwarf_attr<'a>(
             let _ = r.read_u16()?;
             Some(AttrValue::Other)
         }
-        0x16 => {
-            // DW_FORM_indirect
-            let real_form = r.read_uleb128()?;
-            read_dwarf_attr(r, real_form, None, address_size, cu_start, strs)
-        }
         _ => None,
     }
 }
@@ -768,6 +790,11 @@ pub fn parse_debug_info_locals(
 
         let abbrevs = parse_abbrev_table(debug_abbrev, abbrev_off);
         let dies_start = cu_start + hdr.pos;
+        // 头部字段可能跨越 unit 边界（畸形输入）：此时 dies 区无意义，直接跳过该 unit
+        if dies_start > unit_end {
+            pos = unit_end;
+            continue;
+        }
         let mut r = Reader::new(&debug_info[dies_start..unit_end]);
 
         let mut func_stack: Vec<Option<String>> = Vec::new();
