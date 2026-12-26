@@ -12,7 +12,10 @@ export default defineConfig({
   resolve: {
     alias: [
       {
-        find: /^\.\.\/wasm\/pulse_wasm$/,
+        // 匹配 sim.worker.ts 中 `import ... from "../wasm/pulse_wasm"` 的裸路径，
+        // 以及 ESM 补全扩展名后的 `.../pulse_wasm.js` / `.ts` 写法，统一指向占位模块，
+        // 避免任一写法下 alias 静默失效、回落到真实 wasm-pack 产物。
+        find: /^\.\.\/wasm\/pulse_wasm(\.[jt]s)?$/,
         replacement: resolve(__dirname, "wasm-stub/pulse_wasm.ts"),
       },
     ],
