@@ -168,6 +168,7 @@ cargo build --release -p pulse-desktop --features custom-protocol
 | [docs/roadmap.md](docs/roadmap.md) | M1–M5 阶段规划与验收归档 |
 | [docs/multi-arch-design.md](docs/multi-arch-design.md) | 多架构扩展方案（STM32 / ESP32 / QEMU Wi-Fi） |
 | [docs/plugins.md](docs/plugins.md) | 插件式外设系统（C-ABI v1 动态库、声明式 JSON、Web ESM SDK） |
+| [docs/compatibility.md](docs/compatibility.md) | 28 款型号的真实性 / 兼容性矩阵（真实 / 近似 / 项目扩展 / 未建模） |
 
 ## 贡献
 

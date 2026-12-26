@@ -43,6 +43,7 @@ cargo run -p pulse-cli -- diff tests/firmware/alu_stress.c 5000 # 差分测试�
 - 示例代码 → `docs/examples.md`
 - 多架构扩展（STM32 / ESP32 / QEMU 桥接） → `docs/multi-arch-design.md`
 - 插件式外设系统（C-ABI v1 / 声明式 JSON / Web ESM） → `docs/plugins.md`
+- 型号真实性与兼容性矩阵（真实 / 近似 / 项目扩展 / 未建模） → `docs/compatibility.md`
 
 ## Git 与提交规范
 
