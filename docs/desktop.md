@@ -203,7 +203,7 @@ pnpm --filter @pulse/desktop build
 cargo build --release -p pulse-desktop --features custom-protocol
 ```
 
-桌面端构建**不需要**先执行 `pnpm build:wasm`。
+桌面端构建**不需要**先执行 `pnpm build:wasm`（`vite.config.ts` 已把 `../wasm/pulse_wasm` 别名到 `wasm-stub` 占位模块）。但**修改 `crates/pulse-wasm` 的导出后**须执行 `pnpm build:wasm` 重新生成绑定：`pulse_wasm.d.ts` 类型声明已入库，若不同步重建，Web 端 `tsc --noEmit` 会因 `sim.worker.ts` 调用缺失方法报 TS2339（详见 [docs/web.md](./web.md) §6）。
 
 ### 前置条件
 

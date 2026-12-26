@@ -85,7 +85,7 @@ apps/web/
     │   ├── ws2812Strip.ts  # WS2812 可寻址 RGB LED 灯带
     │   └── adcPot.ts       # ADC 模拟电压输入滑块（0–3300 mV）
     ├── hooks/              # 状态与生命周期 Hook（useSimRuntime / useDebuggerState / useFirmwareActions / useWorkbenchLayout / useToast / storage）
-    └── wasm/               # wasm-pack 生成的 WASM 绑定（pnpm build:wasm 生成，不入库）
+    └── wasm/               # wasm-pack 生成的 WASM 绑定（pnpm build:wasm 生成；pulse_wasm.d.ts 类型声明入库，.js/.wasm 等运行时产物不入库）
 ```
 
 > 这是 Web 端与桌面端**唯一**的前端源码：`apps/desktop/vite.config.ts` 以 `apps/web` 为 root 构建，并把 `../wasm/pulse_wasm` 别名到 `apps/desktop/wasm-stub`，桌面端构建无需先编译 WASM。
@@ -501,7 +501,7 @@ pnpm --filter @pulse/web build    # 生产构建 → apps/web/dist
 
 快速体验：打开页面后加载 `examples/firmware/marquee_uart.hex`，点 **运行**，串口终端输出 `Hello, Pulse!`，P1 LED 流水；在 CPU 面板点 P3 的第 2 位（模拟按住 P3.2）流水灯暂停。
 
-> 注意：未执行 `pnpm build:wasm` 时 `src/wasm/` 不存在，Web 端无法启动仿真。
+> 注意：未执行 `pnpm build:wasm` 时 `src/wasm/` 下除入库的 `pulse_wasm.d.ts` 外无运行时产物（`.js`/`.wasm`），Web 端无法启动仿真。修改 `crates/pulse-wasm` 的导出后须重新执行 `pnpm build:wasm` 并确认 `pulse_wasm.d.ts` 已同步（该文件已入库，CI 的 web job 会先重新生成再做 `tsc --noEmit`，本地若未重建绑定可能出现 TS2339 方法缺失报错）。
 
 ## 7. 与 Tauri 桌面端的关系
 
