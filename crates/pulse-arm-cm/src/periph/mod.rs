@@ -1667,6 +1667,21 @@ impl Stm32Peripherals {
         }
     }
 
+    /// 该地址是否落在当前型号已映射的外设窗口内。
+    ///
+    /// SVD 面板与积木代码生成器中的外设地址需要与内核路由保持一致，
+    /// 供跨语言守卫测试（`tests/svd_address_consistency.rs`）校验。
+    pub fn maps_address(&self, addr: u32) -> bool {
+        Self::decode_addr(
+            self.variant,
+            self.gpio.len(),
+            self.has_fsmc,
+            self.caps,
+            addr,
+        )
+        .is_some()
+    }
+
     /// 无副作用只读访问外设寄存器（供调试器 / SVD 视图 / GDB 内存读取使用）
     pub fn peek32(&self, addr: u32) -> u32 {
         let Some((target, off)) = Self::decode_addr(
