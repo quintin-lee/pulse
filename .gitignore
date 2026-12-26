@@ -6,7 +6,8 @@ apps/dist/
 apps/*/dist/
 apps/vscode-ext/out/
 packages/*/dist/
-apps/web/src/wasm/
+apps/web/src/wasm/*
+!apps/web/src/wasm/pulse_wasm.d.ts
 .pulse-build/
 local/
 __pycache__/

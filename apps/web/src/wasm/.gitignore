@@ -1,0 +1,3 @@
+# wasm-pack 生成产物目录：除类型声明 pulse_wasm.d.ts 外全部忽略。
+# 例外规则在仓库根 .gitignore 维护（父目录级忽略时嵌套 ! 无效，故以根为准）。
+# 重新生成: pnpm build:wasm（或 ./scripts/wasm.sh）
