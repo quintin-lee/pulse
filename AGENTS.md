@@ -63,7 +63,7 @@ cargo run -p pulse-cli -- diff tests/firmware/alu_stress.c 5000 # 差分测试�
 | `./scripts/lint.sh [--rust\|--web] [cargo args...]` | `cargo clippy -- -D warnings` + `tsc --noEmit` |
 | `./scripts/test.sh [rust\|web\|e2e\|all] [args...]` | 运行 Rust（支持 `-p <crate>`，不再强加 `--workspace`）、Web Vitest 或 Playwright E2E 测试 |
 | `./scripts/e2e.sh [playwright args...]` | 运行 Playwright Web E2E 测试（设 `PW_SERVER_MODE=preview` 测生产包） |
-| `./scripts/coverage.sh [--no-gate] [tarpaulin args...]` | 运行 `cargo-tarpaulin` 生成覆盖率报告并校验 `tarpaulin.toml` 门禁 |
+| `./scripts/coverage.sh [--no-gate\|--kernel] [tarpaulin args...]` | 运行 `cargo-tarpaulin` 生成覆盖率报告并校验 `tarpaulin.toml` 门禁（`--kernel` 改用 `tarpaulin-kernel.toml` 指令路径门禁） |
 | `./scripts/build.sh [--debug\|--release] [cargo args...]` | 构建工作空间或指定 crate（默认 `--release`） |
 | `./scripts/format.sh [--check]` | `cargo fmt --all`（传 `--check` 仅检查不修改） |
 | `./scripts/wasm.sh [args...]` | 构建 `pulse-wasm` 至 `apps/web/src/wasm/` |

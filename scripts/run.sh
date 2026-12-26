@@ -10,7 +10,8 @@
 #   lint [--rust|--web] [cargo args...]           cargo clippy + tsc
 #   test [rust|web|e2e|all] [args...]             workspace/crate Rust tests, Vitest, and/or Playwright E2E
 #   e2e [playwright args...]                      Playwright Web E2E tests (requires apps/web/src/wasm/)
-#   coverage [--no-gate] [tarpaulin args...]      Rust coverage report & gate via cargo-tarpaulin
+#   coverage [--no-gate|--kernel] [tarpaulin args...]  Rust coverage report & gate via cargo-tarpaulin
+#                                                (--kernel runs the instruction-path gate from tarpaulin-kernel.toml)
 #   build [--debug|--release] [cargo args...]     build workspace or selected crate
 #   format [--check]                              cargo fmt --all (or check only)
 #   verify [--fix] [--full] [--changed]           smart verify scoped to git changes
@@ -668,14 +669,26 @@ cmd_coverage() {
   fi
 
   local no_gate=0
+  local kernel=0
   local user_args=()
   local arg
   for arg in "$@"; do
     case "$arg" in
       --no-gate) no_gate=1 ;;
+      --kernel) kernel=1 ;;
       *) user_args+=("$arg") ;;
     esac
   done
+
+  if [[ "$kernel" -eq 1 ]]; then
+    local k_args=(--config tarpaulin-kernel.toml)
+    if [[ "$no_gate" -eq 1 ]]; then
+      k_args+=(--fail-under 0)
+    fi
+    k_args+=(${user_args[@]+"${user_args[@]}"})
+    run_step coverage-kernel tarpaulin cargo tarpaulin ${k_args[@]+"${k_args[@]}"}
+    return 0
+  fi
 
   local args=()
   if has_pkg_arg ${user_args[@]+"${user_args[@]}"}; then

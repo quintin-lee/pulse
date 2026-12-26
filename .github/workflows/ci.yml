@@ -153,6 +153,9 @@ jobs:
       - name: Run cargo-tarpaulin coverage gate
         run: cargo tarpaulin
 
+      - name: Run instruction-path coverage gate
+        run: cargo tarpaulin --config tarpaulin-kernel.toml
+
       - name: Upload coverage reports
         if: always()
         uses: actions/upload-artifact@v4

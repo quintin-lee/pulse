@@ -8,5 +8,6 @@ target-dir = "target/tarpaulin"
 output-dir = "target/tarpaulin/report"
 timeout = "300s"
 out = ["Stdout", "Html", "Lcov", "Xml"]
-# Baseline: 66.59% (2026-12-21, 10042/15081 lines, 8 crates excl. pulse-desktop & pulse-wasm); ratchet margin ~2%
+# Baseline: 69.44% (2026-12-26, 18881/27191 lines, 8 crates excl. pulse-desktop & pulse-wasm); ratchet margin ~2%
+# Instruction-path gate lives in tarpaulin-kernel.toml (core decoding/dispatch files only).
 fail-under = 64.0

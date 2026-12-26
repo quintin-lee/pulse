@@ -1,0 +1,34 @@
+# 内核指令路径覆盖率门禁（与根 tarpaulin.toml 的全量门禁分开）。
+#
+# 全量基线 ~69.5% 下，真正决定“循环准确”的指令分发与内核状态机是核心价值，
+# 单独设门禁防止新指令/新异常路径只写实现不写验证：
+#   opcodes.rs      8051 255 条指令分派（const generics 单态化）
+#   pulse-mcs51/cpu.rs   8051 内核执行循环
+#   pulse-arm-cm/thumb/  Thumb-16/32 译码执行与异常进出
+#   pulse-arm-cm/cpu.rs  Cortex-M 内核状态机
+#   pulse-riscv/exec.rs  RV32IMC 译码执行
+#   pulse-riscv/cpu.rs   ESP32-C3 内核状态机
+[default]
+engine = "Llvm"
+workspace = true
+exclude = ["pulse-desktop", "pulse-wasm"]
+ignore-tests = true
+skip-clean = true
+target-dir = "target/tarpaulin"
+output-dir = "target/tarpaulin/kernel-report"
+timeout = "300s"
+out = ["Stdout", "Xml"]
+
+include-files = [
+  "crates/pulse-mcs51/src/opcodes.rs",
+  "crates/pulse-mcs51/src/cpu.rs",
+  "crates/pulse-arm-cm/src/thumb/mod.rs",
+  "crates/pulse-arm-cm/src/thumb/thumb16.rs",
+  "crates/pulse-arm-cm/src/thumb/thumb32.rs",
+  "crates/pulse-arm-cm/src/cpu.rs",
+  "crates/pulse-riscv/src/exec.rs",
+  "crates/pulse-riscv/src/cpu.rs",
+]
+
+# Baseline: 73.98% (2026-12-26, 3736/5050 lines, 8 instruction-path files); ratchet margin ~2%
+fail-under = 72.0
