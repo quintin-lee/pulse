@@ -370,6 +370,93 @@ pub unsafe extern "C" fn pulse_sim_screenshot_ppm(
 mod tests {
     use super::*;
 
+    /// 从文本里提取所有 `pulse_sim_*` 标识符（去重、保持首次出现顺序）
+    fn extract_pulse_sim_symbols(text: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let mut rest = text;
+        while let Some(idx) = rest.find("pulse_sim_") {
+            rest = &rest[idx..];
+            let name: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            let name_len = name.chars().count();
+            if !out.iter().any(|existing| *existing == name) {
+                out.push(name);
+            }
+            let skip = name_len.max("pulse_sim_".len());
+            rest = &rest[skip..];
+        }
+        out
+    }
+
+    /// 守卫：入库的 C 头文件与 Python ctypes 绑定必须覆盖本 crate 导出的全部
+    /// `pulse_sim_*` 函数；反向也不允许头文件里声明已删除的符号。
+    #[test]
+    fn exported_symbols_match_header_and_python_bindings() {
+        let src = include_str!("lib.rs");
+        let header = include_str!("../include/pulse_ffi.h");
+        let python = include_str!("../../../packages/pulse-py/pulse_sim/__init__.py");
+
+        let mut exported = Vec::new();
+        let mut rest = src;
+        while let Some(idx) = rest.find("pub unsafe extern \"C\" fn ") {
+            rest = &rest[idx + "pub unsafe extern \"C\" fn ".len()..];
+            let name: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            if name.starts_with("pulse_sim_") {
+                exported.push(name);
+            }
+        }
+        assert!(
+            exported.len() >= 15,
+            "expected >=15 pulse_sim_* exports, found {}",
+            exported.len()
+        );
+
+        let header_symbols = extract_pulse_sim_symbols(header);
+        let missing_header: Vec<&String> = exported
+            .iter()
+            .filter(|n| !header_symbols.contains(n))
+            .collect();
+        assert!(
+            missing_header.is_empty(),
+            "include/pulse_ffi.h is missing {} export(s): {}",
+            missing_header.len(),
+            missing_header
+                .iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+
+        let missing_python: Vec<&String> = exported
+            .iter()
+            .filter(|n| !python.contains(&format!("lib.{n}")))
+            .collect();
+        assert!(
+            missing_python.is_empty(),
+            "packages/pulse-py/pulse_sim/__init__.py is missing ctypes binding(s) for: {}",
+            missing_python
+                .iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+
+        let stale_header: Vec<&String> = header_symbols
+            .iter()
+            .filter(|n| !exported.contains(n))
+            .collect();
+        assert!(
+            stale_header.is_empty(),
+            "include/pulse_ffi.h declares non-exported symbol(s): {:?}",
+            stale_header
+        );
+    }
+
     #[test]
     fn ffi_handle_lifecycle_and_semihost_execution() {
         unsafe {
