@@ -114,7 +114,7 @@ NZCV/T 标志位（见 `tests/firmware/diff/` 与 `docs/cli.md`）。
 |---|---|---|
 | `pulse-cli diff`（SDCC + s51/ucsim_51） | 8051 全指令 | 外部参考 |
 | `pulse-cli diff-qemu` | Cortex-M3/M4F 寄存器与标志位 | 外部参考（QEMU GDB stub） |
-| `crates/pulse-arm-cm/tests/firmware_e2e.rs` | 10 份裸机 C 固件（F0/F1/F4/C0/G0/L4/H7/WB） | 自写断言 |
+| `crates/pulse-arm-cm/tests/firmware_e2e.rs` | 11 份裸机 C/厂商 HAL 固件（F0/F1/F4/C0/G0/L4/H7/WB + CubeMX HAL） | 自写断言 |
 | `crates/pulse-sim/tests/*.rs` | 8051 指令/定时器/UART/外设总线/寄存器 | 自写断言 |
 | `crates/pulse-arm-cm/src/periph_tests.rs` | STM32 外设寄存器/中断/DMA/ETH 等 | 自写断言 |
 | `crates/pulse-arm-cm/tests/svd_address_consistency.rs` | 前端 SVD/积木 codegen 地址 ⊆ 内核路由 | 跨语言守卫 |

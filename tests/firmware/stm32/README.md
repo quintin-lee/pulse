@@ -24,3 +24,12 @@ make -C tests/firmware/stm32
 ```
 
 Deterministic raw `.bin` outputs are checked into `bin/` so `cargo test -p pulse-arm-cm --test firmware_e2e` runs without requiring a cross-compiler.
+
+## Vendor-SDK corpus (`hal/`)
+
+`hal/hal_gpio_toggle.c` is compiled against the real **STM32CubeF4 HAL** (not
+`common/stm32_test.h`) and checked in as `hal/hal_gpio_toggle.bin` (6 KB). It
+proves the vendor SDK boot path (`HAL_Init`, `SystemClock_Config`, `HAL_GPIO_Init`,
+`HAL_GPIO_WritePin`) runs on Pulse without faulting and produces real PinChange
+events. The HAL/CMSIS sources are not vendored; see `hal/README.md` for how to
+rebuild against a local CubeMX project.

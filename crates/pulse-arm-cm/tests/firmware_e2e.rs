@@ -303,3 +303,61 @@ fn e2e_wb55_ipcc_hsem_lpuart() {
         .collect();
     assert_eq!(uart, b"WB");
 }
+
+/// 真实厂商 STM32Cube HAL 固件（非手写寄存器壳）：
+/// `HAL_Init` + `SystemClock_Config`（HSE→PLL 168MHz）+ `HAL_GPIO_Init` +
+/// `HAL_GPIO_WritePin` 在 PF9/PF10 上持续翻转，并在 SRAM 顶部写入启动完成标记。
+/// 语料与重建说明见 `tests/firmware/stm32/hal/README.md`。
+#[test]
+fn e2e_f407_cubemx_hal_boots_and_toggles_pins() {
+    let bin = std::fs::read(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/firmware/stm32/hal/hal_gpio_toggle.bin"),
+    )
+    .expect("HAL corpus firmware missing");
+
+    let mut mcu = ArmCmMcu::with_profile(&PROFILE_STM32F407ZET6);
+    mcu.load_firmware(FirmwareImage::RawBin {
+        data: &bin,
+        base_addr: 0x0800_0000,
+    })
+    .unwrap();
+
+    const MARKER_ADDR: u32 = 0x2001_FF00;
+    const MARKER_MAGIC: u32 = 0x5041_4C48; // "PALH"
+
+    let mut events = Vec::new();
+    let mut ran = 0u64;
+    let mut saw_marker = false;
+    while ran < 400_000 {
+        let _ = mcu.run_cycles(500);
+        events.extend_from_slice(mcu.events.as_slice());
+        ran += 500;
+        if mcu.bus_read32(MARKER_ADDR) == MARKER_MAGIC {
+            saw_marker = true;
+            break;
+        }
+    }
+    assert!(
+        saw_marker,
+        "HAL startup never reached the marker write within {ran} cycles (pc={:#010x})",
+        mcu.regs.r[15]
+    );
+
+    // GPIOF 是 bank 5（GPIOA=0），PF9/PF10 的 pin_id 为 5*16+9 / 5*16+10
+    let toggle_pins: Vec<u16> = events
+        .iter()
+        .filter(|e| e.kind == EventKind::PinChange && e.channel == 5)
+        .map(|e| e.pin_or_sub)
+        .filter(|p| *p == 5 * 16 + 9 || *p == 5 * 16 + 10)
+        .collect();
+    assert!(
+        toggle_pins.len() >= 2,
+        "expected HAL_GPIO_WritePin to toggle PF9/PF10, saw {} events",
+        toggle_pins.len()
+    );
+    assert!(
+        !events.iter().any(|e| e.kind == EventKind::Fault),
+        "HAL boot produced a Fault event"
+    );
+}

@@ -56,6 +56,7 @@ Web 与桌面应用工具栏的“选择示例固件 (28)”分组下拉菜单�
   - `f407_fpu_ccm_dma.c`（Cortex-M4F FPv4-SP + CCM RAM + 3 跳 DMA1 P2P DAG）
   - `f407_adc_pwm_exti.c`（TIM3 PWM PA6 真实电平翻转 + ADC1 + TIM15 RCR/BDTR IRQ76）
   - `f407_eth_sdio_usbpd.c`（ETH MDIO PHY + SDIO 块读写 + USB-PD IRQ82/TX FIFO）
+  - `hal/hal_gpio_toggle.c`（真实厂商 **STM32Cube HAL v1.8.1** 固件：`HAL_Init` + `SystemClock_Config` HSE→PLL 168MHz + `HAL_GPIO_Init` + `HAL_GPIO_WritePin` PF9/PF10 翻转；详见 `hal/README.md`，验证真实 SDK 启动路径能在 Pulse 上无 Fault 跑通）
 - **`crates/pulse-sim/examples/multi_arch_demo.rs`**：无头运行 STM32F030 / STM32F103 / STM32F407 / ESP32-C3 示例固件并解析 Wire v2 帧，运行方式：
   ```bash
   cargo run -p pulse-sim --example multi_arch_demo
