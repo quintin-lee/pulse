@@ -2380,6 +2380,41 @@ option:checked {
   border-color: var(--cyan);
 }
 
+.blocks-palette-search-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.blocks-palette-search-row .blocks-search-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.blocks-search-clear {
+  flex-shrink: 0;
+  padding: 0 6px;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.blocks-search-summary {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--text-muted);
+  padding: 2px 2px 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.blocks-search-enter-hint {
+  color: var(--text-muted);
+  opacity: 0.75;
+}
+
 .blocks-palette-filter-row {
   display: flex;
   gap: 4px;

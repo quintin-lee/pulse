@@ -7,6 +7,7 @@ import {
   programHasNonAsciiText,
 } from "../../blocks/friendlyMessages";
 import { BLOCK_TEMPLATES } from "../../blocks/templates";
+import { isSearching, searchBlocks } from "../../blocks/search";
 import type { BlockDraftStore } from "../../blocks/draftStore";
 import type { LessonCheckResult, LessonDef } from "../../lessons/catalog";
 import { SLOW_TRACE_SPEEDS, diffWatchVars } from "../../blocks/traceUtils";
@@ -692,19 +693,18 @@ export default function BlocksWorkspacePanel({
           ? "停止直跑"
           : "浏览器直跑 (32位)";
 
+  const searching = useMemo(() => isSearching(searchQuery), [searchQuery]);
   const activeCategoryItems = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    const base = q
-      ? BLOCK_CATALOG.filter(
-          (b) => b.label.toLowerCase().includes(q) || b.type.toLowerCase().includes(q),
-        )
+    // 搜索时跨分类检索（含关键词同义词与多词 AND），非搜索时按当前分类浏览
+    const base = searching
+      ? searchBlocks(BLOCK_CATALOG, searchQuery)
       : BLOCK_CATALOG.filter((b) => b.category === activeCategory);
     const enriched = base.map((meta) => ({
       meta,
       avail: getBlockAvailability(meta, ctx),
     }));
     return boardOnlyFilter ? enriched.filter((x) => x.avail.available) : enriched;
-  }, [activeCategory, searchQuery, boardOnlyFilter, ctx]);
+  }, [activeCategory, searching, searchQuery, boardOnlyFilter, ctx]);
 
   const { recommendedTemplates, otherTemplates } = useMemo(() => {
     const rec: typeof BLOCK_TEMPLATES[number][] = [];
@@ -1294,13 +1294,52 @@ export default function BlocksWorkspacePanel({
       >
         {/* 左侧积木分类工具箱 */}
         <aside className="blocks-palette">
-          <input
-            type="search"
-            className="blocks-search-input"
-            value={searchQuery}
-            placeholder="搜索积木…"
-            onInput={(e) => setSearchQuery((e.currentTarget as HTMLInputElement).value)}
-          />
+          <div className="blocks-palette-search-row">
+            <input
+              type="search"
+              className="blocks-search-input"
+              value={searchQuery}
+              placeholder="搜索积木（支持关键词）"
+              aria-label="搜索积木"
+              onInput={(e) => setSearchQuery((e.currentTarget as HTMLInputElement).value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && searchQuery) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setSearchQuery("");
+                  return;
+                }
+                if (e.key === "Enter" && searching) {
+                  const first = activeCategoryItems[0];
+                  if (!first) return;
+                  e.preventDefault();
+                  // 添加后清空搜索，焦点留在工作区便于继续编辑
+                  setSearchQuery("");
+                  handleQuickAdd(first.meta.type);
+                  focusWorkspaceShell(shellRef.current);
+                }
+              }}
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                className="blocks-mini-btn blocks-search-clear"
+                title="清空搜索 (Esc)"
+                aria-label="清空搜索"
+                onClick={() => setSearchQuery("")}
+              >
+                ×
+              </button>
+            )}
+          </div>
+          {searching && (
+            <div className="blocks-search-summary">
+              搜索「{searchQuery.trim()}」：{activeCategoryItems.length} 项
+              {activeCategoryItems.length > 0 && (
+                <span className="blocks-search-enter-hint">· 回车添加首个</span>
+              )}
+            </div>
+          )}
           <div className="blocks-palette-filter-row">
             <button
               type="button"
@@ -1317,8 +1356,11 @@ export default function BlocksWorkspacePanel({
               <button
                 key={cat.id}
                 type="button"
-                className={`blocks-cat-btn${activeCategory === cat.id ? " active" : ""}`}
-                onClick={() => setActiveCategory(cat.id)}
+                className={`blocks-cat-btn${activeCategory === cat.id && !searching ? " active" : ""}`}
+                onClick={() => {
+                  setActiveCategory(cat.id);
+                  if (searching) setSearchQuery("");
+                }}
               >
                 <span className="blocks-cat-dot" style={{ background: cat.color }} />
                 <span>{cat.label}</span>
