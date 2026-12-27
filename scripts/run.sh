@@ -335,9 +335,9 @@ cmd_check() {
 
     if [[ "$fast" -eq 0 ]]; then
       if [[ "$SILENT" == "1" && "$SHORT_DIAG" == "1" ]] && ! has_msg_fmt_arg ${cargo_args[@]+"${cargo_args[@]}"}; then
-        run_step check:clippy cargo cargo clippy --message-format=short ${scope_args[@]+"${scope_args[@]}"} ${cargo_args[@]+"${cargo_args[@]}"} -- -D warnings
+        run_step check:clippy cargo cargo clippy --all-targets --message-format=short ${scope_args[@]+"${scope_args[@]}"} ${cargo_args[@]+"${cargo_args[@]}"} -- -D warnings
       else
-        run_step check:clippy cargo cargo clippy ${scope_args[@]+"${scope_args[@]}"} ${cargo_args[@]+"${cargo_args[@]}"} -- -D warnings
+        run_step check:clippy cargo cargo clippy --all-targets ${scope_args[@]+"${scope_args[@]}"} ${cargo_args[@]+"${cargo_args[@]}"} -- -D warnings
       fi
     fi
 
@@ -374,9 +374,9 @@ cmd_lint() {
 
   if [[ "$only_web" -eq 0 ]]; then
     if [[ "$SILENT" == "1" && "$SHORT_DIAG" == "1" ]] && ! has_msg_fmt_arg ${cargo_args[@]+"${cargo_args[@]}"}; then
-      run_step lint:clippy cargo cargo clippy --message-format=short ${scope_args[@]+"${scope_args[@]}"} ${cargo_args[@]+"${cargo_args[@]}"} -- -D warnings
+      run_step lint:clippy cargo cargo clippy --all-targets --message-format=short ${scope_args[@]+"${scope_args[@]}"} ${cargo_args[@]+"${cargo_args[@]}"} -- -D warnings
     else
-      run_step lint:clippy cargo cargo clippy ${scope_args[@]+"${scope_args[@]}"} ${cargo_args[@]+"${cargo_args[@]}"} -- -D warnings
+      run_step lint:clippy cargo cargo clippy --all-targets ${scope_args[@]+"${scope_args[@]}"} ${cargo_args[@]+"${cargo_args[@]}"} -- -D warnings
     fi
   fi
 
@@ -636,9 +636,9 @@ cmd_verify() {
   if [[ "$rust_all" -eq 1 ]]; then
     run_step check:fmt fmt_check cargo fmt --all -- --check
     if [[ "$SILENT" == "1" && "$SHORT_DIAG" == "1" ]]; then
-      run_step check:clippy cargo cargo clippy --workspace --message-format=short -- -D warnings
+      run_step check:clippy cargo cargo clippy --workspace --all-targets --message-format=short -- -D warnings
     else
-      run_step check:clippy cargo cargo clippy --workspace -- -D warnings
+      run_step check:clippy cargo cargo clippy --workspace --all-targets -- -D warnings
     fi
     run_step test:rust cargo_test cargo test --workspace
   elif [[ "${#rust_crates[@]}" -gt 0 ]]; then
@@ -649,9 +649,9 @@ cmd_verify() {
     done
     run_step check:fmt fmt_check cargo fmt --all -- --check
     if [[ "$SILENT" == "1" && "$SHORT_DIAG" == "1" ]]; then
-      run_step check:clippy cargo cargo clippy "${pkg_args[@]}" --message-format=short -- -D warnings
+      run_step check:clippy cargo cargo clippy --all-targets "${pkg_args[@]}" --message-format=short -- -D warnings
     else
-      run_step check:clippy cargo cargo clippy "${pkg_args[@]}" -- -D warnings
+      run_step check:clippy cargo cargo clippy --all-targets "${pkg_args[@]}" -- -D warnings
     fi
     run_step test:rust cargo_test cargo test "${pkg_args[@]}"
   fi
