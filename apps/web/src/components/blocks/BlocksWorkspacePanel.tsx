@@ -11,6 +11,11 @@ import type { BlockDraftStore } from "../../blocks/draftStore";
 import type { LessonCheckResult, LessonDef } from "../../lessons/catalog";
 import { SLOW_TRACE_SPEEDS, diffWatchVars } from "../../blocks/traceUtils";
 import {
+  focusWorkspaceShell,
+  removeBlockWithSelection,
+  selectAndReveal,
+} from "../../blocks/selection";
+import {
   addFunctionDef,
   cloneBlockNode,
   collectVarNames,
@@ -20,7 +25,6 @@ import {
   findBlockById,
   insertBlockAt,
   moveBlockTo,
-  removeBlockById,
   removeFunctionDef,
   renameFunctionDef,
   updateBlockById,
@@ -448,12 +452,29 @@ export default function BlocksWorkspacePanel({
     [program, commit],
   );
 
+  const handleSelectBlock = useCallback((blockId: string) => {
+    setSelectedBlockId(blockId);
+    // 点击积木不会让工作区获得焦点，后续 Delete/Ctrl+C/Ctrl+/ 等快捷键就会失效；
+    // 选中后把焦点交回工作区（不打断正在编辑的输入框）。
+    const active = document.activeElement as HTMLElement | null;
+    const editing =
+      active !== null &&
+      (active.tagName === "INPUT" ||
+        active.tagName === "TEXTAREA" ||
+        active.tagName === "SELECT" ||
+        active.isContentEditable);
+    if (!editing) focusWorkspaceShell(shellRef.current);
+  }, []);
+
   const handleRemoveBlock = useCallback(
     (blockId: string) => {
-      const { program: next } = removeBlockById(program, blockId);
+      const { program: next, nextSelectedId } = removeBlockWithSelection(program, blockId);
       commit(next);
+      if (selectedBlockId === blockId) {
+        selectAndReveal(shellRef.current, nextSelectedId, setSelectedBlockId);
+      }
     },
-    [program, commit],
+    [program, commit, selectedBlockId],
   );
 
   const handleDuplicateBlock = useCallback(
@@ -701,7 +722,6 @@ export default function BlocksWorkspacePanel({
       ) {
         e.preventDefault();
         handleRemoveBlock(selectedBlockId);
-        setSelectedBlockId(null);
       }
       return;
     }
@@ -1379,7 +1399,7 @@ export default function BlocksWorkspacePanel({
               highlightedBlockIds={highlightedBlockIds}
               blockIdToAddr={blockIdToAddr}
               breakpoints={breakpoints}
-              onSelectBlock={setSelectedBlockId}
+              onSelectBlock={handleSelectBlock}
               onHoverBlock={setHoveredBlockId}
               onToggleBlockBreakpoint={onSyncBreakpoint}
               onUpdate={handleUpdateBlock}
@@ -1413,7 +1433,7 @@ export default function BlocksWorkspacePanel({
               highlightedBlockIds={highlightedBlockIds}
               blockIdToAddr={blockIdToAddr}
               breakpoints={breakpoints}
-              onSelectBlock={setSelectedBlockId}
+              onSelectBlock={handleSelectBlock}
               onHoverBlock={setHoveredBlockId}
               onToggleBlockBreakpoint={onSyncBreakpoint}
               onUpdate={handleUpdateBlock}
@@ -1495,7 +1515,7 @@ export default function BlocksWorkspacePanel({
               highlightedBlockIds={highlightedBlockIds}
                   blockIdToAddr={blockIdToAddr}
                   breakpoints={breakpoints}
-                  onSelectBlock={setSelectedBlockId}
+                  onSelectBlock={handleSelectBlock}
                   onHoverBlock={setHoveredBlockId}
                   onToggleBlockBreakpoint={onSyncBreakpoint}
                   onUpdate={handleUpdateBlock}
@@ -1537,7 +1557,7 @@ export default function BlocksWorkspacePanel({
                     data-preview-line={ln}
                     className={`blocks-preview-line${isCur ? " active" : ""}${isSel ? " selected" : ""}`}
                     onClick={() => {
-                      if (lineBlockId) setSelectedBlockId(lineBlockId);
+                      if (lineBlockId) handleSelectBlock(lineBlockId);
                     }}
                   >
                     <span className="blocks-preview-ln">{ln}</span>

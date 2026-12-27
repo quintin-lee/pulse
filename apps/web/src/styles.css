@@ -1299,6 +1299,12 @@ option:checked {
   color: var(--text-primary);
 }
 
+/* 积木工作区以 tabIndex=-1 承接选中后的键盘焦点，不应画出整块焦点框 */
+.blocks-shell:focus,
+.blocks-shell:focus-visible {
+  outline: none;
+}
+
 .blocks-toolbar {
   display: flex;
   align-items: center;

@@ -2389,7 +2389,10 @@ function BlockCard({
                 className="block-act-btn"
                 disabled={index === 0}
                 title="上移"
-                onClick={() => onMoveStep(slotPath, index, -1)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onMoveStep(slotPath, index, -1);
+                }}
               >
                 ↑
               </button>
@@ -2398,7 +2401,10 @@ function BlockCard({
                 className="block-act-btn"
                 disabled={index >= total - 1}
                 title="下移"
-                onClick={() => onMoveStep(slotPath, index, 1)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onMoveStep(slotPath, index, 1);
+                }}
               >
                 ↓
               </button>
@@ -2406,7 +2412,10 @@ function BlockCard({
                 type="button"
                 className="block-act-btn"
                 title="复制积木"
-                onClick={() => onDuplicate(node.id)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onDuplicate(node.id);
+                }}
               >
                 +
               </button>
@@ -2414,7 +2423,11 @@ function BlockCard({
                 type="button"
                 className="block-act-btn danger"
                 title="删除积木"
-                onClick={() => onRemove(node.id)}
+                onClick={(e) => {
+                  // 阻止冒泡：否则父卡片 onClick 会把已删除的积木重新设为选中
+                  e.stopPropagation();
+                  onRemove(node.id);
+                }}
               >
                 ×
               </button>
