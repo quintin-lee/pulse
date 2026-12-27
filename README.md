@@ -2,7 +2,7 @@
 
 [![Rust](https://img.shields.io/badge/language-Rust-orange.svg)](https://www.rust-lang.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-685%20passed-brightgreen.svg)](.)
+[![Tests](https://img.shields.io/badge/tests-695%20passed-brightgreen.svg)](.)
 
 Pulse 是用 Rust 编写的 **核心零外部依赖**、**WASM 友好（纯 `std`）** 的多架构微控制器仿真平台，支持 **8051/STC**（14 款型号循环准确内核）、**STM32 ARM Cortex-M0/M0+/M3/M4F/M7F**（11 款型号，含 ARMv6-M 32 位白名单、F0 VTOR RAZ/WI、SVC/UsageFault/嵌套异常活动态、FPv4-SP 单精度 FPU 与 `FPCCR.LSPACT` 惰性压栈；H743 定位为单精度 FPU FPv4-SP 兼容，不含 FPv5-DP 双精度）、**ESP32-C3**（RV32IMC），以及桌面端通过 **Espressif QEMU 桥接** 运行的 **经典 ESP32 / ESP32-S3**（含 OpenETH + 虚拟 Wi-Fi）。提供 2D/3D 虚拟开发板、**图形化积木编程与少儿互动课堂**（零依赖 8051 离线直译 + 32 位浏览器直跑 + 8 关自动批改闯关课）、ELF32/DWARF 与 SDCC `.cdb` 源码级调试、调用栈与局部变量查看、本地 GDB RSP Server、32 位 SVD 外设寄存器视图及 `s51` 差分测试。
 
@@ -50,7 +50,7 @@ Pulse/
 | **循环准确 8051** | 255 条操作码 const generics 单态化、惰性定时器、4 级中断、8052 Timer 2、Timer 0 Mode 3、UART 全模式（64B RX FIFO）、看门狗与核心总线器件 |
 | **STM32 Cortex-M0/M0+/M3/M4F/M7F** | ARMv6-M 32 位白名单、F0 VTOR RAZ/WI 与 M0+ 可写 VTOR、Thumb-1/Thumb-2、NVIC、`BASEPRI`/`BASEPRI_MAX`、SVC 屏蔽/优先级升级、嵌套异常活动态（`IABR`/`SHCSR`/`RETTOBASE`）、UsageFault 升级、单精度 FPU（FPv4-SP + `LSPACT`；H743 定位为 FPv4-SP 兼容单精度，不含 FPv5-DP）、`caps` 能力门控及全家族外设（含 C0/G0 IOPORT+UCPD1、L4 SRAM2/LPUART1、H7 AXI/ITCM/ETH/DCMI、WB55 IPCC/HSEM 虚拟 CPU2 BLE 桩） |
 | **ESP32-C3 & QEMU Wi-Fi** | 纯 Rust RV32IMC（SYSTIMER/TIMG0/UART0/USB-JTAG/I2C0/SPI2/LEDC/ADC）浏览器直跑；桌面端支持 QEMU Xtensa/RISC-V 下载引导与虚拟 Wi-Fi/SLiRP NAT |
-| **多格式 CLI** | `pulse-cli` 支持 `diff`（s51 差分）、`diff-qemu`（Cortex-M 与 QEMU 逐指令差分）、`bench`（各架构吞吐基准）、`run`、`disasm`（含 ELF 函数标签与源码注释）、`debug`（多架构交互式调试器 REPL）与 `mcus`（筛选/JSON/详情） |
+| **多格式 CLI** | `pulse-cli` 支持 `diff`（s51 差分）、`diff-qemu`（Cortex-M 与 QEMU 逐指令差分）、`bench`（各架构吞吐基准）、`replay`（确定性回放与基线比对）、`run`、`disasm`（含 ELF 函数标签与源码注释）、`debug`（多架构交互式调试器 REPL）与 `mcus`（筛选/JSON/详情） |
 | **Wire v2 协议** | 全架构统一 32B+TLV+12B（Wire v2 `"P2"`）零 JSON 二进制帧，WASM 与 Tauri 共用解码 |
 | **源码调试与调用栈** | 解析 SDCC `.cdb` 与 ELF32/DWARF v2–v5，支持 PC↔C 源码双向定位、步入/步过/跳出、多架构 Call Stack 与局部变量查看 |
 | **GDB RSP 与 SVD 视图** | 桌面端内置本地 GDB RSP Server（支持 Z2–Z4 硬件观察点）与 32 位 SVD 外设位域无副作用面板 |
@@ -86,7 +86,7 @@ rustup target add wasm32-unknown-unknown
 ### 1. 运行核心库与前端单元测试
 
 ```bash
-./scripts/test.sh all    # 全部 Rust 工作空间 (475) 与 Web Vitest (210) 测试
+./scripts/test.sh all    # 全部 Rust 工作空间 (485) 与 Web Vitest (210) 测试
 ./scripts/verify.sh      # 按 Git 改动范围智能执行格式化、检查与对应测试
 cargo test --workspace   # 原生 Cargo 全量 Rust 测试
 ./scripts/coverage.sh    # cargo-tarpaulin 覆盖率报告与门禁（配置见 tarpaulin.toml；--kernel 跑指令路径门禁）

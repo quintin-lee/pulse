@@ -1,0 +1,4 @@
+mcu_id esp32-c3
+frame_budget 100000
+frame 2b6ce828f25fb9c6 42000100 100000
+frame dd364edc9ecfb88c 42000100 200000

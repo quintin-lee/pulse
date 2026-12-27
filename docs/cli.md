@@ -22,6 +22,8 @@ sudo pacman -S sdcc ucsim
 |--------|------|--------------|
 | `diff` | 与参考模拟器逐指令差分比对（MCS-51，oracle 为 s51/ucsim_51） | sdcc / s51 |
 | `diff-qemu` | 与 QEMU 逐指令差分比对（ARM Cortex-M3/M4F，oracle 为 `qemu-system-arm` 的 GDB stub） | qemu-system-arm |
+| `bench` | 各架构吞吐基准（cycles/s，零依赖 `std::time::Instant`） | 无 |
+| `replay` | 确定性回放：逐帧状态摘要（FNV-1a）与基线比对 | 无 |
 | `run` | 无头运行 `.c`/`.ihx`/`.elf`/`.bin`（含 MCS-51 `.bin` 与 ESP `0xE9` 镜像，支持 `--mcu`、`--base-addr`、`--tft`、`--screenshot <out.ppm>`，输出完整 RV32 `t`/`s` 寄存器及 `SpiXfer`/`Fault` 计数） | 仅 `.c` 需 sdcc |
 | `debug` | 交互式多架构单步调试 REPL（支持 `si` / `s` / `n` / `fin` / `c` / `b` / `w` / `regs` / `dasm` / `l` / `x` / `bt` / `locals` / `globals` / `uart` / `reset` 及 `--cmd` 脚本模式） | 仅 `.c` 需 sdcc |
 | `gdb` | 启动本地 GDB RSP Server（复用 `pulse-gdb`，支持 VS Code `cortex-debug` / PlatformIO / `gdb-multiarch` 附着调试） | 仅 `.c` 需 sdcc |
@@ -296,6 +298,40 @@ cargo run --release -p pulse-cli -- bench [--json] [--scale N] [--repeat N] [--o
 默认四个目标：8051（`stc89c52rc` + `marquee_uart.hex`）、Cortex-M0（`stm32f030`）、
 Cortex-M4F（`stm32f407zet6`）与 RV32IMC（`esp32-c3`）。基准结果**不设硬阈值**（CI 容器抖动
 会误报）；CI 仅在 `bench` job 中产出 JSON 工件供人工/趋势对比。
+
+## 4.4 replay — 确定性回放与基线比对
+
+```bash
+cargo run -p pulse-cli -- replay <fw.hex|fw.elf|fw.bin> [--mcu ID] [--max-cycles N]
+    [--frame-budget N] [--uart-rx TEXT] [--repeat N] [--baseline FILE] [--save FILE]
+```
+
+仿真应当是确定性的：同一 `--mcu`、同一固件与同一输入，在相同 `--frame-budget` 切分下
+逐帧产出完全一致的 Wire v2 状态帧。`replay` 对每帧取 FNV-1a 64 摘要形成一个紧凑指纹
+（含 PC 与累计周期），提供两种用法：
+
+- `--repeat N`：把同一运行跑 N 次并逐帧比对，验证“相同输入产生相同输出”（检出非确定性，
+  如未初始化的内存、依赖时间的调度）。
+- `--save FILE` / `--baseline FILE`：把指纹存成文本基线（每行 `frame <hash> <pc> <cycles>`），
+  以后用相同参数重放并与基线比对，检出行为漂移。
+
+| 选项 | 说明 | 默认值 |
+|------|------|--------|
+| `--mcu ID` | Pulse 型号 | `stc89c52rc` |
+| `--max-cycles N` | 最多运行周期 | `2000000` |
+| `--frame-budget N` | 帧预算（必须与基线一致） | `100000` |
+| `--uart-rx TEXT` | 运行前注入的 UART RX 文本 | 无 |
+| `--repeat N` | 重复 N 次并比对指纹 | `1` |
+| `--save FILE` | 保存本次指纹文本 | — |
+| `--baseline FILE` | 与已有基线比对，分叉则退出码 1 | — |
+
+`tests/firmware/replay/` 下已入库 4 份黄金基线（8051 / STM32F030 / STM32F407 / ESP32-C3），
+由 `crates/pulse-cli/tests/cli_replay.rs` 在 CI 中回归。基线分叉时输出首个分歧帧的
+期望/实际 hash、PC 与周期：
+
+```text
+FAIL: 与基线在第 0 帧分叉: 帧 0: 期望 hash=c9537863a0b27899 pc=0000005B cycles=100001 / 实际 hash=c9537863a0b27898 pc=0000005B cycles=100001
+```
 
 ## 5. disasm — 反汇编
 

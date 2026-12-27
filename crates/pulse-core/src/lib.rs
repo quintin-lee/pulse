@@ -12,6 +12,7 @@ pub mod gdb_rsp;
 pub mod i2c_bus;
 pub mod machine;
 pub mod plugin;
+pub mod replay;
 pub mod rtt;
 pub mod scheduler;
 pub mod semihost;

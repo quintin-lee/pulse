@@ -14,6 +14,7 @@ pub use pulse_core::firmware as loader;
 pub use pulse_core::gdb_rsp;
 pub use pulse_core::i2c_bus;
 pub use pulse_core::plugin;
+pub use pulse_core::replay;
 pub use pulse_core::rtt;
 pub use pulse_core::scheduler;
 pub use pulse_core::semihost;
