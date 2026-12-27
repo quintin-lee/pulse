@@ -905,7 +905,7 @@ impl DebugSession {
         writeln!(out, "  bl / info b             List breakpoints")?;
         writeln!(
             out,
-            "  w <hex> [len] [w|r|rw]  Set hardware watchpoint (32-bit targets)"
+            "  w <hex> [len] [w|r|rw]  Set hardware watchpoint (8051 / Cortex-M / RISC-V; QEMU targets unsupported)"
         )?;
         writeln!(out, "  dw <hex> [len] [w|r|rw] Delete hardware watchpoint")?;
         writeln!(

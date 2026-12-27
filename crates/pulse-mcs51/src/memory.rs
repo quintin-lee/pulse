@@ -128,6 +128,8 @@ impl Mcu {
 
     #[inline(always)]
     pub fn read_sfr(&mut self, addr: u8) -> u8 {
+        // 执行态 SFR 读取触发数据空间读观察点（GDB Z3/Z4）
+        self.wp_data.check(addr as u32, 1, false);
         match addr {
             P0 => self.read_port_pin(0),
             P1 => self.read_port_pin(1),
@@ -196,6 +198,7 @@ impl Mcu {
     /// 用于 CPL bit / JBC / ANL-C / ORL-C 等读-改-写指令的 SFR 路径。
     #[inline(always)]
     pub fn read_sfr_rmw_sync(&mut self, addr: u8) -> u8 {
+        self.wp_data.check(addr as u32, 1, false);
         match addr {
             TCON | TL0 | TL1 | TH0 | TH1 => {
                 self.sync_timers();
@@ -222,6 +225,8 @@ impl Mcu {
 
     #[inline(always)]
     pub fn write_sfr(&mut self, addr: u8, val: u8) {
+        // 执行态 SFR 写入触发数据空间写观察点（GDB Z2/Z4）
+        self.wp_data.check(addr as u32, 1, true);
         match addr {
             P0 | P1 | P2 | P3 => {
                 let idx = match addr {
@@ -369,6 +374,7 @@ impl Mcu {
     #[inline(always)]
     pub fn read_direct(&mut self, addr: u8) -> u8 {
         if addr < 0x80 {
+            self.wp_data.check(addr as u32, 1, false);
             self.iram[addr as usize]
         } else {
             self.read_sfr(addr)
@@ -378,6 +384,7 @@ impl Mcu {
     #[inline(always)]
     pub fn read_direct_rmw(&mut self, addr: u8) -> u8 {
         if addr < 0x80 {
+            self.wp_data.check(addr as u32, 1, false);
             self.iram[addr as usize]
         } else {
             // 动态 SFR（TCON/TL0/TL1/TH0/TH1/SCON）读-改-写前必须同步定时器，
@@ -389,6 +396,7 @@ impl Mcu {
     #[inline(always)]
     pub fn write_direct(&mut self, addr: u8, val: u8) {
         if addr < 0x80 {
+            self.wp_data.check(addr as u32, 1, true);
             self.iram[addr as usize] = val;
         } else {
             self.write_sfr(addr, val);
@@ -397,7 +405,8 @@ impl Mcu {
 
     /// 间接寻址（@R0/@R1 与堆栈）：若型号无高 128B IRAM（如 AT89C51），0x80..=0xFF 读返回 0xFF、写忽略
     #[inline(always)]
-    pub fn read_indirect(&self, addr: u8) -> u8 {
+    pub fn read_indirect(&mut self, addr: u8) -> u8 {
+        self.wp_data.check(addr as u32, 1, false);
         if addr >= 0x80 && !self.profile.features.mcs51_or_default().has_upper_iram {
             return 0xFF;
         }
@@ -406,10 +415,21 @@ impl Mcu {
 
     #[inline(always)]
     pub fn write_indirect(&mut self, addr: u8, val: u8) {
+        self.wp_data.check(addr as u32, 1, true);
         if addr >= 0x80 && !self.profile.features.mcs51_or_default().has_upper_iram {
             return;
         }
         self.iram[addr as usize] = val;
+    }
+
+    /// 位地址所属字节（IRAM 位地址区 0x00..=0x7F 映射到 0x20..0x2F，SFR 位映射到 0x80..0xFF）
+    #[inline(always)]
+    fn bit_byte_addr(bit_addr: u8) -> u8 {
+        if bit_addr < 0x80 {
+            0x20 + (bit_addr >> 3)
+        } else {
+            bit_addr & 0xF8
+        }
     }
 
     /// 位读取（JB / JNB / MOV C,bit / ANL C,bit / ORL C,bit）：
@@ -418,7 +438,9 @@ impl Mcu {
     pub fn read_bit(&mut self, bit_addr: u8) -> bool {
         let mask = 1u8 << (bit_addr & 0x07);
         let byte = if bit_addr < 0x80 {
-            self.iram[(0x20 + (bit_addr >> 3)) as usize]
+            let byte_addr = Self::bit_byte_addr(bit_addr);
+            self.wp_data.check(byte_addr as u32, 1, false);
+            self.iram[byte_addr as usize]
         } else {
             self.read_sfr(bit_addr & 0xF8)
         };
@@ -430,7 +452,9 @@ impl Mcu {
     pub fn read_bit_latch(&mut self, bit_addr: u8) -> bool {
         let mask = 1u8 << (bit_addr & 0x07);
         let byte = if bit_addr < 0x80 {
-            self.iram[(0x20 + (bit_addr >> 3)) as usize]
+            let byte_addr = Self::bit_byte_addr(bit_addr);
+            self.wp_data.check(byte_addr as u32, 1, false);
+            self.iram[byte_addr as usize]
         } else {
             self.read_sfr_rmw_sync(bit_addr & 0xF8)
         };
@@ -441,7 +465,8 @@ impl Mcu {
     pub fn write_bit(&mut self, bit_addr: u8, val: bool) {
         let mask = 1u8 << (bit_addr & 0x07);
         if bit_addr < 0x80 {
-            let idx = (0x20 + (bit_addr >> 3)) as usize;
+            let idx = Self::bit_byte_addr(bit_addr) as usize;
+            self.wp_data.check(idx as u32, 1, true);
             if val {
                 self.iram[idx] |= mask;
             } else {
@@ -467,14 +492,31 @@ impl Mcu {
     }
 
     #[inline(always)]
-    pub fn read_rn(&self, n: usize) -> u8 {
-        self.iram[self.reg_bank_base() + n]
+    pub fn read_rn(&mut self, n: usize) -> u8 {
+        let idx = self.reg_bank_base() + n;
+        self.wp_data.check(idx as u32, 1, false);
+        self.iram[idx]
     }
 
     #[inline(always)]
     pub fn write_rn(&mut self, n: usize, val: u8) {
         let idx = self.reg_bank_base() + n;
+        self.wp_data.check(idx as u32, 1, true);
         self.iram[idx] = val;
+    }
+
+    /// MOVX 外部数据存储器读取（触发 XRAM 观察点）
+    #[inline(always)]
+    pub fn read_xram(&mut self, addr: u16) -> u8 {
+        self.wp_xram.check(addr as u32, 1, false);
+        self.xram[addr as usize]
+    }
+
+    /// MOVX 外部数据存储器写入（触发 XRAM 观察点）
+    #[inline(always)]
+    pub fn write_xram(&mut self, addr: u16, val: u8) {
+        self.wp_xram.check(addr as u32, 1, true);
+        self.xram[addr as usize] = val;
     }
 
     #[inline(always)]

@@ -550,6 +550,47 @@ mod tests {
     }
 
     #[test]
+    fn gdb_rsp_mcs51_write_watchpoint_reports_t05_watch() {
+        // MOV A,#0x10; MOV 0x30,A; SJMP -2 —— 第三条指令写 0x30 命中写观察点
+        let mut sim = Simulator::new();
+        sim.load_hex(":060000007410F53080FED3\n:00000001FF\n")
+            .unwrap();
+
+        let cfg = GdbServerConfig {
+            bind_addr: "127.0.0.1:0".into(),
+            exit_after_disconnect: true,
+            uart_tx_sink: None,
+            uart_rx_poll: None,
+        };
+        let target = Arc::new(Mutex::new(sim));
+        let handle = start_gdb_server(Arc::clone(&target), cfg).unwrap();
+        let port = handle.port;
+
+        let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+
+        // 8051 已支持硬件观察点：Z2 插入成功（此前返回空串）
+        assert_eq!(send_and_read_rsp(&mut client, "Z2,30,1"), "OK");
+        assert_eq!(send_and_read_rsp(&mut client, "c"), "T05watch:30;");
+        // 取指与 ACC 写不误报后，移除观察点运行至固件自旋
+        assert_eq!(send_and_read_rsp(&mut client, "z2,30,1"), "OK");
+
+        // 单步路径：在 MOV 0x30,A 前重新布点，si 应立即报告命中
+        assert_eq!(send_and_read_rsp(&mut client, "Z2,30,1"), "OK");
+        {
+            let mut guard = lock_unpoisoned(&target);
+            guard.write_register_or_mem(3, 0, 0x0002); // PC 指向 MOV 0x30,A，单步一条即命中
+        }
+        assert_eq!(send_and_read_rsp(&mut client, "s"), "T05watch:30;");
+
+        assert_eq!(send_and_read_rsp(&mut client, "D"), "OK");
+        drop(client);
+        handle.wait_until_stopped();
+    }
+
+    #[test]
     fn gdb_rsp_mcs51_and_uart_sink_forward() {
         let fw_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../examples/firmware/marquee_uart.hex");

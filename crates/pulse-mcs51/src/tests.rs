@@ -1,5 +1,6 @@
 use super::*;
-use crate::memory::{ACC, P1};
+use crate::memory::{ACC, DPH, DPL, P1};
+use pulse_core::machine::WatchpointKind;
 
 #[test]
 fn test_hex_load_and_execute() {
@@ -912,6 +913,164 @@ fn test_6t_timer2_baud_and_uart_mode2_timing() {
     // 12T: ceil(320/6) = 54 mc; 6T: ceil(320/3) = 107 mc
     assert_eq!(m12.cycles_until_uart_event(), Some(54));
     assert_eq!(m6.cycles_until_uart_event(), Some(107));
+}
+
+#[test]
+fn test_watchpoint_iram_write_and_read_hits_and_clears() {
+    // MOV A,#0x10; MOV 0x30,A; SJMP -2 —— 首次写 0x30 命中写观察点
+    let hex = ":060000007410F53080FED3\n:00000001FF\n";
+    let mut mcu = Mcu::new();
+    mcu.load_hex(hex).expect("HEX 解析失败");
+    assert!(
+        Mcu::set_watchpoint(&mut mcu, 0x30, 1, WatchpointKind::Write, true),
+        "8051 应支持硬件观察点"
+    );
+
+    // 取指与 ACC 读写不误报，直至 0x30 被写入
+    let status = mcu.run_cycles(4);
+    assert_eq!(status, RunStatus::BreakpointHit(0x0004));
+    let hit = Mcu::take_watchpoint_hit(&mut mcu).expect("写 0x30 应命中写观察点");
+    assert_eq!(hit.kind, WatchpointKind::Write);
+    assert_eq!(hit.addr, 0x30);
+    assert!(!Mcu::has_watchpoint_hit(&mcu), "take 后应无残留命中");
+
+    // 移除观察点后循环跑到预算上限也不再命中
+    assert!(Mcu::set_watchpoint(
+        &mut mcu,
+        0x30,
+        1,
+        WatchpointKind::Write,
+        false
+    ));
+    assert_eq!(mcu.run_cycles(20), RunStatus::BudgetReached);
+    assert!(Mcu::take_watchpoint_hit(&mut mcu).is_none());
+
+    // 读观察点：MOV A,#0x10; MOV A,0x30; SJMP -2 —— 读回命中，写入不误报
+    let hex = ":060000007410E53080FEE3\n:00000001FF\n";
+    let mut mcu = Mcu::new();
+    mcu.load_hex(hex).expect("HEX 解析失败");
+    mcu.iram[0x30] = 0x55; // 预置待读值，验证读回的是 RAM 内容
+    assert!(Mcu::set_watchpoint(
+        &mut mcu,
+        0x30,
+        1,
+        WatchpointKind::Read,
+        true
+    ));
+    let status = mcu.run_cycles(4);
+    assert_eq!(status, RunStatus::BreakpointHit(mcu.pc as u32));
+    let hit = Mcu::take_watchpoint_hit(&mut mcu).expect("读 0x30 应命中读观察点");
+    assert_eq!(hit.kind, WatchpointKind::Read);
+    assert_eq!(hit.addr, 0x30);
+    assert_eq!(mcu.read_sfr(ACC), 0x55, "MOV A,0x30 应读回预置值");
+}
+
+#[test]
+fn test_watchpoint_sfr_bit_space_and_xram_space_mapping() {
+    // 1) SFR 位地址 → 归属字节：TCON (0x88) 的 IT0 位地址 0x8C
+    let mut mcu = Mcu::new();
+    assert!(Mcu::set_watchpoint(
+        &mut mcu,
+        0x88,
+        1,
+        WatchpointKind::Write,
+        true
+    ));
+    Mcu::write_bit(&mut mcu, 0x8C, true); // SETB IT0
+    let hit = Mcu::take_watchpoint_hit(&mut mcu).expect("位写应归属 TCON 字节");
+    assert_eq!((hit.kind, hit.addr), (WatchpointKind::Write, 0x88));
+
+    // 2) IRAM 位地址区 0x00..0x7F → 0x20 + bit/8
+    let mut mcu = Mcu::new();
+    assert!(Mcu::set_watchpoint(
+        &mut mcu,
+        0x21,
+        1,
+        WatchpointKind::Write,
+        true
+    ));
+    Mcu::write_bit(&mut mcu, 0x08, true); // 位地址 0x08 → 字节 0x21
+    let hit = Mcu::take_watchpoint_hit(&mut mcu).expect("位写应归属 0x21");
+    assert_eq!((hit.kind, hit.addr), (WatchpointKind::Write, 0x21));
+
+    // 3) XRAM：0x0200 在数据空间之外，只有 XRAM 表能命中
+    let mut mcu = Mcu::new();
+    assert!(Mcu::set_watchpoint(
+        &mut mcu,
+        0x0200,
+        2,
+        WatchpointKind::Write,
+        true
+    ));
+    Mcu::write_xram(&mut mcu, 0x0200, 0x5A);
+    let hit = Mcu::take_watchpoint_hit(&mut mcu).expect("写 XRAM 应命中");
+    assert_eq!((hit.kind, hit.addr), (WatchpointKind::Write, 0x0200));
+    assert_eq!(Mcu::read_xram(&mut mcu, 0x0200), 0x5A);
+    assert!(
+        Mcu::take_watchpoint_hit(&mut mcu).is_none(),
+        "只设了写观察点，读不应命中"
+    );
+}
+
+#[test]
+fn test_watchpoint_reset_clears_stale_hit_but_keeps_entries() {
+    let mut mcu = Mcu::new();
+    assert!(Mcu::set_watchpoint(
+        &mut mcu,
+        0x30,
+        1,
+        WatchpointKind::Write,
+        true
+    ));
+    Mcu::write_indirect(&mut mcu, 0x30, 1);
+    assert!(Mcu::has_watchpoint_hit(&mcu));
+    mcu.reset();
+    assert!(
+        !Mcu::has_watchpoint_hit(&mcu),
+        "复位后不应残留旧命中（与 ARM 内核一致）"
+    );
+    // 观察点条目跨复位保留
+    Mcu::write_indirect(&mut mcu, 0x30, 2);
+    assert!(Mcu::take_watchpoint_hit(&mut mcu).is_some());
+}
+
+#[test]
+fn test_watchpoint_fetch_and_movc_code_space_do_not_hit() {
+    let mut mcu = Mcu::new();
+    // 数据空间 0x00 与指令取指地址数值重叠：取指不应命中
+    assert!(Mcu::set_watchpoint(
+        &mut mcu,
+        0x00,
+        1,
+        WatchpointKind::Access,
+        true
+    ));
+    assert_eq!(mcu.run_cycles(6), RunStatus::BudgetReached);
+    assert!(Mcu::take_watchpoint_hit(&mut mcu).is_none());
+
+    // MOVC 读代码空间（rom[addr]）同样不触发观察点
+    let mut mcu = Mcu::new();
+    assert!(Mcu::set_watchpoint(
+        &mut mcu,
+        0x0100,
+        1,
+        WatchpointKind::Read,
+        true
+    ));
+    mcu.rom[0x0100] = 0xA5;
+    mcu.write_sfr(DPH, 0x01);
+    mcu.write_sfr(DPL, 0x00);
+    mcu.write_sfr(ACC, 0);
+    // 手动执行 MOVC A,@A+DPTR
+    let pc = mcu.pc;
+    mcu.rom[pc as usize] = 0x93;
+    mcu.pc = pc.wrapping_add(1);
+    let _ = crate::opcodes::OPCODE_TABLE[0x93_usize](&mut mcu);
+    assert!(
+        Mcu::take_watchpoint_hit(&mut mcu).is_none(),
+        "MOVC 代码读不应命中观察点"
+    );
+    assert_eq!(mcu.read_sfr(ACC), 0xA5);
 }
 
 #[test]

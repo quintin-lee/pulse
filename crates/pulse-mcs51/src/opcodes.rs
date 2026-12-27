@@ -408,7 +408,8 @@ pub fn op_mov_a_dir(mcu: &mut Mcu) -> u8 {
 
 fn op_mov_a_ri<const I: usize>(mcu: &mut Mcu) -> u8 {
     let addr = mcu.read_rn(I);
-    mcu.write_sfr(ACC, mcu.read_indirect(addr));
+    let val = mcu.read_indirect(addr);
+    mcu.write_sfr(ACC, val);
     1
 }
 
@@ -446,7 +447,8 @@ fn op_mov_rn_dir<const N: usize>(mcu: &mut Mcu) -> u8 {
 fn op_xch_a_ri<const I: usize>(mcu: &mut Mcu) -> u8 {
     let addr = mcu.read_rn(I);
     let a = mcu.read_sfr(ACC);
-    mcu.write_sfr(ACC, mcu.read_indirect(addr));
+    let m = mcu.read_indirect(addr);
+    mcu.write_sfr(ACC, m);
     mcu.write_indirect(addr, a);
     1
 }
@@ -488,7 +490,7 @@ pub fn op_pop(mcu: &mut Mcu) -> u8 {
 
 pub fn op_movx_a_ri<const I: usize>(mcu: &mut Mcu) -> u8 {
     let addr = ((mcu.ports[2].latch as u16) << 8) | (mcu.read_rn(I) as u16);
-    let val = mcu.xram[addr as usize];
+    let val = mcu.read_xram(addr);
     mcu.write_sfr(ACC, val);
     2
 }
@@ -497,7 +499,7 @@ pub fn op_movx_a_dptr(mcu: &mut Mcu) -> u8 {
     let lo = mcu.read_sfr(DPL) as u16;
     let hi = mcu.read_sfr(DPH) as u16;
     let addr = (hi << 8) | lo;
-    let val = mcu.xram[addr as usize];
+    let val = mcu.read_xram(addr);
     mcu.write_sfr(ACC, val);
     2
 }
@@ -505,7 +507,7 @@ pub fn op_movx_a_dptr(mcu: &mut Mcu) -> u8 {
 pub fn op_movx_ri_a<const I: usize>(mcu: &mut Mcu) -> u8 {
     let addr = ((mcu.ports[2].latch as u16) << 8) | (mcu.read_rn(I) as u16);
     let val = mcu.read_sfr(ACC);
-    mcu.xram[addr as usize] = val;
+    mcu.write_xram(addr, val);
     2
 }
 
@@ -514,7 +516,7 @@ pub fn op_movx_dptr_a(mcu: &mut Mcu) -> u8 {
     let hi = mcu.read_sfr(DPH) as u16;
     let addr = (hi << 8) | lo;
     let val = mcu.read_sfr(ACC);
-    mcu.xram[addr as usize] = val;
+    mcu.write_xram(addr, val);
     2
 }
 

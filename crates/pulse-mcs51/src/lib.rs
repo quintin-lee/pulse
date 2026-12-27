@@ -86,6 +86,20 @@ impl McuCore for Mcu {
         addr <= u16::MAX as u32 && Mcu::has_breakpoint(self, addr as u16)
     }
 
+    fn set_watchpoint(
+        &mut self,
+        addr: u32,
+        len: u32,
+        kind: pulse_core::machine::WatchpointKind,
+        enabled: bool,
+    ) -> bool {
+        Mcu::set_watchpoint(self, addr, len, kind, enabled)
+    }
+
+    fn take_watchpoint_hit(&mut self) -> Option<pulse_core::machine::WatchpointHit> {
+        Mcu::take_watchpoint_hit(self)
+    }
+
     fn set_port_external_in(&mut self, port: u8, value: u8) {
         Mcu::set_port_external_in(self, port, value);
     }

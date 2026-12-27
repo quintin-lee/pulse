@@ -232,7 +232,7 @@ cargo run -p pulse-cli -- debug <fw.c|fw.ihx|fw.elf|fw.bin> [--mcu ID] [--cdb FI
 | `c [max_cycles]` | 继续运行至断点、观察点、异常、休眠、紧死循环或周期上限（默认 `10000000`） |
 | `b <hex\|file:line\|:line>` | 按地址或源码行设置断点 |
 | `d <hex\|all>` / `bl` | 删除单个/全部断点，或列出当前断点 |
-| `w <hex> [len] [w\|r\|rw]` / `dw` | 设置或移除硬件数据观察点（32 位架构支持） |
+| `w <hex> [len] [w\|r\|rw]` / `dw` | 设置或移除硬件数据观察点（8051 / STM32 / ESP32-C3 支持；QEMU 桌面型号不支持） |
 | `regs` / `info regs` | 查看多架构 CPU 寄存器与端口/GPIO 电平 |
 | `dasm [addr\|count] [n]` | 反汇编并高亮当前 PC (`=>`) 与断点 (`*`) |
 | `l [line] [radius]` | 列出当前 PC 附近的 C 源码行 |

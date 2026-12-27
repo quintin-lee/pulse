@@ -15,6 +15,7 @@ use pulse_core::debug_map::{DebugMap, SourceStepMode};
 use pulse_core::events::{EventKind, EventV2Buffer};
 use pulse_core::firmware::{load_intel_hex, HexError};
 pub use pulse_core::machine::RunStatus;
+use pulse_core::machine::{WatchpointHit, WatchpointKind, WatchpointTable};
 
 pub struct Mcu {
     pub profile: &'static McuProfile,
@@ -46,6 +47,10 @@ pub struct Mcu {
     pub prev_p1_pins: u8,
     pub breakpoints: [u64; 1024],
     pub bp_count: usize,
+    /// 数据空间观察点（0x00..=0xFF 的 IRAM/SFR 直接/间接/位寻址访问）
+    pub wp_data: WatchpointTable,
+    /// XRAM 观察点（MOVX 访问；观察点地址 ≥ 0x100 时登记在此，避免与数据空间交叉误报）
+    pub wp_xram: WatchpointTable,
     pub events: EventV2Buffer,
     pub uart: UartState,
     /// 晶振频率（Hz），仅用于外部总线器件的 µs ↔ 机器周期换算
@@ -88,6 +93,8 @@ impl Mcu {
             prev_p1_pins: 0xFF,  // P1 复位后默认高电平
             breakpoints: [0; 1024],
             bp_count: 0,
+            wp_data: WatchpointTable::new(),
+            wp_xram: WatchpointTable::new(),
             events: EventV2Buffer::new(),
             uart: UartState::new(),
             clock_hz: profile.default_clock_hz,
@@ -146,6 +153,9 @@ impl Mcu {
         self.wdt_counter = 0;
         self.prev_int_pins = self.ports[3].read_pin();
         self.prev_p1_pins = self.ports[1].read_pin();
+        // 观察点条目跨复位保留（与断点一致），仅清除陈旧命中
+        self.wp_data.clear_hit();
+        self.wp_xram.clear_hit();
         self.events.clear();
         self.uart.reset();
     }
@@ -265,6 +275,36 @@ impl Mcu {
         (self.breakpoints[word] & (1u64 << (addr & 63))) != 0
     }
 
+    /// 注册/移除硬件数据观察点。8051 数据空间（IRAM/SFR 0x00..=0xFF）与 XRAM
+    /// （0x0000..=0xFFFF）数值重叠，而 GDB RSP 的 `Z2/Z3/Z4` 不带空间标识：
+    /// 地址 <0x100 同时登记到两个空间表（漏报比误报更糟），≥0x100 只有 XRAM 能命中。
+    /// 指令取指与 MOVC 代码空间读取不触发观察点（与 ARM 内核取指豁免一致）。
+    pub fn set_watchpoint(
+        &mut self,
+        addr: u32,
+        len: u32,
+        kind: WatchpointKind,
+        enabled: bool,
+    ) -> bool {
+        let len = len.max(1);
+        if addr < 0x100 {
+            self.wp_data.set(addr, len, kind, enabled);
+        }
+        self.wp_xram.set(addr, len, kind, enabled);
+        true
+    }
+
+    pub fn has_watchpoint_hit(&self) -> bool {
+        self.wp_data.has_hit() || self.wp_xram.has_hit()
+    }
+
+    pub fn take_watchpoint_hit(&mut self) -> Option<WatchpointHit> {
+        // 两表都清，避免同一访问同时命中后残留陈旧 hit
+        let data = self.wp_data.take_hit();
+        let xram = self.wp_xram.take_hit();
+        data.or(xram)
+    }
+
     /// 当前型号看门狗控制寄存器 SFR 地址（无 WDT 返回 None）
     #[inline(always)]
     pub fn wdt_sfr_addr(&self) -> Option<u8> {
@@ -367,6 +407,11 @@ impl Mcu {
 
         while self.total_cycles < target {
             self.step();
+            if self.has_watchpoint_hit() {
+                let offset = (self.total_cycles - self.frame_start_cycle) as u32;
+                self.events.push(offset, EventKind::BreakpointHit, 0, 0, 0);
+                return RunStatus::BreakpointHit(self.pc as u32);
+            }
             if self.bp_count > 0 && self.has_breakpoint(self.pc) {
                 let offset = (self.total_cycles - self.frame_start_cycle) as u32;
                 self.events.push(offset, EventKind::BreakpointHit, 0, 0, 0);
@@ -393,6 +438,9 @@ impl Mcu {
 
         if !dbg.has_line_info() {
             self.step();
+            if self.has_watchpoint_hit() {
+                return RunStatus::BreakpointHit(self.pc as u32);
+            }
             return if self.bp_count > 0 && self.has_breakpoint(self.pc) {
                 RunStatus::BreakpointHit(self.pc as u32)
             } else {
@@ -410,6 +458,12 @@ impl Mcu {
 
         for _ in 0..max_ins {
             self.step();
+
+            if self.has_watchpoint_hit() {
+                let offset = (self.total_cycles - self.frame_start_cycle) as u32;
+                self.events.push(offset, EventKind::BreakpointHit, 0, 0, 0);
+                return RunStatus::BreakpointHit(self.pc as u32);
+            }
 
             if self.bp_count > 0 && self.has_breakpoint(self.pc) {
                 let offset = (self.total_cycles - self.frame_start_cycle) as u32;
