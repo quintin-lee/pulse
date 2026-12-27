@@ -1455,6 +1455,7 @@ impl ArmCmMcu {
         let due_handoffs = self.periph.dma1_f4.take_due_p2p_handoffs(now);
         for h in due_handoffs {
             if self.periph.dma1_f4.auto_start_stream(h.to) {
+                self.periph.dma1_f4.set_p2p_quiet(h.to, h.quiet);
                 let deadline = now.saturating_add(crate::periph::DMA_ELEM_CYCLES);
                 self.periph.dma1_f4.schedule_accurate_stream(h.to, deadline);
             }
@@ -1569,18 +1570,13 @@ impl ArmCmMcu {
             return;
         }
         self.periph.dma1_f4.p2p_last_hops = hops + 1;
-        if link.quiet {
-            self.periph.dma1_f4.set_p2p_quiet(link.target, true);
-        } else {
-            self.periph.dma1_f4.set_p2p_quiet(link.target, false);
-        }
         self.periph
             .dma1_f4
             .set_p2p_chain_state(link.target, visited, hops + 1);
         let deadline = now.saturating_add(crate::periph::DMA_P2P_HANDOFF_CYCLES);
         self.periph
             .dma1_f4
-            .enqueue_p2p_handoff(st, link.target, deadline);
+            .enqueue_p2p_handoff(st, link.target, deadline, link.quiet);
     }
 
     fn execute_dma_stream_chained(&mut self, st: usize, is_dma1: bool, visited_mask: u8, hops: u8) {

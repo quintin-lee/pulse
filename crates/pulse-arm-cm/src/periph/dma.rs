@@ -362,6 +362,7 @@ pub struct P2pHandoff {
     pub from: usize,
     pub to: usize,
     pub deadline: u64,
+    pub quiet: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -490,7 +491,9 @@ impl Dma2 {
                             self.streams[st].hw_paced = false;
                             self.streams[st].accurate_next = None;
                             self.p2p_quiet_mask &= !(1 << st);
+                            // 固件直接置 EN 表示新一轮链头：清除之前继承的链状态与在途握手
                             self.p2p_chain_state[st] = None;
+                            self.p2p_handoffs.retain(|h| h.to != st);
                             self.pending_stream = Some(st);
                         } else if (val & 1) == 0 {
                             self.streams[st].hw_paced = false;
@@ -580,9 +583,14 @@ impl Dma2 {
     }
 
     /// 周期精确模式：入队一次 P2P 链式握手（源流 TC → deadline 后启动目标流）
-    pub fn enqueue_p2p_handoff(&mut self, from: usize, to: usize, deadline: u64) {
+    pub fn enqueue_p2p_handoff(&mut self, from: usize, to: usize, deadline: u64, quiet: bool) {
         if self.p2p_handoffs.len() < 64 {
-            self.p2p_handoffs.push(P2pHandoff { from, to, deadline });
+            self.p2p_handoffs.push(P2pHandoff {
+                from,
+                to,
+                deadline,
+                quiet,
+            });
         }
     }
 

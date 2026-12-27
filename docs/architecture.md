@@ -166,6 +166,7 @@ bind_page_ops!  (8× AJMP/ACALL 页码跳转)
   - **异常嵌套活动状态、SVC 与 UsageFault**：维护 `active_exceptions` 栈、`NVIC.IABR`、`SCB.SHCSR` 活动位与 `ICSR.RETTOBASE`；`SVC` 受 `PRIMASK`/`FAULTMASK`/`BASEPRI` 与当前活动异常优先级屏蔽，被屏蔽或同/更高优先级内调用时同步升级 HardFault（`HFSR.FORCED=1`，压栈 `svc_pc`）；支持 `UsageFault`（`UNDEFINSTR`/`INVPC`/`NOCP`/`DIVBYZERO`）独立分发与升级，并在 `EXC_RETURN` 非法或嵌套不一致时触发 `UFSR.INVPC`。
 - **单精度 FPU 与 `LSPACT` 惰性压栈 (`fpu.rs` & `thumb/mod.rs`)**：支持 `CPACR` (`CP10`/`CP11`) 使能、`S0..S31` / `D0..D15` 别名、`FPSCR` 与单精度 FPv4-SP 指令集；`STM32H743VIT6` 明确为 **单精度 FPU（FPv4-SP 兼容，不支持 FPv5-DP 双精度）**，与 F4/L4/WB 一致暴露 `MVFR0=0x1011_0021`、`MVFR1=0x1100_0011`、`MVFR2=0x0000_0000`，双精度运算触发 `UsageFault(UNDEFINSTR)`。异常入口在 `FPCCR.LSPEN == 1` 时模拟 **LSPACT** 延迟写回与 `FPCAR` 记录。
 - **片上外设与存储 (`periph/`)**：以 `Stm32Variant` 正交属性方法（`is_cortex_m0_class`/`has_vtor`/`has_fpu`/`has_mpu`/`uses_v2_comm`/`uses_moder_gpio`/`uses_f4_dma`/`uses_f4_rcc_layout`/`uses_f4_pwr_flash`）与 profile 级 `caps: u64` 能力掩码统一覆盖 F0/F1/F4/C0/G0/L4/H7/WB 全部 11 款芯片（含 `C0`/`G0` IOPORT GPIO/DMAMUX/UCPD1、`L4` SRAM2/LPUART1/QSPI、`H7` AXI SRAM/ITCM/AHB4 GPIO/ETH/DCMI/SDMMC1/FDCAN1-2，已移除未映射的 `CAP_FSMC`、`WB55` IPCC/HSEM 虚拟 CPU2 BLE 桩及 `L4`/`H7`/`WB` 的 `MPU`/`DWT`/`ITM`/`CoreDebug` 映射），并按 `uses_v2_comm()` 统一处理 `ADC.CHSELR`。
+- **DMA 周期级时序 (`dma_cycle_accurate`，默认 false)**：开启后 F1 通道 / F4 流按元素经调度器逐拍推进（`DMA_ELEM_CYCLES`=2 拍/元素），P2P 链式握手改为 deadline 队列（`DMA_P2P_HANDOFF_CYCLES`=2 拍）并保留防环/静默/`NOTIFY_IRQ` 语义。
 
 ### 2.13 RISC-V 内核 (`crates/pulse-riscv/`)
 

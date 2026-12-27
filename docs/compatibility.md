@@ -63,7 +63,7 @@ NZCV/T 标志位（见 `tests/firmware/diff/` 与 `docs/cli.md`）。
 | SPI4 / SPI5 | 全部 F4 | 地址 `0x4001_4C00/5000`，复用 SPI3 的 IRQ 51，不接 DMA 请求 |
 | I2C4 / I2C5 | 全部 F4 | 地址 `0x4001_5400/5800`，复用 I2C3 的 IRQ 72 |
 | USB-PD | 全部 F4 | 地址 `0x5005_0400`（F469 基址），虚拟 IRQ 82，IMR 默认 0（保持旧轮询兼容） |
-| P2P DMA（`p2pmd`） | 仅 F407 | 虚拟偏移 `0x4002_60D0..0x4002_60EF`（RM0090 无此寄存器）；支持最长 8 流 DAG 级联与防环 |
+| P2P DMA（`p2pmd`） | 仅 F407 | 虚拟偏移 `0x4002_60D0..0x4002_60EF`（RM0090 无此寄存器）；支持最长 8 流 DAG 级联与防环；开启 `dma_cycle_accurate` 时链式握手延迟 2 拍 |
 | CSS 位（CSSD/CSSM/NSSI） | F1/F4 | 虚拟位布局：CR bit20/21-22/23；`simulate_hse_loss()` 为唯一触发路径 |
 | TIM15/16/17 虚拟 IRQ | F4 | 使用 IRQ 76/74/75（项目虚拟映射空闲槽） |
 | WB55 IPCC/HSEM 的“虚拟 CPU2” | WB55 | IPCC 对 CPU2 的应答由桩数据生成，不模拟真实 Cortex-M0+ 协处理器 |
@@ -77,7 +77,7 @@ NZCV/T 标志位（见 `tests/firmware/diff/` 与 `docs/cli.md`）。
 | Flash 编程（FLASH_CR/KEYR）与选项字节 | 🟡 近似 | 解锁/置 EOP/清标志等状态机可走，但不真正改写 Flash |
 | ADC 模拟输入 / DAC 回环 | 🟡 近似 | 只提供数字钩子与电位器映射，不模拟采样网络噪声与建立时间 |
 | 定时器死区、刹车、触发从模式 | 🟡 近似 | TIM15-17 的 BDTR/MOE/RCR/TRGO 已实现主路径；边沿组合未全覆盖 |
-| DMA FIFO/突发 | 🟡 近似 | 请求路由与 TC/HT/CIRC 正确，FIFO 阈值与突发不加延迟 |
+| DMA FIFO/突发 | 🟡 近似 | 请求路由与 TC/HT/CIRC 正确；即时模式不加延迟；开启 `dma_cycle_accurate` 后单元素按 `DMA_ELEM_CYCLES`（2 拍）、P2P 握手按 `DMA_P2P_HANDOFF_CYCLES`（2 拍）推进，FIFO 阈值/突发仍不加延迟 |
 | 睡眠/停止/待机模式与 RTC 走时 | 🟡 近似 | 唤醒源映射正确，功耗电流不计入 |
 | MPU | 🟡 近似 | 区域检查做基本拦截，未实现全部属性组合与缓存属性 |
 | 级联 CAN 滤镜、ETH PTP 亚微秒 | 🟡 近似 | 测试覆盖主机路径，未见微秒级时序断言 |
