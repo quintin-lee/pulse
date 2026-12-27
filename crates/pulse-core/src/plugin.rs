@@ -266,8 +266,46 @@ impl<'a> JsonParser<'a> {
                         let code =
                             u16::from_str_radix(hex, 16).map_err(|_| format!("非法 \\u{hex}"))?;
                         self.pos += 4;
-                        if let Some(ch) = char::from_u32(code as u32) {
-                            out.push(ch);
+                        match code {
+                            // UTF-16 代理对：高代理项必须与紧跟的 \uDC00..\uDFFF 配对后
+                            // 合成一个码点，孤立代理项是损坏输入，报错而非静默丢字符
+                            0xD800..=0xDBFF => {
+                                if !matches!(
+                                    self.bytes.get(self.pos..self.pos + 2),
+                                    Some([b'\\', b'u'])
+                                ) {
+                                    return Err(format!(
+                                        "JSON \\u{code:04X} 高代理项后缺少配对的低代理项"
+                                    ));
+                                }
+                                self.pos += 2;
+                                if self.pos + 4 > self.bytes.len() {
+                                    return Err("JSON \\u 转义长度不足".into());
+                                }
+                                let lo_hex =
+                                    std::str::from_utf8(&self.bytes[self.pos..self.pos + 4])
+                                        .map_err(|_| "JSON \\u 转义非 ASCII".to_string())?;
+                                let lo = u16::from_str_radix(lo_hex, 16)
+                                    .map_err(|_| format!("非法 \\u{lo_hex}"))?;
+                                self.pos += 4;
+                                if !(0xDC00..=0xDFFF).contains(&lo) {
+                                    return Err(format!(
+                                        "JSON \\u{code:04X} 的配对项 \\u{lo:04X} 不是低代理项"
+                                    ));
+                                }
+                                let cp = 0x1_0000
+                                    + (((code as u32 - 0xD800) << 10) | (lo as u32 - 0xDC00));
+                                out.push(char::from_u32(cp).ok_or_else(|| {
+                                    format!("JSON 代理对合成非法码点 U+{cp:04X}")
+                                })?);
+                            }
+                            0xDC00..=0xDFFF => {
+                                return Err(format!("JSON \\u{code:04X} 是孤立的低代理项"));
+                            }
+                            _ => out.push(
+                                char::from_u32(code as u32)
+                                    .ok_or_else(|| format!("JSON \\u{code:04X} 不是合法标量值"))?,
+                            ),
                         }
                     }
                     other => return Err(format!("不支持的 JSON 转义 \\{}", other as char)),
@@ -1658,5 +1696,39 @@ mod tests {
         let json = plugin_summaries_to_json(&list);
         assert!(json.contains("\"id\":\"a\\\"b\""));
         assert!(json.contains("line1\\nline2"));
+    }
+
+    fn parse_json_str(literal: &str) -> Result<String, String> {
+        match JsonParser::new(literal).parse_root()? {
+            JsonValue::String(s) => Ok(s),
+            other => Err(format!("expected string, got {other:?}")),
+        }
+    }
+
+    #[test]
+    fn json_unicode_escape_bmp_and_surrogate_pair() {
+        // BMP 范围：\u00e9 = é，\ufffd = �
+        assert_eq!(parse_json_str(r#""caf\u00e9""#).unwrap(), "café");
+        assert_eq!(parse_json_str(r#""\ufffd""#).unwrap(), "\u{fffd}");
+        // 代理对：U+1F600 😀 = \uD83D\uDE00
+        assert_eq!(parse_json_str(r#""\uD83D\uDE00""#).unwrap(), "😀");
+        // 混合：代理对夹在普通字符与转义之间
+        assert_eq!(
+            parse_json_str(r#""a\u4E2D\uD83D\uDE00\nb""#).unwrap(),
+            "a中😀\nb"
+        );
+    }
+
+    #[test]
+    fn json_unicode_escape_rejects_orphan_surrogates() {
+        // 孤立高代理项：后随字符而非 \u 低代理项
+        assert!(parse_json_str(r#""\uD83D""#).is_err());
+        assert!(parse_json_str(r#""\uD83Dx""#).is_err());
+        // 高代理项后跟非低代理项的 \u 转义
+        assert!(parse_json_str(r#""\uD83D\u0041""#).is_err());
+        // 孤立低代理项：无前导高代理项
+        assert!(parse_json_str(r#""\uDE00""#).is_err());
+        // 截断的配对序列（第二段 \u 不完整）
+        assert!(parse_json_str(r#""\uD83D\u12""#).is_err());
     }
 }
