@@ -11,7 +11,11 @@ import type { BlockDraftStore } from "../../blocks/draftStore";
 import type { LessonCheckResult, LessonDef } from "../../lessons/catalog";
 import { SLOW_TRACE_SPEEDS, diffWatchVars } from "../../blocks/traceUtils";
 import {
+  canToggleCollapse,
+  collapseButtonFor,
   focusWorkspaceShell,
+  neighborInOrder,
+  orderedRenderedBlockIds,
   removeBlockWithSelection,
   selectAndReveal,
 } from "../../blocks/selection";
@@ -708,15 +712,36 @@ export default function BlocksWorkspacePanel({
       target !== null &&
       (target.tagName === "INPUT" ||
         target.tagName === "TEXTAREA" ||
-        target.tagName === "SELECT");
+        target.tagName === "SELECT" ||
+        target.isContentEditable);
     if (e.key === "Escape" && selectedBlockId) {
       setSelectedBlockId(null);
       return;
     }
     const mod = e.ctrlKey || e.metaKey;
     if (!mod) {
+      if (isEditable) return;
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        const ordered = orderedRenderedBlockIds(shellRef.current);
+        const next = neighborInOrder(ordered, selectedBlockId, e.key === "ArrowDown" ? 1 : -1);
+        if (next) {
+          e.preventDefault();
+          handleSelectBlock(next);
+          const el = shellRef.current?.querySelector(`[data-block-id="${next}"]`);
+          if (el instanceof HTMLElement) {
+            el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+          }
+        }
+        return;
+      }
+      if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+        if (!selectedBlockId || !canToggleCollapse(program, selectedBlockId)) return;
+        e.preventDefault();
+        const btn = collapseButtonFor(shellRef.current, selectedBlockId);
+        btn?.click();
+        return;
+      }
       if (
-        !isEditable &&
         selectedBlockId &&
         (e.key === "Delete" || e.key === "Backspace")
       ) {

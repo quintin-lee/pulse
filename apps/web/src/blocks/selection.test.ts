@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { createEmptyProgram, insertBlockAt, removeBlockById } from "./treeOps";
 import {
+  canToggleCollapse,
   isContainerBlock,
   locateBlock,
+  neighborInOrder,
   removeBlockWithSelection,
   selectionAfterRemoving,
 } from "./selection";
@@ -132,5 +134,27 @@ describe("blocks selection helpers", () => {
     };
     expect(locateBlock(prog, "x")?.slotPath).toEqual({ root: "loop" });
     expect(selectionAfterRemoving(prog, "x")).toBeNull();
+  });
+
+  it("moves through the rendered order with neighbourInOrder", () => {
+    const ordered = ["a", "b", "c", "d"];
+    expect(neighborInOrder(ordered, "a", 1)).toBe("b");
+    expect(neighborInOrder(ordered, "b", -1)).toBe("a");
+    expect(neighborInOrder(ordered, "d", 1)).toBeNull();
+    expect(neighborInOrder(ordered, "a", -1)).toBeNull();
+    // 未选中时：↓ 选第一个，↑ 选最后一个
+    expect(neighborInOrder(ordered, null, 1)).toBe("a");
+    expect(neighborInOrder(ordered, null, -1)).toBe("d");
+    // 当前 id 不在可见集合（已被折叠隐藏）：退回第一个
+    expect(neighborInOrder(ordered, "hidden", 1)).toBe("a");
+    expect(neighborInOrder([], "a", 1)).toBeNull();
+  });
+
+  it("canToggleCollapse is true only for container blocks", () => {
+    const prog = sampleProgram();
+    expect(canToggleCollapse(prog, "c")).toBe(true); // if_else
+    expect(canToggleCollapse(prog, "g")).toBe(true); // repeat
+    expect(canToggleCollapse(prog, "a")).toBe(false); // delay_ms
+    expect(canToggleCollapse(prog, "missing")).toBe(false);
   });
 });

@@ -140,3 +140,49 @@ export function selectAndReveal(
 export function isContainerBlock(node: BlockNode): boolean {
   return isContainer(node);
 }
+
+/** 按 DOM 渲染顺序（未折叠、跨 setup/loop/functions）取全部可见积木的 data-block-id */
+export function orderedRenderedBlockIds(container: ParentNode | null): string[] {
+  if (!container) return [];
+  const nodes = container.querySelectorAll("[data-block-id]");
+  const out: string[] = [];
+  nodes.forEach((el) => {
+    const id = el.getAttribute("data-block-id");
+    if (id) out.push(id);
+  });
+  return out;
+}
+
+/** 在已渲染顺序中找选中块的上一个/下一个；找不到当前块时退回第一个 */
+export function neighborInOrder(
+  ordered: readonly string[],
+  currentId: string | null,
+  delta: -1 | 1,
+): string | null {
+  if (ordered.length === 0) return null;
+  if (!currentId) return delta > 0 ? ordered[0] : ordered[ordered.length - 1];
+  const idx = ordered.indexOf(currentId);
+  if (idx < 0) return ordered[0];
+  const next = idx + delta;
+  if (next < 0 || next >= ordered.length) return null;
+  return ordered[next];
+}
+
+/** 当前选中块是否可折叠（仅容器块） */
+export function canToggleCollapse(program: BlockProgram, blockId: string): boolean {
+  const loc = locateBlock(program, blockId);
+  if (!loc) return false;
+  return isContainer(loc.list[loc.index]);
+}
+
+/** 选中块在 DOM 中的折叠按钮元素（用于键盘 ←/→ 驱动与鼠标点击相同的折叠行为） */
+export function collapseButtonFor(
+  container: ParentNode | null,
+  blockId: string,
+): HTMLButtonElement | null {
+  if (!container) return null;
+  const card = container.querySelector(`[data-block-id="${blockId}"]`);
+  if (!card) return null;
+  const btn = card.querySelector(":scope > .block-row > .block-collapse-btn");
+  return btn instanceof HTMLButtonElement ? btn : null;
+}
