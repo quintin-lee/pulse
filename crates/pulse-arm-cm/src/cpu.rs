@@ -940,12 +940,16 @@ impl ArmCmMcu {
             self.periph.systick.calib = (tree.hclk_hz / 100).min(0x00FF_FFFF);
             self.periph.update_timer_clock_divs(self.total_cycles);
         }
+        let dma_accurate = self.periph.dma_cycle_accurate;
         while let Some(ch) = self.periph.dma1.take_pending_channel() {
             let chan = self.periph.dma1.channels[ch];
             let is_m2m = (chan.ccr & (1 << 14)) != 0;
             let dir_m2p = (chan.ccr & (1 << 4)) != 0;
             if !is_m2m && self.periph.is_hw_paced_dma_target(chan.cpar, dir_m2p) {
                 self.periph.dma1.channels[ch].hw_paced = true;
+            } else if dma_accurate {
+                // 周期精确：首元素在 DMA_ELEM_CYCLES 后搬运
+                self.periph.dma1.arm_accurate_channel(ch, self.total_cycles);
             } else {
                 self.execute_f1_dma_channel(ch, false);
             }
@@ -956,6 +960,10 @@ impl ArmCmMcu {
             let dir_m2p = (chan.ccr & (1 << 4)) != 0;
             if !is_m2m && self.periph.is_hw_paced_dma_target(chan.cpar, dir_m2p) {
                 self.periph.dma2_f1.channels[ch].hw_paced = true;
+            } else if dma_accurate {
+                self.periph
+                    .dma2_f1
+                    .arm_accurate_channel(ch, self.total_cycles);
             } else {
                 self.execute_f1_dma_channel(ch, true);
             }
@@ -965,6 +973,10 @@ impl ArmCmMcu {
             let dir = (s.cr >> 6) & 0x03;
             if dir != 2 && self.periph.is_hw_paced_dma_target(s.par, dir == 1) {
                 self.periph.dma1_f4.streams[st].hw_paced = true;
+            } else if dma_accurate {
+                self.periph
+                    .dma1_f4
+                    .arm_accurate_stream(st, self.total_cycles);
             } else {
                 self.execute_dma_stream(st, true);
             }
@@ -974,6 +986,8 @@ impl ArmCmMcu {
             let dir = (s.cr >> 6) & 0x03;
             if dir != 2 && self.periph.is_hw_paced_dma_target(s.par, dir == 1) {
                 self.periph.dma2.streams[st].hw_paced = true;
+            } else if dma_accurate {
+                self.periph.dma2.arm_accurate_stream(st, self.total_cycles);
             } else {
                 self.execute_dma_stream(st, false);
             }
@@ -1427,6 +1441,102 @@ impl ArmCmMcu {
         self.execute_dma_stream_chained(st, is_dma1, 0, 0);
     }
 
+    /// 周期级 DMA 推进：处理已到期的 F1 通道 / F4 流，每元素消耗 `DMA_ELEM_CYCLES`。
+    /// 由 `step()` 的调度到期点（以及 WFI/WFE 快进落点）调用。
+    fn service_accurate_dma(&mut self, now: u64) {
+        if !self.periph.dma_cycle_accurate {
+            return;
+        }
+        let prev_bypass = self.bypass_mpu;
+        self.bypass_mpu = true;
+
+        for is_second in [false, true] {
+            let count = if is_second {
+                self.periph.dma2_f1.channel_count()
+            } else {
+                self.periph.dma1.channel_count()
+            };
+            for ch in 0..count {
+                let due = if is_second {
+                    self.periph.dma2_f1.channels[ch].accurate_next
+                } else {
+                    self.periph.dma1.channels[ch].accurate_next
+                };
+                if !matches!(due, Some(d) if d <= now) {
+                    continue;
+                }
+                if is_second {
+                    self.periph.dma2_f1.channels[ch].accurate_next = None;
+                } else {
+                    self.periph.dma1.channels[ch].accurate_next = None;
+                }
+                let c = if is_second {
+                    self.periph.dma2_f1.channels[ch]
+                } else {
+                    self.periph.dma1.channels[ch]
+                };
+                if (c.ccr & 1) == 0 || c.cndtr == 0 || c.hw_paced {
+                    continue;
+                }
+                self.step_f1_dma_once(ch, is_second);
+                let c = if is_second {
+                    self.periph.dma2_f1.channels[ch]
+                } else {
+                    self.periph.dma1.channels[ch]
+                };
+                if (c.ccr & 1) != 0 && c.cndtr > 0 && !c.hw_paced {
+                    let deadline = now.saturating_add(crate::periph::DMA_ELEM_CYCLES);
+                    if is_second {
+                        self.periph.dma2_f1.schedule_accurate_channel(ch, deadline);
+                    } else {
+                        self.periph.dma1.schedule_accurate_channel(ch, deadline);
+                    }
+                }
+            }
+        }
+
+        for is_dma1 in [true, false] {
+            for st in 0..8usize {
+                let due = if is_dma1 {
+                    self.periph.dma1_f4.streams[st].accurate_next
+                } else {
+                    self.periph.dma2.streams[st].accurate_next
+                };
+                if !matches!(due, Some(d) if d <= now) {
+                    continue;
+                }
+                if is_dma1 {
+                    self.periph.dma1_f4.streams[st].accurate_next = None;
+                } else {
+                    self.periph.dma2.streams[st].accurate_next = None;
+                }
+                let s = if is_dma1 {
+                    self.periph.dma1_f4.streams[st]
+                } else {
+                    self.periph.dma2.streams[st]
+                };
+                if (s.cr & 1) == 0 || s.ndtr == 0 || s.hw_paced {
+                    continue;
+                }
+                self.step_dma_stream_once(st, is_dma1);
+                let s = if is_dma1 {
+                    self.periph.dma1_f4.streams[st]
+                } else {
+                    self.periph.dma2.streams[st]
+                };
+                if (s.cr & 1) != 0 && s.ndtr > 0 && !s.hw_paced {
+                    let deadline = now.saturating_add(crate::periph::DMA_ELEM_CYCLES);
+                    if is_dma1 {
+                        self.periph.dma1_f4.schedule_accurate_stream(st, deadline);
+                    } else {
+                        self.periph.dma2.schedule_accurate_stream(st, deadline);
+                    }
+                }
+            }
+        }
+        self.bypass_mpu = prev_bypass;
+    }
+
     fn execute_dma_stream_chained(&mut self, st: usize, is_dma1: bool, visited_mask: u8, hops: u8) {
         let prev_bypass = self.bypass_mpu;
         self.bypass_mpu = true;
@@ -1564,6 +1674,16 @@ impl ArmCmMcu {
     pub fn set_cycle_accurate_timing(&mut self, enabled: bool) {
         self.periph.set_cycle_accurate_timing(enabled);
         self.refresh_scheduler();
+    }
+
+    /// 启用/关闭 DMA 周期级时序（逐元素按总线周期推进，默认 false 保持整段即时搬运）
+    pub fn set_dma_cycle_accurate_timing(&mut self, enabled: bool) {
+        self.periph.set_dma_cycle_accurate_timing(enabled);
+        self.refresh_scheduler();
+    }
+
+    pub fn dma_cycle_accurate_timing(&self) -> bool {
+        self.periph.dma_cycle_accurate
     }
 
     pub fn enter_sleep(&mut self) {
@@ -1798,6 +1918,7 @@ impl McuCore for ArmCmMcu {
         let cycles = if self.sleeping { 1 } else { step_thumb(self) };
         self.total_cycles += cycles as u64;
         if self.scheduler.is_due(self.total_cycles) {
+            self.service_accurate_dma(self.total_cycles);
             self.periph.sync_all_with_events(
                 self.total_cycles,
                 &mut self.events,
@@ -1878,6 +1999,7 @@ impl McuCore for ArmCmMcu {
                         break;
                     }
                 }
+                self.service_accurate_dma(self.total_cycles);
                 self.periph.sync_all_with_events(
                     self.total_cycles,
                     &mut self.events,
@@ -1890,6 +2012,7 @@ impl McuCore for ArmCmMcu {
                 let next_wake = self.scheduler.wfi_skip_target(self.total_cycles, target);
                 if next_wake > self.total_cycles {
                     self.total_cycles = next_wake;
+                    self.service_accurate_dma(self.total_cycles);
                     self.periph.sync_all_with_events(
                         self.total_cycles,
                         &mut self.events,

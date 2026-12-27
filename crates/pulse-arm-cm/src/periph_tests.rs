@@ -2802,6 +2802,81 @@ fn dma1_p2p_multi_hop_dag_and_cycle_guard() {
 }
 
 #[test]
+fn dma_cycle_accurate_stream_and_channel_step_by_cycles() {
+    use pulse_core::machine::McuCore;
+
+    fn install_b_loop(mcu: &mut ArmCmMcu) {
+        let base = mcu.profile.flash_base;
+        mcu.flash[0..4].copy_from_slice(&0x2000_2000u32.to_le_bytes());
+        mcu.flash[4..8].copy_from_slice(&(base + 0x101).to_le_bytes());
+        mcu.flash[0x100..0x102].copy_from_slice(&0xE7FEu16.to_le_bytes());
+        mcu.reset();
+    }
+
+    // 1. F4 stream：每元素按 DMA_ELEM_CYCLES 逐拍推进
+    let mut f4 = stm32f4();
+    install_b_loop(&mut f4);
+    const DMA1: u32 = 0x4002_6000;
+    const SRC: u32 = 0x2000_0000;
+    const DST: u32 = 0x2000_0100;
+    f4.bus_write32(SRC, 0xDEAD_BEEF);
+    f4.bus_write32(SRC + 4, 0x1234_5678);
+    assert!(!f4.dma_cycle_accurate_timing());
+    f4.set_dma_cycle_accurate_timing(true);
+    assert!(f4.dma_cycle_accurate_timing());
+
+    f4.bus_write32(DMA1 + 0x14, 2); // NDTR
+    f4.bus_write32(DMA1 + 0x18, SRC); // PAR
+    f4.bus_write32(DMA1 + 0x1C, DST); // M0AR
+    let cfg = (2u32 << 6) | (1 << 9) | (1 << 10) | (2 << 11) | (2 << 13); // M2M|PINC|MINC|word
+    f4.bus_write32(DMA1 + 0x10, cfg | 1); // EN
+                                          // 使能后首元素需 2 周期，尚未落地
+    assert_eq!(f4.bus_read32(DST), 0);
+    assert_eq!(f4.bus_read32(DMA1 + 0x14), 2);
+    assert_eq!(f4.bus_read32(DMA1), 0); // 尚无 TCIF
+    f4.run_cycles(2);
+    assert_eq!(f4.bus_read32(DST), 0xDEAD_BEEF);
+    assert_eq!(f4.bus_read32(DMA1 + 0x14), 1);
+    f4.run_cycles(2);
+    assert_eq!(f4.bus_read32(DST + 4), 0x1234_5678);
+    assert_eq!(f4.bus_read32(DMA1 + 0x14), 0);
+    assert_ne!(f4.bus_read32(DMA1) & 0x20, 0); // TCIF0
+    assert_eq!(f4.bus_read32(DMA1 + 0x10) & 1, 0); // 完成后清 EN
+
+    // 2. 关闭精确模式后清除未完成的调度，不再继续搬运
+    let mut f4b = stm32f4();
+    install_b_loop(&mut f4b);
+    f4b.bus_write32(SRC, 0xAAAA_5555);
+    f4b.set_dma_cycle_accurate_timing(true);
+    f4b.bus_write32(DMA1 + 0x14, 1);
+    f4b.bus_write32(DMA1 + 0x18, SRC);
+    f4b.bus_write32(DMA1 + 0x1C, DST);
+    f4b.bus_write32(DMA1 + 0x10, cfg | 1);
+    f4b.set_dma_cycle_accurate_timing(false);
+    f4b.run_cycles(10);
+    assert_eq!(f4b.bus_read32(DST), 0);
+
+    // 3. F1 通道：同样按周期推进
+    let mut f1 = stm32f1();
+    install_b_loop(&mut f1);
+    const F1_DMA1: u32 = 0x4002_0000;
+    f1.bus_write32(SRC, 0xCAFE_BABE);
+    f1.set_dma_cycle_accurate_timing(true);
+    f1.bus_write32(F1_DMA1 + 0x10, SRC); // CPAR
+    f1.bus_write32(F1_DMA1 + 0x14, DST); // CMAR
+    f1.bus_write32(F1_DMA1 + 0x0C, 1); // CNDTR
+    f1.bus_write32(
+        F1_DMA1 + 0x08,
+        (1 << 14) | (2 << 10) | (2 << 8) | (1 << 7) | (1 << 6) | 1,
+    ); // MEM2MEM|MSIZE32|PSIZE32|MINC|PINC|EN
+    assert_eq!(f1.bus_read32(DST), 0);
+    f1.run_cycles(2);
+    assert_eq!(f1.bus_read32(DST), 0xCAFE_BABE);
+    assert_eq!(f1.bus_read32(F1_DMA1 + 0x0C), 0);
+    assert_ne!(f1.bus_read32(F1_DMA1) & 0x07, 0); // GIF|TCIF|HTIF
+}
+
+#[test]
 fn cycle_accurate_usart_spi_i2c_adc_timing() {
     let mut f4 = stm32f4();
     // 默认关闭：即时模式

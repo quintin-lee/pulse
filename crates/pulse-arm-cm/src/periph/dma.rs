@@ -1,5 +1,9 @@
 use super::{Nvic, Stm32Variant};
 
+/// 单元素 DMA 搬运占用的近似总线周期数（读拍 + 写拍）。
+/// `dma_cycle_accurate` 模式下每搬运一个元素按该成本推进周期。
+pub const DMA_ELEM_CYCLES: u64 = 2;
+
 /// 外设 DMA 硬件请求源标识
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DmaRequest {
@@ -27,6 +31,8 @@ pub struct DmaChannel {
     pub cur_par: u32,
     pub cur_mar: u32,
     pub hw_paced: bool,
+    /// 周期精确模式下下一元素完成/推进的截止周期（None 表示未调度）
+    pub accurate_next: Option<u64>,
 }
 
 /// DMA1 控制器 (0x4002_0000..=0x4002_00FF，F0 为 5 通道 / F1 为 7 通道)
@@ -122,9 +128,11 @@ impl Dma1 {
                             self.channels[ch].cur_par = self.channels[ch].cpar;
                             self.channels[ch].cur_mar = self.channels[ch].cmar;
                             self.channels[ch].hw_paced = false;
+                            self.channels[ch].accurate_next = None;
                             self.pending_channel = Some(ch);
                         } else if (val & 1) == 0 {
                             self.channels[ch].hw_paced = false;
+                            self.channels[ch].accurate_next = None;
                         }
                     }
                     0x04 => self.channels[ch].cndtr = val & 0xFFFF,
@@ -139,6 +147,13 @@ impl Dma1 {
 
     pub fn take_pending_channel(&mut self) -> Option<usize> {
         self.pending_channel.take()
+    }
+
+    /// 周期精确模式：安排通道在 `now + DMA_ELEM_CYCLES` 后搬运首个元素
+    pub fn arm_accurate_channel(&mut self, ch: usize, now: u64) {
+        if ch < self.channel_count() {
+            self.channels[ch].accurate_next = Some(now.saturating_add(DMA_ELEM_CYCLES));
+        }
     }
 
     pub fn route_request(&self, req: DmaRequest) -> Option<usize> {
@@ -225,6 +240,14 @@ impl Dma1 {
         }
     }
 
+    /// 清除所有通道的周期精确调度（关闭精确模式 / 复位时）
+    pub fn clear_accurate(&mut self) {
+        let count = self.channel_count();
+        for c in self.channels.iter_mut().take(count) {
+            c.accurate_next = None;
+        }
+    }
+
     pub fn notify_transfer_complete(&mut self, ch: usize, nvic: &mut Nvic) {
         if ch >= self.channel_count() {
             return;
@@ -239,6 +262,7 @@ impl Dma1 {
         } else {
             self.channels[ch].ccr &= !1;
             self.channels[ch].hw_paced = false;
+            self.channels[ch].accurate_next = None;
         }
         if (ccr & (1 << 1)) != 0 {
             nvic.pend(self.irq_for_channel(ch));
@@ -252,6 +276,30 @@ impl Dma1 {
         self.isr |= 0x07u32 << (ch * 4);
         if (self.channels[ch].ccr & ((1 << 1) | (1 << 2))) != 0 {
             nvic.pend(self.irq_for_channel(ch));
+        }
+    }
+
+    /// 所有已调度通道中最早的截止周期（无则 u64::MAX）
+    pub fn next_accurate_deadline(&self) -> u64 {
+        self.channels
+            .iter()
+            .take(self.channel_count())
+            .filter_map(|c| c.accurate_next)
+            .min()
+            .unwrap_or(u64::MAX)
+    }
+
+    pub fn any_accurate_active(&self) -> bool {
+        self.channels
+            .iter()
+            .take(self.channel_count())
+            .any(|c| c.accurate_next.is_some())
+    }
+
+    /// 调度一个通道在指定截止周期执行下一元素
+    pub fn schedule_accurate_channel(&mut self, ch: usize, deadline: u64) {
+        if ch < self.channel_count() {
+            self.channels[ch].accurate_next = Some(deadline);
         }
     }
 }
@@ -269,6 +317,8 @@ pub struct Dma2Stream {
     pub cur_par: u32,
     pub cur_mar: u32,
     pub hw_paced: bool,
+    /// 周期精确模式下下一元素完成/推进的截止周期（None 表示未调度）
+    pub accurate_next: Option<u64>,
 }
 
 impl Dma2Stream {
@@ -284,6 +334,7 @@ impl Dma2Stream {
             cur_par: 0,
             cur_mar: 0,
             hw_paced: false,
+            accurate_next: None,
         }
     }
 }
@@ -420,9 +471,11 @@ impl Dma2 {
                                 self.streams[st].m0ar
                             };
                             self.streams[st].hw_paced = false;
+                            self.streams[st].accurate_next = None;
                             self.pending_stream = Some(st);
                         } else if (val & 1) == 0 {
                             self.streams[st].hw_paced = false;
+                            self.streams[st].accurate_next = None;
                         }
                     }
                     0x04 => self.streams[st].ndtr = val & 0xFFFF,
@@ -443,6 +496,33 @@ impl Dma2 {
 
     pub fn take_pending_stream(&mut self) -> Option<usize> {
         self.pending_stream.take()
+    }
+
+    /// 周期精确模式：安排流在 `now + DMA_ELEM_CYCLES` 后搬运首个元素
+    pub fn arm_accurate_stream(&mut self, st: usize, now: u64) {
+        if st < 8 {
+            self.streams[st].accurate_next = Some(now.saturating_add(DMA_ELEM_CYCLES));
+        }
+    }
+
+    /// 调度一个流在指定截止周期执行下一元素（用于元素间续拍）
+    pub fn schedule_accurate_stream(&mut self, st: usize, deadline: u64) {
+        if st < 8 {
+            self.streams[st].accurate_next = Some(deadline);
+        }
+    }
+
+    /// 所有已调度流中最早的截止周期（无则 u64::MAX）
+    pub fn next_accurate_deadline(&self) -> u64 {
+        self.streams
+            .iter()
+            .filter_map(|s| s.accurate_next)
+            .min()
+            .unwrap_or(u64::MAX)
+    }
+
+    pub fn any_accurate_active(&self) -> bool {
+        self.streams.iter().any(|s| s.accurate_next.is_some())
     }
 
     /// 流 st 的 P2P 链接详情（EN=1 且 t≠st 且 t<8 时返回 Some(P2pLink)）
@@ -559,6 +639,13 @@ impl Dma2 {
         }
     }
 
+    /// 清除所有流及 P2P 调度的周期精确状态
+    pub fn clear_accurate(&mut self) {
+        for s in &mut self.streams {
+            s.accurate_next = None;
+        }
+    }
+
     pub fn notify_transfer_complete(&mut self, st: usize, nvic: &mut Nvic) {
         if st >= 8 {
             return;
@@ -588,6 +675,7 @@ impl Dma2 {
         } else {
             self.streams[st].cr &= !1;
             self.streams[st].hw_paced = false;
+            self.streams[st].accurate_next = None;
         }
         if (cr & (1 << 4)) != 0 {
             nvic.pend(self.irq_for_stream(st));
@@ -610,6 +698,7 @@ impl Dma2 {
         // 硬件在单次传输完成后清零 EN 位（CIRC 或 DBM 模式下保持使能）
         if !circ && !dbm {
             self.streams[st].cr &= !1;
+            self.streams[st].accurate_next = None;
         }
         // DBM 模式下每次传输完成翻转 CT (bit 19)
         if dbm {

@@ -35,7 +35,7 @@ pub use crc_rng::{CrcUnit, RngUnit};
 pub use dac::Dac;
 pub use dbg_sys::{read_sys_rom8, DbgMcu};
 pub use dcmi::Dcmi;
-pub use dma::{Dma1, Dma2, Dma2Stream, DmaChannel, DmaRequest};
+pub use dma::{Dma1, Dma2, Dma2Stream, DmaChannel, DmaRequest, DMA_ELEM_CYCLES};
 pub use eth::EthMac;
 pub use exti::Exti;
 pub use gpio::GpioBank;
@@ -121,6 +121,8 @@ pub struct Stm32Peripherals {
     pub has_fsmc: bool,
     pub caps: u64,
     pub cycle_accurate_timing: bool,
+    /// DMA 周期级推进（逐元素按 `DMA_ELEM_CYCLES` 占用总线周期，默认 false 为即时整段搬运）
+    pub dma_cycle_accurate: bool,
     /// CSSI 向量号：仅 F401/F411（Some(2)）；F407 slot2=TSC、F1/F0 无 CSSI → None
     pub cssi_irq: Option<u8>,
     pub systick: SysTick,
@@ -343,6 +345,7 @@ impl Stm32Peripherals {
             has_fsmc,
             caps,
             cycle_accurate_timing: false,
+            dma_cycle_accurate: false,
             cssi_irq: None,
             systick: SysTick::new(clock_hz),
             nvic: Nvic::new(),
@@ -639,6 +642,16 @@ impl Stm32Peripherals {
         self.exti
             .on_pin_change(bank as u8, bit, old_high, new_high, &exticr, &mut self.nvic);
         self.update_timer_clock_divs(0);
+    }
+
+    pub fn set_dma_cycle_accurate_timing(&mut self, enabled: bool) {
+        self.dma_cycle_accurate = enabled;
+        if !enabled {
+            self.dma1.clear_accurate();
+            self.dma2_f1.clear_accurate();
+            self.dma1_f4.clear_accurate();
+            self.dma2.clear_accurate();
+        }
     }
 
     pub fn set_cycle_accurate_timing(&mut self, enabled: bool) {
@@ -1054,6 +1067,12 @@ impl Stm32Peripherals {
         d = d.min(self.rtc.next_deadline(now));
         d = d.min(self.iwdg.next_deadline(now));
         d = d.min(self.wwdg.next_deadline(now));
+        if self.dma_cycle_accurate {
+            d = d.min(self.dma1.next_accurate_deadline());
+            d = d.min(self.dma2_f1.next_accurate_deadline());
+            d = d.min(self.dma1_f4.next_accurate_deadline());
+            d = d.min(self.dma2.next_accurate_deadline());
+        }
         if self.cycle_accurate_timing {
             for u in &self.usart {
                 d = d.min(u.next_deadline());
