@@ -4,6 +4,9 @@ use super::{Nvic, Stm32Variant};
 /// `dma_cycle_accurate` 模式下每搬运一个元素按该成本推进周期。
 pub const DMA_ELEM_CYCLES: u64 = 2;
 
+/// P2P 链式握手延迟：源流 TC 到目标流启动之间的近似周期数（项目扩展，非真实硅片参数）。
+pub const DMA_P2P_HANDOFF_CYCLES: u64 = 2;
+
 /// 外设 DMA 硬件请求源标识
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DmaRequest {
@@ -353,6 +356,14 @@ pub struct P2pLink {
     pub quiet: bool,
 }
 
+/// 周期精确模式下待启动的 P2P 链式握手（源流 TC 后经 `DMA_P2P_HANDOFF_CYCLES` 启动目标流）
+#[derive(Debug, Clone, Copy)]
+pub struct P2pHandoff {
+    pub from: usize,
+    pub to: usize,
+    pub deadline: u64,
+}
+
 #[derive(Debug, Clone)]
 pub struct Dma2 {
     pub is_dma1: bool,
@@ -363,12 +374,16 @@ pub struct Dma2 {
     /// p2pmd[i] bits[3:0]=目标流号、bit4=EN、bit5=NOTIFY_IRQ（0=目标流静默，1=允许目标流 HT/TC 中断）。
     /// 流 i TC 且 EN=1 且目标≠i → 自动启动目标流（多跳 DAG，最长 8 流，visited 掩码防环）。
     pub p2pmd: [u32; 8],
-    /// P2P 静默流：该流完成时不挂 HT/TC 中断
-    pub p2p_quiet: Option<usize>,
+    /// P2P 静默流位掩码：该位为 1 的流完成时不挂 HT/TC 中断
+    pub p2p_quiet_mask: u8,
     /// 最近一次 P2P 链式执行实际发生的跳数（诊断用）
     pub p2p_last_hops: u8,
     /// 最近一次 P2P 链式执行是否因成环或超过上限而中止（诊断用）
     pub p2p_cycle_aborted: bool,
+    /// 周期精确模式 P2P 待启动握手队列
+    pub p2p_handoffs: Vec<P2pHandoff>,
+    /// 周期精确模式每条流在链中的继承状态（visited_mask, hops）
+    pub p2p_chain_state: [Option<(u8, u8)>; 8],
     pending_stream: Option<usize>,
 }
 
@@ -394,9 +409,11 @@ impl Dma2 {
             hisr: 0,
             streams: [Dma2Stream::new(); 8],
             p2pmd: [0; 8],
-            p2p_quiet: None,
+            p2p_quiet_mask: 0,
             p2p_last_hops: 0,
             p2p_cycle_aborted: false,
+            p2p_handoffs: Vec::new(),
+            p2p_chain_state: [None; 8],
             pending_stream: None,
         }
     }
@@ -472,6 +489,8 @@ impl Dma2 {
                             };
                             self.streams[st].hw_paced = false;
                             self.streams[st].accurate_next = None;
+                            self.p2p_quiet_mask &= !(1 << st);
+                            self.p2p_chain_state[st] = None;
                             self.pending_stream = Some(st);
                         } else if (val & 1) == 0 {
                             self.streams[st].hw_paced = false;
@@ -512,17 +531,93 @@ impl Dma2 {
         }
     }
 
-    /// 所有已调度流中最早的截止周期（无则 u64::MAX）
-    pub fn next_accurate_deadline(&self) -> u64 {
-        self.streams
+    /// 周期精确模式：硬件自动启动目标流（等价于 EN 0→1 写入的快照 + 置 EN）。
+    /// 已使能的流不重复启动（EN 写保护语义）。
+    pub fn auto_start_stream(&mut self, st: usize) -> bool {
+        if st >= 8 || self.streams[st].ndtr == 0 || (self.streams[st].cr & 1) != 0 {
+            return false;
+        }
+        let cr = self.streams[st].cr;
+        let dbm = (cr & (1 << 18)) != 0;
+        let ct = (cr & (1 << 19)) != 0;
+        self.streams[st].initial_ndtr = self.streams[st].ndtr;
+        self.streams[st].cur_par = self.streams[st].par;
+        self.streams[st].cur_mar = if dbm && ct {
+            self.streams[st].m1ar
+        } else {
+            self.streams[st].m0ar
+        };
+        self.streams[st].cr = (cr & !1) | 1;
+        self.streams[st].hw_paced = false;
+        true
+    }
+
+    /// 周期精确模式：记录一条流在链中的继承状态（visited_mask, hops）
+    pub fn set_p2p_chain_state(&mut self, st: usize, visited: u8, hops: u8) {
+        if st < 8 {
+            self.p2p_chain_state[st] = Some((visited, hops));
+        }
+    }
+
+    /// 取出并清除某条流的链继承状态（无则视为链头 (0, 0)）
+    pub fn take_p2p_chain_state(&mut self, st: usize) -> (u8, u8) {
+        if st < 8 {
+            self.p2p_chain_state[st].take().unwrap_or((0, 0))
+        } else {
+            (0, 0)
+        }
+    }
+
+    /// 设置/清除某条流的 P2P 静默标志（该流完成时不挂 HT/TC 中断）
+    pub fn set_p2p_quiet(&mut self, st: usize, quiet: bool) {
+        if st < 8 {
+            if quiet {
+                self.p2p_quiet_mask |= 1 << st;
+            } else {
+                self.p2p_quiet_mask &= !(1 << st);
+            }
+        }
+    }
+
+    /// 周期精确模式：入队一次 P2P 链式握手（源流 TC → deadline 后启动目标流）
+    pub fn enqueue_p2p_handoff(&mut self, from: usize, to: usize, deadline: u64) {
+        if self.p2p_handoffs.len() < 64 {
+            self.p2p_handoffs.push(P2pHandoff { from, to, deadline });
+        }
+    }
+
+    /// 周期精确模式：取出所有已到期的 P2P 握手
+    pub fn take_due_p2p_handoffs(&mut self, now: u64) -> Vec<P2pHandoff> {
+        let (due, rest): (Vec<_>, Vec<_>) =
+            self.p2p_handoffs.drain(..).partition(|h| h.deadline <= now);
+        self.p2p_handoffs = rest;
+        due
+    }
+
+    /// 周期精确模式：最早到期的 P2P 握手截止周期（无则 u64::MAX）
+    pub fn next_p2p_deadline(&self) -> u64 {
+        self.p2p_handoffs
             .iter()
-            .filter_map(|s| s.accurate_next)
+            .map(|h| h.deadline)
             .min()
             .unwrap_or(u64::MAX)
     }
 
+    /// 所有已调度流（含 P2P 握手）中最早的截止周期（无则 u64::MAX）
+    pub fn next_accurate_deadline(&self) -> u64 {
+        let streams = self
+            .streams
+            .iter()
+            .filter_map(|s| s.accurate_next)
+            .min()
+            .unwrap_or(u64::MAX);
+        streams.min(self.next_p2p_deadline())
+    }
+
     pub fn any_accurate_active(&self) -> bool {
-        self.streams.iter().any(|s| s.accurate_next.is_some())
+        !self.p2p_handoffs.is_empty()
+            || self.streams.iter().any(|s| s.accurate_next.is_some())
+            || self.p2p_chain_state.iter().any(|c| c.is_some())
     }
 
     /// 流 st 的 P2P 链接详情（EN=1 且 t≠st 且 t<8 时返回 Some(P2pLink)）
@@ -634,7 +729,7 @@ impl Dma2 {
         } else {
             self.hisr |= mask;
         }
-        if (self.streams[st].cr & (1 << 3)) != 0 {
+        if (self.streams[st].cr & (1 << 3)) != 0 && (self.p2p_quiet_mask & (1 << st)) == 0 {
             nvic.pend(self.irq_for_stream(st));
         }
     }
@@ -644,6 +739,9 @@ impl Dma2 {
         for s in &mut self.streams {
             s.accurate_next = None;
         }
+        self.p2p_handoffs.clear();
+        self.p2p_chain_state = [None; 8];
+        self.p2p_quiet_mask = 0;
     }
 
     pub fn notify_transfer_complete(&mut self, st: usize, nvic: &mut Nvic) {
@@ -677,9 +775,10 @@ impl Dma2 {
             self.streams[st].hw_paced = false;
             self.streams[st].accurate_next = None;
         }
-        if (cr & (1 << 4)) != 0 {
+        if (cr & (1 << 4)) != 0 && (self.p2p_quiet_mask & (1 << st)) == 0 {
             nvic.pend(self.irq_for_stream(st));
         }
+        self.p2p_quiet_mask &= !(1 << st);
     }
 
     pub fn complete_stream(&mut self, st: usize, nvic: &mut Nvic) {
@@ -705,8 +804,8 @@ impl Dma2 {
             self.streams[st].cr ^= 1 << 19;
         }
         // TCIE (bit 4) | HTIE (bit 3)；P2P 静默流不挂中断
-        let quiet = self.p2p_quiet == Some(st);
-        self.p2p_quiet = None;
+        let quiet = (self.p2p_quiet_mask & (1 << st)) != 0;
+        self.p2p_quiet_mask &= !(1 << st);
         if !quiet && (self.streams[st].cr & ((1 << 4) | (1 << 3))) != 0 {
             nvic.pend(self.irq_for_stream(st));
         }

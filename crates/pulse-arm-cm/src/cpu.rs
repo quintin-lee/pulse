@@ -1281,7 +1281,7 @@ impl ArmCmMcu {
         self.bypass_mpu = prev_bypass;
     }
 
-    fn step_dma_stream_once(&mut self, st: usize, is_dma1: bool) {
+    fn step_dma_stream_once(&mut self, st: usize, is_dma1: bool) -> bool {
         let prev_bypass = self.bypass_mpu;
         self.bypass_mpu = true;
         let stream = if is_dma1 {
@@ -1351,6 +1351,7 @@ impl ArmCmMcu {
             dma.notify_transfer_complete(st, &mut self.periph.nvic);
         }
         self.bypass_mpu = prev_bypass;
+        ndtr == 0
     }
 
     pub fn usart_inject_rx(&mut self, idx: usize, byte: u8) -> bool {
@@ -1450,6 +1451,15 @@ impl ArmCmMcu {
         let prev_bypass = self.bypass_mpu;
         self.bypass_mpu = true;
 
+        // 1. 到期的 P2P 链式握手：自动启动目标流（等价于硬件对目标流 EN 0→1）
+        let due_handoffs = self.periph.dma1_f4.take_due_p2p_handoffs(now);
+        for h in due_handoffs {
+            if self.periph.dma1_f4.auto_start_stream(h.to) {
+                let deadline = now.saturating_add(crate::periph::DMA_ELEM_CYCLES);
+                self.periph.dma1_f4.schedule_accurate_stream(h.to, deadline);
+            }
+        }
+
         for is_second in [false, true] {
             let count = if is_second {
                 self.periph.dma2_f1.channel_count()
@@ -1518,7 +1528,10 @@ impl ArmCmMcu {
                 if (s.cr & 1) == 0 || s.ndtr == 0 || s.hw_paced {
                     continue;
                 }
-                self.step_dma_stream_once(st, is_dma1);
+                let completed = self.step_dma_stream_once(st, is_dma1);
+                if completed && is_dma1 {
+                    self.p2p_schedule_handoff(st, now);
+                }
                 let s = if is_dma1 {
                     self.periph.dma1_f4.streams[st]
                 } else {
@@ -1535,6 +1548,39 @@ impl ArmCmMcu {
             }
         }
         self.bypass_mpu = prev_bypass;
+    }
+
+    /// 周期精确模式 P2P 链式：源流 TC 后经 `DMA_P2P_HANDOFF_CYCLES` 启动目标流
+    /// （而非同步递归）；防环/跳数上限语义与即时模式一致。
+    fn p2p_schedule_handoff(&mut self, st: usize, now: u64) {
+        if self.periph.caps & crate::periph::caps::CAP_P2P == 0 {
+            return;
+        }
+        let (visited_mask, hops) = self.periph.dma1_f4.take_p2p_chain_state(st);
+        let visited = visited_mask | (1u8 << (st & 7));
+        let Some(link) = self.periph.dma1_f4.p2p_link_info(st) else {
+            return;
+        };
+        if (visited & (1u8 << link.target)) != 0 || hops >= 7 {
+            self.periph.dma1_f4.p2p_cycle_aborted = true;
+            return;
+        }
+        if self.periph.dma1_f4.streams[link.target].ndtr == 0 {
+            return;
+        }
+        self.periph.dma1_f4.p2p_last_hops = hops + 1;
+        if link.quiet {
+            self.periph.dma1_f4.set_p2p_quiet(link.target, true);
+        } else {
+            self.periph.dma1_f4.set_p2p_quiet(link.target, false);
+        }
+        self.periph
+            .dma1_f4
+            .set_p2p_chain_state(link.target, visited, hops + 1);
+        let deadline = now.saturating_add(crate::periph::DMA_P2P_HANDOFF_CYCLES);
+        self.periph
+            .dma1_f4
+            .enqueue_p2p_handoff(st, link.target, deadline);
     }
 
     fn execute_dma_stream_chained(&mut self, st: usize, is_dma1: bool, visited_mask: u8, hops: u8) {
@@ -1628,7 +1674,7 @@ impl ArmCmMcu {
             None
         };
         if let Some(link) = p2p_next {
-            self.periph.dma1_f4.p2p_quiet = if link.quiet { Some(link.target) } else { None };
+            self.periph.dma1_f4.set_p2p_quiet(link.target, link.quiet);
             self.execute_dma_stream_chained(link.target, true, visited, hops + 1);
         }
         self.bypass_mpu = prev_bypass;

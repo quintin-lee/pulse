@@ -2742,6 +2742,106 @@ fn dma1_p2p_stream_chaining() {
 }
 
 #[test]
+fn dma_p2p_handoff_deadline_and_cycle_guard_in_accurate_mode() {
+    use pulse_core::machine::McuCore;
+
+    fn install_b_loop(mcu: &mut ArmCmMcu) {
+        let base = mcu.profile.flash_base;
+        mcu.flash[0..4].copy_from_slice(&0x2000_2000u32.to_le_bytes());
+        mcu.flash[4..8].copy_from_slice(&(base + 0x101).to_le_bytes());
+        mcu.flash[0x100..0x102].copy_from_slice(&0xE7FEu16.to_le_bytes());
+        mcu.reset();
+    }
+
+    const DMA1: u32 = 0x4002_6000;
+    const SRC: u32 = 0x2000_0000;
+    const BUF1: u32 = 0x2000_0100;
+    const BUF2: u32 = 0x2000_0200;
+    const BUF3: u32 = 0x2000_0300;
+    let cfg = (2u32 << 6) | (1 << 9) | (1 << 10) | (2 << 11) | (2 << 13); // M2M|PINC|MINC|word
+
+    // 1. 三跳 DAG：stream0 → stream1 (quiet) → stream2 (NOTIFY_IRQ)，逐拍校验握手延迟
+    let mut f4 = stm32f4();
+    install_b_loop(&mut f4);
+    f4.bus_write32(SRC, 0xCAFE_BABE);
+    f4.bus_write32(SRC + 4, 0x0123_4567);
+    f4.set_dma_cycle_accurate_timing(true);
+
+    // stream1: BUF1 -> BUF2 (EN=0，待 P2P 自动启动)，TCIE=1 但静默
+    f4.bus_write32(DMA1 + 0x2C, 2);
+    f4.bus_write32(DMA1 + 0x30, BUF1);
+    f4.bus_write32(DMA1 + 0x34, BUF2);
+    f4.bus_write32(DMA1 + 0x28, cfg | (1 << 4));
+    // stream2: BUF2 -> BUF3 (EN=0)，NOTIFY_IRQ
+    f4.bus_write32(DMA1 + 0x44, 2);
+    f4.bus_write32(DMA1 + 0x48, BUF2);
+    f4.bus_write32(DMA1 + 0x4C, BUF3);
+    f4.bus_write32(DMA1 + 0x40, cfg | (1 << 4));
+    // P2P 链: stream0 -> stream1 (quiet) -> stream2 (NOTIFY_IRQ)
+    f4.bus_write32(DMA1 + 0xD0, 1 | (1 << 4));
+    f4.bus_write32(DMA1 + 0xD4, 2 | (1 << 4) | (1 << 5));
+    // 启动 stream0: SRC -> BUF1
+    f4.bus_write32(DMA1 + 0x14, 2);
+    f4.bus_write32(DMA1 + 0x18, SRC);
+    f4.bus_write32(DMA1 + 0x1C, BUF1);
+    f4.bus_write32(DMA1 + 0x10, cfg | 1);
+
+    // cycle 2: stream0 首元素落地，BUF2 仍空
+    f4.run_cycles(2);
+    assert_eq!(f4.bus_read32(BUF1), 0xCAFE_BABE);
+    assert_eq!(f4.bus_read32(BUF2), 0);
+    assert_eq!(f4.bus_read32(DMA1 + 0x28) & 1, 0); // stream1 尚未被自动使能
+                                                   // cycle 4: stream0 完成并 TCIF，握手 deadline = 6，stream1 仍未启动
+    f4.run_cycles(2);
+    assert_ne!(f4.bus_read32(DMA1) & 0x20, 0); // TCIF0
+    assert_eq!(f4.bus_read32(BUF1 + 4), 0x0123_4567);
+    assert_eq!(f4.bus_read32(DMA1 + 0x28) & 1, 0);
+    assert_eq!(f4.bus_read32(DMA1 + 0x2C), 2); // stream1 NDTR 未动
+                                               // cycle 6: 握手到期 → stream1 EN 置位、快照启动，首元素定在 cycle 8
+    f4.run_cycles(2);
+    assert_eq!(f4.bus_read32(DMA1 + 0x28) & 1, 1);
+    assert_eq!(f4.bus_read32(DMA1 + 0x2C), 2);
+    assert_eq!(f4.bus_read32(BUF2), 0);
+    // cycle 8 / 10: stream1 两元素落地并完成，握手 deadline = 12
+    f4.run_cycles(2);
+    assert_eq!(f4.bus_read32(BUF2), 0xCAFE_BABE);
+    f4.run_cycles(2);
+    assert_eq!(f4.bus_read32(BUF2 + 4), 0x0123_4567);
+    assert_eq!(f4.periph.dma1_f4.p2p_last_hops, 2);
+    assert!(!f4.periph.nvic.is_pending(12)); // stream1 quiet
+    assert!(!f4.periph.nvic.is_pending(13)); // stream2 尚未启动
+                                             // cycle 12: 握手到期 → stream2 启动；cycle 14/16 搬运完成并挂 IRQ13
+    f4.run_cycles(2);
+    assert_eq!(f4.bus_read32(DMA1 + 0x40) & 1, 1);
+    assert_eq!(f4.bus_read32(BUF3), 0);
+    f4.run_cycles(4);
+    assert_eq!(f4.bus_read32(BUF3), 0xCAFE_BABE);
+    assert_eq!(f4.bus_read32(BUF3 + 4), 0x0123_4567);
+    assert!(!f4.periph.nvic.is_pending(12));
+    assert!(f4.periph.nvic.is_pending(13)); // stream2 NOTIFY_IRQ
+
+    // 2. 成环防护：stream0 (CIRC=1) -> stream1 -> stream0
+    let mut f4c = stm32f4();
+    install_b_loop(&mut f4c);
+    f4c.bus_write32(SRC, 0xAAAA_5555);
+    f4c.set_dma_cycle_accurate_timing(true);
+    f4c.bus_write32(DMA1 + 0x2C, 1);
+    f4c.bus_write32(DMA1 + 0x30, BUF1);
+    f4c.bus_write32(DMA1 + 0x34, BUF2);
+    f4c.bus_write32(DMA1 + 0x28, cfg);
+    f4c.bus_write32(DMA1 + 0xD0, 1 | (1 << 4));
+    f4c.bus_write32(DMA1 + 0xD4, 1 << 4); // 指向 stream0
+    f4c.bus_write32(DMA1 + 0x14, 1);
+    f4c.bus_write32(DMA1 + 0x18, SRC);
+    f4c.bus_write32(DMA1 + 0x1C, BUF1);
+    f4c.bus_write32(DMA1 + 0x10, cfg | (1 << 8) | 1); // CIRC=1 | EN=1
+    f4c.run_cycles(12);
+    assert!(f4c.periph.dma1_f4.p2p_cycle_aborted);
+    assert_eq!(f4c.periph.dma1_f4.p2p_last_hops, 1);
+    assert_eq!(f4c.bus_read32(BUF2), 0xAAAA_5555);
+}
+
+#[test]
 fn dma1_p2p_multi_hop_dag_and_cycle_guard() {
     let mut f4 = stm32f4();
     const DMA1: u32 = 0x4002_6000;

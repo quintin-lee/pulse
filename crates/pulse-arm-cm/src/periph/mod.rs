@@ -35,7 +35,10 @@ pub use crc_rng::{CrcUnit, RngUnit};
 pub use dac::Dac;
 pub use dbg_sys::{read_sys_rom8, DbgMcu};
 pub use dcmi::Dcmi;
-pub use dma::{Dma1, Dma2, Dma2Stream, DmaChannel, DmaRequest, DMA_ELEM_CYCLES};
+pub use dma::{
+    Dma1, Dma2, Dma2Stream, DmaChannel, DmaRequest, P2pHandoff, P2pLink, DMA_ELEM_CYCLES,
+    DMA_P2P_HANDOFF_CYCLES,
+};
 pub use eth::EthMac;
 pub use exti::Exti;
 pub use gpio::GpioBank;
