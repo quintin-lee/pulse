@@ -169,6 +169,26 @@ export default function BlocksWorkspacePanel({
   const [highlightedBlockIds, setHighlightedBlockIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
+  const [recentlyAddedId, setRecentlyAddedId] = useState<string | null>(null);
+  const revealTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const markRecentlyAdded = useCallback((id: string) => {
+    setRecentlyAddedId(id);
+    if (revealTimerRef.current) clearTimeout(revealTimerRef.current);
+    revealTimerRef.current = setTimeout(() => setRecentlyAddedId(null), 900);
+    // 等新节点完成一次渲染后再滚动定位
+    setTimeout(() => {
+      const el = shellRef.current?.querySelector(`[data-block-id="${id}"]`);
+      if (el instanceof HTMLElement) el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }, 0);
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (revealTimerRef.current) clearTimeout(revealTimerRef.current);
+    },
+    [],
+  );
   const [tplId, setTplId] = useState("");
   const [importError, setImportError] = useState<string | null>(null);
   const [draftsOpen, setDraftsOpen] = useState(false);
@@ -394,6 +414,8 @@ export default function BlocksWorkspacePanel({
         ? funcList.find((f) => f.id === effectiveInsertTarget.funcId)?.body ?? []
         : program[effectiveInsertTarget.root];
     commit(insertBlockAt(program, effectiveInsertTarget, targetList.length, node));
+    setSelectedBlockId(node.id);
+    markRecentlyAdded(node.id);
   };
 
   const handleExportBlocks = () => {
@@ -442,11 +464,14 @@ export default function BlocksWorkspacePanel({
         if (!meta) return;
         const node = meta.defaultNode(ctx, createBlockId());
         commit(insertBlockAt(program, targetSlot, index, node));
+        setSelectedBlockId(node.id);
+        markRecentlyAdded(node.id);
       } else if (payload.kind === "existing" && payload.blockId) {
         commit(moveBlockTo(program, payload.blockId, targetSlot, index));
+        setSelectedBlockId(payload.blockId);
       }
     },
-    [ctx, program, commit],
+    [ctx, program, commit, markRecentlyAdded],
   );
 
   const handleUpdateBlock = useCallback(
@@ -504,7 +529,8 @@ export default function BlocksWorkspacePanel({
         : program[effectiveInsertTarget.root];
     commit(insertBlockAt(program, effectiveInsertTarget, targetList.length, pasted));
     setSelectedBlockId(pasted.id);
-  }, [clipboardBlock, effectiveInsertTarget, funcList, program, commit]);
+    markRecentlyAdded(pasted.id);
+  }, [clipboardBlock, effectiveInsertTarget, funcList, program, commit, markRecentlyAdded]);
 
   const handleToggleDisableSelected = useCallback(() => {
     if (!selectedBlockId) return;
@@ -1433,6 +1459,7 @@ export default function BlocksWorkspacePanel({
               onMoveStep={handleMoveStep}
               onDropPayload={handleDropPayload}
               onStartTouchDrag={handleStartTouchDrag}
+              recentlyAddedId={recentlyAddedId}
               emptyHint="拖入初始化积木（如串口初始化、变量初值）"
             />
           </div>
@@ -1467,6 +1494,7 @@ export default function BlocksWorkspacePanel({
               onMoveStep={handleMoveStep}
               onDropPayload={handleDropPayload}
               onStartTouchDrag={handleStartTouchDrag}
+              recentlyAddedId={recentlyAddedId}
               emptyHint="拖入主循环积木（如点亮 LED、延时、串口打印）"
             />
           </div>
@@ -1549,6 +1577,7 @@ export default function BlocksWorkspacePanel({
                   onMoveStep={handleMoveStep}
                   onDropPayload={handleDropPayload}
                   onStartTouchDrag={handleStartTouchDrag}
+                  recentlyAddedId={recentlyAddedId}
                   emptyHint="拖入此子程序执行的积木，可在主循环用“调用子程序”调用"
                 />
               </div>

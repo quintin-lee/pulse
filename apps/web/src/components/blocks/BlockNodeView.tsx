@@ -108,6 +108,7 @@ interface BlockListProps {
   onMoveStep: (slotPath: BlockSlotPath, index: number, delta: -1 | 1) => void;
   onDropPayload: (payload: DragPayload, targetSlot: BlockSlotPath, index: number) => void;
   onStartTouchDrag?: (payload: DragPayload, label: string, clientX: number, clientY: number) => void;
+  recentlyAddedId?: string | null;
   emptyHint?: string;
 }
 
@@ -180,6 +181,7 @@ function BlockCard({
   onMoveStep,
   onDropPayload,
   onStartTouchDrag,
+  recentlyAddedId,
 }: {
   node: BlockNode;
   index: number;
@@ -204,9 +206,11 @@ function BlockCard({
   onMoveStep: (slotPath: BlockSlotPath, index: number, delta: -1 | 1) => void;
   onDropPayload: (payload: DragPayload, targetSlot: BlockSlotPath, index: number) => void;
   onStartTouchDrag?: (payload: DragPayload, label: string, clientX: number, clientY: number) => void;
+  recentlyAddedId?: string | null;
 }) {
   const cardRef = useRef<HTMLDivElement>(null);
   const [collapsed, setCollapsed] = useState(false);
+  const isJustAdded = recentlyAddedId === node.id;
   const isContainer =
     node.type === "repeat" ||
     node.type === "for_range" ||
@@ -249,9 +253,8 @@ function BlockCard({
     <div
       ref={cardRef}
       data-block-id={node.id}
-      className={`block-card${isActive ? " is-active" : ""}${isSelected ? " is-selected" : ""}${isCheckHighlighted ? " is-check-highlight" : ""}${node.disabled ? " is-disabled" : ""}${node.locked ? " is-locked" : ""}`}
+      className={`block-card${isActive ? " is-active" : ""}${isSelected ? " is-selected" : ""}${isCheckHighlighted ? " is-check-highlight" : ""}${isJustAdded ? " is-just-added" : ""}${node.disabled ? " is-disabled" : ""}${node.locked ? " is-locked" : ""}`}
       style={{ borderLeftColor: color }}
-      draggable={!node.locked}
       onClick={(e) => {
         e.stopPropagation();
         onSelectBlock(node.id);
@@ -264,26 +267,26 @@ function BlockCard({
         e.stopPropagation();
         onHoverBlock?.(null);
       }}
-      onDragStart={(e) => {
-        if (node.locked) {
-          e.preventDefault();
-          return;
-        }
-        e.stopPropagation();
-        const payload: DragPayload = { kind: "existing", blockId: node.id };
-        e.dataTransfer?.setData(BLOCK_DRAG_MIME, JSON.stringify(payload));
-        if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
-      }}
     >
       <div className="block-row">
-        {onStartTouchDrag && !node.locked && (
-          <button
-            type="button"
+        {!node.locked && (
+          <span
             className="block-touch-handle"
+            role="button"
+            tabIndex={-1}
             title="拖拽移动积木（触屏/鼠标均支持）"
             aria-label="拖拽移动积木"
+            draggable
+            onDragStart={(e) => {
+              e.stopPropagation();
+              const payload: DragPayload = { kind: "existing", blockId: node.id };
+              e.dataTransfer?.setData(BLOCK_DRAG_MIME, JSON.stringify(payload));
+              if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+            }}
             onPointerDown={(e) => {
-              if (e.button !== 0 && e.pointerType === "mouse") return;
+              // 鼠标走 HTML5 draggable，触屏/手写笔走指针拖拽，二路不重叠
+              if (!onStartTouchDrag) return;
+              if (e.pointerType === "mouse") return;
               e.stopPropagation();
               onStartTouchDrag(
                 { kind: "existing", blockId: node.id },
@@ -294,7 +297,7 @@ function BlockCard({
             }}
           >
             ⋮⋮
-          </button>
+          </span>
         )}
         {bpAddr !== undefined && onToggleBlockBreakpoint && (
           <button
@@ -2460,6 +2463,7 @@ function BlockCard({
             onMoveStep={onMoveStep}
             onDropPayload={onDropPayload}
             onStartTouchDrag={onStartTouchDrag}
+            recentlyAddedId={recentlyAddedId}
             highlightedBlockIds={highlightedBlockIds}
             emptyHint="拖入或移动循环体内的积木"
           />
@@ -2490,7 +2494,8 @@ function BlockCard({
               onMoveStep={onMoveStep}
               onDropPayload={onDropPayload}
               onStartTouchDrag={onStartTouchDrag}
-            highlightedBlockIds={highlightedBlockIds}
+              recentlyAddedId={recentlyAddedId}
+              highlightedBlockIds={highlightedBlockIds}
               emptyHint="条件成立时执行"
             />
           </div>
@@ -2517,7 +2522,8 @@ function BlockCard({
               onMoveStep={onMoveStep}
               onDropPayload={onDropPayload}
               onStartTouchDrag={onStartTouchDrag}
-            highlightedBlockIds={highlightedBlockIds}
+              recentlyAddedId={recentlyAddedId}
+              highlightedBlockIds={highlightedBlockIds}
               emptyHint="条件不成立时执行（可空）"
             />
           </div>
@@ -2549,6 +2555,7 @@ export default function BlockList({
   onMoveStep,
   onDropPayload,
   onStartTouchDrag,
+  recentlyAddedId,
   emptyHint = "拖拽左侧积木到此处，或点击积木快捷添加",
 }: BlockListProps) {
   return (
@@ -2589,7 +2596,8 @@ export default function BlockList({
                 onMoveStep={onMoveStep}
                 onDropPayload={onDropPayload}
                 onStartTouchDrag={onStartTouchDrag}
-            highlightedBlockIds={highlightedBlockIds}
+                recentlyAddedId={recentlyAddedId}
+                highlightedBlockIds={highlightedBlockIds}
               />
               <DropZone slotPath={slotPath} index={idx + 1} onDropPayload={onDropPayload} />
             </div>
