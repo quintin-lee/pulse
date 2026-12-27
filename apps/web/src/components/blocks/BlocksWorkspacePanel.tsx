@@ -15,9 +15,11 @@ import {
   canToggleCollapse,
   collapseButtonFor,
   focusWorkspaceShell,
+  moveBlockInSlot,
   neighborInOrder,
   orderedRenderedBlockIds,
   removeBlockWithSelection,
+  resolveQuickAddTarget,
   selectAndReveal,
 } from "../../blocks/selection";
 import {
@@ -26,7 +28,7 @@ import {
   collectVarNames,
   createBlockId,
   createEmptyProgram,
-  duplicateBlockById,
+  duplicateBlockWithNewId,
   findBlockById,
   insertBlockAt,
   moveBlockTo,
@@ -240,6 +242,11 @@ export default function BlocksWorkspacePanel({
     effectiveInsertTarget.root === "func"
       ? funcList.find((f) => f.id === effectiveInsertTarget.funcId)?.name ?? null
       : null;
+  // 选中积木时快添/粘贴插入到它后面（容器则插入到其内部末尾），否则回退到分栏选择的目标
+  const quickAddTarget = useMemo(
+    () => resolveQuickAddTarget(program, selectedBlockId, effectiveInsertTarget),
+    [program, selectedBlockId, effectiveInsertTarget],
+  );
   const highlightedDeviceId = useMemo(() => {
     const focusId = hoveredBlockId ?? selectedBlockId;
     if (!focusId) return null;
@@ -410,11 +417,7 @@ export default function BlocksWorkspacePanel({
     const meta = BLOCK_META_MAP.get(type);
     if (!meta) return;
     const node = meta.defaultNode(ctx, createBlockId());
-    const targetList =
-      effectiveInsertTarget.root === "func"
-        ? funcList.find((f) => f.id === effectiveInsertTarget.funcId)?.body ?? []
-        : program[effectiveInsertTarget.root];
-    commit(insertBlockAt(program, effectiveInsertTarget, targetList.length, node));
+    commit(insertBlockAt(program, quickAddTarget.slotPath, quickAddTarget.index, node));
     setSelectedBlockId(node.id);
     markRecentlyAdded(node.id);
   };
@@ -455,6 +458,7 @@ export default function BlocksWorkspacePanel({
   const handleAddFunction = () => {
     const added = addFunctionDef(program);
     commit(added.program);
+    setSelectedBlockId(null);
     setInsertTarget({ root: "func", funcId: added.funcId });
   };
 
@@ -509,9 +513,14 @@ export default function BlocksWorkspacePanel({
 
   const handleDuplicateBlock = useCallback(
     (blockId: string) => {
-      commit(duplicateBlockById(program, blockId));
+      const { program: next, newId } = duplicateBlockWithNewId(program, blockId);
+      commit(next);
+      if (newId) {
+        setSelectedBlockId(newId);
+        markRecentlyAdded(newId);
+      }
     },
-    [program, commit],
+    [program, commit, markRecentlyAdded],
   );
 
   const handleCopySelected = useCallback(() => {
@@ -524,14 +533,10 @@ export default function BlocksWorkspacePanel({
   const handlePasteClipboard = useCallback(() => {
     if (!clipboardBlock) return;
     const pasted = cloneBlockNode(clipboardBlock, true);
-    const targetList =
-      effectiveInsertTarget.root === "func"
-        ? funcList.find((f) => f.id === effectiveInsertTarget.funcId)?.body ?? []
-        : program[effectiveInsertTarget.root];
-    commit(insertBlockAt(program, effectiveInsertTarget, targetList.length, pasted));
+    commit(insertBlockAt(program, quickAddTarget.slotPath, quickAddTarget.index, pasted));
     setSelectedBlockId(pasted.id);
     markRecentlyAdded(pasted.id);
-  }, [clipboardBlock, effectiveInsertTarget, funcList, program, commit, markRecentlyAdded]);
+  }, [clipboardBlock, quickAddTarget, program, commit, markRecentlyAdded]);
 
   const handleToggleDisableSelected = useCallback(() => {
     if (!selectedBlockId) return;
@@ -747,6 +752,17 @@ export default function BlocksWorkspacePanel({
     const mod = e.ctrlKey || e.metaKey;
     if (!mod) {
       if (isEditable) return;
+      if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown") && selectedBlockId) {
+        // Alt+↑/↓ 在所属槽位内上移/下移选中积木
+        const delta: -1 | 1 = e.key === "ArrowUp" ? -1 : 1;
+        const next = moveBlockInSlot(program, selectedBlockId, delta);
+        if (next === program) return;
+        e.preventDefault();
+        commit(next);
+        const el = shellRef.current?.querySelector(`[data-block-id="${selectedBlockId}"]`);
+        if (el instanceof HTMLElement) el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        return;
+      }
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         const ordered = orderedRenderedBlockIds(shellRef.current);
         const next = neighborInOrder(ordered, selectedBlockId, e.key === "ArrowDown" ? 1 : -1);
@@ -1373,20 +1389,43 @@ export default function BlocksWorkspacePanel({
               <span>快添到:</span>
               <button
                 type="button"
-                className={effectiveInsertTarget.root === "setup" ? "active" : ""}
-                onClick={() => setInsertTarget({ root: "setup" })}
+                className={quickAddTarget.slotPath.root === "setup" ? "active" : ""}
+                onClick={() => {
+                  setSelectedBlockId(null);
+                  setInsertTarget({ root: "setup" });
+                }}
               >
                 初始化
               </button>
               <button
                 type="button"
-                className={effectiveInsertTarget.root === "loop" ? "active" : ""}
-                onClick={() => setInsertTarget({ root: "loop" })}
+                className={quickAddTarget.slotPath.root === "loop" ? "active" : ""}
+                onClick={() => {
+                  setSelectedBlockId(null);
+                  setInsertTarget({ root: "loop" });
+                }}
               >
                 主循环
               </button>
             </div>
-            {activeFuncName && (
+            {quickAddTarget.anchored && (
+              <div
+                className="blocks-target-func-pill"
+                title="快添/粘贴将插入到选中积木之后的槽位；点击空白处或按 Esc 取消选中可回到分栏末尾"
+              >
+                插入到: {quickAddTarget.label}
+                <button
+                  type="button"
+                  className="blocks-mini-btn blocks-target-clear"
+                  title="取消选中，回到分栏末尾"
+                  aria-label="取消选中"
+                  onClick={() => setSelectedBlockId(null)}
+                >
+                  ×
+                </button>
+              </div>
+            )}
+            {!quickAddTarget.anchored && activeFuncName && (
               <div className="blocks-target-func-pill" title="点击左侧积木将添加到当前选中的子程序">
                 当前: fn {activeFuncName}
               </div>
@@ -1472,8 +1511,11 @@ export default function BlocksWorkspacePanel({
         {/* 中间结构化积木画布 */}
         <section className="blocks-canvas">
           <div
-            className={`block-hat${effectiveInsertTarget.root === "setup" ? " selected" : ""}`}
-            onClick={() => setInsertTarget({ root: "setup" })}
+            className={`block-hat${quickAddTarget.slotPath.root === "setup" ? " selected" : ""}`}
+            onClick={() => {
+              setSelectedBlockId(null);
+              setInsertTarget({ root: "setup" });
+            }}
           >
             <div className="block-hat-header setup">
               <span>当程序启动时 (setup)</span>
@@ -1507,8 +1549,11 @@ export default function BlocksWorkspacePanel({
           </div>
 
           <div
-            className={`block-hat${effectiveInsertTarget.root === "loop" ? " selected" : ""}`}
-            onClick={() => setInsertTarget({ root: "loop" })}
+            className={`block-hat${quickAddTarget.slotPath.root === "loop" ? " selected" : ""}`}
+            onClick={() => {
+              setSelectedBlockId(null);
+              setInsertTarget({ root: "loop" });
+            }}
           >
             <div className="block-hat-header loop">
               <span>重复执行 (loop)</span>
@@ -1555,13 +1600,16 @@ export default function BlocksWorkspacePanel({
 
           {funcList.map((fn) => {
             const isSelectedHat =
-              effectiveInsertTarget.root === "func" &&
-              effectiveInsertTarget.funcId === fn.id;
+              quickAddTarget.slotPath.root === "func" &&
+              quickAddTarget.slotPath.funcId === fn.id;
             return (
               <div
                 key={fn.id}
                 className={`block-hat${isSelectedHat ? " selected" : ""}`}
-                onClick={() => setInsertTarget({ root: "func", funcId: fn.id })}
+                onClick={() => {
+                  setSelectedBlockId(null);
+                  setInsertTarget({ root: "func", funcId: fn.id });
+                }}
               >
                 <div className="block-hat-header func">
                   <div className="block-func-title">

@@ -234,7 +234,7 @@ pulse-core (零第三方依赖: McuCore / SimSession / Wire v2 / EventScheduler 
 
 ## 6. 测试策略
 
-- **单元测试（Rust 492 个 + Web 45 个测试套件（226 个用例） + Playwright E2E 34 个用例）**：
+- **单元测试（Rust 492 个 + Web 45 个测试套件（229 个用例） + Playwright E2E 34 个用例）**：
   - 8051（255 指令、定时器/Timer2、UART、4 级中断、外部总线器件、反汇编、`.cdb` 源码单步与局部变量）
   - ARM Cortex-M0/M0+/M3/M4F/M7F（ARMv6-M 32 位白名单与非法指令、F0 VTOR RAZ/WI 与 M0+ 可写 VTOR、Thumb-1/2、NVIC/`BASEPRI`/SVC 屏蔽升级/嵌套异常活动态/UsageFault 升级、单精度 FPU + `FPCCR.LSPACT` 与 H7 双精度拒绝、11 款 `caps`/FPU/MMIO 一致性校验、5 新系列组合外设测试与 10 份裸机 C E2E 固件）
   - RISC-V RV32IMC（ESP32-C3 ALU/M/C/CSR/SYSTIMER/TIMG0/GPIO/UART0/USB-JTAG/I2C0/SPI2/LEDC/ADC/WFI）

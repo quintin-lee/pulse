@@ -155,6 +155,10 @@ export function buildShortcutCheatSheet(rightTabCount: number): ShortcutCheatIte
     { group: "视图与工作台", keys: "空格+拖拽 / 中键", label: "平移 2D 开发板画布" },
     { group: "编辑器与弹窗", keys: "Ctrl/Cmd+S", label: "保存并编译 C（桌面端）" },
     { group: "编辑器与弹窗", keys: "Ctrl/Cmd+Z / Shift+Z", label: "积木撤销 / 重做" },
+    { group: "编辑器与弹窗", keys: "↑/↓", label: "积木间切换选中" },
+    { group: "编辑器与弹窗", keys: "Alt+↑/↓", label: "上移 / 下移选中积木" },
+    { group: "编辑器与弹窗", keys: "←/→", label: "折叠 / 展开容器积木" },
+    { group: "编辑器与弹窗", keys: "Delete", label: "删除选中积木并选中相邻块" },
     { group: "编辑器与弹窗", keys: "Esc", label: "关闭弹窗 / 通知中心" },
   ];
 }

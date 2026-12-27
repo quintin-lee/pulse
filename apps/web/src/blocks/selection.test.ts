@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { createEmptyProgram, insertBlockAt, removeBlockById } from "./treeOps";
+import { createEmptyProgram, duplicateBlockWithNewId, insertBlockAt, removeBlockById } from "./treeOps";
 import {
   canToggleCollapse,
   isContainerBlock,
   locateBlock,
+  moveBlockInSlot,
   neighborInOrder,
   removeBlockWithSelection,
+  resolveQuickAddTarget,
   selectionAfterRemoving,
 } from "./selection";
 import { BLOCK_PROGRAM_SCHEMA, type BlockProgram } from "./types";
@@ -156,5 +158,81 @@ describe("blocks selection helpers", () => {
     expect(canToggleCollapse(prog, "g")).toBe(true); // repeat
     expect(canToggleCollapse(prog, "a")).toBe(false); // delay_ms
     expect(canToggleCollapse(prog, "missing")).toBe(false);
+  });
+
+  it("moves the selected block up/down within its own slot only", () => {
+    const prog = sampleProgram();
+    // setup: [a, b] -> move a down, then move b (now a) down again is a no-op
+    const down = moveBlockInSlot(prog, "a", 1);
+    expect(down.setup.map((n) => n.id)).toEqual(["b", "a"]);
+    expect(moveBlockInSlot(down, "a", 1)).toBe(down);
+    // b at index 1 -> up
+    const up = moveBlockInSlot(prog, "b", -1);
+    expect(up.setup.map((n) => n.id)).toEqual(["b", "a"]);
+    expect(moveBlockInSlot(prog, "a", -1)).toBe(prog);
+    // nested elseBody block moves inside elseBody only
+    const nested = moveBlockInSlot(prog, "e", 1);
+    expect(nested).toBe(prog);
+    // locked blocks are immovable
+    const lockedProg: BlockProgram = {
+      ...prog,
+      setup: [{ ...prog.setup[0], locked: true }, prog.setup[1]],
+    };
+    expect(moveBlockInSlot(lockedProg, "a", 1)).toBe(lockedProg);
+  });
+
+  it("resolves quick-add targets from selection with a fallback to the chosen slot", () => {
+    const prog = sampleProgram();
+    // no selection -> end of the fallback slot
+    expect(resolveQuickAddTarget(prog, null, { root: "setup" })).toEqual({
+      slotPath: { root: "setup" },
+      index: 2,
+      label: "初始化末尾",
+      anchored: false,
+    });
+    // selected plain block -> right after it in the same slot
+    expect(resolveQuickAddTarget(prog, "a", { root: "loop" })).toEqual({
+      slotPath: { root: "setup" },
+      index: 1,
+      label: "选中块之后",
+      anchored: true,
+    });
+    // selected if_else -> end of its then branch
+    const inIf = resolveQuickAddTarget(prog, "c", { root: "setup" });
+    expect(inIf.slotPath).toEqual({
+      root: "loop",
+      steps: [{ blockId: "c", branch: "thenBody" }],
+    });
+    expect(inIf.index).toBe(1);
+    expect(inIf.anchored).toBe(true);
+    // selected repeat inside a function keeps the function root
+    const inFunc = resolveQuickAddTarget(prog, "g", { root: "loop" });
+    expect(inFunc.slotPath).toEqual({
+      root: "func",
+      funcId: "fn1",
+      steps: [{ blockId: "g", branch: "body" }],
+    });
+    expect(inFunc.index).toBe(1);
+    // unknown selection id falls back to the chosen slot
+    expect(resolveQuickAddTarget(prog, "ghost", { root: "loop" })).toMatchObject({
+      anchored: false,
+      index: 2,
+    });
+  });
+
+  it("reports the id of the duplicated copy", () => {
+    const prog = sampleProgram();
+    const { program: next, newId } = duplicateBlockWithNewId(prog, "a");
+    expect(next.setup.map((n) => n.id)).toEqual(["a", newId, "b"]);
+    expect(newId).not.toBe("a");
+    // cloning a container reassigns child ids too
+    const container = duplicateBlockWithNewId(prog, "g");
+    expect(container.newId).not.toBeNull();
+    const copy = container.program.functions?.[0].body[1];
+    expect(copy?.type).toBe("repeat");
+    if (copy?.type === "repeat") {
+      expect(copy.body[0]?.id).not.toBe("h");
+    }
+    expect(duplicateBlockWithNewId(prog, "missing").newId).toBeNull();
   });
 });

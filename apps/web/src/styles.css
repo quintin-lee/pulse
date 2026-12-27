@@ -2780,6 +2780,9 @@ option:checked {
 }
 
 .blocks-target-func-pill {
+  display: flex;
+  align-items: center;
+  gap: 4px;
   font-size: 12px;
   color: #2dd4bf;
   background: rgba(20, 184, 166, 0.12);
@@ -2787,8 +2790,14 @@ option:checked {
   border-radius: 4px;
   padding: 2px 5px;
   overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.blocks-target-clear {
+  margin-left: auto;
+  padding: 0 4px;
+  font-size: 12px;
+  line-height: 16px;
 }
 
 .blocks-func-section-bar {

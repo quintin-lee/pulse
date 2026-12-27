@@ -2391,7 +2391,7 @@ function BlockCard({
                 type="button"
                 className="block-act-btn"
                 disabled={index === 0}
-                title="上移"
+                title="上移 (Alt+↑)"
                 onClick={(e) => {
                   e.stopPropagation();
                   onMoveStep(slotPath, index, -1);
@@ -2403,7 +2403,7 @@ function BlockCard({
                 type="button"
                 className="block-act-btn"
                 disabled={index >= total - 1}
-                title="下移"
+                title="下移 (Alt+↓)"
                 onClick={(e) => {
                   e.stopPropagation();
                   onMoveStep(slotPath, index, 1);

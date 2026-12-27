@@ -398,37 +398,53 @@ export function updateBlockById(
   };
 }
 
-function duplicateInList(list: BlockNode[], blockId: string): { list: BlockNode[]; done: boolean } {
+function duplicateInList(
+  list: BlockNode[],
+  blockId: string,
+): { list: BlockNode[]; done: boolean; newId: string | null } {
   const out: BlockNode[] = [];
   let done = false;
+  let newId: string | null = null;
   for (const item of list) {
     if (item.id === blockId) {
+      const copy = cloneBlockNode(item, true);
       out.push(item);
-      out.push(cloneBlockNode(item, true));
+      out.push(copy);
       done = true;
+      newId = copy.id;
       continue;
     }
     if (item.type === "repeat" || item.type === "while_cond" || item.type === "for_range") {
       const sub = duplicateInList(item.body, blockId);
-      if (sub.done) done = true;
+      if (sub.done) {
+        done = true;
+        newId = sub.newId;
+      }
       out.push({ ...item, body: sub.list });
     } else if (item.type === "if_else") {
       const t = duplicateInList(item.thenBody, blockId);
       const e = duplicateInList(item.elseBody, blockId);
-      if (t.done || e.done) done = true;
+      if (t.done || e.done) {
+        done = true;
+        newId = t.newId ?? e.newId;
+      }
       out.push({ ...item, thenBody: t.list, elseBody: e.list });
     } else {
       out.push(item);
     }
   }
-  return { list: out, done };
+  return { list: out, done, newId };
 }
 
-export function duplicateBlockById(program: BlockProgram, blockId: string): BlockProgram {
+/** 复制积木并返回新副本的 id（便于复制后自动选中与定位） */
+export function duplicateBlockWithNewId(
+  program: BlockProgram,
+  blockId: string,
+): { program: BlockProgram; newId: string | null } {
   const s = duplicateInList(program.setup, blockId);
-  if (s.done) return { ...program, setup: s.list };
+  if (s.done) return { program: { ...program, setup: s.list }, newId: s.newId };
   const l = duplicateInList(program.loop, blockId);
-  if (l.done) return { ...program, loop: l.list };
+  if (l.done) return { program: { ...program, loop: l.list }, newId: l.newId };
   if (program.functions) {
     for (let i = 0; i < program.functions.length; i++) {
       const f = duplicateInList(program.functions[i].body, blockId);
@@ -436,11 +452,15 @@ export function duplicateBlockById(program: BlockProgram, blockId: string): Bloc
         const nextFunctions = program.functions.map((fn, idx) =>
           idx === i ? { ...fn, body: f.list } : fn,
         );
-        return { ...program, functions: nextFunctions };
+        return { program: { ...program, functions: nextFunctions }, newId: f.newId };
       }
     }
   }
-  return program;
+  return { program, newId: null };
+}
+
+export function duplicateBlockById(program: BlockProgram, blockId: string): BlockProgram {
+  return duplicateBlockWithNewId(program, blockId).program;
 }
 
 function renameCallsInList(list: BlockNode[], oldKey: string, newName: string): BlockNode[] {

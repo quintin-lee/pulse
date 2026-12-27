@@ -1,6 +1,6 @@
 import type { BlockNode, BlockProgram } from "./types";
 import type { BlockSlotPath } from "./treeOps";
-import { removeBlockById } from "./treeOps";
+import { moveBlockTo, removeBlockById } from "./treeOps";
 
 /** 一个积木在其所属槽位中的位置（用于键盘导航与删除后的相邻选中） */
 export interface BlockLocation {
@@ -166,6 +166,100 @@ export function neighborInOrder(
   const next = idx + delta;
   if (next < 0 || next >= ordered.length) return null;
   return ordered[next];
+}
+
+/** 在所属槽位内上移/下移选中积木（不影响其他槽位），锁定或越界时原样返回 */
+export function moveBlockInSlot(
+  program: BlockProgram,
+  blockId: string,
+  delta: -1 | 1,
+): BlockProgram {
+  const loc = locateBlock(program, blockId);
+  if (!loc) return program;
+  const node = loc.list[loc.index];
+  if (!node || node.locked) return program;
+  const nextIndex = loc.index + delta;
+  if (nextIndex < 0 || nextIndex >= loc.list.length) return program;
+  // moveBlockTo 在向下移动时会自动把目标下标左移一位，这里传入移除前的目标位置
+  const targetIndex = delta < 0 ? loc.index - 1 : loc.index + 2;
+  return moveBlockTo(program, blockId, loc.slotPath, targetIndex);
+}
+
+/** 点击左侧积木“快添”时的插入目标 */
+export interface QuickAddTarget {
+  slotPath: BlockSlotPath;
+  index: number;
+  label: string;
+  anchored: boolean;
+}
+
+function fallbackSlotLabel(program: BlockProgram, slot: BlockSlotPath): string {
+  if (slot.root === "setup") return "初始化末尾";
+  if (slot.root === "loop") return "主循环末尾";
+  const fn = program.functions?.find((f) => f.id === slot.funcId);
+  return fn ? `子程序 ${fn.name} 末尾` : "子程序末尾";
+}
+
+/**
+ * 解析快添积木的插入位置：选中普通积木时插入到其后，选中容器时插入到容器体内末尾；
+ * 未选中时回退到“快添到”分栏指定的槽位末尾。
+ */
+export function resolveQuickAddTarget(
+  program: BlockProgram,
+  selectedBlockId: string | null,
+  fallback: BlockSlotPath,
+): QuickAddTarget {
+  const fallbackList = listOfSlot(program, fallback);
+  const fallbackTarget: QuickAddTarget = {
+    slotPath: fallback,
+    index: fallbackList?.length ?? 0,
+    label: fallbackSlotLabel(program, fallback),
+    anchored: false,
+  };
+  if (!selectedBlockId) return fallbackTarget;
+  const loc = locateBlock(program, selectedBlockId);
+  if (!loc) return fallbackTarget;
+  const node = loc.list[loc.index];
+  if (!node) return fallbackTarget;
+  let branch: "body" | "thenBody" | null = null;
+  let childList: BlockNode[] = [];
+  let label = "";
+  if (node.type === "if_else") {
+    branch = "thenBody";
+    childList = node.thenBody;
+    label = "“如果”分支末尾";
+  } else if (
+    node.type === "repeat" ||
+    node.type === "for_range" ||
+    node.type === "while_cond"
+  ) {
+    branch = "body";
+    childList = node.body;
+    label =
+      node.type === "repeat"
+        ? "重复块内末尾"
+        : node.type === "for_range"
+          ? "计数循环内末尾"
+          : "当条件循环内末尾";
+  }
+  if (branch) {
+    return {
+      slotPath: {
+        root: loc.slotPath.root,
+        ...(loc.slotPath.funcId ? { funcId: loc.slotPath.funcId } : {}),
+        steps: [...(loc.slotPath.steps ?? []), { blockId: node.id, branch }],
+      },
+      index: childList.length,
+      label,
+      anchored: true,
+    };
+  }
+  return {
+    slotPath: loc.slotPath,
+    index: loc.index + 1,
+    label: "选中块之后",
+    anchored: true,
+  };
 }
 
 /** 当前选中块是否可折叠（仅容器块） */
