@@ -147,12 +147,12 @@ fn build_minimal_elf() -> Vec<u8> {
         out.extend_from_slice(data);
     }
     // align to 4
-    while out.len() % 4 != 0 {
+    while !out.len().is_multiple_of(4) {
         out.push(0);
     }
     let shstrtab_off = out.len() as u32;
     out.extend_from_slice(&shstrtab);
-    while out.len() % 4 != 0 {
+    while !out.len().is_multiple_of(4) {
         out.push(0);
     }
     let shoff = out.len() as u32;
@@ -293,9 +293,7 @@ fn dwarf_indirect_form_bomb_is_bounded() {
     let mut dies = Vec::new();
     dies.push(1);
     // 形式链：大量 0x16（uleb128 编码值 22），末尾一个真实 form 0x0B (data1)
-    for _ in 0..5000 {
-        dies.push(0x16);
-    }
+    dies.extend(std::iter::repeat_n(0x16, 5000));
     dies.push(0x0B);
     dies.push(1);
 
@@ -326,9 +324,7 @@ fn dwarf_v5_table_huge_count_does_not_oom() {
     hdr.push(1);
     hdr.push(0x08);
     // count = u64::MAX as uleb128 (10 bytes of 0xFF then 0x01)
-    for _ in 0..9 {
-        hdr.push(0xFF);
-    }
+    hdr.extend(std::iter::repeat_n(0xFF, 9));
     hdr.push(0x01);
     // no actual entries follow
     let unit_body = {

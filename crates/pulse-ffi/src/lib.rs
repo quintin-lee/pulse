@@ -381,7 +381,7 @@ mod tests {
                 .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
                 .collect();
             let name_len = name.chars().count();
-            if !out.iter().any(|existing| *existing == name) {
+            if !out.contains(&name) {
                 out.push(name);
             }
             let skip = name_len.max("pulse_sim_".len());
