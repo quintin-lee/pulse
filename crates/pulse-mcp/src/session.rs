@@ -129,7 +129,7 @@ impl SessionManager {
             ));
         }
 
-        let mut sim = Simulator::with_profile(profile);
+        let mut sim = Simulator::try_with_profile(profile)?;
         for raw_plugin in plugins {
             let (p_str, spec) = split_plugin_spec(raw_plugin);
             let p_path = self.resolve_path(p_str, true)?;

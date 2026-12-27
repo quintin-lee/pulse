@@ -1213,7 +1213,13 @@ pub(crate) fn cmd_debug(args: &[String]) {
         input_path.clone()
     };
 
-    let mut sim = Simulator::with_profile(profile);
+    let mut sim = match Simulator::try_with_profile(profile) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("Error: {e}");
+            process::exit(1);
+        }
+    };
     for raw_plugin in &plugins {
         match crate::load_cli_plugin_arg(&mut sim, raw_plugin) {
             Ok(summary) => eprintln!("Loaded plugin: {summary}"),
@@ -1336,7 +1342,7 @@ mod tests {
     use pulse_sim::FirmwareImage;
 
     fn make_session(ihx: &str) -> DebugSession {
-        let mut sim = Simulator::with_profile(&PROFILE_STC89C52RC);
+        let mut sim = Simulator::try_with_profile(&PROFILE_STC89C52RC).unwrap();
         sim.load_firmware(FirmwareImage::IntelHex(ihx)).unwrap();
         DebugSession::new(sim, &PROFILE_STC89C52RC, Vec::new())
     }

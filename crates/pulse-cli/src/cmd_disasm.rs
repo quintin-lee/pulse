@@ -88,7 +88,13 @@ pub(crate) fn cmd_disasm(args: &[String]) {
         process::exit(1);
     }
 
-    let mut sim = Simulator::with_profile(profile);
+    let mut sim = match Simulator::try_with_profile(profile) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("Error: {e}");
+            process::exit(1);
+        }
+    };
     if let Err(e) = load_firmware_into_sim(&mut sim, Path::new(&path_str), profile, base_addr) {
         eprintln!("Error: {e}");
         process::exit(1);

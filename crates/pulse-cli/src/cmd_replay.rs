@@ -128,7 +128,7 @@ fn load_firmware(sim: &mut Simulator, path: &Path) -> Result<usize, String> {
 }
 
 fn run_once(cfg: &Config, profile: &'static pulse_sim::McuProfile) -> Result<ReplayDigest, String> {
-    let mut sim = Simulator::with_profile(profile);
+    let mut sim = Simulator::try_with_profile(profile)?;
     load_firmware(&mut sim, &cfg.firmware)?;
     if let Some(rx) = cfg.uart_rx.as_deref() {
         sim.uart_rx_bytes(rx.as_bytes());

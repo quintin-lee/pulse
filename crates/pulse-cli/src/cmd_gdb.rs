@@ -182,7 +182,13 @@ pub(crate) fn cmd_gdb(args: &[String]) {
         input_path
     };
 
-    let mut sim = Simulator::with_profile(profile);
+    let mut sim = match Simulator::try_with_profile(profile) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("Error: {e}");
+            process::exit(1);
+        }
+    };
     if let Some(iface) = parsed.can_if.as_deref() {
         match CanBridgeNode::new_socketcan(iface).and_then(|n| sim.attach_can_node(Box::new(n))) {
             Ok(_) => {}

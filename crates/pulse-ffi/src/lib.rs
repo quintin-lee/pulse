@@ -48,8 +48,11 @@ pub unsafe extern "C" fn pulse_sim_new(mcu_ptr: *const u8, mcu_len: usize) -> *m
     if profile.runtime_engine == RuntimeEngine::Qemu {
         return std::ptr::null_mut();
     }
+    let Ok(sim) = Simulator::try_with_profile(profile) else {
+        return std::ptr::null_mut();
+    };
     Box::into_raw(Box::new(PulseSimHandle {
-        sim: Simulator::with_profile(profile),
+        sim,
         uart_tx: Vec::new(),
         semihost_out: Vec::new(),
         last_error: String::new(),

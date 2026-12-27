@@ -343,7 +343,13 @@ pub(crate) fn cmd_diff_qemu(args: &[String]) -> ! {
         }
     };
 
-    let mut sim = Simulator::with_profile(pulse_profile);
+    let mut sim = match Simulator::try_with_profile(pulse_profile) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("diff-qemu: {e}");
+            process::exit(2);
+        }
+    };
     if let Err(e) = sim.load_firmware(FirmwareImage::Elf(&elf_bytes)) {
         eprintln!("diff-qemu: Pulse 加载 ELF 失败: {e}");
         process::exit(1);

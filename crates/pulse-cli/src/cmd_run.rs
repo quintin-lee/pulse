@@ -935,7 +935,7 @@ pub(crate) fn run_headless(
         input_path
     };
 
-    let mut sim = Simulator::with_profile(profile);
+    let mut sim = Simulator::try_with_profile(profile)?;
     if let Some(iface) = cfg.can_if.as_deref() {
         let node = CanBridgeNode::new_socketcan(iface)?;
         sim.attach_can_node(Box::new(node))?;
@@ -1448,7 +1448,7 @@ mod tests {
 
     #[test]
     fn detects_mcs51_halt_spin_loop_and_formats_core_regs() {
-        let mut sim = Simulator::with_profile(&PROFILE_GENERIC_8052);
+        let mut sim = Simulator::try_with_profile(&PROFILE_GENERIC_8052).unwrap();
         sim.load_firmware(FirmwareImage::RawBin {
             data: &[0x80, 0xFE],
             base_addr: 0,

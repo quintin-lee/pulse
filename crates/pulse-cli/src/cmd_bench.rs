@@ -198,7 +198,13 @@ pub(crate) fn cmd_bench(args: &[String]) {
             eprintln!("bench: {e}");
             process::exit(1);
         }
-        let mut sim = Simulator::with_profile(profile);
+        let mut sim = match Simulator::try_with_profile(profile) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("bench: {e}");
+                process::exit(1);
+            }
+        };
         if let Err(e) = load_target(&mut sim, profile, target.firmware) {
             eprintln!("bench: {e}");
             process::exit(1);

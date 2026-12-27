@@ -72,19 +72,23 @@ pub struct Simulator {
 
 impl Simulator {
     pub fn new() -> Self {
-        Self::with_profile(default_mcu_profile())
+        // 默认档案固定为纯 Rust 内核的 STC89C52RC，此 expect 是编译期常量级不变量，
+        // 面向用户输入的档案选择一律走 try_with_profile 传播错误
+        Self::try_with_profile(default_mcu_profile()).expect("内置默认架构初始化失败")
     }
 
-    pub fn with_profile(profile: &'static McuProfile) -> Self {
-        let core = create_mcu_core(profile).expect("内置默认架构初始化失败");
-        Self {
+    /// 按档案实例化仿真器；档案指向无纯 Rust 内核的架构（如经典 ESP32/ESP32-S3
+    /// 需桌面端 QEMU 运行时）时返回错误而非 panic。
+    pub fn try_with_profile(profile: &'static McuProfile) -> Result<Self, String> {
+        let core = create_mcu_core(profile)?;
+        Ok(Self {
             core,
             last_status: 0,
             debug_map: DebugMap::default(),
             rom_bytes: 0,
             last_firmware: None,
             clock_hz: None,
-        }
+        })
     }
 
     pub fn profile(&self) -> &'static McuProfile {
