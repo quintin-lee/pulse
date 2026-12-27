@@ -21,3 +21,4 @@ test-results/
 apps/web/playwright-report/
 apps/web/test-results/
 tests/firmware/stm32/build/
+.jeikcode/codegraph/
